@@ -73,7 +73,7 @@ impl ExportError {
 
 impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.file.display())?;
+        write!(f, "{}", crate::paths::slash(&self.file))?;
         if let Some(line) = self.line {
             write!(f, ":{line}")?;
         }

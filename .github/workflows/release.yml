@@ -37,6 +37,21 @@ jobs:
       - name: Toolchain
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
+      # Four tests pack a converted package with the engine's cs-pack at the converter's engine pin. Build it once
+      # here, in a short target folder and with its output in the log, and hand it to the tests.
+      - name: Build cs-pack at the engine pin
+        shell: bash
+        run: |
+          commits=$(grep -o 'crescentsiege/crescentsiege?[^"]*#[0-9a-f]\{40\}' Cargo.lock | sed 's/.*#//' | sort -u)
+          if [ "$(printf '%s\n' "$commits" | grep -c .)" != 1 ]; then
+            echo "expected one locked engine commit in Cargo.lock, found: $commits" >&2
+            exit 1
+          fi
+          pin="$RUNNER_TEMP/cs-pin"
+          cargo install --locked --debug --git https://github.com/crescentsiege/crescentsiege --rev "$commits" \
+            --root "$pin" --target-dir "$pin-target" cs-pack
+          "$pin/bin/cs-pack.exe" --version
+          echo "CS_CONVERT_TEST_CS_PACK=$pin/bin/cs-pack.exe" >> "$GITHUB_ENV"
       - name: Tests
         shell: bash
         run: cargo test --workspace --locked

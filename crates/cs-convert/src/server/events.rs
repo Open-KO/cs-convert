@@ -269,8 +269,13 @@ pub(super) fn convert(
         .collect();
     let mut events = Vec::new();
     for event in &script.events {
-        let mut warning =
-            |line, reason| warn(format!("{}:{line}: event {}: {reason}", file.display(), event.id));
+        let mut warning = |line, reason| {
+            warn(format!(
+                "{}:{line}: event {}: {reason}",
+                ko_formats::paths::slash(file),
+                event.id
+            ))
+        };
         let Ok(id) = u32::try_from(event.id) else {
             warning(event.line, "negative event id dropped".into());
             continue;

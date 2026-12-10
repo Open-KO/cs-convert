@@ -540,7 +540,7 @@ pub(crate) fn write(
         let main = export.get(&(0, id)).copied();
         let origin = main.map_or_else(
             || MAIN.to_owned(),
-            |(table, row)| format!("{}:{}", table.file.display(), row.line),
+            |(table, row)| format!("{}:{}", ko_formats::paths::slash(&table.file), row.line),
         );
         if main.is_none() || client.is_none() {
             warning(
@@ -1047,7 +1047,7 @@ pub(crate) fn write(
                 }
                 let file = detail.export.map_or_else(
                     || format!("data/skill_magic_{kind}.tbl"),
-                    |(table, row)| format!("{}:{}", table.file.display(), row.line),
+                    |(table, row)| format!("{}:{}", ko_formats::paths::slash(&table.file), row.line),
                 );
                 let effects = if kind == 9 {
                     companion_effect(id, &detail, server.is_some_and(|data| data.familiars_enabled))

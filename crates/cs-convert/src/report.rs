@@ -336,3 +336,11 @@ impl Report {
         });
     }
 }
+
+/// Serialise a path with `/` between its parts on every system: paths in `report.json` don't depend on the OS.
+pub(crate) fn serialize_slash<S: serde::Serializer>(
+    path: &std::path::Path,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&ko_formats::paths::slash(path))
+}

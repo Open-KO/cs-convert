@@ -226,6 +226,7 @@ pub struct ZonesReport {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct MapFailure {
+    #[serde(serialize_with = "crate::report::serialize_slash")]
     pub file: PathBuf,
     pub reason: String,
     pub affected_zones: Vec<u16>,
@@ -420,7 +421,7 @@ pub(crate) fn convert(
     let mut smd_paths: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut evt_paths: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut sorted_maps = export.maps.clone();
-    sorted_maps.sort_by_key(|p| p.to_string_lossy().to_ascii_lowercase());
+    sorted_maps.sort_by_key(|p| ko_formats::paths::slash(p).to_ascii_lowercase());
     for rel_path in sorted_maps {
         let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -461,7 +462,7 @@ pub(crate) fn convert(
                 events::convert(&script, rel_path, dialogue, &mut strings, |reason| {
                     report.warnings.push(ZoneWarning {
                         cs_zone: zone_no.and_then(|zone| zones.resolve_converted(zone)),
-                        file: rel_path.display().to_string(),
+                        file: ko_formats::paths::slash(rel_path),
                         reason,
                     });
                 })
@@ -510,13 +511,13 @@ pub(crate) fn convert(
                     .warnings
                     .extend(smd.warp_text_warnings.iter().map(|warning| ZoneWarning {
                         cs_zone: None,
-                        file: rel_path.display().to_string(),
+                        file: ko_formats::paths::slash(rel_path),
                         reason: warning.to_string(),
                     }));
                 if smd.non_finite_collision_vertices > 0 {
                     report.warnings.push(ZoneWarning {
                         cs_zone: None,
-                        file: rel_path.display().to_string(),
+                        file: ko_formats::paths::slash(rel_path),
                         reason: format!(
                             "{} collision vertices have a non-finite coordinate; kept as read (collision faces are not converted)",
                             smd.non_finite_collision_vertices

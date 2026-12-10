@@ -347,6 +347,7 @@ struct TableCounts {
 #[derive(Debug, Serialize)]
 struct Finding {
     severity: &'static str,
+    #[serde(serialize_with = "crate::report::serialize_slash")]
     file: PathBuf,
     line: usize,
     column: Option<String>,
