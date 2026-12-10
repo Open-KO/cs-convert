@@ -49,7 +49,7 @@ On Linux:
 cs-convert convert --client ~/KnightOnline --out ~/cs-converted
 cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
 cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
+  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.2
 cd ~/crescentsiege
 cargo run --release -p cs-playtest -- --package-store ~/cs-release
 ```
@@ -60,7 +60,7 @@ On Windows, in PowerShell:
 cs-convert convert --client C:\KnightOnline --out C:\cs-converted
 cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
 $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.1
+cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.2
 cd C:\crescentsiege
 cargo run --release -p cs-playtest -- --package-store C:\cs-release
 ```
@@ -232,7 +232,9 @@ the previous package in place.
 - `program_text`: where the game's own wording came from. For each source (`client`, `setup`, `server`):
   `files_scanned` (the program files read), `files_skipped` (too large or unreadable), `found` (the string IDs taken
   from those programs) and `fallback` (the string IDs that kept the plain text). When the source's programs were
-  read, each fallback is also a warning naming the string ID and source. The report never holds the text itself.
+  read, each fallback is also a warning naming the string ID and source. `client` also lists, without a warning, the
+  `front.` messages the game has no wording for (registration results, the logout countdown, the deletion question
+  and the failed area load), which always keep the plain text. The report never holds the text itself.
 - `stopped_early`: `true` when `--strict` stopped the run before it wrote a package.
 
 ### Exit codes
@@ -404,13 +406,13 @@ it runs from the engine source: you need the engine checkout and Rust from
 [local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/playtest.md) for what it
 needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU driver).
 
-1. Pack the converted package into a release. The package version, `0.1.1` here, is the `version` in
+1. Pack the converted package into a release. The package version, `0.1.2` here, is the `version` in
    `ko1534.base/package.toml`, the same as `cs-convert --version`.
 
    ```sh
    cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
    cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.2
    ```
 
    In PowerShell:
@@ -418,11 +420,11 @@ needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU drive
    ```powershell
    cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
    $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.1
+   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.2
    ```
 
-   `cs-pack build` took about two minutes, and the release folder took 360 MB. It prints warnings about strings
-   and table rows the package lacks; they don't stop the release.
+   `cs-pack build` took about two minutes, and the release folder took 360 MB. With server data, it prints
+   warnings about table rows the package lacks; they don't stop the release.
 
 2. Start the realm, from the engine folder:
 
@@ -469,7 +471,7 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    mkdir -p ~/cs-realm && cd ~/cs-realm
    cs-pack build ~/cs-converted/ko1534.base --out ./release-1
    cs-pack release --out ./release-1 --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.2
    cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
    ```
 

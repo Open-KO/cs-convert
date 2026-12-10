@@ -30,7 +30,8 @@
 //! **Use.** A found original replaces its fallback, its printf conversions rewritten to the table's placeholders by
 //! position and its braces escaped. A miss keeps the fallback and, when the source's programs were read, adds a
 //! warning naming the string id and source. The report's `program_text` lists, per source, the files scanned and the
-//! ids found and fallen back; it never holds found text. The scan runs when the strings are written: a conversion of
+//! ids found and fallen back; it never holds found text. The strings writer adds to the client's fallbacks, without a
+//! warning, the `front.` message roles the 1534 client has no text for (KOP-073, Q-1717). The scan runs when the strings are written: a conversion of
 //! the whole client or one with `--server`.
 
 use std::{

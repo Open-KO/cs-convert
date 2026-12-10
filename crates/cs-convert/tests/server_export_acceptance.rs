@@ -1364,10 +1364,56 @@ fn c5_item_tables_build_and_release() {
     build_and_release(root.path(), &out);
 }
 
-/// The string namespaces a conversion with server data writes whole for the engine's fixed IDs: `ixc` (IXC-080's
-/// catalogue, MAP-845) and OPS-030A's server notices (`server`, `report`). The synthetic client lacks the stock texts
-/// and layouts the other namespaces' strings come from, so their IDs are not checked here.
-const WRITTEN_NAMESPACES: &[&str] = &["ixc", "server", "report"];
+/// A client-only conversion (no `--server`) of the synthetic client, its item tables and a one-row text table (51g §1: columns u32
+/// and string) packs and releases with the pinned `cs-pack`, with no string of `WRITTEN_NAMESPACES` missing: the
+/// item extras' and C7 strings (MAP-845) come from the user's client texts with or without server data, and the
+/// `front.` fallbacks and server notices are written in every conversion.
+#[test]
+fn client_only_build_and_release_write_the_engine_strings() {
+    let root = fixture();
+    let [client_root, unused_server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    // The item fixture's client tables; its server export is written but never given to the conversion.
+    export(&unused_server, false, false, false, false, C5_EXPORT);
+    item_fixture(&client_root, &unused_server);
+    let mut texts: Vec<u8> = [2_u32, 6, 7, 1, 1]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    texts.extend(9_u32.to_le_bytes());
+    texts.extend(b"Synthetic");
+    write(&client_root.join("data/Texts_us.tbl"), encrypt_tbl(texts));
+    check(convert(&client_root, None, &out, &[]), 0);
+    for namespace in ["ixc", "items", "front", "server", "report"] {
+        assert!(
+            out.join(format!("ko1534.base/strings/en/{namespace}.toml"))
+                .is_file(),
+            "{namespace}"
+        );
+    }
+    build_and_release(root.path(), &out);
+}
+
+/// The string namespaces a conversion writes whole for the engine's fixed IDs: `ixc` (IXC-080's catalogue, MAP-845),
+/// `items` (IWN-100's and the C7 strings, with the item tables), OPS-030A's server notices (`server`, `report`) and
+/// `front`, the default strings of the GST-013 message roles the front-end profile leaves unbound (KOP-073's
+/// fallbacks, Q-1717; `bound_front_role`). The synthetic client lacks the stock texts and layouts the other
+/// namespaces' strings come from, so their IDs are not checked here.
+const WRITTEN_NAMESPACES: &[&str] = &["ixc", "items", "server", "report", "front"];
+
+/// Whether the converter's front-end profile (`profile/front/messages.toml`, KOP-073) binds the GST-013 message role
+/// whose default string is `id` (`front.<role>`): a conversion that writes the front end shows the bound text instead.
+/// The synthetic client has no front end, so its package shows every role's default string; only those of the roles
+/// the profile leaves unbound must be written.
+fn bound_front_role(id: &str) -> bool {
+    let messages =
+        toml::Value::Table(toml::from_str(include_str!("../src/profile/front/messages.toml")).unwrap());
+    id.strip_prefix("front.").is_some_and(|role| {
+        role.split('.')
+            .try_fold(&messages, |value, segment| value.get(segment))
+            .is_some_and(|value| value.is_str() || value.get("text").is_some_and(toml::Value::is_str))
+    })
+}
 
 /// The string IDs a `cs-pack` run reported missing (STR-004, OPS-030A): its `missing string <id>` warnings.
 fn missing_strings(output: &Output) -> Vec<String> {
@@ -1389,8 +1435,9 @@ fn missing_strings(output: &Output) -> Vec<String> {
 }
 
 /// Packs and releases the converted package with the pinned `cs-pack`. Both must succeed, and neither may report a
-/// string of `WRITTEN_NAMESPACES` missing: the strings the pinned `cs-pack` requires (STR-004's catalogue IDs and
-/// OPS-030A's server notices) are those of that version, so a key a later pin adds there fails here.
+/// string of `WRITTEN_NAMESPACES` missing: the strings the pinned `cs-pack` requires (STR-004's catalogue IDs,
+/// GST-013's message roles and OPS-030A's server notices) are those of that version, so a key a later pin adds there
+/// fails here.
 fn build_and_release(root: &Path, out: &Path) {
     let pack = env::var_os("CS_C1_PACK_BIN")
         .map(PathBuf::from)
@@ -1432,7 +1479,9 @@ fn build_and_release(root: &Path, out: &Path) {
         .unwrap();
     missing.extend(missing_strings(&released));
     check(released, 0);
-    missing.retain(|id| WRITTEN_NAMESPACES.contains(&id.split('.').next().unwrap_or_default()));
+    missing.retain(|id| {
+        WRITTEN_NAMESPACES.contains(&id.split('.').next().unwrap_or_default()) && !bound_front_role(id)
+    });
     assert_eq!(
         missing,
         Vec::<String>::new(),

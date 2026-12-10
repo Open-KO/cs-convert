@@ -17,6 +17,20 @@ pub(crate) const EVENTS: [(&str, &[u32], &str); 4] = [
     ("move_marker", &[30001], "first"),
 ];
 
+/// KOP-216 (FXR-098, Q-1714): the profile's own event that the graduation event's `effect` action starts.
+pub(crate) const GRADUATION: &str = "graduation";
+
+/// FXR-098 (Q-1714): the events the profile binds under names of its own, which only the server's `effect` event
+/// action starts: KOP-216's graduation plays effect 20047.
+pub(crate) const PROFILE_EVENTS: [(&str, &[u32]); 1] = [(GRADUATION, &[20047])];
+
+/// Whether the engine release this converter is built against loads `PROFILE_EVENTS`; it turns on both their
+/// bindings and the graduation event's `effect` action (`server::quests::graduation_event`). Release 0.1.2 registers
+/// an `effects.events` entry only for each of FXR-098's engine events (`cs_profile::engine::effects::EVENTS`), and its
+/// profile loader refuses any other event name as an unknown key, so a package with the binding would not load. The
+/// test `fxr_098_profile_events_q_1714` fails when this no longer matches the engine's loader.
+pub(crate) const PROFILE_EVENTS_LOADED: bool = false;
+
 #[derive(Serialize)]
 struct Effects {
     turn_quantum: f64,
@@ -41,12 +55,18 @@ struct Effects {
 #[derive(Serialize)]
 struct Event {
     ids: &'static [u32],
-    choice: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choice: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     joint: Option<toml::Value>,
 }
 
 pub(super) fn values(quest_markers: bool) -> FormatResult<ValidatedAsset> {
+    values_with(quest_markers, PROFILE_EVENTS_LOADED)
+}
+
+/// The effect values, with `PROFILE_EVENTS` bound when `profile_events` is set.
+fn values_with(quest_markers: bool, profile_events: bool) -> FormatResult<ValidatedAsset> {
     const MARKERS: [(&str, &[u32], &str); 3] = [
         ("quest_available", &[30501], "first"),
         ("quest_ready", &[30502], "first"),
@@ -79,9 +99,19 @@ pub(super) fn values(quest_markers: bool) -> FormatResult<ValidatedAsset> {
             events: EVENTS
                 .into_iter()
                 .chain(quest_markers.then_some(MARKERS).into_iter().flatten())
+                .map(|(name, ids, choice)| (name, ids, Some(choice)))
+                // FXR-098: a profile event takes the first ID of its list, the default choice.
+                .chain(
+                    profile_events
+                        .then_some(PROFILE_EVENTS)
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, ids)| (name, ids, None)),
+                )
                 .map(|(name, ids, choice)| {
                     // MAP-163, KOP-187 (FXR-098, Q-1247): `level_up` and `respawn` play at joint −1, the quest
-                    // markers on the NPC's highest joint; the spec gives the other events no joint.
+                    // markers on the NPC's highest joint; the spec gives the other events no joint (the default
+                    // −1).
                     let joint = match name {
                         "level_up" | "respawn" => Some((-1).into()),
                         name if name.starts_with("quest_") => Some("highest".into()),
@@ -102,4 +132,75 @@ pub(super) fn weapon_visuals() -> FormatResult<ValidatedAsset> {
         role: Role::Both,
         bytes: script.as_bytes().to_vec(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loads a written `profile/effects.toml` alone through the pinned engine's profile loader.
+    fn load(effects: &ValidatedAsset) -> Result<cs_profile::Profile, cs_profile::LoadError> {
+        let manifest = format!(
+            "name = 'fixture'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = ['effects']",
+            cs_profile::PROFILE_API
+        );
+        let source = cs_profile::MemorySource::new()
+            .with_deferred_references()
+            .with(cs_profile::MANIFEST_ID, manifest.into_bytes())
+            .with("profile/effects.toml", effects.asset().bytes.clone());
+        cs_profile::Profile::load(
+            &source,
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        )
+    }
+
+    /// FXR-098 and KOP-216 (Q-1714): the profile binds its own event `graduation` to effect 20047, under a name that
+    /// is not an engine event's. The binding is written exactly when the pinned engine's profile loader takes it
+    /// (`PROFILE_EVENTS_LOADED`): with it, the effect values load with `graduation` bound to 20047 (`[events.graduation]
+    /// ids = [20047]`, the default choice and joint); refused, the written values leave it out and load.
+    #[test]
+    fn fxr_098_profile_events_q_1714() {
+        let [(name, ids)] = PROFILE_EVENTS;
+        assert_eq!((name, ids), ("graduation", &[20047][..]));
+        assert!(
+            !cs_profile::engine::effects::EVENTS.contains(&name)
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        );
+        let bound = load(&values_with(true, true).unwrap());
+        match &bound {
+            Ok(profile) => {
+                let ids = profile.list("effects.events.graduation.ids").unwrap();
+                assert_eq!(ids, [cs_profile::ProfileValue::Int(20047)]);
+                assert_ne!(profile.str("effects.events.graduation.choice"), Some("random"));
+            }
+            Err(error) => {
+                let [problem] = error.problems.as_slice() else {
+                    panic!("{error}")
+                };
+                assert_eq!(problem.file, "profile/effects.toml");
+                assert_eq!(problem.key.as_deref(), Some("events.graduation"), "{error}");
+                assert!(
+                    matches!(problem.kind, cs_profile::ProblemKind::UnknownKey(_)),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(
+            bound.is_ok(),
+            PROFILE_EVENTS_LOADED,
+            "the pinned engine's loader {} own event names: set PROFILE_EVENTS_LOADED to match",
+            if bound.is_ok() { "takes" } else { "refuses" }
+        );
+        // What a conversion writes loads, with or without the quest markers.
+        for markers in [false, true] {
+            let profile = load(&values(markers).unwrap()).unwrap();
+            assert_eq!(
+                profile
+                    .list("effects.events.graduation.ids")
+                    .is_some_and(|ids| !ids.is_empty()),
+                PROFILE_EVENTS_LOADED
+            );
+        }
+    }
 }

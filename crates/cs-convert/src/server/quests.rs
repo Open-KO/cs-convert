@@ -314,13 +314,25 @@ const GRADUATION_COINS: u32 = 500_000;
 /// KOP-216: the notice kind whose `show` is `box` (HUD-130), for the graduation's OK box.
 pub(crate) const BOX_NOTICE: &str = "box";
 
-/// KOP-216 (51k §3.11 (2), NQS-026): the level-30 graduation, the `events.on_level` event. With quest 50 `active`
-/// and level 30 or higher it sets quest 50 `done`, gives 500,000 coins and shows text 6102 in an OK box.
+/// KOP-216 (51k §3.11 (2), NQS-026, Q-1714): the level-30 graduation, the `events.on_level` event. With quest 50
+/// `active` and level 30 or higher it sets quest 50 `done`, gives 500,000 coins, plays the profile event
+/// `graduation` (effect 20047, FXR-098) on the player for everyone in view and shows text 6102 in an OK box.
 ///
-/// The stock client also plays effect 20047 on the player for everyone in view. The pinned engine has no event
-/// action for an effect ID: `effect` names one of FXR-098's fixed `effects.events` (none is the graduation) and
-/// `action` an entity animation (ENT-050), so the event leaves the effect out.
+/// The `effect` action is written with the profile's binding, when the engine loads profile events
+/// (`PROFILE_EVENTS_LOADED`); until then the event leaves the effect out.
 pub(crate) fn graduation_event() -> cs_formats::events::Event {
+    graduation_event_with(crate::profile::effects::PROFILE_EVENTS_LOADED)
+}
+
+/// The graduation event, with its `effect` action when `effect` is set.
+fn graduation_event_with(effect: bool) -> cs_formats::events::Event {
+    let effect = effect.then(|| {
+        fields([
+            ("op", "effect".into()),
+            ("event", crate::profile::effects::GRADUATION.into()),
+            ("on", "self".into()),
+        ])
+    });
     cs_formats::events::Event {
         id: GRADUATION_EVENT,
         conditions: vec![
@@ -334,7 +346,7 @@ pub(crate) fn graduation_event() -> cs_formats::events::Event {
                 ("min", i64::from(GRADUATION_LEVEL).into()),
             ]),
         ],
-        actions: vec![
+        actions: [
             fields([
                 ("op", "quest_set".into()),
                 ("quest", BEGINNER_QUEST.into()),
@@ -342,13 +354,16 @@ pub(crate) fn graduation_event() -> cs_formats::events::Event {
                 ("step", 1.into()),
             ]),
             fields([("op", "give_money".into()), ("amount", GRADUATION_COINS.into())]),
-            fields([
-                ("op", "notice".into()),
-                ("kind", BOX_NOTICE.into()),
-                ("text", "ko.text.6102".into()),
-                ("to", "self".into()),
-            ]),
-        ],
+        ]
+        .into_iter()
+        .chain(effect)
+        .chain([fields([
+            ("op", "notice".into()),
+            ("kind", BOX_NOTICE.into()),
+            ("text", "ko.text.6102".into()),
+            ("to", "self".into()),
+        ])])
+        .collect(),
         otherwise: None,
     }
 }
@@ -1362,9 +1377,10 @@ mod tests {
         assert_eq!(set.events.len(), 1);
     }
 
-    /// KOP-216 (51k §3.11 (2), NQS-026, Q-1667): the graduation event through the real event format: with quest 50
-    /// `active` and level 30 or higher, quest 50 becomes `done`, the player gets 500,000 coins and the text-6102 OK
-    /// box. It follows the job-change events' ids and passes the event-set validation.
+    /// KOP-216 (51k §3.11 (2), NQS-026, Q-1667, Q-1714): the graduation event through the real event format: with
+    /// quest 50 `active` and level 30 or higher, quest 50 becomes `done`, the player gets 500,000 coins, the profile
+    /// event `graduation` plays on the player and the text-6102 OK box shows, in that order. It follows the
+    /// job-change events' ids and passes the event-set validation.
     #[test]
     fn kop_216_graduation_event_q_1667() {
         assert_eq!(GRADUATION_EVENT, 4_000_000_018);
@@ -1373,31 +1389,52 @@ mod tests {
                 .iter()
                 .all(|event| event.id < GRADUATION_EVENT)
         );
-        let mut package = Package::default();
-        add_events(&mut package, vec![graduation_event()]).unwrap();
-        let global = package
-            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
-            .unwrap();
-        cs_formats::events::validate(&global.bytes).unwrap();
-        let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
-        let [event] = set.events.as_slice() else {
-            panic!("one event: {:?}", set.events)
+        let written = |effect: bool| {
+            let mut package = Package::default();
+            add_events(&mut package, vec![graduation_event_with(effect)]).unwrap();
+            let global = package
+                .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+                .unwrap();
+            cs_formats::events::validate(&global.bytes).unwrap();
+            let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
+            let [event] = set.events.as_slice() else {
+                panic!("one event: {:?}", set.events)
+            };
+            assert_eq!(event.id, GRADUATION_EVENT);
+            assert_eq!(event.otherwise, None);
+            event.clone()
         };
-        assert_eq!(event.id, GRADUATION_EVENT);
         let expected: Fields = toml::from_str(
             r#"
             when = [{ op = "quest", quest = 50, status = ["active"] }, { op = "level", min = 30 }]
             do = [
                 { op = "quest_set", quest = 50, status = "done", step = 1 },
                 { op = "give_money", amount = 500000 },
+                { op = "effect", event = "graduation", on = "self" },
                 { op = "notice", kind = "box", text = "ko.text.6102", to = "self" },
             ]
             "#,
         )
         .unwrap();
+        // Q-1714: with the effect, the actions are KOP-216's: set done, coins, effect, box.
+        let event = written(true);
         assert_eq!(Value::from(event.conditions.clone()), expected["when"]);
         assert_eq!(Value::from(event.actions.clone()), expected["do"]);
-        assert_eq!(event.otherwise, None);
+        // Without it (an engine that does not load profile events), the same actions less the effect.
+        let mut without = expected["do"].as_array().unwrap().clone();
+        without.remove(2);
+        let event = written(false);
+        assert_eq!(Value::from(event.conditions.clone()), expected["when"]);
+        assert_eq!(Value::from(event.actions.clone()), Value::Array(without));
+        // A conversion writes the effect exactly when it writes the profile's `graduation` binding.
+        assert_eq!(
+            graduation_event().actions.len(),
+            if crate::profile::effects::PROFILE_EVENTS_LOADED {
+                4
+            } else {
+                3
+            }
+        );
     }
 
     /// KOP-216 (NQS-070, NQS-026, Q-1667): the beginner-helper values loaded through the pinned engine's profile

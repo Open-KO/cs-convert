@@ -424,7 +424,9 @@ pub(crate) fn write(
         ])?;
     }
     let mut item_strings = items.items;
-    if report.server.is_some() {
+    // MAP-845 and the C7 aliases bind texts of the user's own client, which the engine's item catalogues (IWN-100,
+    // IXC-080) require with or without server data.
+    if texts.is_some() || report.server.is_some() {
         c7_texts(&mut entries, &mut item_strings, report);
         package.add(vec![namespace(
             "ixc",
@@ -443,6 +445,20 @@ pub(crate) fn write(
             report,
         )?])?;
     }
+    // KOP-073 (GST-013, Q-1717): the message roles the profile leaves unbound show the engine's `front.<role>`
+    // strings, which the user's client has no text for: KOP-073's neutral fallbacks. The report lists them as the
+    // client source's fallbacks, by ID.
+    let fallbacks: BTreeMap<String, String> = crate::profile::front::FALLBACK_MESSAGES
+        .iter()
+        .map(|&(id, text)| (id.to_owned(), text.to_owned()))
+        .collect();
+    package.add(vec![namespace("front", Role::Client, &fallbacks, report)?])?;
+    report
+        .program_text
+        .entry(crate::program_text::Source::Client)
+        .or_default()
+        .fallback
+        .extend(fallbacks.into_keys());
     if report.items.is_some() {
         // MAP-404 (Q-1556): the written `iwn.weight_text` names this text; absent, it is empty (MAP-499A).
         write_absent_text(2603, STOCK, &mut entries, report);
@@ -2303,6 +2319,61 @@ mod tests {
             controls["interact"]["confirm"][0]["text"].as_str(),
             Some("ko.text.10431")
         );
+    }
+
+    /// KOP-073 (GST-013, Q-1717): the strings writer gives each unbound message role's `front.<role>` string KOP-073's
+    /// neutral fallback, read back through the real reader, whose placeholders are only the role's declared arguments
+    /// (the engine's catalogue and formatter). The report lists each as a fallback of the client source, by ID and
+    /// never by text. `profile::front`'s KOP-073 test checks these are exactly the unbound roles.
+    #[test]
+    fn kop_073_unbound_front_roles_take_the_fallbacks_q_1717() {
+        use strings::format::{Formatter, Value};
+
+        let fallbacks: Vec<_> = crate::profile::front::FALLBACK_MESSAGES
+            .iter()
+            .map(|(id, _)| (*id).to_owned())
+            .collect();
+        let (package, report) = convert_texts(&[], &[], false, Package::default());
+        let asset = package.asset(&"strings/en/front.toml".parse().unwrap()).unwrap();
+        let front = strings::parse_source(LANGUAGE, "front", &asset.bytes).unwrap();
+        assert_eq!(front.entries.len(), fallbacks.len());
+        let en = Formatter::new(LANGUAGE);
+        for (id, text) in crate::profile::front::FALLBACK_MESSAGES {
+            assert_eq!(front.get(id), Some(text), "{id}");
+            let role = cs_profile::engine::front::message_role(id.strip_prefix("front.").unwrap()).unwrap();
+            let mut asked = Vec::new();
+            let shown = en.format(text, |name| {
+                asked.push(name.to_owned());
+                role.arguments.contains(&name).then_some(Value::Text("ARG"))
+            });
+            assert!(
+                asked.iter().all(|name| role.arguments.contains(&name.as_str())),
+                "{id}: {asked:?}"
+            );
+            assert!(!shown.contains('{') && !shown.contains('['), "{id}: {shown}");
+        }
+        assert_eq!(
+            front.get("front.logout.countdown"),
+            Some("Logging out in {seconds} seconds.")
+        );
+        assert_eq!(
+            front.get("front.select.delete_prompt"),
+            Some("Delete {name}? This can't be undone.")
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        let listed: Vec<_> = json["program_text"]["client"]["fallback"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        for id in &fallbacks {
+            assert!(listed.contains(id), "{id}: {listed:?}");
+        }
+        let json = json.to_string();
+        for (_, text) in crate::profile::front::FALLBACK_MESSAGES {
+            assert!(!json.contains(text), "{text}");
+        }
     }
 
     // MAP-414 (51m §4.7) and MAP-416 (51m §6): with the item UI profile in the package, the repair failure and the

@@ -472,6 +472,31 @@ pub(crate) fn text_ids() -> impl Iterator<Item = u32> {
     CITED.iter().copied().chain(1401..=1421)
 }
 
+/// KOP-073 (GST-013, Q-1717): the message roles `profile/front/messages.toml` leaves unbound, for which the 1534
+/// client has no stock text: the engine shows each as its default string `front.<role>`, written with KOP-073's
+/// neutral English fallback and only the role's declared arguments (`front.zone.load_failed` uses none of its
+/// `{zone}`).
+pub(crate) const FALLBACK_MESSAGES: [(&str, &str); 9] = [
+    ("front.zone.load_failed", "The area could not be loaded."),
+    ("front.logout.countdown", "Logging out in {seconds} seconds."),
+    ("front.register.ok", "Your account has been created."),
+    ("front.register.name_taken", "That account name is already taken."),
+    ("front.register.name_invalid", "That account name can't be used."),
+    ("front.register.password_weak", "That password is too weak."),
+    (
+        "front.register.rate_limited",
+        "Too many attempts. Please wait and try again.",
+    ),
+    (
+        "front.register.disabled",
+        "Account creation is turned off on this realm.",
+    ),
+    (
+        "front.select.delete_prompt",
+        "Delete {name}? This can't be undone.",
+    ),
+];
+
 /// KOP-074: the nation names (51j §11.6) and race names (51m §3.4.4) the profile reads from the user's text table.
 pub(crate) const NAME_TEXTS: [(&str, u32); 9] = [
     ("ko.front.nation.1", 11901),
@@ -1048,10 +1073,16 @@ mod tests {
                 assert_eq!(loaded_title.map(str::to_owned), title.map(text), "{role}");
             }
         }
-        // Not bound: the engine's `front.<role>` strings apply.
-        for role in ["select.delete_prompt", "logout.countdown"] {
-            assert_eq!(message_ids(&profile, role).unwrap().0, format!("front.{role}"));
-        }
+        // Not bound (Q-1717): exactly the roles of `FALLBACK_MESSAGES` show the engine's `front.<role>` strings.
+        let unbound: BTreeSet<_> = cs_profile::engine::front::MESSAGE_ROLES
+            .iter()
+            .map(|role| message_ids(&profile, role.name).unwrap().0)
+            .filter(|id| id.starts_with("front."))
+            .collect();
+        assert_eq!(
+            unbound,
+            FALLBACK_MESSAGES.iter().map(|(id, _)| (*id).to_owned()).collect()
+        );
     }
 
     /// KOP-074 and KOP-078: the profile strings the strings writer adds for the front end. The nation and race names

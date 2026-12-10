@@ -139,7 +139,8 @@ fn mesh_t_conv_01_conv_002_plain_and_progressive_convert_and_inspect() {
 
     let report: Value = serde_json::from_slice(&fs::read(out.join("report.json")).unwrap()).unwrap();
     // The synthetic program holds none of the game's own wording: every client program text falls back, each with
-    // a warning naming the client programs. The two others are the meshes'.
+    // a warning naming the client programs. The two others are the meshes'. The `front.` message roles the client
+    // has no text for are fallbacks too, listed without a warning (KOP-073, Q-1717).
     let (program, meshes): (Vec<_>, Vec<_>) = report["warnings"]
         .as_array()
         .unwrap()
@@ -150,13 +151,14 @@ fn mesh_t_conv_01_conv_002_plain_and_progressive_convert_and_inspect() {
         report["program_text"]["client"]["files_scanned"],
         json!(["knightonline.exe"])
     );
-    assert_eq!(
-        program.len(),
-        report["program_text"]["client"]["fallback"]
-            .as_array()
-            .unwrap()
-            .len()
-    );
+    let (front, programs): (Vec<_>, Vec<_>) = report["program_text"]["client"]["fallback"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .partition(|id| id.starts_with("front."));
+    assert_eq!(program.len(), programs.len());
+    assert_eq!(front.len(), 9, "{front:?}");
     assert_eq!(report["errors"], json!([]));
     assert_eq!(
         report["unused_files"],
