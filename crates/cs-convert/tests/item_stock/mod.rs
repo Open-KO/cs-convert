@@ -55,11 +55,15 @@ pub(super) fn t_kop_02_t_kop_15_map_330_map_332_map_335(
     looks: &LooksTable,
 ) {
     let package = &package.canonicalize().unwrap();
-    let manifest_hash = fs::read_to_string(store.join("packages/ko1534.base/0.1.0.manifest"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let manifest_hash = fs::read_to_string(store.join(concat!(
+        "packages/ko1534.base/",
+        env!("CARGO_PKG_VERSION"),
+        ".manifest"
+    )))
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
     let store = BlobStore::new(store, Limits::default());
     let manifest = PackageManifest::read(&store, manifest_hash).unwrap();
     let index = ClientIndex::build(client).unwrap();

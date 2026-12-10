@@ -191,6 +191,8 @@ pub(crate) fn write(
                     (_, 6501 | 6506 | 2733) => Some(&["cost"]),
                     (_, 2736) => Some(&["count", "max"]),
                     (_, 6089) => Some(&["amount"]),
+                    // KOP-216 (NQS-071, Q-1667): `party_level_award`'s manner-point message takes the amount.
+                    (_, 6101) => Some(&["amount"]),
                     (_, 6521 | 10000 | 10953) => Some(&["clan"]),
                     (_, 6900 | 10950..=10952) => Some(&["name"]),
                     (_, 10216) => Some(&[
@@ -346,7 +348,8 @@ pub(crate) fn write(
     }
     if report.server.is_some() {
         // The gatekeeper notices name the nations by texts 11901 and 11902 (51j §11.6); absent, they are empty.
-        for id in [11901, 11902] {
+        // KOP-216 (Q-1667): the manner-point message and the graduation box.
+        for id in [11901, 11902, 6101, 6102] {
             write_absent_text(id, STOCK, &mut entries, report);
         }
         crate::server::war::keeper_texts(&mut entries);
@@ -423,6 +426,22 @@ pub(crate) fn write(
     let mut item_strings = items.items;
     if report.server.is_some() {
         c7_texts(&mut entries, &mut item_strings, report);
+        package.add(vec![namespace(
+            "ixc",
+            Role::Client,
+            &ixc_texts(&entries),
+            report,
+        )?])?;
+    }
+    // OPS-030A (Q-1676, Q-1701): the server's own notices. No mapping names a text of the user's client for them
+    // and no program text of CONV-014 holds their wording, so OPS-030A's default English stands.
+    for (namespace_id, id, text) in SERVER_NOTICES {
+        package.add(vec![namespace(
+            namespace_id,
+            Role::Client,
+            &BTreeMap::from([(id.to_owned(), text.to_owned())]),
+            report,
+        )?])?;
     }
     if report.items.is_some() {
         // MAP-404 (Q-1556): the written `iwn.weight_text` names this text; absent, it is empty (MAP-499A).
@@ -1255,6 +1274,45 @@ fn c7_texts(
         ]
         .map(|(key, value)| (key.into(), value.into())),
     );
+}
+
+/// OPS-030A: the string IDs the server sends in its own notices, which `cs-pack release` requires in every published
+/// package set (namespace, ID, text), with OPS-030A's default English. Their placeholders are the arguments the
+/// server sends: SRV-003's `{seconds}`, GM-011's `{name}` and `{reporter}`.
+pub(crate) const SERVER_NOTICES: [(&str, &str, &str); 2] = [
+    (
+        "server",
+        "server.shutdown_countdown",
+        "The server restarts in {seconds} seconds.",
+    ),
+    ("report", "report.new", "{reporter} reported {name}."),
+];
+
+/// MAP-845 (IXC-080): the item extras' fixed string IDs, which the engine's catalogue requires whatever the profile
+/// binds: each takes the text MAP-845 names, the one the written profile binds (`server/c7/item_extras_ui.toml`).
+/// `c7_texts` has written every text it reads.
+pub(crate) const IXC_TEXTS: [(&str, &str); 14] = [
+    ("ixc.form.group", "ko.text.10350"),
+    ("ixc.form.too_low", "ko.text.10351"),
+    ("ixc.form.confirm_text", "ko.text.10352"),
+    ("ixc.form.in_form", "ko.text.10353"),
+    ("ixc.seal.confirm_seal_text", "ko.text.14035"),
+    ("ixc.seal.confirm_unseal_text", "ko.text.14036"),
+    ("ixc.seal.slot", "ko.seal.slot"),
+    ("ixc.seal.text.code_missing", "ko.text.1511"),
+    ("ixc.seal.text.no_slot", "ko.text.1513"),
+    ("ixc.seal.text.sealed", "ko.text.14031"),
+    ("ixc.seal.text.seal_failed", "ko.text.14032"),
+    ("ixc.seal.text.released", "ko.text.14033"),
+    ("ixc.seal.text.release_failed", "ko.text.14034"),
+    ("ixc.seal.text.info_failed", "ko.text.7045"),
+];
+
+fn ixc_texts(entries: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    IXC_TEXTS
+        .iter()
+        .map(|&(id, source)| (id.to_owned(), entries[source].clone()))
+        .collect()
 }
 
 // MAP-751 and KOP-268. String namespaces follow the public detail IDs.
@@ -2368,6 +2426,12 @@ mod tests {
         ] {
             assert!(entries.contains_key(&format!("ko.text.{id}")), "{id}");
         }
+        // MAP-845: the item extras' fixed string IDs take the texts the profile binds, 14031 for a sealed character.
+        let ixc = ixc_texts(&entries);
+        assert_eq!(ixc.len(), IXC_TEXTS.len());
+        assert_eq!(ixc["ixc.seal.text.sealed"], entries["ko.text.14031"]);
+        assert_eq!(ixc["ixc.form.too_low"], "Too low");
+        assert_eq!(ixc["ixc.seal.slot"], "{name}, level {level} {class}");
         assert!(
             report
                 .warnings

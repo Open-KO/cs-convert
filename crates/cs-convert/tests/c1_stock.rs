@@ -449,11 +449,15 @@ fn check_followups(
     use cs_formats::strings::player::NameUse;
     use cs_profile::engine::{fonts, ui};
 
-    let hash = fs::read_to_string(store.join("packages/ko1534.base/0.1.0.manifest"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let hash = fs::read_to_string(store.join(concat!(
+        "packages/ko1534.base/",
+        env!("CARGO_PKG_VERSION"),
+        ".manifest"
+    )))
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
     let store = BlobStore::new(store, Limits::default());
     let manifest = PackageManifest::read(&store, hash).unwrap();
     println!(
@@ -612,11 +616,15 @@ fn check_followups(
 }
 
 fn check_cloak_plugs(package: &Path, store: &Path, report: &Value) {
-    let hash = fs::read_to_string(store.join("packages/ko1534.base/0.1.0.manifest"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let hash = fs::read_to_string(store.join(concat!(
+        "packages/ko1534.base/",
+        env!("CARGO_PKG_VERSION"),
+        ".manifest"
+    )))
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
     let manifest = PackageManifest::read(&BlobStore::new(store, Limits::default()), hash).unwrap();
     for entry in manifest.assets() {
         // MESH-020, MESH-045: the pinned engine writes mesh and part format 3 (engine 2e5dd651).

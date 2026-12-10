@@ -384,6 +384,82 @@ fn party_band_level_checks_and_invitations() {
     }
 }
 
+/// KOP-216 (51k §3.11 (1), NQS-071, NQS-140; Q-1667): a beginner helper (state bit 16) whose level-up awards stat
+/// points gives each other member that is alive, not a beginner, level 35 or higher and within 50 m (truncated)
+/// 1, 2 or 3 manner points for a new level of 1 – 20, 21 – 30 or 31 – 40, with message 6101; at most 8 rows.
+#[test]
+fn kop_216_party_level_award_q_1667() {
+    const BEGINNER: i64 = 1 << 16;
+    let mut host = host();
+    let subject = |level: i64, points: bool, bits: i64| {
+        Value::record([
+            ("level", int(level)),
+            ("awards_stat_points", Value::Bool(points)),
+            ("state_bits", int(bits)),
+        ])
+    };
+    let member = |id: &str, level: i64, alive: bool, bits: i64, distance: Option<f64>| {
+        let mut fields = vec![
+            ("id", text(id)),
+            ("alive", Value::Bool(alive)),
+            ("level", int(level)),
+            ("state_bits", int(bits)),
+        ];
+        fields.extend(distance.map(|metres| ("distance", Value::Real(metres))));
+        Value::record(fields)
+    };
+    let mut award = |subject: Value, members: Vec<Value>| -> Vec<(String, String, i64, String)> {
+        let Value::List(rows) = call(&mut host, "party_level_award", &[subject, Value::List(members)]) else {
+            panic!("not a list")
+        };
+        rows.iter()
+            .map(|row| {
+                let text = |name| row.field(name).unwrap().as_str().unwrap().to_owned();
+                (
+                    text("member"),
+                    text("stat"),
+                    field(row, "amount"),
+                    text("message"),
+                )
+            })
+            .collect()
+    };
+    let manner = |id: &str, amount: i64| {
+        (
+            id.to_owned(),
+            "manner".to_owned(),
+            amount,
+            "ko.text.6101".to_owned(),
+        )
+    };
+    let party = || {
+        vec![
+            member("11", 35, true, 0, Some(50.9)),
+            member("12", 34, true, 0, Some(1.0)),
+            member("13", 60, false, 0, Some(1.0)),
+            member("14", 60, true, BEGINNER, Some(1.0)),
+            member("15", 60, true, 0, Some(51.0)),
+            member("16", 60, true, 0, None),
+            member("17", 80, true, 1 << 17, Some(0.0)),
+        ]
+    };
+    // Only 11 (50.9 m truncates to 50) and 17 (another bit) qualify.
+    for (level, amount) in [(2, 1), (20, 1), (21, 2), (30, 2), (31, 3), (40, 3)] {
+        assert_eq!(
+            award(subject(level, true, BEGINNER | 1 << 9), party()),
+            [manner("11", amount), manner("17", amount)],
+            "level {level}"
+        );
+    }
+    assert_eq!(award(subject(41, true, BEGINNER), party()), []);
+    assert_eq!(award(subject(10, false, BEGINNER), party()), []);
+    assert_eq!(award(subject(10, true, 1 << 17), party()), []);
+    let crowd: Vec<_> = (0..10)
+        .map(|n| member(&format!("{}", 20 + n), 50, true, 0, Some(5.0)))
+        .collect();
+    assert_eq!(award(subject(10, true, BEGINNER), crowd).len(), 8);
+}
+
 #[test]
 fn stat_reset_price_check_and_allocations() {
     let mut host = host_with(

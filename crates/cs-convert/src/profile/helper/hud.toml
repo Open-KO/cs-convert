@@ -275,3 +275,5 @@ command_named = { show = "top", queue = 0, passes = 1, colour = 0xff00ff00, name
 public = { show = "chat", channel = "public", named = true }
 ticker = { show = "ticker", colour = 0xffffff00 }
 centre = { show = "centre", colour = 0xffffff00 }
+# KOP-216 (HUD-130, Q-1667): the graduation event's OK box (51k §3.11 (2)).
+box = { show = "box" }

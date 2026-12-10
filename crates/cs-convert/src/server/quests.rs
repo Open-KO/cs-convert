@@ -185,6 +185,12 @@ pub(super) fn write(
     if !scripts.is_empty() {
         events.push(intro_event());
     }
+    if quests
+        .iter()
+        .any(|quest| quest.get("id").and_then(Value::as_integer) == Some(BEGINNER_QUEST.into()))
+    {
+        events.push(graduation_event());
+    }
     if !job_change.is_empty() {
         scripts.extend(job_change.iter().map(|&quest| {
             fields([
@@ -290,6 +296,92 @@ fn job_change_events() -> Vec<cs_formats::events::Event> {
             }
         })
         .collect()
+}
+
+/// KOP-216 (51k §3.11, Q-1602, Q-1667): the stock beginner-helper record, quest 50 in state 1 (`active`).
+pub(crate) const BEGINNER_QUEST: u32 = 50;
+/// KOP-216 (NQS-070, MSG-010): the entity state bit that `entities.quest_state_bits` holds while quest 50 is
+/// `active`; `clans.title_symbols` draws the beginner-helper mark on it and `party_level_award` reads it.
+pub(crate) const BEGINNER_STATE_BIT: u8 = 16;
+/// KOP-216's graduation event, the next authored id after the 16 job-change events (MAP-840).
+pub(crate) const GRADUATION_EVENT: u32 = JOB_CHANGE_EVENT + 16;
+/// KOP-216 (51k §3.11 (2)): the graduation level. The stock server graduates at 40 instead when its own mode byte
+/// is 3; that byte is a setting of the stock server program, which neither the client, the server data export nor
+/// a converter option carries, so the converter writes the ordinary level.
+const GRADUATION_LEVEL: u16 = 30;
+/// KOP-216: the graduation's coins (51k §3.11 (2)).
+const GRADUATION_COINS: u32 = 500_000;
+/// KOP-216: the notice kind whose `show` is `box` (HUD-130), for the graduation's OK box.
+pub(crate) const BOX_NOTICE: &str = "box";
+
+/// KOP-216 (51k §3.11 (2), NQS-026): the level-30 graduation, the `events.on_level` event. With quest 50 `active`
+/// and level 30 or higher it sets quest 50 `done`, gives 500,000 coins and shows text 6102 in an OK box.
+///
+/// The stock client also plays effect 20047 on the player for everyone in view. The pinned engine has no event
+/// action for an effect ID: `effect` names one of FXR-098's fixed `effects.events` (none is the graduation) and
+/// `action` an entity animation (ENT-050), so the event leaves the effect out.
+pub(crate) fn graduation_event() -> cs_formats::events::Event {
+    cs_formats::events::Event {
+        id: GRADUATION_EVENT,
+        conditions: vec![
+            fields([
+                ("op", "quest".into()),
+                ("quest", BEGINNER_QUEST.into()),
+                ("status", vec!["active"].into()),
+            ]),
+            fields([
+                ("op", "level".into()),
+                ("min", i64::from(GRADUATION_LEVEL).into()),
+            ]),
+        ],
+        actions: vec![
+            fields([
+                ("op", "quest_set".into()),
+                ("quest", BEGINNER_QUEST.into()),
+                ("status", "done".into()),
+                ("step", 1.into()),
+            ]),
+            fields([("op", "give_money".into()), ("amount", GRADUATION_COINS.into())]),
+            fields([
+                ("op", "notice".into()),
+                ("kind", BOX_NOTICE.into()),
+                ("text", "ko.text.6102".into()),
+                ("to", "self".into()),
+            ]),
+        ],
+        otherwise: None,
+    }
+}
+
+/// KOP-216 (NQS-070, NQS-026, Q-1667): the beginner-helper profile values: `entities.quest_state_bits` holds bit 16
+/// while quest 50 is `active`, and `events.on_level` names the graduation event when the global event set holds it.
+/// The state-bit row joins the entity profile file the client conversion writes (its schema file), when there is one.
+pub(super) fn beginner_values(values: &mut Fields, package: &Package) -> FormatResult<()> {
+    if package
+        .asset(&cs_profile::engine::entities::FILE.parse()?)
+        .is_some()
+    {
+        let row = fields([
+            ("bit", BEGINNER_STATE_BIT.into()),
+            ("quest", BEGINNER_QUEST.into()),
+            ("status", "active".into()),
+        ]);
+        values.insert(
+            "entities".into(),
+            Value::Table(fields([("quest_state_bits", vec![Value::Table(row)].into())])),
+        );
+    }
+    let graduation = match package.asset(&cs_formats::events::GLOBAL_ID.parse()?) {
+        Some(global) => cs_formats::events::EventSet::from_slice(&global.bytes)?
+            .events
+            .iter()
+            .any(|event| event.id == GRADUATION_EVENT),
+        None => false,
+    };
+    if graduation {
+        values["events"]["on_level"] = GRADUATION_EVENT.into();
+    }
+    Ok(())
 }
 
 /// Adds the authored events to the global event set (NQS-020). It runs after the zone conversion has added that
@@ -1268,6 +1360,129 @@ mod tests {
             .unwrap();
         let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
         assert_eq!(set.events.len(), 1);
+    }
+
+    /// KOP-216 (51k §3.11 (2), NQS-026, Q-1667): the graduation event through the real event format: with quest 50
+    /// `active` and level 30 or higher, quest 50 becomes `done`, the player gets 500,000 coins and the text-6102 OK
+    /// box. It follows the job-change events' ids and passes the event-set validation.
+    #[test]
+    fn kop_216_graduation_event_q_1667() {
+        assert_eq!(GRADUATION_EVENT, 4_000_000_018);
+        assert!(
+            job_change_events()
+                .iter()
+                .all(|event| event.id < GRADUATION_EVENT)
+        );
+        let mut package = Package::default();
+        add_events(&mut package, vec![graduation_event()]).unwrap();
+        let global = package
+            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+            .unwrap();
+        cs_formats::events::validate(&global.bytes).unwrap();
+        let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
+        let [event] = set.events.as_slice() else {
+            panic!("one event: {:?}", set.events)
+        };
+        assert_eq!(event.id, GRADUATION_EVENT);
+        let expected: Fields = toml::from_str(
+            r#"
+            when = [{ op = "quest", quest = 50, status = ["active"] }, { op = "level", min = 30 }]
+            do = [
+                { op = "quest_set", quest = 50, status = "done", step = 1 },
+                { op = "give_money", amount = 500000 },
+                { op = "notice", kind = "box", text = "ko.text.6102", to = "self" },
+            ]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(Value::from(event.conditions.clone()), expected["when"]);
+        assert_eq!(Value::from(event.actions.clone()), expected["do"]);
+        assert_eq!(event.otherwise, None);
+    }
+
+    /// KOP-216 (NQS-070, NQS-026, Q-1667): the beginner-helper values loaded through the pinned engine's profile
+    /// loader, whose build check refuses a state bit used twice: `entities.quest_state_bits` holds bit 16 while
+    /// quest 50 is `active`, and `events.on_level` names the graduation event only when the global set has it.
+    #[test]
+    fn kop_216_quest_state_bit_and_on_level_q_1667() {
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let load = |package: &Package, extra: Option<Fields>| {
+            let mut values: Fields = toml::from_str(include_str!("quests_party.toml")).unwrap();
+            beginner_values(&mut values, package).unwrap();
+            let mut keys = vec!["entities.quest_state_bits", "events.on_level"];
+            if let Some(extra) = extra {
+                values["entities"]["quest_state_bits"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(Value::Table(extra));
+            }
+            let mut files = BTreeMap::new();
+            let mut groups = BTreeSet::new();
+            for (name, value) in crate::server::values::leaves(&schema, values) {
+                if keys.contains(&name.as_str()) {
+                    keys.retain(|key| *key != name);
+                    groups.insert(crate::server::values::place(&schema, &mut files, &name, value).unwrap());
+                }
+            }
+            assert!(keys.is_empty(), "{keys:?} not written");
+            let manifest = format!(
+                "name = 'fixture'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = [{}]",
+                cs_profile::PROFILE_API,
+                groups
+                    .iter()
+                    .map(|group| format!("'{group}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let mut source = cs_profile::MemorySource::new()
+                .with_deferred_references()
+                .with(cs_profile::MANIFEST_ID, manifest.into_bytes());
+            for (file, table) in files {
+                source.insert(&file, toml::to_string(&table).unwrap().into_bytes());
+            }
+            cs_profile::Profile::load(&source, &schema, &cs_profile::engine::engine_tables().unwrap())
+        };
+        assert_eq!(
+            schema.entry("entities.quest_state_bits").unwrap().file(),
+            cs_profile::engine::entities::FILE
+        );
+        let mut package = Package::default();
+        package
+            .add(vec![
+                crate::asset::ValidatedAsset::toml(
+                    cs_profile::engine::entities::FILE,
+                    cs_pack_core::AssetKind::Profile,
+                    Role::Client,
+                    &Fields::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let profile = load(&package, None).unwrap();
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "entities.quest_state_bits" = [{ bit = 16, quest = 50, status = "active" }]
+            "events.on_level" = 0
+            "#,
+        );
+        add_events(&mut package, vec![graduation_event()]).unwrap();
+        let profile = load(&package, None).unwrap();
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "entities.quest_state_bits" = [{ bit = 16, quest = 50, status = "active" }]
+            "events.on_level" = 4000000018
+            "#,
+        );
+        // The same loader refuses a second row on bit 16, so the check is live for the written row.
+        let twice = fields([
+            ("bit", 16.into()),
+            ("quest", 51.into()),
+            ("status", "done".into()),
+        ]);
+        let error = load(&package, Some(twice)).unwrap_err();
+        assert!(format!("{error:?}").contains("bit 16 twice"), "{error:?}");
     }
 
     // TST-044 (Q-1498): MAP-547's job change: one event per class chained by `else`, base classes opening the class

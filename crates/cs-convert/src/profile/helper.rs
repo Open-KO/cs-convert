@@ -694,7 +694,7 @@ pub(crate) mod tests {
     }
 
     /// KOP-083 (51j §9.2; Q-1403): the notice kinds, with `word_filter` only on `war`, `command`, `command_named` and
-    /// `announcement`.
+    /// `announcement`; KOP-216 adds `box` for the graduation's OK box (Q-1667).
     #[test]
     fn kop_083_notice_kinds() {
         use cs_profile::engine::hud::NoticeKind;
@@ -710,6 +710,7 @@ pub(crate) mod tests {
             public = { show = "chat", channel = "public", named = true }
             ticker = { show = "ticker", colour = 0xffffff00 }
             centre = { show = "centre", colour = 0xffffff00 }
+            box = { show = "box" }
             "#,
         )
         .unwrap();

@@ -265,6 +265,8 @@ pub const C6_RULES: &[Rule] = &[
     rule!("war_reward", LOOKUP, SERVER_ZONE),
     rule!("map_voter"),
     rule!("ruler_command_cost"),
+    // KOP-216 (NQS-071, Q-1667): the beginner helper's party manner award.
+    rule!("party_level_award", TRUNC),
 ];
 
 /// The familiar, stall, disguise-form, menu and mall rules (KOP-263, KOP-265, KOP-282, KOP-310). The engine's

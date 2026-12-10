@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "cs-convert"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "cs-formats",
@@ -317,8 +317,8 @@ dependencies = [
 
 [[package]]
 name = "cs-formats"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "basisu",
  "blake3",
@@ -343,8 +343,8 @@ dependencies = [
 
 [[package]]
 name = "cs-pack-core"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "base64",
  "blake3",
@@ -365,8 +365,8 @@ dependencies = [
 
 [[package]]
 name = "cs-platform"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "directories",
  "libc",
@@ -382,8 +382,8 @@ dependencies = [
 
 [[package]]
 name = "cs-profile"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "cs-formats",
  "cs-pack-core",
@@ -395,8 +395,8 @@ dependencies = [
 
 [[package]]
 name = "cs-script"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "cs-formats",
  "cs-platform",
@@ -408,8 +408,8 @@ dependencies = [
 
 [[package]]
 name = "cs-world"
-version = "0.1.1"
-source = "git+https://github.com/crescentsiege/crescentsiege?tag=v0.1.1#3bd1e8f7d85e8cc39dd6fb5ade1a921d1a240a65"
+version = "0.1.2"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=c007a7fca8f9fdf3e119b7cc48e44b4139b60310#c007a7fca8f9fdf3e119b7cc48e44b4139b60310"
 dependencies = [
  "cs-formats",
  "cs-profile",
@@ -1009,11 +1009,11 @@ dependencies = [
 
 [[package]]
 name = "ko-eval"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ko-formats"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "encoding_rs",
  "object",

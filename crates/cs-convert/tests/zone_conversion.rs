@@ -515,7 +515,12 @@ fn t_conv_01_t_conv_03_t_zon_02_stock_zones_convert_validate_and_release() {
         ]
         .map(OsStr::new),
     );
-    let hash = fs::read_to_string(store.join("packages/ko1534.base/0.1.0.manifest")).unwrap();
+    let hash = fs::read_to_string(store.join(concat!(
+        "packages/ko1534.base/",
+        env!("CARGO_PKG_VERSION"),
+        ".manifest"
+    )))
+    .unwrap();
     let blob = BlobStore::new(&store, Limits::default());
     let manifest = PackageManifest::read(&blob, hash.trim().parse().unwrap()).unwrap();
     let compiled_asset = manifest

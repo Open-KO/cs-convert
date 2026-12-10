@@ -211,6 +211,7 @@ pub(super) fn write(
     }
     let mut quest_values: Table = toml::from_str(include_str!("quests_party.toml"))?;
     quest_values["ko"]["scripts"]["councillor_entry"] = report.councillor_entry.into();
+    super::quests::beginner_values(&mut quest_values, package)?;
     let has_nations = package.asset(&"tables/nations.toml".parse()?).is_some();
     let mut values: Table = toml::from_str(VALUES)?;
     if package.asset(&"tables/nation_homes.toml".parse()?).is_some() {
@@ -227,6 +228,8 @@ pub(super) fn write(
             "npc.talk_action" => "KOP-113",
             "town.points" | "town.sources" => "MAP-719",
             "recommend.cooldown" => "KOP-246",
+            "entities.quest_state_bits" => "KOP-216",
+            "events.on_level" if value != Value::Integer(0) => "KOP-216",
             name if name.starts_with("town.") => "KOP-245",
             name if [
                 "quests.",
@@ -260,6 +263,9 @@ pub(super) fn write(
             "profile/npc.toml" | "profile/quests_party.toml" => Role::Both,
             // The helper conversion also writes client values to this file.
             "profile/ui/quests_party.toml" => Role::Client,
+            // KOP-216: `entities.quest_state_bits` joins the entity profile the client conversion writes; the file
+            // keeps its role, and the server reads it with the rest of the profile.
+            cs_profile::engine::entities::FILE => Role::Client,
             _ => Role::Server,
         };
         package.merge_toml(&file, AssetKind::Profile, role, &values)?;

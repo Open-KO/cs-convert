@@ -1364,6 +1364,33 @@ fn c5_item_tables_build_and_release() {
     build_and_release(root.path(), &out);
 }
 
+/// The string namespaces a conversion with server data writes whole for the engine's fixed IDs: `ixc` (IXC-080's
+/// catalogue, MAP-845) and OPS-030A's server notices (`server`, `report`). The synthetic client lacks the stock texts
+/// and layouts the other namespaces' strings come from, so their IDs are not checked here.
+const WRITTEN_NAMESPACES: &[&str] = &["ixc", "server", "report"];
+
+/// The string IDs a `cs-pack` run reported missing (STR-004, OPS-030A): its `missing string <id>` warnings.
+fn missing_strings(output: &Output) -> Vec<String> {
+    [&output.stdout, &output.stderr]
+        .into_iter()
+        .flat_map(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("missing string ")?
+                        .1
+                        .split(' ')
+                        .next()
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Packs and releases the converted package with the pinned `cs-pack`. Both must succeed, and neither may report a
+/// string of `WRITTEN_NAMESPACES` missing: the strings the pinned `cs-pack` requires (STR-004's catalogue IDs and
+/// OPS-030A's server notices) are those of that version, so a key a later pin adds there fails here.
 fn build_and_release(root: &Path, out: &Path) {
     let pack = env::var_os("CS_C1_PACK_BIN")
         .map(PathBuf::from)
@@ -1383,27 +1410,33 @@ fn build_and_release(root: &Path, out: &Path) {
         .arg(&store)
         .output()
         .unwrap();
+    let mut missing = missing_strings(&packed);
     check(packed, 0);
-    check(
-        Command::new(pack)
-            .args([
-                "release",
-                "--realm",
-                "server-test",
-                "--channel",
-                "server-test",
-                "--number",
-                "1",
-                "--created",
-                "2000-01-01T00:00:00Z",
-                "--package",
-                concat!("ko1534.base@", env!("CARGO_PKG_VERSION")),
-                "--out",
-            ])
-            .arg(&store)
-            .output()
-            .unwrap(),
-        0,
+    let released = Command::new(pack)
+        .args([
+            "release",
+            "--realm",
+            "server-test",
+            "--channel",
+            "server-test",
+            "--number",
+            "1",
+            "--created",
+            "2000-01-01T00:00:00Z",
+            "--package",
+            concat!("ko1534.base@", env!("CARGO_PKG_VERSION")),
+            "--out",
+        ])
+        .arg(&store)
+        .output()
+        .unwrap();
+    missing.extend(missing_strings(&released));
+    check(released, 0);
+    missing.retain(|id| WRITTEN_NAMESPACES.contains(&id.split('.').next().unwrap_or_default()));
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "strings the pinned cs-pack reports missing"
     );
 }
 
@@ -2325,9 +2358,18 @@ cooldown = 10
 
     let social: Table =
         toml::from_str(&fs::read_to_string(profile_dir.join("social.toml")).unwrap()).unwrap();
+    // KOP-216 (CSC-012, Q-1667): the beginner-helper mark on entity state bit 16, a row the pinned engine's type takes.
     let expected: Table =
-        toml::from_str(r#"title_symbols = [{ title = 1, texture = "ko/symbol/title_1.ktx2" }]"#).unwrap();
+        toml::from_str(r#"title_symbols = [{ state_bit = 16, texture = "ko/symbol/title_1.ktx2" }]"#)
+            .unwrap();
     assert_eq!(social["clans"]["title_symbols"], expected["title_symbols"]);
+    cs_profile::engine::profile_schema()
+        .unwrap()
+        .entry("clans.title_symbols")
+        .unwrap()
+        .ty
+        .from_toml(&social["clans"]["title_symbols"])
+        .unwrap();
 
     let designs = rows(&out, "clan_cloaks");
     assert_eq!(designs[0]["id"].as_integer(), Some(10_000));

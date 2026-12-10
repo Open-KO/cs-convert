@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/cs-convert", "crates/ko-formats", "crates/ko-eval"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0 OR MIT"
@@ -14,8 +14,9 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
-cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
-cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
-cs-world = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
-cs-script = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
+# The Crescent Siege engine, release 0.1.2 (the commit of its public tag v0.1.2).
+cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", rev = "c007a7fca8f9fdf3e119b7cc48e44b4139b60310" }
+cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", rev = "c007a7fca8f9fdf3e119b7cc48e44b4139b60310" }
+cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", rev = "c007a7fca8f9fdf3e119b7cc48e44b4139b60310" }
+cs-world = { git = "https://github.com/crescentsiege/crescentsiege", rev = "c007a7fca8f9fdf3e119b7cc48e44b4139b60310" }
+cs-script = { git = "https://github.com/crescentsiege/crescentsiege", rev = "c007a7fca8f9fdf3e119b7cc48e44b4139b60310" }

@@ -407,12 +407,13 @@ pub(super) fn write(
         .as_table_mut()
         .expect("clans group")
         .insert("duty_symbols".into(), Value::Array(duty_symbols));
-    // KOP-216 (Q-1162): the king's symbol, drawn where a rank mark goes when the king has none.
+    // KOP-216 (Q-1162, Q-1667): the beginner-helper mark, drawn where a rank mark goes when there is none, on entity
+    // state bit 16, which `entities.quest_state_bits` holds while quest 50 is `active` (NQS-070, CSC-012).
     if let Some(texture) = available("symbol_us/s_0_4_0.dxt")? {
         social["clans"].as_table_mut().expect("clans group").insert(
             "title_symbols".into(),
             Value::Array(vec![Value::Table(Table::from_iter([
-                ("title".into(), 1.into()),
+                ("state_bit".into(), super::quests::BEGINNER_STATE_BIT.into()),
                 ("texture".into(), texture),
             ]))]),
         );
@@ -1496,7 +1497,7 @@ pub(crate) fn texture_alias(source: &str) -> Option<String> {
     }
     match symbol_components(&path)? {
         (0, nation @ 1..=2, 0) => Some(format!("ko/symbol/nation_{nation}.ktx2")),
-        // MAP-585 (Q-1162): the party leader's and the king's symbols.
+        // MAP-585 (Q-1162, Q-1667): the party leader's symbol and the beginner-helper mark.
         (0, 3, 0) => Some("ko/symbol/party_leader.ktx2".into()),
         (0, 4, 0) => Some("ko/symbol/title_1.ktx2".into()),
         (0, mark @ (20..=25 | 30..=35), version) => {
@@ -1938,7 +1939,7 @@ mod tests {
             plugs[48],
             (200_000_015, 13, "item/clanaddon_013_5.n3cplug".into())
         );
-        // TST-044 (Q-1162): the party leader's and the king's symbols.
+        // TST-044 (Q-1162, Q-1667): the party leader's symbol and the beginner-helper mark.
         assert_eq!(
             texture_alias("symbol_us/s_0_3_0.dxt").as_deref(),
             Some("ko/symbol/party_leader.ktx2")

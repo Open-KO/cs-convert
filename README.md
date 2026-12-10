@@ -33,9 +33,14 @@ The whole path from your client to a game you can log in to, on your own compute
 below.
 
 1. Get `cs-convert`: download a release or build it ([Install](#install)), and put its folder on your `PATH`.
-2. Get the engine tools `cs-pack` and `cs-server`, built from the engine source and on your `PATH`
-   ([Build the engine tools](#build-the-engine-tools)).
-3. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
+2. Get the engine tools `cs-pack` and `cs-server`: download them from the engine's
+   [0.1.2 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.2), unpack them and put their
+   folders on your `PATH` ([Download the engine tools](#download-the-engine-tools)). Building them from the engine
+   source also works ([Build the engine tools](#build-the-engine-tools)).
+3. Get the engine source and Rust for the play step. The playtest realm tool, `cs-playtest`, is not a download
+   yet, so the last two commands below run it from an engine checkout in `~/crescentsiege` or `C:\crescentsiege`:
+   clone it and install the engine's requirements as in [Build the engine tools](#build-the-engine-tools).
+4. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
    client folder, the one that holds `KnightOnLine.exe`.
 
 On Linux:
@@ -44,7 +49,7 @@ On Linux:
 cs-convert convert --client ~/KnightOnline --out ~/cs-converted
 cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
 cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
 cd ~/crescentsiege
 cargo run --release -p cs-playtest -- --package-store ~/cs-release
 ```
@@ -55,7 +60,7 @@ On Windows, in PowerShell:
 cs-convert convert --client C:\KnightOnline --out C:\cs-converted
 cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
 $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.0
+cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.1
 cd C:\crescentsiege
 cargo run --release -p cs-playtest -- --package-store C:\cs-release
 ```
@@ -313,19 +318,64 @@ The output folder, report and exit codes are the same as on Linux.
 
 ## Run the result on the Crescent Siege engine
 
-The converted package runs on the Crescent Siege engine at version `v0.1.1`, the version this `cs-convert` is built
+The converted package runs on the Crescent Siege engine at version `v0.1.2`, the version this `cs-convert` is built
 against. You need two engine tools: `cs-pack`, which packs the package folder into a release, and `cs-server`, the
-game server. The engine's [v0.1.1 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.1)
-offers only the launcher as a download, so build the tools from the engine source. (Later engine releases also
-attach `cs-pack` and `cs-server` archives, but this `cs-convert` is built for `v0.1.1`.)
+game server. The engine's [v0.1.2 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.2)
+offers both as downloads for Linux and Windows ([Download the engine tools](#download-the-engine-tools)); you can
+also build them from the engine source ([Build the engine tools](#build-the-engine-tools)). The playtest realm tool,
+`cs-playtest`, is not a download yet: the [quick path](#quick-path-a-local-playtest-realm) runs it from the engine
+source, which needs Rust.
+
+### Download the engine tools
+
+From the engine's [v0.1.2 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.2), download
+`SHA256SUMS` and the two archives for your system:
+
+- **Linux:** `CrescentSiege-0.1.2-cs-pack-linux-x86-64.tar.gz` and
+  `CrescentSiege-0.1.2-cs-server-linux-x86-64.tar.gz`
+- **Windows:** `CrescentSiege-0.1.2-cs-pack-windows-x86-64.zip` and
+  `CrescentSiege-0.1.2-cs-server-windows-x86-64.zip`
+
+Each archive holds one folder of the archive's name, with the program, a `README.txt` and the licence files. Check
+the archives against `SHA256SUMS` before you unpack them, as for `cs-convert`
+([Download a release](#download-a-release)).
+
+On Linux, in the folder with the downloads:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf CrescentSiege-0.1.2-cs-pack-linux-x86-64.tar.gz
+tar -xzf CrescentSiege-0.1.2-cs-server-linux-x86-64.tar.gz
+export PATH="$PWD/CrescentSiege-0.1.2-cs-pack-linux-x86-64:$PWD/CrescentSiege-0.1.2-cs-server-linux-x86-64:$PATH"
+```
+
+`sha256sum` prints `OK` after each archive's name.
+
+On Windows, in PowerShell, in the folder with the downloads:
+
+```powershell
+foreach ($tool in 'cs-pack', 'cs-server') {
+  $zip = Get-Item "CrescentSiege-0.1.2-$tool-windows-x86-64.zip"
+  $expected = ((Select-String -Path SHA256SUMS -SimpleMatch $zip.Name).Line -split ' ')[0]
+  (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $expected
+  Expand-Archive $zip -DestinationPath .
+}
+$env:PATH = "$PWD\CrescentSiege-0.1.2-cs-pack-windows-x86-64;$PWD\CrescentSiege-0.1.2-cs-server-windows-x86-64;$env:PATH"
+```
+
+Each check prints `True`. The `export` and `$env:PATH` lines last for that terminal only; repeat them in a new
+terminal, or add the two folders to your `PATH` for good.
 
 ### Build the engine tools
 
-Install the engine's [requirements](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/README.md#requirements)
-first: Rust through rustup, a C and C++ compiler, CMake, and on Linux the development packages it lists. Then:
+Instead of downloading `cs-pack` and `cs-server`, you can build them from the engine source. The quick path needs
+the engine source and Rust in any case, for `cs-playtest`; if you downloaded the tools, the `cargo build` and `PATH`
+lines below are not needed. Install the engine's
+[requirements](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/README.md#requirements) first: Rust
+through rustup, a C and C++ compiler, CMake, and on Linux the development packages it lists. Then:
 
 ```sh
-git clone --branch v0.1.1 https://github.com/crescentsiege/crescentsiege.git ~/crescentsiege
+git clone --branch v0.1.2 https://github.com/crescentsiege/crescentsiege.git ~/crescentsiege
 cd ~/crescentsiege
 rustup toolchain install
 cargo build --locked --release -p cs-pack -p cs-server
@@ -335,7 +385,7 @@ export PATH="$HOME/crescentsiege/target/release:$PATH"
 In PowerShell on Windows:
 
 ```powershell
-git clone --branch v0.1.1 https://github.com/crescentsiege/crescentsiege.git C:\crescentsiege
+git clone --branch v0.1.2 https://github.com/crescentsiege/crescentsiege.git C:\crescentsiege
 cd C:\crescentsiege
 rustup toolchain install
 cargo build --locked --release -p cs-pack -p cs-server
@@ -348,17 +398,19 @@ in a new terminal.
 ### Quick path: a local playtest realm
 
 `cs-playtest` starts a private realm on your own computer, with a fresh database and two test accounts, and starts
-the game client against it. It works on Linux and Windows. See the engine's
-[local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/playtest.md) for what it
+the game client against it. It works on Linux and Windows. It is not among the engine's release downloads yet, so
+it runs from the engine source: you need the engine checkout and Rust from
+[Build the engine tools](#build-the-engine-tools), even if you downloaded `cs-pack` and `cs-server`. See the engine's
+[local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/playtest.md) for what it
 needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU driver).
 
-1. Pack the converted package into a release. The package version, `0.1.0` here, is the `version` in
+1. Pack the converted package into a release. The package version, `0.1.1` here, is the `version` in
    `ko1534.base/package.toml`, the same as `cs-convert --version`.
 
    ```sh
    cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
    cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
    ```
 
    In PowerShell:
@@ -366,7 +418,7 @@ needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU drive
    ```powershell
    cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
    $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.0
+   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.1
    ```
 
    `cs-pack build` took about two minutes, and the release folder took 360 MB. It prints warnings about strings
@@ -396,9 +448,9 @@ makes a new database.
 ### Full path: your own realm
 
 These steps run a realm on one Linux computer that the launcher can add. On Windows, use the quick path above;
-the hosting guide's [Windows](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#windows)
+the hosting guide's [Windows](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/hosting.md#windows)
 section covers `cs-server` there. The engine's
-[hosting guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md) explains each part in
+[hosting guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/hosting.md) explains each part in
 detail, including hostnames, trusted TLS certificates, an HTTPS content host, a systemd service and backups. The
 commands below need `openssl` and `python3`, and the engine tools on your `PATH`.
 
@@ -417,7 +469,7 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    mkdir -p ~/cs-realm && cd ~/cs-realm
    cs-pack build ~/cs-converted/ko1534.base --out ./release-1
    cs-pack release --out ./release-1 --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.1
    cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
    ```
 
@@ -509,15 +561,15 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    `cp -rl` links the files instead of copying them, so `public` takes no extra space.
 
 8. **Connect with the launcher.** Download the launcher from the engine's
-   [v0.1.1 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.1) and open the realm file
+   [v0.1.2 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.2) and open the realm file
    with it: start the launcher with the file's path, for example
-   `./CrescentSiege-0.1.1-linux-x86-64.AppImage ~/cs-realm/public/ko1534.csrealm`. Accept the realm, press
+   `./CrescentSiege-0.1.2-linux-x86-64.AppImage ~/cs-realm/public/ko1534.csrealm`. Accept the realm, press
    **Install**, then **Play**, and log in as `Player1` with the printed password.
 
 To run the realm on another computer of yours, follow the hosting guide's
-[game content](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#game-content),
-[realm file](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#realm-file-and-news) and
-[ports and TLS](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#ports-and-tls)
+[game content](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/hosting.md#game-content),
+[realm file](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/hosting.md#realm-file-and-news) and
+[ports and TLS](https://github.com/crescentsiege/crescentsiege/blob/v0.1.2/docs/hosting.md#ports-and-tls)
 sections. The converted content is for your own use: don't publish it.
 
 ## Options
