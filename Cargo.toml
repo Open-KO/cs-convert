@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/cs-convert", "crates/ko-formats", "crates/ko-eval"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/Open-KO/cs-convert"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
+cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
+cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
+cs-world = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }
+cs-script = { git = "https://github.com/crescentsiege/crescentsiege", tag = "v0.1.1" }

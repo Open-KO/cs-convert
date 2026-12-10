@@ -1,0 +1,9 @@
+# MAP-702. The help and options tabs share the template's parent group.
+[nqp.helper]
+tabs = [
+  { tab = "quests", button = "btn_questlist", groups = ["group_questlist"] },
+  { tab = "help", button = "btn_help", groups = ["group_help_menu", "group_help_sub_menu"] },
+  { tab = "story", button = "btn_story", groups = [] },
+  { tab = "guide", button = "btn_questguide", groups = ["group_questguide"] },
+  { tab = "options", button = "btn_option", groups = ["group_help_menu", "group_option"] },
+]

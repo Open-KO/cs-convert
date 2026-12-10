@@ -1,0 +1,918 @@
+//! Stock effect bundles (MAP-150 through MAP-159).
+
+use std::fs::File;
+
+use cs_formats::{
+    effect::{
+        self, BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, FaceCamera, GroundPart, MeshPart,
+        PartCommon, PartKind, ParticlePart,
+    },
+    mesh::BlendFactor,
+};
+use cs_pack_core::{AssetKind, Role};
+use ko_formats::{
+    coordinates::point, // MAP-151 bundle frame (forward = -1).
+    effects::{Billboard, Emission, FxBundle, FxPart, FxSlot, PartData, Particle},
+    n3shape::Shape,
+};
+use serde_json::Value;
+
+use crate::{
+    asset::{Asset, Target},
+    index::ClientIndex,
+    plugin::{ConversionContext, Converted, Format, FormatResult, Parsed, Registry},
+    shape::ShapeFormat,
+    texture::{TextureFormat, referenced_asset_id},
+};
+
+const MAX_FRAMES: u32 = 256;
+const KNOWN_FLAGS: u32 = 0x17c7;
+
+pub struct EffectFormat;
+
+pub fn register(registry: &mut Registry) -> FormatResult<()> {
+    registry.register(EffectFormat)?;
+    registry.register(crate::fxplug::FxPlugFormat)?;
+    registry.register(crate::effects_table::TableFormat)
+}
+
+impl Format for EffectFormat {
+    type Data = FxBundle;
+    const KIND: &'static str = "fxb";
+    const EXTENSIONS: &'static [&'static str] = &["fxb"];
+
+    fn roots(&self, _: &ClientIndex) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn read(&self, file: File) -> FormatResult<Parsed<FxBundle>> {
+        let data = FxBundle::read(file)?;
+        let mut known_defects = Vec::new();
+        if matches!(data.version, 1 | 2) && data.slots.len() < 26 {
+            known_defects.push(format!(
+                "MAP-096: legacy slot table stops at EOF after {} slots",
+                data.slots.len()
+            ));
+        }
+        if data.trailing_bytes != 0 {
+            known_defects.push(format!("ignored {} trailing bundle bytes", data.trailing_bytes));
+        }
+        for (slot, entry) in data.slots.iter().enumerate() {
+            match entry {
+                FxSlot::Unknown(kind) => {
+                    known_defects.push(format!("slot {slot}: ignored unknown type {kind}"));
+                }
+                FxSlot::Part(part) if part.common.version >= 2 => {
+                    let unknown = part.common.render_flags & !KNOWN_FLAGS;
+                    if unknown != 0 {
+                        known_defects.push(format!("MAP-154: slot {slot}: dropped render bits {unknown:#x}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let references = data
+            .parts()
+            .flat_map(|part| {
+                part.data.shape_reference().map(str::to_owned).into_iter().chain(
+                    (!matches!(part.data, PartData::Mesh(_)))
+                        .then(|| frame_references(part))
+                        .into_iter()
+                        .flatten(),
+                )
+            })
+            .collect();
+        Ok(Parsed {
+            data,
+            references,
+            known_defects,
+        })
+    }
+
+    fn convert(
+        &self,
+        source: &str,
+        data: &FxBundle,
+        context: &ConversionContext<'_>,
+    ) -> FormatResult<Converted> {
+        let parts = data
+            .parts()
+            .enumerate()
+            .map(|(i, part)| convert_part(part, context).map_err(|error| format!("part {i}: {error}").into()))
+            .collect::<FormatResult<_>>()?;
+        let effect = Effect {
+            life: data.loaded_life(),
+            speed: data.speed,
+            shake_delay: data.quake_delay,
+            forward: -1,
+            flags: flags(data.depends_on_target_size, data.quake_flag),
+            parts,
+        };
+        Ok(Converted {
+            assets: vec![Asset {
+                id: Target::Effect.asset_id(source)?,
+                kind: AssetKind::Effect,
+                role: Role::Client,
+                bytes: effect::write(&effect)?,
+            }],
+            ..Converted::default()
+        })
+    }
+
+    fn inspect(&self, data: &FxBundle) -> FormatResult<Value> {
+        Ok(crate::cli::effects::bundle_value(data))
+    }
+}
+
+fn frame_references(part: &FxPart) -> impl Iterator<Item = String> + '_ {
+    // A count outside FXF-010's range fails conversion without unbounded discovery.
+    (0..part.common.texture_count.min(MAX_FRAMES)).filter_map(|index| part.common.frame_reference(index))
+}
+
+fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<EffectPart> {
+    let stock = &part.common;
+    let src_factor = blend_factor(stock.source_blend)?;
+    let dst_factor = blend_factor(stock.destination_blend)?;
+    let frames = if matches!(part.data, PartData::Mesh(_)) {
+        Vec::new()
+    } else {
+        if stock.texture_count > MAX_FRAMES {
+            return Err("effect frame count exceeds 256".into());
+        }
+        frame_references(part)
+            .map(|reference| {
+                Ok(referenced_asset_id(context, &reference, None)?
+                    .filter(|id| context.output_available(id, TextureFormat::KIND))
+                    .map(|id| id.to_string()))
+            })
+            .collect::<FormatResult<_>>()?
+    };
+
+    let [x, y, z] = stock.spin_rate;
+    let (kind, spin, loop_frames) = match &part.data {
+        PartData::Particle(p) => (PartKind::Particle(particle(p, context)?), [-x, -y, z], true),
+        PartData::Billboard(b) => (
+            PartKind::Billboard(billboard(b, stock.on_ground)?),
+            [x, y, z],
+            b.loop_frames,
+        ),
+        PartData::Mesh(m) => {
+            let (id, shape) = resolve_shape(&m.shape, context)?
+                .ok_or_else(|| format!("mesh part shape {:?} is unavailable", m.shape))?;
+            let base_scale = m.base_scale.unwrap_or_else(|| {
+                let t = &shape.transform;
+                t.scale_track
+                    .as_ref()
+                    .and_then(|track| track.keys.first().copied())
+                    .unwrap_or(t.scale)
+            });
+            (
+                PartKind::Mesh(MeshPart {
+                    shape: id,
+                    shape_rate: m.shape_fps.unwrap_or_default(),
+                    flags: flags(m.loop_shape, m.blink_fade),
+                    // MAP-157 (Q-1248): the stock part's +z ends along the camera's horizontal view direction.
+                    face_camera: if m.face_camera {
+                        FaceCamera::Back
+                    } else {
+                        FaceCamera::None
+                    },
+                    uv_scroll: if m.uv_scroll != 0 {
+                        [m.scroll_u, m.scroll_v]
+                    } else {
+                        [0.0; 2]
+                    },
+                    base_scale,
+                    grow: m.grow_rate,
+                    grow_acceleration: m.grow_acceleration,
+                }),
+                [-x, -y, z],
+                m.loop_frames,
+            )
+        }
+        PartData::GroundBoard(g) => (
+            PartKind::Ground(GroundPart {
+                size: [g.size_x, g.size_z],
+                grow: [g.grow_x, g.grow_z],
+                lift: g.lift,
+                flags: u8::from(g.on_objects),
+            }),
+            [x, -y, z],
+            g.loop_frames,
+        ),
+    };
+    let (hide_time, show_time) = stock
+        .blink
+        .as_ref()
+        .map_or((0.0, 0.0), |b| (b.hide_time, b.show_time));
+    Ok(EffectPart {
+        common: PartCommon {
+            state: render_state(stock),
+            src_factor,
+            dst_factor,
+            start_time: part.start_time,
+            life: stock.loaded_life(),
+            fade_in: stock.fade_in,
+            fade_out: stock.fade_out,
+            hide_time,
+            show_time,
+            offset: point(stock.offset),
+            velocity: point(stock.velocity),
+            acceleration: point(stock.acceleration),
+            spin,
+            frame_rate: stock.frames_per_second,
+            frame_flags: u8::from(loop_frames),
+            frames,
+        },
+        kind,
+    })
+}
+
+fn flags(low: bool, high: bool) -> u8 {
+    u8::from(low) | u8::from(high) << 1
+}
+
+fn render_state(stock: &ko_formats::effects::PartCommon) -> u8 {
+    let legacy = flags(stock.alpha_blend, true);
+    if stock.version == 1 {
+        return legacy;
+    }
+    let bits = stock.render_flags;
+    let enabled = |mask| u8::from(bits & mask != 0);
+    enabled(0x1)
+        | enabled(0x4) << 1
+        | (1 - enabled(0x40)) << 2
+        | enabled(0x400) << 3
+        | enabled(0x100) << 4
+        | (1 - enabled(0x2)) << 5
+        | enabled(0x200) << 6
+        | enabled(0x1000) << 7
+}
+
+fn blend_factor(value: u32) -> FormatResult<BlendFactor> {
+    use BlendFactor::*;
+    Ok(match value {
+        1 => Zero,
+        2 => One,
+        3 => SrcColour,
+        4 => InvSrcColour,
+        5 => SrcAlpha,
+        6 => InvSrcAlpha,
+        7 => DstAlpha,
+        8 => InvDstAlpha,
+        9 => DstColour,
+        10 => InvDstColour,
+        _ => return Err(format!("unsupported blend factor {value}").into()),
+    })
+}
+
+fn resolve_shape<'a>(
+    reference: &str,
+    context: &'a ConversionContext<'_>,
+) -> FormatResult<Option<(String, &'a Shape)>> {
+    let Some(shape) = context.reference::<Shape>(reference) else {
+        return Ok(None);
+    };
+    let Some(source) = context.resolve(reference) else {
+        return Ok(None);
+    };
+    let id = Target::Shape.asset_id(source)?;
+    Ok(context
+        .output_available(&id, ShapeFormat::KIND)
+        .then(|| (id.to_string(), shape)))
+}
+
+fn particle(p: &Particle, context: &ConversionContext<'_>) -> FormatResult<ParticlePart> {
+    let (emit_kind, spread, gather_point) = match p.emission {
+        Emission::None => (EmitKind::None, 0.0, [0.0; 3]),
+        Emission::Spread { angle } => (EmitKind::Spread, angle, [0.0; 3]),
+        Emission::Gather { point: gather } => (EmitKind::Gather, 0.0, point(gather)),
+    };
+    let mut keys = Vec::new();
+    if let Some(argb) = &p.colour_keys {
+        keys.extend(argb.iter().map(|argb| argb.rotate_left(8).to_be_bytes()));
+        keys.resize(100, [255; 4]);
+    }
+    let (emitter_shape, emitter_rate) = match &p.emitter_shape {
+        Some(emitter) => (
+            resolve_shape(&emitter.shape, context)?.map(|(id, _)| id),
+            emitter.fps,
+        ),
+        None => (None, 0.0),
+    };
+    Ok(ParticlePart {
+        max_particles: u16::try_from(p.max_particles).map_err(|_| "max_particles exceeds u16")?,
+        burst: u16::try_from(p.burst_count).map_err(|_| "burst exceeds u16")?,
+        emit_kind,
+        flags: flags(p.no_distance_thinning, p.upright),
+        size_min: p.size_min,
+        size_max: p.size_max,
+        life_min: p.particle_life_min,
+        life_max: p.particle_life_max,
+        box_min: point(p.spawn_box_min),
+        box_max: point(p.spawn_box_max),
+        emit_interval: p.emit_interval,
+        spread,
+        gather_point,
+        emit_direction: point(p.emit_direction),
+        speed: p.particle_speed,
+        particle_spin: -p.particle_spin,
+        gravity: p.particle_gravity,
+        texture_spin: p.texture_spin,
+        grow: p.growth,
+        keys,
+        emitter_shape,
+        emitter_rate,
+    })
+}
+
+fn billboard(b: &Billboard, on_ground: bool) -> FormatResult<BillboardPart> {
+    let orientation = b
+        .orientation
+        .map_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], |m| {
+            [m[0], m[1], -m[2], m[4], m[5], -m[6], -m[8], -m[9], m[10]]
+        });
+    Ok(BillboardPart {
+        board_count: u8::try_from(b.board_count).map_err(|_| "board_count exceeds u8")?,
+        mode: if b.on_screen {
+            BillboardMode::Screen
+        } else if b.upright {
+            BillboardMode::Upright
+        } else {
+            BillboardMode::Facing
+        },
+        flags: u8::from(on_ground),
+        width: b.width,
+        height: b.height,
+        camera_pull: b.camera_pull,
+        grow: b.grow_rate,
+        grow_acceleration: b.grow_acceleration,
+        orientation,
+        turn_rate: if b.turning { 50.0 } else { 0.0 },
+        turn_axis: if b.turning {
+            turn_axis(b.orientation)
+        } else {
+            [0.0; 3]
+        },
+    })
+}
+
+/// MAP-156 (Q-1255): the turning axis is the vector part of the stored orientation's quaternion, not normalised,
+/// mirrored as an axial vector. With the stored row form M (Mij at `m[4 (i - 1) + j - 1]`), w = √(1 + trace) ÷ 2
+/// and the vector part is (M23 − M32, M31 − M13, M12 − M21) ÷ 4w (51e §1.9.4). Identity (no stored orientation)
+/// gives no axis. A matrix whose trace is −1 or less has no such w; it also gives no axis (no stock part has one).
+fn turn_axis(orientation: Option<[f32; 16]>) -> [f32; 3] {
+    let Some(m) = orientation else {
+        return [0.0; 3];
+    };
+    let w = (1.0 + m[0] + m[5] + m[10]).sqrt() / 2.0;
+    let axis = [m[6] - m[9], m[8] - m[2], m[1] - m[4]].map(|v| v / (4.0 * w));
+    if !axis.iter().all(|v| v.is_finite()) {
+        return [0.0; 3];
+    }
+    let [x, y, z] = axis;
+    [-x, -y, z]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turn_axis;
+
+    // MAP-156 (Q-1255): a rotation of angle θ about a unit axis u has quaternion vector part u sin(θ / 2); the
+    // converted axis is that vector, unnormalised, with x and y negated by the Z mirror.
+    #[test]
+    fn map_156_turn_axis_is_the_mirrored_quaternion_vector_part() {
+        // A row-form rotation of +90° about +z: rows (0, 1, 0), (−1, 0, 0), (0, 0, 1).
+        let mut m = [0.0_f32; 16];
+        (m[1], m[4], m[10], m[15]) = (1.0, -1.0, 1.0, 1.0);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let [x, y, z] = turn_axis(Some(m));
+        assert!(
+            x.abs() < 1e-6 && y.abs() < 1e-6 && (z - half).abs() < 1e-6,
+            "{:?}",
+            [x, y, z]
+        );
+        // A row-form rotation of +90° about +x: rows (1, 0, 0), (0, 0, 1), (0, −1, 0); the mirror negates x.
+        let mut m = [0.0_f32; 16];
+        (m[0], m[6], m[9], m[15]) = (1.0, 1.0, -1.0, 1.0);
+        let [x, y, z] = turn_axis(Some(m));
+        assert!(
+            (x + half).abs() < 1e-6 && y.abs() < 1e-6 && z.abs() < 1e-6,
+            "{:?}",
+            [x, y, z]
+        );
+        // Identity, a missing orientation and a half turn (trace −1) have no axis.
+        let mut identity = [0.0_f32; 16];
+        (identity[0], identity[5], identity[10], identity[15]) = (1.0, 1.0, 1.0, 1.0);
+        assert_eq!(turn_axis(Some(identity)), [0.0; 3]);
+        assert_eq!(turn_axis(None), [0.0; 3]);
+        let mut half_turn = identity;
+        (half_turn[0], half_turn[5]) = (-1.0, -1.0);
+        assert_eq!(turn_axis(Some(half_turn)), [0.0; 3]);
+    }
+
+    /// A stock bundle (51e §1) of one part of `kind` (1 particle, 2 billboard) with type version `version`, common
+    /// version 2 and the given source blend factor; render flags 0x1fc7 include the unknown bit 0x800.
+    fn bundle(kind: u8, version: u8, blend: u32) -> Vec<u8> {
+        let floats =
+            |bytes: &mut Vec<u8>, values: &[f32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        let mut bytes = 0_i32.to_le_bytes().to_vec();
+        floats(&mut bytes, &[12.0, 3.0]);
+        bytes.push(1);
+        bytes.extend(u32::from(kind).to_le_bytes());
+        floats(&mut bytes, &[0.25]);
+        bytes.extend([version, 2]);
+        floats(&mut bytes, &[11.0]);
+        bytes.push(kind);
+        floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        bytes.push(1);
+        floats(&mut bytes, &[10.0, 11.0, 12.0]);
+        bytes.extend(u32::from(kind == 2).to_le_bytes());
+        floats(&mut bytes, &[16.0]);
+        let mut texture = [0; 260];
+        texture[..8].copy_from_slice(b"fx/frame");
+        bytes.extend(texture);
+        bytes.extend(blend.to_le_bytes());
+        bytes.extend(9_u32.to_le_bytes());
+        floats(&mut bytes, &[0.5, 0.75]);
+        bytes.extend(0x1fc7_u32.to_le_bytes());
+        match kind {
+            1 => {
+                bytes.extend(8_u32.to_le_bytes());
+                floats(&mut bytes, &[0.5, 1.0, 2.0]);
+                floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.25]);
+                bytes.extend([0; 8]);
+                floats(&mut bytes, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+                bytes.push(1);
+                bytes.extend(1_u32.to_le_bytes());
+                bytes.extend(0x8012_3456_u32.to_le_bytes());
+                bytes.push(0);
+            }
+            _ => {
+                bytes.extend(1_u32.to_le_bytes());
+                floats(&mut bytes, &[2.0, 3.0]);
+                bytes.push(1);
+                floats(&mut bytes, &[0.5]);
+            }
+        }
+        bytes.extend(99_u32.to_le_bytes());
+        bytes.extend([0; 6 * 4]);
+        bytes
+    }
+
+    /// A stock `.n3shape` (51a §5) with no parts, the legacy one-integer trailer.
+    fn empty_shape() -> Vec<u8> {
+        let mut bytes = 1_i32.to_le_bytes().to_vec();
+        bytes.push(b's');
+        bytes.extend(
+            [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes()),
+        );
+        bytes.extend([0_i32, 0, 0, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
+        bytes
+    }
+
+    fn mirrored([x, y, z]: [f32; 3]) -> [f32; 3] {
+        [x, y, -z]
+    }
+
+    /// MAP-096, MAP-097, MAP-151, MAP-153 to MAP-155, MAP-158 and MAP-159: synthetic bundles (all four part kinds,
+    /// a 16-slot legacy bundle, version-0 billboards and version-3 particles) through the stock reader and a run in
+    /// process; every converted field against the stock field it comes from.
+    #[test]
+    fn map_096_097_151_to_159_bundles_to_effects() {
+        use cs_formats::{
+            effect::{self, EmitKind, PartKind},
+            mesh::BlendFactor,
+        };
+        use ko_formats::effects::{Emission, FxBundle, PartData};
+
+        use crate::{
+            report::RunOptions,
+            test_support::{Client, convert_with},
+            zone::zone_fixture,
+        };
+
+        const PARTS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/fxb_read/v3-parts.fxb");
+        const SHORT: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/fxb_read/v1-short.fxb");
+        let client = Client::new();
+        client
+            .file("fx/parts.fxb", PARTS)
+            .file("fx/short.fxb", SHORT)
+            .file("fx/board.fxb", bundle(2, 0, 7))
+            .file("fx/spray.fxb", bundle(1, 3, 8))
+            .file("fx/saturated.fxb", bundle(2, 0, 11))
+            .file("fx/shapes/emitter.n3shape", empty_shape())
+            .file("fx/shapes/mesh.n3shape", empty_shape());
+        for frame in 0..4 {
+            client.file(&format!("fx/frames/p{frame:04}.dxt"), zone_fixture::dxt());
+        }
+        let options = RunOptions {
+            all: true,
+            only: ["fxb".to_owned(), "texture".to_owned()].into(),
+            ..RunOptions::default()
+        };
+        let (package, report) = convert_with(&client, options);
+        let effect = |id: &str| {
+            effect::read(
+                &package
+                    .asset(&id.parse().unwrap())
+                    .unwrap_or_else(|| panic!("{id}"))
+                    .bytes,
+            )
+            .unwrap()
+        };
+        let warned = |file: &str, text: &str| {
+            report
+                .warnings
+                .iter()
+                .any(|w| w.file == file && w.reason.contains(text))
+        };
+
+        // MAP-150: the bundle at its stock path; MAP-154: blend factor 11 fails the part, reported.
+        assert!(package.asset(&"fx/saturated.cseffect".parse().unwrap()).is_none());
+        assert!(
+            report.errors.iter().any(|error| error.file == "fx/saturated.fxb"
+                && error.reason.contains("unsupported blend factor 11"))
+        );
+
+        // MAP-096: a 16-slot legacy bundle reads with the slot table ending at EOF, reported per file.
+        let short = FxBundle::from_slice(SHORT).unwrap();
+        assert_eq!(short.slots.len(), 16);
+        assert!(warned(
+            "fx/short.fxb",
+            "MAP-096: legacy slot table stops at EOF after 16 slots"
+        ));
+        let converted = effect("fx/short.cseffect");
+        assert_eq!(converted.parts.len(), short.parts().count());
+        assert_eq!(converted.flags & 2, 0);
+
+        // MAP-153: the header of a version-3 bundle.
+        let stock = FxBundle::from_slice(PARTS).unwrap();
+        let converted = effect("fx/parts.cseffect");
+        assert_eq!(converted.forward, -1);
+        assert_eq!((converted.life, stock.life), (10.0, 12.0));
+        assert_eq!(converted.speed, stock.speed);
+        assert_eq!(converted.flags, 0b11);
+        assert_eq!(converted.shake_delay, 0.75);
+        let parts: Vec<_> = stock.parts().collect();
+        assert_eq!(converted.parts.len(), 4);
+        for (part, stock) in converted.parts.iter().zip(&parts) {
+            let (common, s) = (&part.common, &stock.common);
+            // MAP-151 and MAP-154.
+            assert_eq!(common.start_time, stock.start_time);
+            assert_eq!(common.life, s.loaded_life());
+            assert_eq!((common.fade_in, common.fade_out), (s.fade_in, s.fade_out));
+            assert_eq!(common.offset, mirrored(s.offset));
+            assert_eq!(common.velocity, mirrored(s.velocity));
+            assert_eq!(common.acceleration, mirrored(s.acceleration));
+            assert_eq!(common.frame_rate, s.frames_per_second);
+            // MAP-159: spin by part kind.
+            let [x, y, z] = s.spin_rate;
+            let spin = match &stock.data {
+                PartData::Particle(_) | PartData::Mesh(_) => [-x, -y, z],
+                PartData::Billboard(_) => [x, y, z],
+                PartData::GroundBoard(_) => [x, -y, z],
+            };
+            assert_eq!(common.spin, spin);
+        }
+        assert_eq!(parts[0].common.blink.as_ref().unwrap().show_time, 4.0);
+        assert_eq!(converted.parts[0].common.show_time, 4.0);
+        // MAP-154 and MAP-097: frames from the texture base and the four-digit index; the missing P0004 stays an
+        // empty entry; mesh parts have none.
+        assert_eq!(
+            converted.parts[0].common.frames,
+            [
+                Some("fx/frames/p0000.ktx2"),
+                Some("fx/frames/p0001.ktx2"),
+                Some("fx/frames/p0002.ktx2"),
+                Some("fx/frames/p0003.ktx2"),
+                None
+            ]
+            .map(|frame| frame.map(str::to_owned))
+        );
+        assert!(converted.parts[2].common.frames.is_empty());
+
+        // MAP-155.
+        let (PartKind::Particle(particle), PartData::Particle(p)) =
+            (&converted.parts[0].kind, &parts[0].data)
+        else {
+            panic!("particle first")
+        };
+        assert_eq!(converted.parts[0].common.frame_flags, 1);
+        assert_eq!(
+            (particle.max_particles as u32, particle.burst as u32),
+            (p.max_particles, p.burst_count)
+        );
+        assert_eq!(particle.emit_kind, EmitKind::Gather);
+        let Emission::Gather { point } = p.emission else {
+            panic!("gather")
+        };
+        assert_eq!(particle.gather_point, mirrored(point));
+        assert_eq!(particle.emit_direction, mirrored(p.emit_direction));
+        assert_eq!(
+            (particle.box_min, particle.box_max),
+            (mirrored(p.spawn_box_min), mirrored(p.spawn_box_max))
+        );
+        assert_eq!(
+            (particle.speed, particle.gravity),
+            (p.particle_speed, p.particle_gravity)
+        );
+        assert_eq!((particle.size_min, particle.size_max), (p.size_min, p.size_max));
+        assert_eq!(
+            (particle.life_min, particle.life_max),
+            (p.particle_life_min, p.particle_life_max)
+        );
+        assert_eq!((particle.texture_spin, particle.grow), (p.texture_spin, p.growth));
+        assert_eq!(particle.particle_spin, -p.particle_spin);
+        assert_eq!(particle.flags, 0b11);
+        assert_eq!(particle.keys.len(), 100);
+        assert_eq!(
+            particle.keys[..3],
+            [[0xff, 0xff, 0xfe, 0xff], [0x11, 0x22, 0x33, 0x80], [0xff; 4]]
+        );
+        assert_eq!(
+            particle.emitter_shape.as_deref(),
+            Some("fx/shapes/emitter.shape.glb")
+        );
+        assert_eq!(particle.emitter_rate, p.emitter_shape.as_ref().unwrap().fps);
+
+        // MAP-158.
+        let (PartKind::Ground(ground), PartData::GroundBoard(g)) = (&converted.parts[3].kind, &parts[3].data)
+        else {
+            panic!("ground board last")
+        };
+        assert_eq!(
+            (ground.size, ground.grow),
+            ([g.size_x, g.size_z], [g.grow_x, g.grow_z])
+        );
+        assert_eq!((ground.lift, ground.flags), (0.25, 1));
+
+        // MAP-154: version-2 render bits and blend factors; the unknown bit 0x800 dropped and reported.
+        let board = effect("fx/board.cseffect");
+        assert_eq!(board.parts[0].common.state, 0b1101_1011);
+        assert_eq!(board.parts[0].common.src_factor, BlendFactor::DstAlpha);
+        assert!(warned(
+            "fx/board.fxb",
+            "MAP-154: slot 0: dropped render bits 0x800"
+        ));
+        assert_eq!(
+            effect("fx/spray.cseffect").parts[0].common.src_factor,
+            BlendFactor::InvDstAlpha
+        );
+        // MAP-155: particles always loop their frames; version 3 has one size and no texture spin or growth.
+        let spray = effect("fx/spray.cseffect");
+        let PartKind::Particle(particle) = &spray.parts[0].kind else {
+            panic!("particle")
+        };
+        assert_eq!(spray.parts[0].common.frame_flags, 1);
+        assert_eq!(particle.size_min, particle.size_max);
+        assert_eq!(
+            (particle.texture_spin, particle.grow, particle.flags),
+            (0.0, [0.0; 2], 0)
+        );
+        assert_eq!(particle.keys[0], [0x12, 0x34, 0x56, 0x80]);
+        assert!(particle.keys[1..].iter().all(|key| *key == [0xff; 4]));
+    }
+
+    /// MAP-150: in a default run rooted at an NPC looks row (51g §2.10: column 16 a part, column 17 an effect plug,
+    /// CONV-012), the plug becomes `chr/<name>.csfxplug`, its bundle an effect at its stock path and the bundle's
+    /// frames textures; a frame the character part also uses is kept whole (SET-021: effect textures are in no
+    /// texture group) and reported. The unreferenced files under `fx\` are listed as unused. Stock readers,
+    /// synthetic files, in process.
+    #[test]
+    fn map_150_effect_assets_shared_frames_and_unused_fx_files() {
+        use ko_formats::tbl::{Cell, Column};
+
+        use crate::{
+            test_support::{Client, character_fixture as fixture, convert, tbl, text},
+            zone::zone_fixture,
+        };
+
+        const PARTS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/fxb_read/v3-parts.fxb");
+        let sized = |text: &str| {
+            let mut bytes = (text.len() as i32).to_le_bytes().to_vec();
+            bytes.extend(text.as_bytes());
+            bytes
+        };
+        // The character part's first texture is the bundle's first frame.
+        let part = fixture::part();
+        let base = sized("Demo\\Base.DXT");
+        let at = part
+            .windows(base.len())
+            .position(|window| window == base)
+            .unwrap();
+        let part = [&part[..at], &sized("FX\\Frame0000.DXT"), &part[at + base.len()..]].concat();
+        // An effect plug (51e §3.2) of one entry hanging `Fx\Board.fxb` (one frame) on joint 9.
+        let mut plug = sized("plug name");
+        plug.extend(1_i32.to_le_bytes());
+        plug.extend(sized("entry name"));
+        plug.extend(sized("Fx\\Board.fxb"));
+        plug.extend(9_i32.to_le_bytes());
+        plug.extend(
+            [1.0_f32, 2.0, 3.0, 3.0, 2.0, 1.0, 0.5]
+                .iter()
+                .flat_map(|v| v.to_le_bytes()),
+        );
+        plug.extend((-1_i32).to_le_bytes());
+        // One NPC looks row (37 columns): column 16 the part, column 17 the effect plug.
+        let columns: Vec<_> = [Column::U32]
+            .into_iter()
+            .chain([Column::String; 16])
+            .chain([Column::I32; 18])
+            .chain([Column::U8; 3])
+            .collect();
+        let row: Vec<_> = std::iter::once(Cell::U32(301))
+            .chain((2..=17).map(|column| {
+                text(match column {
+                    16 => "Demo\\Body.N3CPart",
+                    17 => "Chr\\Named.n3fxplug",
+                    _ => "",
+                })
+            }))
+            .chain((0..18).map(|_| Cell::I32(0)))
+            .chain([Cell::U8(0), Cell::U8(100), Cell::U8(100)])
+            .collect();
+        let client = Client::new();
+        client
+            .file("data/npc_looks.tbl", tbl(&columns, &[row]))
+            .file("chr/named.n3fxplug", plug)
+            .file("fx/board.fxb", bundle(2, 0, 5))
+            .file("fx/frame0000.dxt", zone_fixture::dxt())
+            .file("demo/body.n3cpart", part)
+            .file("demo/alternate.dxt", fixture::dxt())
+            .file("demo/body.n3cskins", fixture::skins())
+            .file("fx/stray.fxb", PARTS)
+            .file("fx/stray.n3vmesh", [0; 8])
+            .file("fx/stray.tga", [0; 18]);
+        let (package, report) = convert(&client);
+        for id in ["chr/named.csfxplug", "fx/board.cseffect", "fx/frame0000.ktx2"] {
+            assert!(package.asset(&id.parse().unwrap()).is_some(), "{id}");
+        }
+        let deviations = |requirement: &str| -> Vec<&String> {
+            report
+                .deviations
+                .iter()
+                .filter(|deviation| deviation.requirement == requirement)
+                .flat_map(|deviation| &deviation.files)
+                .collect()
+        };
+        assert_eq!(deviations("MAP-150"), ["fx/frame0000.dxt"]);
+        assert!(!deviations("MAP-025").contains(&&"fx/frame0000.dxt".to_owned()));
+        for file in ["fx/stray.fxb", "fx/stray.n3vmesh", "fx/stray.tga"] {
+            assert!(
+                report.unused_files.contains(file),
+                "{file}: {:?}",
+                report.unused_files
+            );
+        }
+        assert!(!report.unused_files.contains("fx/board.fxb"));
+    }
+
+    /// MAP-160: effect plugs drop the name headers; each entry names its bundle's effect, keeps the joint, mirrors
+    /// offset and direction on x (the joint frame), keeps the scale and maps the behaviour. MAP-162: the glow
+    /// descriptor's fixed values, with and without a tail, a non-billboard skin refused, and the glow numbers items
+    /// can show (class 110: the strongest element picks G, G + 10 or G + 20) from the stock item tables.
+    #[test]
+    fn map_160_162_effect_plugs_and_glows() {
+        use std::collections::BTreeMap;
+
+        use cs_formats::effect::{PlugShow, glow as glows, plug as plugs};
+        use ko_formats::{
+            effects::{ItemBaseEffects, ItemExtensionEffects},
+            tbl::Table,
+        };
+
+        use crate::{
+            glow,
+            report::RunOptions,
+            test_support::{Client, convert_with},
+        };
+
+        let sized = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend((text.len() as i32).to_le_bytes());
+            bytes.extend(text.as_bytes());
+        };
+        let mut plug = Vec::new();
+        sized(&mut plug, "plug name");
+        plug.extend(4_i32.to_le_bytes());
+        for (bundle, show) in [
+            ("FX\\Board.FXB", 2_i32),
+            ("fx/spray.fxb", -1),
+            ("fx/board.fxb", 1),
+            ("fx/none.fxb", 1),
+        ] {
+            sized(&mut plug, "entry name");
+            sized(&mut plug, bundle);
+            plug.extend(9_i32.to_le_bytes());
+            plug.extend(
+                [1.0_f32, 2.0, 3.0, 3.0, 2.0, 1.0, 0.5]
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes()),
+            );
+            plug.extend(show.to_le_bytes());
+        }
+        let client = Client::new();
+        client
+            .file("fx/board.fxb", bundle(2, 0, 5))
+            .file("fx/spray.fxb", bundle(1, 3, 5))
+            .file("chr/joint.n3fxplug", plug);
+        let options = RunOptions {
+            all: true,
+            only: ["fxb".to_owned(), "n3fxplug".to_owned()].into(),
+            ..RunOptions::default()
+        };
+        let (package, report) = convert_with(&client, options);
+        let bytes = |id: &str| {
+            package
+                .asset(&id.parse().unwrap())
+                .unwrap_or_else(|| panic!("{id}"))
+                .bytes
+                .clone()
+        };
+
+        let converted = plugs::parse("chr/joint.csfxplug", &bytes("chr/joint.csfxplug")).unwrap();
+        assert_eq!(
+            converted
+                .entry
+                .iter()
+                .map(|entry| (entry.effect.as_str(), entry.show))
+                .collect::<Vec<_>>(),
+            [
+                ("fx/board.cseffect", PlugShow::Periodic),
+                ("fx/spray.cseffect", PlugShow::Always),
+                ("fx/board.cseffect", PlugShow::Moving)
+            ]
+        );
+        assert_eq!(converted.entry[0].period, 6.0);
+        for entry in &converted.entry {
+            assert_eq!((entry.joint, entry.scale), (9, 0.5));
+            assert_eq!(
+                (entry.offset, entry.direction),
+                ([-1.0, 2.0, 3.0], [-3.0, 2.0, 1.0])
+            );
+        }
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.file == "chr/joint.n3fxplug"
+                    && warning.reason == "MAP-160: omitted entry 3 with unavailable bundle \"fx/none.fxb\"")
+        );
+
+        let skin: cs_pack_core::AssetId = "fx/board.cseffect".parse().unwrap();
+        let tail: cs_pack_core::AssetId = "fx/spray.cseffect".parse().unwrap();
+        assert!(glow::has_billboard(&bytes(skin.as_str())).unwrap());
+        assert!(!glow::has_billboard(&bytes(tail.as_str())).unwrap());
+        let yaw = std::f32::consts::PI / 36.0;
+        for (id, tail, count) in [(61, Some(&tail), 2), (10041, None, 0)] {
+            let asset = glow::asset(id, &skin, tail, count, &package).unwrap();
+            let asset = asset.asset();
+            assert_eq!(asset.id.as_str(), format!("fx/glow/{id}.csglow"));
+            let parsed = glows::parse(asset.id.as_str(), &asset.bytes).unwrap();
+            assert_eq!(
+                (parsed.effect.as_str(), parsed.skin_part),
+                ("fx/board.cseffect", 0)
+            );
+            assert_eq!((parsed.jitter_steps, parsed.jitter_step), (1000, 0.01));
+            assert_eq!(
+                (parsed.pulse.amplitude, parsed.pulse.offset, parsed.pulse.rate),
+                (0.07, 0.035, 1.2)
+            );
+            assert_eq!(
+                parsed
+                    .layer
+                    .iter()
+                    .map(|layer| (layer.yaw, layer.push, layer.frame_offset))
+                    .collect::<Vec<_>>(),
+                [(0.0, 0, 0), (yaw, 1, 1), (-yaw, -1, 2)]
+            );
+            assert_eq!(parsed.tail.effect.as_deref(), tail.map(|id| id.as_str()));
+            assert_eq!((parsed.tail.count, parsed.tail.scale), (count, 0.7));
+            assert_eq!(parsed.tail.region_start, [0.75, 0.25, 0.25]);
+            assert_eq!(
+                (parsed.tail.region_steps, parsed.tail.region_step),
+                (50, [-0.01, 0.01, 0.01])
+            );
+        }
+
+        let base = Table::from_slice(include_bytes!(
+            "../../../ko-formats/src/effects/fixtures/item_org_us.tbl"
+        ))
+        .unwrap();
+        let base = ItemBaseEffects::from_table(&base).unwrap();
+        let ext = Table::from_slice(include_bytes!(
+            "../../../ko-formats/src/effects/fixtures/item_ext_7_us.tbl"
+        ))
+        .unwrap();
+        let ext = ItemExtensionEffects::from_table(&ext).unwrap();
+        assert_eq!((base[0].item_kind, base[0].element_effect / 1000), (110, 9876));
+        assert_eq!(ext[0].elemental_damage, [3, 4, 5, 6]);
+        let hit = ext[0].weapon_effect + 2;
+        let (glow_ids, hits) = glow::item_effects(&base, &BTreeMap::from([(7, ext)]));
+        // Lightning (5) beats fire (3) and ice (4): G + 20. The hit effect is X + 2.
+        assert_eq!(glow_ids.into_iter().collect::<Vec<_>>(), [9876 + 20]);
+        assert_eq!(hits.into_iter().collect::<Vec<_>>(), [hit]);
+    }
+}

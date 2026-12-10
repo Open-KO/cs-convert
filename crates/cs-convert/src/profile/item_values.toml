@@ -1,0 +1,549 @@
+# KOP-040, KOP-120 to KOP-130. inventory.capacity is supplied by carry_capacity.
+"inventory.money_max" = 2100000000
+"inventory.merge_on_move" = false
+"inventory.duplicate_state" = 3
+"items.durability_notify_step" = 5
+"items.durability_look_bands" = [70, 30]
+"items.log_days" = 90
+# 53 §12, ITM-087 (Q-1582): the stock reversed-item glow by MAP-323's profile column `ko_glow` (column 44 mod 100 on
+# attributes 11 and 12); `items.emissive_timing` keeps its default.
+"items.emissive" = [
+    { when = "rarity in [11, 12] & ko_glow <= 4", mode = "pulse" },
+    { when = "rarity in [11, 12] & ko_glow <= 10", mode = "steady" },
+    { when = "rarity in [11, 12] & ko_glow <= 20", mode = "pulse", brighten = true },
+    { when = "rarity in [11, 12]", mode = "steady", brighten = true },
+]
+"ground.look" = 0
+"ground.model" = "misc/itembox.shape.glb"
+"ground.model_scale" = 1.5
+"ground.model_offset" = -1.0
+"ground.bundle_max" = 6
+"ground.lifetime" = 600
+"ground.with_corpse" = true
+"ground.owner_time" = 0
+"ground.party_sees" = true
+"ground.open_range" = 10.0
+"ground.party_mode" = "round_robin"
+"ground.party_range" = 50.0
+# ISV-053, KOP-125 (Q-1440): the stock server measures the party loot range from the taker.
+"ground.party_range_from" = "taker"
+"ground.player_drop" = false
+"ground.drop_owner_time" = 10
+"npc.window_range" = 12.0
+"shop.sell_divisor" = 4
+"repair.divisor" = 2
+"repair.cannot_when" = "durability_max = 1 | kind = 255 | ko_stack != 0"
+"storage.scope" = "account"
+"storage.open_fee" = 0
+"trade.range" = 6.8
+"trade.cross_nation" = false
+"trade.ask_interval" = 3.0
+"trade.answer_timeout" = 30.0
+"trade.max_items" = 9
+"trade.change_clears_decision" = true
+"stats.raisable" = ["str", "sta", "dex", "int", "cha"]
+"stats.points_stat" = "free_stat_points"
+"ko.sale_rule" = "client"
+"ko.premium" = "all"
+"ko.repair_rule" = "client"
+"ko.production.unknown" = "redraw"
+"ko.equip.server_race" = false
+"ko.services.enabled" = true
+
+# KOP-124, KOP-127 and MAP-407, MAP-410, MAP-418.
+"iwn.menu.detail_box" = true
+"iwn.status.tabs" = [
+  { control = "Btn_State", active = "Btn_State_active", window = "status_page" },
+  { control = "Btn_Friends", active = "Btn_Friends_active", window = "friends" },
+]
+"iwn.inventory.with_windows" = []
+# MAP-407 (IWN-020, 51m §2.1; Q-1583): opening the inventory closes the skill window.
+"iwn.inventory.closes" = ["skills"]
+"iwn.trade.money_icon_item" = 900000000
+# MAP-408 (51m §2A): the character page. Formats are ko.status.* (MAP-408's placeholders); nation texts by nation.
+"iwn.status.lines" = [
+    { control = "Text_ID", text = "ko.status.name" },
+    { control = "Text_Class", text = "ko.status.class" },
+    { control = "Text_Level", text = "ko.status.level" },
+    { control = "Text_Nation", text = [
+        { when = "nation = 2", text = "ko.text.3101" },
+        { when = "nation = 1", text = "ko.text.3102" },
+        { when = "", text = "ko.text.3103" },
+    ] },
+    { control = "Text_Exp", text = "ko.status.experience" },
+    { control = "Text_RealmPoint", text = "ko.status.national_points" },
+    { control = "Text_AP", text = "ko.status.attack" },
+    { control = "Text_GP", text = "ko.status.defence" },
+    { control = "Text_Manner", text = "ko.status.manner" },
+    { control = "Text_Strength", text = [
+        { when = "stat.str.bonus > 0", text = "ko.status.str.raised" },
+        { when = "stat.str.bonus < 0", text = "ko.status.str.lowered" },
+        { when = "", text = "ko.status.str.plain" },
+    ] },
+    { control = "Text_Stamina", text = [
+        { when = "stat.sta.bonus > 0", text = "ko.status.sta.raised" },
+        { when = "stat.sta.bonus < 0", text = "ko.status.sta.lowered" },
+        { when = "", text = "ko.status.sta.plain" },
+    ] },
+    { control = "Text_Dexterity", text = [
+        { when = "stat.dex.bonus > 0", text = "ko.status.dex.raised" },
+        { when = "stat.dex.bonus < 0", text = "ko.status.dex.lowered" },
+        { when = "", text = "ko.status.dex.plain" },
+    ] },
+    { control = "Text_MagicAttack", text = [
+        { when = "stat.cha.bonus > 0", text = "ko.status.cha.raised" },
+        { when = "stat.cha.bonus < 0", text = "ko.status.cha.lowered" },
+        { when = "", text = "ko.status.cha.plain" },
+    ] },
+    { control = "Text_Intelligence", text = [
+        { when = "stat.int.bonus > 0", text = "ko.status.int.raised" },
+        { when = "stat.int.bonus < 0", text = "ko.status.int.lowered" },
+        { when = "", text = "ko.status.int.plain" },
+    ] },
+    { control = "Text_BonusPoint", text = "ko.status.stat_points" },
+    { control = "Text_RegistFire", text = "ko.status.res_fire" },
+    { control = "Text_RegistIce", text = "ko.status.res_cold" },
+    { control = "Text_RegistLightR", text = "ko.status.res_lightning" },
+    { control = "Text_RegistMagic", text = "ko.status.res_magic" },
+    { control = "Text_RegistCurse", text = "ko.status.res_curse" },
+    { control = "Text_RegistPoison", text = "ko.status.res_poison" },
+]
+# MAP-408 (51m §2A.3): the main-statistic titles turn 0xFF0033FF; national points are never a main statistic.
+"iwn.status.titles" = [
+    { control = "Title_Strength", tooltip = "ko.text.15800", colour = 0xFF0033FF, when = "class = 101 | class = 104 | class = 105 | class = 106 | class = 111 | class = 112 | class = 201 | class = 204 | class = 205 | class = 206 | class = 211 | class = 212" },
+    { control = "Title_Stamina", tooltip = "ko.text.15801", colour = 0xFF0033FF, when = "class = 101 | class = 102 | class = 105 | class = 106 | class = 107 | class = 108 | class = 201 | class = 202 | class = 205 | class = 206 | class = 207 | class = 208" },
+    { control = "Title_Dexterity", tooltip = "ko.text.15802", colour = 0xFF0033FF, when = "class = 102 | class = 107 | class = 108 | class = 202 | class = 207 | class = 208" },
+    { control = "Title_Intelligence", tooltip = "ko.text.15803", colour = 0xFF0033FF, when = "class = 103 | class = 104 | class = 109 | class = 110 | class = 111 | class = 112 | class = 203 | class = 204 | class = 209 | class = 210 | class = 211 | class = 212" },
+    { control = "Title_MagicAttack", tooltip = "ko.text.15804", colour = 0xFF0033FF, when = "class = 103 | class = 109 | class = 110 | class = 203 | class = 209 | class = 210" },
+    { control = "Title_RealmPoint", tooltip = "ko.text.15805", colour = 0xFF0033FF, when = "class = 0" },
+]
+"iwn.status.raise" = [
+    { control = "Btn_Strength", stat = "str" },
+    { control = "Btn_Stamina", stat = "sta" },
+    { control = "Btn_Dexterity", stat = "dex" },
+    { control = "Btn_Intelligence", stat = "int" },
+    { control = "Btn_MagicAttack", stat = "cha" },
+]
+# MAP-414 (51m §4.7): the tooltip tests a fixed 1,024-pixel right edge; price yellow, red when short.
+"iwn.repair.right_edge" = 1024
+# MAP-416 (Q-1031): yellow by default, grey when the player is nation 2, green for friends; later rows win.
+"iwn.trade.name_colours" = [
+    { when = "true", colour = 0xFFFFFF00 },
+    { when = "own_nation:2", colour = 0xFFC0C0C0 },
+    { when = "friend", colour = 0xFF80FF80 },
+]
+# MAP-416 (IWN-081, Q-1621): the line printed on asking to trade (`items.trade.asking`) is yellow.
+"iwn.trade.asking_colour" = 0xFFFFFF00
+"iwn.repair.price_colour" = 0xFFFFFF00
+# MAP-423 (51m §4.5, §4.7): the shop and loot notices and the loot window's refused-repair reply.
+"iwn.shop.notice_colour" = 0xFFFF6600
+"iwn.loot.notice_colour" = 0xFF9B9BFF
+"iwn.repair.no_money_colour" = 0xFFFF00FF
+# MAP-404 and MAP-172 (Q-1216): AUD-043's bag, money and repair sounds.
+"iwn.sounds" = [
+    { when = "ko_family = 1", sound = 2002 },
+    { when = "ko_family = 2", sound = 2003 },
+    { when = "", sound = 2000 },
+]
+"iwn.sound_money" = 3000
+"iwn.sound_repair" = 2001
+"iwn.repair.short_colour" = 0xFFDD0000
+"iwn.loot.money_icon_item" = 900000000
+# KOP-128 (IWN-095, Q-1608): the stock client's fixed 10 m, measured in 3-D to the corpse.
+"iwn.loot.client_range" = 10.0
+# MAP-417 (Q-1419): the stock loot window opens 150 px above the cursor (51m §8A).
+"iwn.loot.offset" = [0, -150]
+# MAP-551: the reset menu's `Btn_change` is not shown; an empty remap disables its binding (HUD-007).
+"iwn.windows" = { item_exchange = { ids = { text_prompt = "piece_change_text", text_prompt_sub = "piece_change_text_sub" } }, npc_menu_change = { ids = { Btn_change = "" } } }
+"tooltip.fixed_lines" = true
+"tooltip.max_lines" = 40
+"tooltip.pad_width" = 42
+"tooltip.pad_bottom" = 9
+"tooltip.offset_x" = 26
+"tooltip.money_items" = [900000000]
+"tooltip.money_line" = "{count:int}  {name}"
+"hotkeys.item_mode" = "use_skill"
+"hotkeys.count_mode" = "first"
+"hotkeys.recheck" = "move_reply"
+"hotkeys.mirror_layouts" = true
+# KOP-092 (Q-1538): both stock layouts show one slot set, and the bar draws its frame over the icons.
+"hotkeys.shared_slots" = true
+"hotkeys.window.frame_over_slots" = true
+# MAP-502
+"hotkeys.window.layouts" = [
+    { group = "Hotkey_Vertical", slots = ["0", "1", "2", "3", "4", "5", "6", "7"], icons = ["img0", "img1", "img2", "img3", "img4", "img5", "img6", "img7"], names = ["10", "11", "12", "13", "14", "15", "16", "17"], counts = ["0", "1", "2", "3", "4", "5", "6", "7"], page = "strpage0" },
+    { group = "HotKey_Horizontal", slots = ["10", "11", "12", "13", "14", "15", "16", "17"], icons = ["img10", "img11", "img12", "img13", "img14", "img15", "img16", "img17"], names = ["30", "31", "32", "33", "34", "35", "36", "37"], counts = ["20", "21", "22", "23", "24", "25", "26", "27"], page = "strpage1" },
+]
+"hotkeys.zone_rules" = [
+    { when = "base >= 389182000 & base <= 389189000", zones = [610, 620, 630] },
+    { when = "ko_shop_group = 251", zones = [300] },
+]
+"iwn.hotkey.accept" = "ko_stack != 0 | use_skill >= 490000"
+"iwn.inventory.bag_confirm" = true
+"iwn.inventory.blocked_by" = ["trade", "npc_dialogue", "npc_menu_inn", "clan_name"]
+"iwn.inventory.close_only_with" = ["shop", "storage"]
+"iwn.inventory.bag_buttons" = [
+    { control = "btn_bag1", area = "3" },
+    { control = "btn_bag2", area = "4" },
+]
+"tooltip.styles" = { title = { size = 13, bold = true }, body = { size = 11 } }
+"tooltip.body_limit" = { priced = 36, plain = 37 }
+"iwn.equip_checks" = [
+    # KOP-121's form row first, then MAP-406 in stock order, ending with the Q-1579 catch-all (Q-831: `check.class_ok`; KOP-139 item 11: `check.equip_title`).
+    { fail_when = "check.bow_only = 1 & slot in [5, 7] & kind not in [70, 71, 72, 73, 74, 75, 76, 77, 78, 79]", text = "ko.text.3034" },
+    { fail_when = "ko_race not in [0, 20, 30] & ko_race <= 100 & ko_race != player.race", text = "ko.text.3018", colour = 0xFFFF3B3B },
+    { fail_when = "check.class_ok = 0", text = "ko.text.3028", colour = 0xFFFF3B3B },
+    { fail_when = "ko_wear = 17 & player.level < level_min", text = "ko.text.3022", colour = 0xFFFF3B3B },
+    { fail_when = "ko_wear = 17 & level_max > 0 & player.level > level_max", text = "ko.text.3032", colour = 0xFFFF3B3B },
+    { fail_when = "state = 2 & player.level < level_min", text = "ko.text.3022", colour = 0xFFFF3B3B },
+    { fail_when = "state = 2 & level_max > 0 & player.level > level_max", text = "ko.text.3032", colour = 0xFFFF3B3B },
+    { fail_when = "ko_rank > 0 & ko_rank < 100", text = "ko.text.3024", colour = 0xFFFF3B3B },
+    { fail_when = "check.equip_title < ko_title", text = "ko.text.3026", colour = 0xFFFF3B3B },
+    { fail_when = "player.str < req_str", text = "ko.text.3023", colour = 0xFFFF3B3B },
+    { fail_when = "player.sta < req_sta", text = "ko.text.3025", colour = 0xFFFF3B3B },
+    { fail_when = "player.dex < req_dex", text = "ko.text.3020", colour = 0xFFFF1010 },
+    { fail_when = "player.int < check.int_need", text = "ko.text.3021", colour = 0xFFFF3B3B },
+    { fail_when = "player.cha < req_cha", text = "ko.text.3019", colour = 0xFFFF3B3B },
+    # Q-1579: the catch-all for a refusal no row above explains (stock never reaches it), so no refusal is silent.
+    { fail_when = "requirement_failed", text = "ko.text.3028", colour = 0xFFFF3B3B },
+]
+
+
+# MAP-410 (51m §3.4 to §3.6) and KOP-127. Lines 6, 7, 9, 10, 14-17, 22-24 and 28 (Q-1038), 11, 19-21 and grade 4 of
+# line 35 (Q-1041) and the set block at line 25 are `rule = true` rows whose `part = "line<N>"` names the 51m line
+# `tooltip_extra` composes from the raw `ko/item_org` and `ko/item_ext` rows. Line 34 (the expiry date) is not
+# written: the rule's inputs carry no expiry time. The buy price is red above the player's money (51m §3.5).
+"tooltip.lines" = [
+    { when = "true", text = "{name}", colours = [{ when = "ko_race > 100 & rarity != 11", colour = 0xFFD20000 }, { when = "rarity = 1", colour = 0xFF8080FF }, { when = "rarity = 2", colour = 0xFFFFFF00 }, { when = "rarity = 3", colour = 0xFF80FF00 }, { when = "rarity = 4", colour = 0xFFDCC77C }, { when = "rarity in [5, 7]", colour = 0xFFC87CC7 }, { when = "rarity = 6", colour = 0xFF19FFFF }, { when = "rarity = 8", colour = 0xFF00FFCC }, { when = "rarity = 11", colour = 0xFFFF83A6 }, { when = "rarity = 12", colour = 0xFFFFAD4D }], align = "centre", style = "title" },
+    { when = "rarity in [1, 2, 3, 4, 5, 6, 7, 8, 11, 12] & ko_race > 100", text = "ko.text.6815", colours = [{ when = "true", colour = 0xFFD20000 }], align = "centre" },
+    { when = "rarity in [1, 2, 3, 4, 5, 6, 7, 8, 11, 12] & ko_race <= 100", text = "ko.text.6820", colours = [{ when = "true", colour = 0xFF00FFCC }], align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind in [11, 12]", text = "ko.text.2514", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 21", text = "ko.text.2529", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 22", text = "ko.text.2530", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 31", text = "ko.text.2507", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 32", text = "ko.text.2508", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind in [41, 43]", text = "ko.text.2520", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 42", text = "ko.text.2521", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 51", text = "ko.text.2527", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 52", text = "ko.text.2522", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 60", text = "ko.text.2526", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 70", text = "ko.text.2510", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 71", text = "ko.text.2511", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 80", text = "ko.text.2512", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 91", text = "ko.text.2515", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 92", text = "ko.text.2501", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 93", text = "ko.text.2524", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 94", text = "ko.text.2509", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 95", text = "ko.text.2513", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 96", text = "ko.text.2518", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 97", text = "ko.text.2523", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 98", text = "ko.text.2525", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 99", text = "ko.text.2533", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 100", text = "ko.text.2519", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 110", text = "ko.text.2528", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 120", text = "ko.text.2506", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 130", text = "ko.text.2517", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 150", text = "ko.text.2534", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 151", text = "ko.text.2535", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 210", text = "ko.text.2505", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 220", text = "ko.text.2504", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 230", text = "ko.text.2502", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 240", text = "ko.text.2503", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind = 252", text = "ko.text.2536", align = "centre" },
+    { when = "ko_stack not in [1, 3] & kind not in [11, 12, 21, 22, 31, 32, 41, 42, 43, 51, 52, 60, 70, 71, 80, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 110, 120, 130, 150, 151, 210, 220, 230, 240, 252]", text = "", align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 1", text = "ko.text.3605", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 2", text = "ko.text.3607", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 3", text = "ko.text.3608", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 4", text = "ko.text.3606", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 11", text = "ko.text.3602", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 12", text = "ko.text.3603", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race = 13", text = "ko.text.3604", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_race not in [0, 20, 30] & ko_race < 100 & ko_race not in [1, 2, 3, 4, 11, 12, 13]", text = "ko.text.3103", colours = [{ when = "ko_race != player.race", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 1", text = "ko.text.1304", colours = [{ when = "player.class not in [101, 105, 106, 201, 205, 206]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 2", text = "ko.text.1305", colours = [{ when = "player.class not in [102, 107, 108, 202, 207, 208]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 3", text = "ko.text.1306", colours = [{ when = "player.class not in [103, 109, 110, 203, 209, 210]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 4", text = "ko.text.1307", colours = [{ when = "player.class not in [104, 111, 112, 204, 211, 212]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 5", text = "ko.text.1308", colours = [{ when = "player.class not in [105, 205]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 6", text = "ko.text.1309", colours = [{ when = "player.class not in [106, 206]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 7", text = "ko.text.1310", colours = [{ when = "player.class not in [107, 207]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 8", text = "ko.text.1311", colours = [{ when = "player.class not in [108, 208]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 9", text = "ko.text.1312", colours = [{ when = "player.class not in [109, 209]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 10", text = "ko.text.1313", colours = [{ when = "player.class not in [110, 210]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 11", text = "ko.text.1314", colours = [{ when = "player.class not in [111, 211]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 12", text = "ko.text.1315", colours = [{ when = "player.class not in [112, 212]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 21", text = "ko.text.1316", colours = [{ when = "player.class not in [106, 108, 110, 112, 206, 208, 210, 212]", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 101", text = "ko.text.1420", colours = [{ when = "player.class != 101", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 102", text = "ko.text.1418", colours = [{ when = "player.class != 102", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 103", text = "ko.text.1421", colours = [{ when = "player.class != 103", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 104", text = "ko.text.1417", colours = [{ when = "player.class != 104", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 105", text = "ko.text.1409", colours = [{ when = "player.class != 105", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 106", text = "ko.text.1411", colours = [{ when = "player.class != 106", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 107", text = "ko.text.1412", colours = [{ when = "player.class != 107", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 108", text = "ko.text.1414", colours = [{ when = "player.class != 108", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 109", text = "ko.text.1416", colours = [{ when = "player.class != 109", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 110", text = "ko.text.1413", colours = [{ when = "player.class != 110", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 111", text = "ko.text.1415", colours = [{ when = "player.class != 111", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 112", text = "ko.text.1410", colours = [{ when = "player.class != 112", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 201", text = "ko.text.1420", colours = [{ when = "player.class != 201", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 202", text = "ko.text.1418", colours = [{ when = "player.class != 202", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 203", text = "ko.text.1421", colours = [{ when = "player.class != 203", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 204", text = "ko.text.1417", colours = [{ when = "player.class != 204", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 205", text = "ko.text.1402", colours = [{ when = "player.class != 205", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 206", text = "ko.text.1407", colours = [{ when = "player.class != 206", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 207", text = "ko.text.1408", colours = [{ when = "player.class != 207", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 208", text = "ko.text.1401", colours = [{ when = "player.class != 208", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 209", text = "ko.text.1406", colours = [{ when = "player.class != 209", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 210", text = "ko.text.1405", colours = [{ when = "player.class != 210", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 211", text = "ko.text.1403", colours = [{ when = "player.class != 211", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class = 212", text = "ko.text.1404", colours = [{ when = "player.class != 212", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "ko_class != 0 & ko_class not in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 21, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212]", text = "", colours = [{ when = "true", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "true", text = "", rule = true, part = "line6" },
+    { when = "true", text = "", rule = true, part = "line7" },
+    { when = "reach != 0", text = "ko.tooltip.4507", align = "left" },
+    { when = "true", text = "", rule = true, part = "line9" },
+    { when = "true", text = "", rule = true, part = "line10" },
+    { when = "true", text = "", rule = true, part = "line11" },
+    { when = "ctx != view & durability_max != 1 & kind != 255", text = "ko.tooltip.4536", align = "left" },
+    { when = "ctx != view & durability_max != 1 & kind != 255", text = "ko.tooltip.4524", align = "left" },
+    { when = "defence != 0", text = "ko.tooltip.4526", align = "left" },
+    { when = "true", text = "", rule = true, part = "line14" },
+    { when = "true", text = "", rule = true, part = "line15" },
+    { when = "true", text = "", rule = true, part = "line16" },
+    { when = "true", text = "", rule = true, part = "line17" },
+    { when = "ko_wear = 17 & level_min > 1 & level_max >= 71", text = "ko.tooltip.4541", colours = [{ when = "player.level < level_min", colour = 0xFFFF3C3C }], align = "left" },
+    { when = "ko_wear = 17 & level_min > 1 & level_max < 71", text = "ko.tooltip.4558", colours = [{ when = "player.level < level_min | player.level > level_max", colour = 0xFFFF3C3C }], align = "left" },
+    { when = "true", text = "", rule = true, part = "line19" },
+    { when = "true", text = "", rule = true, part = "line20" },
+    { when = "true", text = "", rule = true, part = "line21" },
+    { when = "true", text = "", rule = true, part = "line22" },
+    { when = "true", text = "", rule = true, part = "line23" },
+    { when = "true", text = "", rule = true, part = "line24" },
+    { when = "true", text = "", rule = true, part = "line25" },
+    { when = "kind = 255 & level_min > 0 & level_max >= 71", text = "ko.tooltip.4324", colours = [{ when = "level_min > player.level", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "kind = 255 & level_min > 0 & level_max < 71 | state = 2 & level_min > 0 & level_max > 0 & level_max < 71", text = "ko.tooltip.4326", colours = [{ when = "player.level < level_min | player.level > level_max", colour = 0xFFFF3C3C }], align = "centre" },
+    { when = "kind = 171 & level_min > 0", text = "ko.tooltip.4324", align = "centre" },
+    { when = "true", text = "", rule = true, part = "line28" },
+    { when = "state = 4", text = "ko.text.15117", colours = [{ when = "true", colour = 0xFFFFFF00 }], align = "centre" },
+    { when = "expires_in > 0", text = "ko.tooltip.10737", colours = [{ when = "true", colour = 0xFFFFFF00 }], align = "left" },
+    { when = "rarity in [5, 11] & grade = 1", text = "ko.text.4562", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "rarity in [5, 11] & grade = 2", text = "ko.text.4563", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "rarity in [5, 11] & grade = 3", text = "ko.text.4564", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "true", text = "", rule = true, part = "line35" },
+    { when = "rarity in [5, 11] & grade = 5", text = "ko.text.4583", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "rarity = 4 & grade = 4", text = "ko.text.4561", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "rarity = 4 & grade != 4", text = "ko.text.4585", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "rarity = 12", text = "ko.text.4584", colours = [{ when = "true", colour = 0xFF80FF00 }], align = "left" },
+    { when = "ctx = shop_buy & currency != 1", text = "ko.tooltip.4523", colours = [{ when = "buy_price > player.money", colour = 0xFFFF3C3C }, { when = "buy_price >= 1000000000", colour = 0xFF00FFF6 }, { when = "buy_price >= 100000000", colour = 0xFFFF00EA }, { when = "buy_price >= 10000000", colour = 0xFFFC9601 }, { when = "buy_price >= 1000000", colour = 0xFF00D939 }, { when = "buy_price >= 100000", colour = 0xFFFFFFFF }, { when = "buy_price >= 10000", colour = 0xFF00FFF6 }, { when = "buy_price >= 1000", colour = 0xFFFF00EA }, { when = "buy_price >= 100", colour = 0xFFFC9601 }, { when = "buy_price >= 10", colour = 0xFF00D939 }], align = "left", tail = true },
+    { when = "ctx = shop_buy & currency = 1", text = "ko.tooltip.15715", colours = [{ when = "buy_price > player.money", colour = 0xFFFF3C3C }, { when = "buy_price >= 1000000000", colour = 0xFF00FFF6 }, { when = "buy_price >= 100000000", colour = 0xFFFF00EA }, { when = "buy_price >= 10000000", colour = 0xFFFC9601 }, { when = "buy_price >= 1000000", colour = 0xFF00D939 }, { when = "buy_price >= 100000", colour = 0xFFFFFFFF }, { when = "buy_price >= 10000", colour = 0xFF00FFF6 }, { when = "buy_price >= 1000", colour = 0xFFFF00EA }, { when = "buy_price >= 100", colour = 0xFFFC9601 }, { when = "buy_price >= 10", colour = 0xFF00D939 }], align = "left", tail = true },
+    { when = "ctx = shop_sell & state = 0", text = "ko.tooltip.4552", align = "left", tail = true },
+    { when = "ko_family = 9", text = "ko.text.4580", colours = [{ when = "true", colour = 0xFFFF3C3C }], align = "centre", tail = true },
+    { when = "ko_family != 9 & ko_race = 20", text = "ko.text.4581", colours = [{ when = "true", colour = 0xFFFF3C3C }], align = "centre", tail = true },
+    { when = "description != null", text = "", tail = true },
+    { when = "description != null & ko_race <= 100", text = "*{description}*", split = true, align = "centre", tail = true },
+]
+
+
+# MAP-409 and MAP-411.
+"iwn.durability.warn_below" = 0.3
+"iwn.durability.parts" = [
+    { control = "durability_check_0", slots = [7], when = "category != shield" },
+    { control = "durability_check_2", slots = [7], when = "category = shield" },
+    { control = "durability_check_1", slots = [5] },
+    { control = "durability_check_3", slots = [12] },
+    { control = "durability_check_4", slots = [9] },
+    { control = "durability_check_5", slots = [4] },
+    { control = "durability_check_6", slots = [11] },
+    { control = "durability_check_7", slots = [1] },
+]
+"iwn.count_dialog.above" = 80
+"iwn.shop.buy_count_start" = 0
+# MAP-411 (Q-1412): the stock client asks before selling a non-stackable variant of kind 4, 5, 6, 8, 11 or 12 or an
+# item of kind 255 (51m §4.5.2); the grammar has no brackets, so the two cases are alternatives.
+"iwn.shop.sell_confirm" = "ko_stack not in [1, 3] & rarity in [4, 5, 6, 8, 11, 12] | ko_stack not in [1, 3] & kind = 255"
+# MAP-411 (Q-1415): a right click on the merchant's goods does nothing; on a bag item it sells (51m §4.5.2).
+"iwn.shop.right_click_buy" = false
+"iwn.shop.right_click_sell" = true
+"iwn.trade.money_start" = 0
+"iwn.trade.money_above" = 50
+# MAP-411 and MAP-415 (Q-1417): the stock shop and storage turn pages by Page Up, Page Down and the wheel (51m §4.3,
+# §5.4).
+"iwn.page_keys.prev" = ["PageUp"]
+"iwn.page_keys.next" = ["PageDown"]
+"iwn.page_wheel" = true
+# MAP-415 (Q-1416): stock storage does not swap occupied cells, and a right click moves the item to the other side
+# (51m §5.5, §5.5.1).
+"iwn.storage.swap" = false
+"iwn.storage.right_click_move" = true
+
+# MAP-404 and MAP-418. Zeros entered into the item count are hidden by the caller.
+# MAP-403 and MAP-783. Each window with an override carries its full area list.
+"iwn.area_kinds" = [
+    { window = "inventory", kind = 1, role = "inv", area = 0, cells = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], slots = { 5 = 13, 6 = 5, 7 = 6, 8 = 7, 9 = 8, 10 = 9, 11 = 10, 12 = 11, 13 = 12 } },
+    { window = "inventory", kind = 2, role = "inv", area = 1 },
+    { window = "inventory", kind = 17, role = "inv", area = 0, cells = [1, 2, 3, 4], slots = { 1 = 15, 2 = 16, 3 = 17, 4 = 18 } },
+    { window = "inventory", kind = 17, role = "inv", area = 2, cells = [5, 6], offset = -5 },
+    { window = "inventory", kind = 18, role = "inv", area = 3, count_offset = 28 },
+    { window = "shop", kind = 3, role = "shop", count_offset = 100 },
+    { window = "shop", kind = 11, role = "inv", area = 1 },
+    { window = "storage", kind = 3, role = "storage", area = 5, count_offset = 100 },
+    { window = "storage", kind = 11, role = "inv", area = 1 },
+    { window = "trade", kind = 4, role = "trade_own" },
+    { window = "trade", kind = 5, role = "trade_partner", count_offset = 100 },
+    { window = "trade", kind = 12, role = "inv", area = 1, count_offset = 200 },
+    { window = "hotkeys", kind = 8, role = "hotkey" },
+    { window = "mall", kind = 3, role = "mall", count_offset = 100 },
+    { window = "mall", kind = 11, role = "inv", area = 1, count_offset = 0 },
+    { window = "loot", kind = 6, role = "loot", cells = [0, 1, 2, 3, 4, 5] },
+]
+# MAP-404 (51m 1.2, 1.5): the stock icons fill 45 of each 64-pixel texture.
+"iwn.icon_uv" = [0.0, 0.0, 0.703125, 0.703125]
+# MAP-404 (Q-1418): the stock worn-out mark travels with the bag's icons into the shop, storage and trade windows,
+# and the trade window marks the partner's worn-out offers.
+"iwn.tints" = [{ when = "durability = 0 & durability_max > 0 & kind != 255", colour = 0x64C81414, windows = ["inventory", "shop", "storage", "trade"], roles = ["inv", "trade_own", "trade_partner"] }]
+"iwn.tint_disabled" = 0xA0282828
+# MAP-404 (IWN-010; 51f 1.7.12): the stock hand takes the first cell of each window's sample area.
+"iwn.hand_cell" = { inventory = "inv", shop = "shop", storage = "storage", trade = "trade_own", hotkeys = "hotkey", item_exchange = "copy" }
+# MAP-404 (IWN-008): weight is shown in whole units with one decimal. `iwn.weight_text` is the string ID of text 2603,
+# whose two directives the strings writer names `{weight:float:1}` and `{capacity:float:1}` (Q-1556). `iwn.money_text`
+# is left unset: MAP-404's `{money:int:grouped}` is the built-in `items.money_text` (IWN-008, Q-1556).
+"iwn.weight_text" = "ko.text.2603"
+"iwn.weight_divisor" = 10
+"iwn.weight_decimals" = 1
+# MAP-404 (IWN-009; 51m 3.5, 6.5): the stock money colour bands; the trade window uses yellow in place of white.
+"iwn.money_colours" = [
+    { at_least = 1000000000, colour = 0xFF00FFF6 },
+    { at_least = 100000000, colour = 0xFFFF00EA },
+    { at_least = 10000000, colour = 0xFFFC9601 },
+    { at_least = 1000000, colour = 0xFF00D939 },
+    { at_least = 100000, colour = 0xFFFFFFFF },
+    { at_least = 10000, colour = 0xFF00FFF6 },
+    { at_least = 1000, colour = 0xFFFF00EA },
+    { at_least = 100, colour = 0xFFFC9601 },
+    { at_least = 10, colour = 0xFF00D939 },
+    { at_least = 0, colour = 0xFFFFFFFF },
+]
+"iwn.trade.money_colours" = [
+    { at_least = 1000000000, colour = 0xFF00FFF6 },
+    { at_least = 100000000, colour = 0xFFFF00EA },
+    { at_least = 10000000, colour = 0xFFFC9601 },
+    { at_least = 1000000, colour = 0xFF00D939 },
+    { at_least = 100000, colour = 0xFFFFFF00 },
+    { at_least = 10000, colour = 0xFF00FFF6 },
+    { at_least = 1000, colour = 0xFFFF00EA },
+    { at_least = 100, colour = 0xFFFC9601 },
+    { at_least = 10, colour = 0xFF00D939 },
+    { at_least = 0, colour = 0xFFFFFF00 },
+]
+"iwn.count_hide_at_most" = 0
+"iwn.count_rules" = [
+    { when = "ko_owner >= 200000000 & ko_owner < 400000000 & rarity in [4, 6, 12] | number = 379006000", show = "none", windows = ["hotkeys"] },
+    { when = "", show = "none", roles = ["shop"] },
+    { when = "kind = 255", show = "durability", windows = ["item_upgrade", "item_compound", "item_seal", "item_exchange"] },
+    { when = "", show = "count", hide_at_most = 1, windows = ["item_upgrade", "item_compound", "item_seal", "item_exchange"] },
+    { when = "ko_stack in [1, 3]", show = "count" },
+    { when = "kind = 255 & ko_stack = 0", show = "durability" },
+]
+# MAP-407 (Q-1414): the stock client tests no item number here and puts a hotkey item on the bar only from the
+# 28-cell bag, area 1 (51m §2.8); the grammar has no brackets, so the two hotkey cases are alternatives.
+"iwn.inventory.right_click" = [
+    { when = "holds_character", action = "seal_info" },
+    { when = "area = 1 & use_skill >= 490000 | area = 1 & ko_hotkey_type", action = "hotkey" },
+    { when = "worn", action = "unequip" },
+    { when = "slots != []", action = "equip" },
+]
+
+# MAP-422 and MAP-749.
+["iwn.services".ko_upgrade]
+result_cells = ["a_result"]
+cells = [
+    { role = 0, controls = ["a_upgrade"] },
+    { role = 1, controls = ["a_m_0", "a_m_1", "a_m_2", "a_m_3", "a_m_4", "a_m_5", "a_m_6", "a_m_7", "a_m_8"] },
+]
+refusals = [
+    { when = "state in [1, 2]", text = "ko.text.10748", colour = 0xFF9B9BFF },
+    { when = "state = 3", text = "ko.text.10760", colour = 0xFF9B9BFF },
+    { when = "state = 4", text = "ko.text.15103", colour = 0xFF9B9BFF },
+]
+failures = [
+    { code = "unavailable", text = "ko.text.6702" },
+    { code = "not_enough_money", text = "ko.text.6703" },
+    { code = "requirements", text = "ko.text.6704" },
+    { text = "ko.text.6702" },
+]
+
+["iwn.services".ko_compound]
+result_cells = ["a_result"]
+cells = [
+    { role = 0, controls = ["a_upgrade_0"] },
+    { role = 1, controls = ["a_m_0", "a_m_1"] },
+    { role = 2, controls = ["a_upgrade_1", "a_upgrade_2"] },
+]
+refusals = [
+    { when = "state in [1, 2]", text = "ko.text.10748", colour = 0xFF9B9BFF },
+    { when = "state = 3", text = "ko.text.10760", colour = 0xFF9B9BFF },
+    { when = "state = 4", text = "ko.text.15103", colour = 0xFF9B9BFF },
+]
+failures = [
+    { code = "unavailable", text = "ko.text.6702" },
+    { code = "not_enough_money", text = "ko.text.6703" },
+    { code = "requirements", text = "ko.text.6704" },
+    { text = "ko.text.6702" },
+]
+
+["iwn.services".ko_seal]
+result_cells = ["area_result"]
+cells = [{ role = 0, controls = ["area_upgrade"] }]
+refusals = [
+    { when = "state in [1, 2]", text = "ko.text.10748", colour = 0xFF9B9BFF },
+    { when = "state = 3", text = "ko.text.10760", colour = 0xFF9B9BFF },
+    { when = "state = 4", text = "ko.text.15103", colour = 0xFF9B9BFF },
+    { when = "ko_stack != 0", text = "ko.text.15101", colour = 0xFF9B9BFF },
+]
+confirms = [
+    { when = "state = 4", text = "ko.text.15111" },
+    { when = "state != 4", text = "ko.text.15110" },
+]
+failures = [
+    { code = "unavailable", text = "ko.text.6702" },
+    { code = "not_enough_money", when = "state != 4", text = "ko.text.15114" },
+    { code = "not_enough_money", text = "ko.text.15116" },
+    { when = "state != 4", text = "ko.text.15115" },
+    { text = "ko.text.15116" },
+]
+
+["iwn.services".ko_exchange]
+result_cells = ["a_m_1", "a_m_0", "a_m_2"]
+prompts = { idle = "ko.text.6710", staged = "ko.text.6711", rolling = "ko.text.6712" }
+cells = [{ role = 0, controls = ["a_piece"] }]
+refusals = [
+    { when = "state in [1, 2]", text = "ko.text.10748", colour = 0xFF9B9BFF },
+    { when = "state = 3", text = "ko.text.10760", colour = 0xFF9B9BFF },
+    { when = "state = 4", text = "ko.text.15103", colour = 0xFF9B9BFF },
+]
+failures = [
+    { code = "unavailable", text = "ko.text.6702" },
+    { code = "not_enough_money", text = "ko.text.6703" },
+    { code = "requirements", text = "ko.text.6704" },
+    { text = "ko.text.6716" },
+]
+
+["iwn.services".familiar]
+result_cells = ["area_result"]
+level_from = { role = 1, column = "ko_familiar_level", text = "ko.text.14038" }
+cells = [
+    { role = 0, controls = ["area_upgrade"] },
+    { role = 1, controls = ["area_item0", "area_item1", "area_item2"] },
+]
+text_when = [
+    { role = 0, condition = "familiar = egg" },
+    { role = 1, condition = "ko_marker = 252" },
+]
+confirms = [
+    { when = "familiar = egg", text = "ko.text.14009" },
+    { when = "ko_marker = 252", text = "ko.text.14022" },
+]
+needs_target = [{ role = 1, text = "ko.text.14027" }]
+final_name = true
+refusals = [{ when = "state = 3", text = "ko.text.10760" }]
+# KOP-267: a scroll without a recipe (the image-change scrolls and 900187000) is refused with `requirements`.
+failures = [{ code = "requirements", text = "ko.text.14026" }]

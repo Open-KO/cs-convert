@@ -1,0 +1,138 @@
+# Release builds of cs-convert, started by hand from the Actions tab. The workflow tests the workspace on Windows,
+# builds the converter for Linux and Windows, and drafts a GitHub release with both downloads and their SHA256SUMS.
+# A maintainer reviews and publishes the draft.
+name: release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Cargo fetches the Crescent Siege engine crates from their public repository with the git command line
+  # (.cargo/config.toml). No credentials are needed, so git must fail rather than wait for a password prompt.
+  GIT_TERMINAL_PROMPT: '0'
+  GCM_INTERACTIVE: never
+
+jobs:
+  # The workspace's tests on Windows. Tests that need a Knight Online client or server data skip themselves,
+  # because those variables are not set here.
+  windows-tests:
+    runs-on: windows-2025
+    env:
+      # Full debug info for every test target outgrows the runner's disk; line tables keep panic line numbers.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+    steps:
+      # Git on the Windows runners checks text out with CRLF line endings. Tests compare committed text files
+      # byte for byte, and bash can't run a script with CRLF line endings.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Tests
+        shell: bash
+        run: cargo test --workspace --locked
+
+  # The Linux download. Ubuntu 22.04 links against an older glibc, so the program also runs on older distributions.
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      # The build compiles bundled C and C++ sources (the Luau script engine, zstd and BLAKE3); it needs a C and
+      # C++ compiler and no system libraries.
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build
+        run: cargo build --release --locked -p cs-convert
+      - name: Package
+        run: tools/release/package.sh linux-x86-64 dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: download-linux-x86-64
+          path: dist/cs-convert-*.tar.gz
+          if-no-files-found: error
+
+  # The Windows download. It waits for the Windows tests, so a failing test stops the release.
+  build-windows:
+    needs: windows-tests
+    runs-on: windows-2025
+    steps:
+      # As above: the packaged README.md keeps LF line endings, and bash runs the packaging script.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p cs-convert
+      - name: Package
+        shell: bash
+        run: tools/release/package.sh windows-x86-64 dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: download-windows-x86-64
+          path: dist/cs-convert-*.zip
+          if-no-files-found: error
+
+  # A draft release of this commit, tagged v<version> when it is published, with both downloads and SHA256SUMS.
+  draft:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: download-*
+          path: dist
+          merge-multiple: true
+      - name: Check the downloads and write SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tools/release/version.sh)
+          assets=("cs-convert-$version-linux-x86-64.tar.gz" "cs-convert-$version-windows-x86-64.zip")
+          expected=$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)
+          found=$(cd dist && find . -type f -printf '%P\n' | LC_ALL=C sort)
+          if [[ $found != "$expected" ]]; then
+            printf '::error::expected exactly these downloads:\n%s\nfound:\n%s\n' "$expected" "$found"
+            exit 1
+          fi
+          (cd dist && sha256sum -- "${assets[@]}" > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Draft the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(tools/release/version.sh)
+          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "cs-convert $version" \
+            --notes "Built from $GITHUB_SHA. Check the downloads against SHA256SUMS." \
+            "dist/cs-convert-$version-linux-x86-64.tar.gz" "dist/cs-convert-$version-windows-x86-64.zip" \
+            dist/SHA256SUMS

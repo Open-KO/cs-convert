@@ -1,0 +1,1380 @@
+//! Registry names and placement from MAP-126, MAP-198, and 51f §1.5.
+
+use serde::Serialize;
+use toml::{Table, Value};
+
+use super::*;
+use crate::server::{clans, war};
+
+#[derive(Clone, Default, Serialize)]
+struct Window {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    styles: Vec<WindowStyle>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    save_position: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slide: Option<Slide>,
+    // LAY-040 `template` (UIS-027): never shown itself; behaviour shows copies of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    template: bool,
+}
+
+#[derive(Clone, Serialize)]
+struct Slide {
+    from: &'static str,
+    speed: u32,
+    min_step: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed_out: Option<u32>,
+}
+
+pub(super) fn window_registry(
+    table: &UiTable,
+    context: &ConversionContext<'_>,
+) -> FormatResult<(Vec<u8>, bool)> {
+    let mut windows = BTreeMap::new();
+    let mut substituted_report_check = false;
+    let reserved: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
+    for column in (2..=COLUMN_COUNT).filter(|&column| !unregistered(column)) {
+        let name = window_name(column).map_or_else(
+            || {
+                column_stem(table, column)
+                    .filter(|stem| {
+                        !stem.starts_with("column_")
+                            && !reserved.contains(stem.as_str())
+                            && !windows.contains_key(stem)
+                    })
+                    .unwrap_or_else(|| format!("column_{column}"))
+            },
+            str::to_owned,
+        );
+        let (place, mut styles, slide) = placement(&name);
+        for style in client_styles(&name) {
+            if !styles.contains(&style) {
+                styles.push(style);
+            }
+        }
+        let mut window = Window {
+            layout: column_layout(table, column, context)?,
+            place,
+            styles,
+            slide,
+            save_position: matches!(name.as_str(), "chat" | "info_box" | "hotkeys" | "minimap"),
+            // MAP-741 row 208: the familiar's speech balloon is a template.
+            template: name == "familiar_balloon",
+        };
+        if name == "report_check" && window.layout.is_none() {
+            let fallback = Target::Layout.asset_id("ui_us/co_check_us.uif")?;
+            if context
+                .package
+                .is_some_and(|package| package.asset(&fallback).is_some())
+            {
+                window.layout = Some(Value::String(fallback.to_string()));
+                substituted_report_check = true;
+            }
+        }
+        if name == "world_map" {
+            let mut variants = Vec::new();
+            for (width, column) in [(0, 147), (1280, 148), (1600, 149)] {
+                if let Some(layout) =
+                    layout_id(table.rows.iter().find(|row| row.nation == 2), column, context)?
+                {
+                    variants.push(Value::Table(Table::from_iter([
+                        ("min_width".into(), Value::Integer(width)),
+                        ("layout".into(), Value::String(layout)),
+                    ])));
+                }
+            }
+            if !variants.is_empty() {
+                window.place = Some(Value::Table(Table::from_iter([(
+                    "by_width".into(),
+                    Value::Array(variants),
+                )])));
+            }
+        }
+        windows.insert(name, window);
+    }
+    // MAP-402 (Q-1561): the pages shown as tabs of `status` (`status_page`, `friends`, and CSC-020's clan and knights
+    // pages) are placed against the frame at their root's origin in the frame's file coordinates, so they follow it
+    // through its slide (the stock pages are children of the frame). LAY-041 sets a `top-left` anchor with `after`
+    // above its reference, so the page is anchored `bottom-left` with the frame's height taken off the offset: its
+    // top lands at the frame's top plus the origin (MAP-402, Q-1562).
+    for (page, column) in [("status_page", 8), ("friends", 11), ("clan", 9), ("clan_alt", 73)] {
+        if let Some(window) = windows.get_mut(page)
+            && let Some(offset) = page_offset(table, column, context)?
+        {
+            window.place = Some(anchor("bottom-left", offset, Some("status")));
+        }
+    }
+    if let Some(shop) = windows.get("shop").cloned() {
+        windows.insert("mall".into(), shop);
+    }
+    // MAP-636: the siege's child dialog uses the same layout (column 100) as the nation confirmation.
+    if let Some(confirm) = windows.get("nation_confirm").cloned() {
+        windows.insert("confirm_box".into(), confirm);
+    }
+    Ok((toml::to_string(&windows)?.into_bytes(), substituted_report_check))
+}
+
+/// UI resource table columns that get no window.
+fn unregistered(column: usize) -> bool {
+    matches!(
+        column,
+        TARGET_SHAPE
+            // MAP-230 and MAP-700: `Co_Help`.
+            | 22
+            // MAP-445: the exchange window nothing opens and the storage password window.
+            | 34 | 107
+            // MAP-210 (51j §12.1): `co_Dead`, loaded but never shown.
+            | 53
+            // MAP-819: the store window and the web page window.
+            | 79 | 109
+            // MAP-821: the user item rental windows (`co_rental_*` after `npc_menu_rental`).
+            | 113..=117
+            // MAP-230 (KOP-099): the video recording windows.
+            | 223..=225
+    )
+}
+
+/// UI resource table columns whose layout files are not converted either: MAP-819's store and web page windows
+/// (79, 109), MAP-445's storage password window (107, "not shipped") and, as in MAP-819 (Q-1553), the "not
+/// registered" columns of MAP-210 (53), MAP-821 (113 to 117) and MAP-230 (223 to 225). MAP-700's column 22 is
+/// `profile::helper::omit_asset`'s. MAP-445's column 34 is only "not registered": its layout stays an asset.
+pub(super) fn unconverted(column: usize) -> bool {
+    matches!(column, 53 | 79 | 107 | 109 | 113..=117 | 223..=225)
+}
+
+/// The layout files of the `unconverted` columns (51g §2.4: every row names `ui_us\<stem>_us.uif`, and these
+/// stems are the same in both rows).
+pub(crate) fn unconverted_file(key: &str) -> bool {
+    matches!(
+        key.rsplit('/').next(),
+        Some(
+            "co_shoppingmall_us.uif"
+                | "co_webpage_us.uif"
+                | "co_inn_password_us.uif"
+                // Q-1553: MAP-210's column 53, MAP-821's 113 to 117 and MAP-230's 223 to 225.
+                | "co_dead_us.uif"
+                | "co_rental_transaction_us.uif"
+                | "co_rental_entry_us.uif"
+                | "co_rental_item_us.uif"
+                | "co_rental_message_us.uif"
+                | "co_rental_count_us.uif"
+                | "co_movie_save_us.uif"
+                | "co_movie_resolution_us.uif"
+                | "co_movie_result_us.uif"
+        )
+    )
+}
+
+fn layout_id(
+    row: Option<&UiRow>,
+    column: usize,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<String>> {
+    let Some(path) = row
+        .and_then(|row| row.path(column))
+        .filter(|path| !path.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(source) = context.resolve(path).filter(|key| extension(key) == Some("uif")) else {
+        return Ok(None);
+    };
+    let id = Target::Layout.asset_id(source)?;
+    Ok(context
+        .package
+        .is_some_and(|package| package.asset(&id).is_some())
+        .then(|| id.to_string()))
+}
+
+/// MAP-402: a status page's root origin less the frame's (column 7), with the frame's height taken off y for the
+/// `bottom-left` anchor, from the converted layouts of the first nation row (1, then 2) whose frame and page
+/// layouts both converted.
+fn page_offset(
+    table: &UiTable,
+    column: usize,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<[i32; 2]>> {
+    for nation in [1, 2] {
+        let row = table.rows.iter().find(|row| row.nation == nation);
+        if let (Some([frame_x, frame_y, _, frame_bottom]), Some([page_x, page_y, _, _])) =
+            (root_rect(row, 7, context)?, root_rect(row, column, context)?)
+        {
+            return Ok(Some([
+                page_x - frame_x,
+                page_y - frame_y - (frame_bottom - frame_y),
+            ]));
+        }
+    }
+    Ok(None)
+}
+
+/// The root rect of the converted layout a row's column names (its file coordinates, MAP-120).
+fn root_rect(
+    row: Option<&UiRow>,
+    column: usize,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<Rect>> {
+    let (Some(id), Some(package)) = (layout_id(row, column, context)?, context.package) else {
+        return Ok(None);
+    };
+    let Some(asset) = package.asset(&id.parse()?) else {
+        return Ok(None);
+    };
+    Ok(Some(layout::read(&asset.bytes)?.root.rect))
+}
+
+fn column_layout(
+    table: &UiTable,
+    column: usize,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<Value>> {
+    let fixed_nation = match column {
+        40 | 100 | 104 | 111 | 131 => Some(1),
+        26 | 27 | 28 | 54 | 55 | 120 | 122 | 130 | 179 | 195 | 216 => Some(2),
+        _ => None,
+    };
+    if let Some(nation) = fixed_nation {
+        return Ok(layout_id(
+            table.rows.iter().find(|row| row.nation == nation),
+            column,
+            context,
+        )?
+        .map(Value::String));
+    }
+    let mut layouts = Table::new();
+    for nation in [1, 2] {
+        if let Some(layout) = layout_id(
+            table.rows.iter().find(|row| row.nation == nation),
+            column,
+            context,
+        )? {
+            layouts.insert(nation.to_string(), Value::String(layout));
+        }
+    }
+    Ok((!layouts.is_empty()).then_some(Value::Table(layouts)))
+}
+
+fn window_name(column: usize) -> Option<&'static str> {
+    Some(match column {
+        // MAP-198 uses zero-based columns. This function uses the 51g one-based numbers.
+        27 => "message_box",
+        28 => "loading",
+        54 => "loading_elmorad",
+        55 => "loading_karus",
+        100 => "nation_confirm",
+        119 => "login",
+        120 => "world_entry",
+        121 => "character_select",
+        122 => "character_create",
+        130 => "nation_select",
+        131 => "splash",
+        155 => "rename",
+        179 => "loading_event",
+        216 => "loading_moon",
+        // Names used by the HUD and item windows.
+        4 => "chat",
+        5 => "info_box",
+        7 => "status",
+        8 => "status_page",
+        12 => "inventory",
+        13 => "shop",
+        14 => "loot",
+        15 => "target_bar",
+        17 => "skills",
+        18 => "hotkeys",
+        20 => "party",
+        21 => "party_board",
+        33 => "warp_list",
+        43 => "reset_bill",
+        52 => "npc_prompt",
+        110 => "board_party_dialog",
+        162 => "quest_popup",
+        163 => "npc_dialogue",
+        164 => "npc_dialogue_menu",
+        165 => "quest_viewer",
+        166 => "quest_map",
+        167 => "quest_reward",
+        168 => "quest_complete",
+        169 => "story_top",
+        170 => "story_middle",
+        171 => "story_bottom",
+        192 => "board_seeker_dialog",
+        193 => "party_ask_bar",
+        194 => "party_ask",
+        212 => "quest_tracker",
+        // MAP-741's familiar windows and the war catapult (MAP-210 gives them client-set styles).
+        97 => "catapult",
+        132 => "companion_commands",
+        185 => "familiar_state",
+        186 => "familiar_items",
+        187 => "familiar_skills",
+        188 => "familiar_bar",
+        190 => "familiar_vitals",
+        208 => "familiar_balloon",
+        23 => "notice",
+        24 => "character_create_legacy",
+        25 => "character_select_legacy",
+        29 => "item_info",
+        30 => "trade",
+        31 => "count_dialog",
+        32 => "npc_menu",
+        35 => "repair_tip",
+        39 => "class_change",
+        40 => "end_screen",
+        41 => "storage",
+        42 => "npc_menu_change",
+        44 => "npc_menu_inn",
+        46 => "sale_board",
+        47 => "sale_board_select",
+        48 => "sale_board_edit",
+        49 => "sale_board_memo",
+        59 => "item_upgrade",
+        67 => "stall_setup",
+        68 => "stall_buy",
+        69 => "stall_board",
+        70 => "stall_price",
+        71 => "stall_count",
+        72 => "stall_confirm",
+        144 => "stall_advert",
+        181 => "stall_board_wide",
+        154 => "showcase",
+        191 => "preview",
+        195 => "char_seal",
+        196 => "char_seal_items",
+        197 => "char_seal_info",
+        221 => "fortune",
+        76 => "command_list",
+        77 => "command_prompt",
+        105 => "help",
+        85 => "exit_menu",
+        86 => "resurrection",
+        98 => "form_choice",
+        112 => "npc_menu_rental",
+        142 => "item_compound",
+        143 => "npc_menu_anvil",
+        145 => "item_exchange",
+        147 => "world_map",
+        148 => "world_map_1280",
+        149 => "world_map_1600",
+        156 => "buff_bar",
+        157 => "task_bar",
+        158 => "task_bar_sub",
+        159 => "hp_bar",
+        160 => "minimap",
+        161 => "helper",
+        184 => "familiar",
+        189 => "familiar_service",
+        177 => "top_notice",
+        180 => "durability",
+        183 => "item_seal",
+        _ => return clans::window_name(column).or_else(|| war::window_name(column)),
+    })
+}
+
+fn column_stem(table: &UiTable, column: usize) -> Option<String> {
+    let path = table
+        .rows
+        .iter()
+        .find_map(|row| row.path(column).filter(|path| !path.is_empty()))?;
+    let folded = fold(path);
+    let stem = folded.rsplit('/').next()?.strip_suffix(".uif")?;
+    let stem = stem.strip_suffix("_us").unwrap_or(stem);
+    (!stem.is_empty()).then(|| stem.to_owned())
+}
+
+/// MAP-210's client-set styles (51f §1.4; Q-1086) and MAP-122's `passes_escape` (Q-1034, Q-1087), added to the
+/// styles the window's placement row gives.
+fn client_styles(name: &str) -> Vec<WindowStyle> {
+    use WindowStyle::*;
+    let mut styles = match name {
+        "hp_bar"
+        | "minimap"
+        | "chat"
+        | "info_box"
+        | "hotkeys"
+        | "buff_bar"
+        | "top_notice"
+        | "target_bar"
+        | "task_bar"
+        | "durability"
+        | "event_strip_premium"
+        | "event_strip_notice"
+        | "event_strip_quest"
+        | "familiar_bar"
+        | "familiar_vitals" => vec![NeverFocus, KeepOnHideAll],
+        "party" | "resurrection" | "catapult" | "quest_complete" | "quest_tracker" | "fortune"
+        | "war_timer" | "familiar_state" | "familiar_items" | "familiar_skills" => vec![KeepOnHideAll],
+        "quest_popup" | "repair_tip" => vec![AlwaysOnTop, NeverFocus],
+        "count_dialog" | "vote_board" => vec![AlwaysOnTop],
+        // MAP-541 (Q-1493): the stock client sets style 0x20 on the quest viewer.
+        "quest_viewer" => vec![HideOnMove],
+        _ => vec![],
+    };
+    // MAP-122: the stock hot-key bar, state bar, chat, message, party and familiar hot-key windows pass Escape on.
+    if matches!(
+        name,
+        "hotkeys" | "hp_bar" | "chat" | "info_box" | "party" | "familiar_bar"
+    ) {
+        styles.push(PassesEscape);
+    }
+    // MAP-122 (Q-1087): these stock windows can take focus but do nothing on Escape.
+    if matches!(
+        name,
+        "loot"
+            | "item_exchange"
+            | "npc_menu_anvil"
+            | "quest_reward"
+            | "quest_complete"
+            | "quest_tracker"
+            | "class_change"
+            | "mail_address"
+            | "resurrection"
+            | "catapult"
+            | "war_timer"
+    ) {
+        styles.push(IgnoresEscape);
+    }
+    styles
+}
+
+/// A LAY-041 `anchor` placement.
+fn anchor(edge: &str, offset: [i32; 2], after: Option<&str>) -> Value {
+    let mut fields = Table::from_iter([
+        ("edge".into(), Value::String(edge.into())),
+        (
+            "offset".into(),
+            Value::Array(offset.map(|v| Value::Integer(i64::from(v))).to_vec()),
+        ),
+    ]);
+    if let Some(after) = after {
+        fields.insert("after".into(), Value::String(after.into()));
+    }
+    Value::Table(Table::from_iter([("anchor".into(), Value::Table(fields))]))
+}
+
+fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
+    use WindowStyle::*;
+    let simple = |place: &str| Value::String(place.into());
+    let slide = |from, speed, speed_out| {
+        Some(Slide {
+            from,
+            speed,
+            min_step: 2,
+            speed_out,
+        })
+    };
+    let right = || anchor("top-right", [0, 10], None);
+    let centre = || simple("centre_on_show");
+    if matches!(name, "quest_tracker" | "quest_complete") {
+        return (None, vec![], None);
+    }
+    let (place, styles, slide) = match name {
+        "splash" | "login" | "nation_select" | "loading" | "loading_karus" | "loading_elmorad"
+        | "loading_event" | "loading_moon" | "end_screen" | "command_prompt" | "world_map_1280"
+        | "world_map_1600" => (simple("centre"), vec![], None),
+        "character_select" => (anchor("bottom", [0, -10], None), vec![], None),
+        "character_create" => (simple("full_viewport"), vec![], None),
+        "message_box"
+        | "nation_confirm"
+        | "rename"
+        | "exit_menu"
+        | "resurrection"
+        | "count_dialog"
+        | "npc_menu"
+        | "npc_menu_inn"
+        | "npc_menu_anvil"
+        | "npc_menu_change"
+        | "co_msgboxok"
+        | "co_msgboxok_king"
+        | "co_msgboxokcancel_king"
+        | "co_endmessage" => (centre(), vec![], None),
+        "reset_bill" | "board_party_dialog" | "board_seeker_dialog" | "quest_map" => (centre(), vec![], None),
+        // MAP-541 row 167 (Q-1565): the stock reward window re-centres on every reward list.
+        "quest_reward" => (centre(), vec![], None),
+        // MAP-541 (Q-1150): the talk window is centred once after loading, not on every show.
+        "npc_dialogue" => (simple("centre"), vec![HidesOthers, HideOnMove], None),
+        "npc_dialogue_menu" | "npc_prompt" | "warp_list" => (centre(), vec![HidesOthers, HideOnMove], None),
+        // MAP-541 (Q-1095): the party window sits at the right edge, y 80, placed again on resize.
+        "party" => (anchor("top-right", [0, 80], None), vec![], None),
+        "quest_popup" => (anchor("bottom-left", [0, -41], None), vec![], None),
+        "party_ask" => (anchor("bottom-left", [0, -41], None), vec![], None),
+        // MAP-210 (LAY-041, Q-1537): the story windows stretch with the viewport; only `story_top` enlarges its text.
+        "story_top" | "story_middle" | "story_bottom" => (
+            Value::Table(Table::from_iter([(
+                "scaled".into(),
+                Value::Table(Table::from_iter([("fonts".into(), (name == "story_top").into())])),
+            )])),
+            vec![AlwaysOnTop],
+            None,
+        ),
+        "world_map" => (simple("centre"), vec![HidesOthers], None),
+        "help" => (centre(), vec![HidesOthers, HideOnMove], None),
+        "clan_name"
+        | "clan_points"
+        | "clan_points_menu"
+        | "clan_points_method"
+        | "clan_donations"
+        | "clan_transfer"
+        | "symbol_source"
+        | "symbol_preview"
+        | "symbol_preview_char"
+        | "room_create" => (centre(), vec![], None),
+        "ranking_ladder" => (centre(), vec![NeverFocus], None),
+        "player_menu" => return (None, vec![HideOnMove], None),
+        "room_enter" => (centre(), vec![HideOnMove], None),
+        "name_change" | "name_change_ok" | "name_change_confirm" => {
+            (centre(), vec![AlwaysOnTop, HidesOthers, HideOnMove], None)
+        }
+        "mail" => (anchor("top-left", [0, 80], None), vec![], None),
+        "mail_read" => (anchor("right", [0, 0], Some("mail")), vec![], None),
+        "cloak_palette" => (anchor("right", [0, 0], Some("cloak_shop")), vec![], None),
+        "cloak_shop" => (
+            Value::Table(Table::from_iter([(
+                "centre_on_show".into(),
+                Value::Table(Table::from_iter([(
+                    "offset".into(),
+                    Value::Array(vec![Value::Integer(-30), Value::Integer(0)]),
+                )])),
+            )])),
+            vec![],
+            None,
+        ),
+        "form_choice" => (right(), vec![], slide("right", 2000, None)),
+        "stall_setup" | "stall_buy" | "stall_advert" | "preview" | "npc_menu_rental" => {
+            (simple("centre"), vec![HidesOthers, HideOnMove], None)
+        }
+        "stall_board" | "stall_board_wide" => return (None, vec![NeverFocus], None),
+        "sale_board" | "sale_board_select" | "sale_board_memo" => (centre(), vec![], None),
+        "sale_board_edit" | "stall_price" | "stall_count" | "stall_confirm" => {
+            (centre(), vec![ExclusiveMouse], None)
+        }
+        "char_seal" => (right(), vec![HideOnMove], None),
+        "char_seal_items" => (right(), vec![HidesOthers, HideOnMove], None),
+        "char_seal_info" => (anchor("top-left", [0, 0], None), vec![], None),
+        "fortune" => (simple("centre"), vec![], None),
+        "showcase" => (
+            Value::Table(Table::from_iter([(
+                "centre".into(),
+                Value::Table(Table::from_iter([(
+                    "offset".into(),
+                    Value::Array(vec![0.into(), (-200).into()]),
+                )])),
+            )])),
+            vec![NeverFocus],
+            None,
+        ),
+        "familiar_service" => (centre(), vec![HidesOthers, HideOnMove], None),
+        // MAP-741 (51u §4.1; 51f §1.5 sliding panels; Q-1571): the frame is anchored top-right at y 10 and slides in
+        // from the right edge.
+        "familiar" => (right(), vec![], slide("right", 5000, None)),
+        // MAP-741 (51u §12; 51f §1.5 sliding panels): slides in from the left edge to x 0 at y 80.
+        "companion_commands" => (
+            anchor("top-left", [0, 80], None),
+            vec![],
+            slide("left", 5000, None),
+        ),
+        "hp_bar" => (anchor("top-left", [0, 0], None), vec![], None),
+        "minimap" => (anchor("bottom-left", [0, 0], Some("hp_bar")), vec![], None),
+        "task_bar" => (anchor("bottom-left", [0, 0], None), vec![], None),
+        "task_bar_sub" => (
+            anchor("top-left", [0, 2], Some("task_bar")),
+            vec![HideOnMove],
+            None,
+        ),
+        "chat" => (anchor("top-left", [0, 0], Some("task_bar")), vec![], None),
+        "info_box" => (anchor("top-right", [0, 0], Some("task_bar")), vec![], None),
+        "hotkeys" => (anchor("top", [50, 0], Some("task_bar")), vec![], None),
+        "target_bar" | "top_notice" => (anchor("top", [0, 0], None), vec![], None),
+        "durability" => (anchor("bottom-right", [0, -220], None), vec![], None),
+        "inventory" | "skills" => (right(), vec![DockRight], slide("right", 5000, None)),
+        "trade" | "storage" | "shop" => (right(), vec![DockRight, HideOnMove], None),
+        "item_upgrade" | "item_compound" | "item_exchange" | "item_seal" => {
+            (right(), vec![DockRight, HidesOthers, HideOnMove], None)
+        }
+        "status" => (
+            anchor("top-left", [0, 90], None),
+            vec![DockLeft],
+            slide("left", 5000, None),
+        ),
+        "notice" => (right(), vec![], slide("right", 5000, Some(2000))),
+        "command_list" => (right(), vec![DockRight], slide("right", 2500, None)),
+        _ => return (None, vec![], None),
+    };
+    (Some(place), styles, slide)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn styles(name: &str) -> Vec<WindowStyle> {
+        let (_, mut styles, _) = placement(name);
+        for style in client_styles(name) {
+            if !styles.contains(&style) {
+                styles.push(style);
+            }
+        }
+        styles
+    }
+
+    // TST-044 (Q-1086, Q-1087): MAP-210's client-set styles and MAP-122's `passes_escape` and `ignores_escape`
+    // windows.
+    #[test]
+    fn map_210_client_set_styles_and_map_122_passes_escape() {
+        use WindowStyle::*;
+        assert_eq!(styles("hp_bar"), [NeverFocus, KeepOnHideAll, PassesEscape]);
+        assert_eq!(styles("durability"), [NeverFocus, KeepOnHideAll]);
+        assert_eq!(styles("event_strip_quest"), [NeverFocus, KeepOnHideAll]);
+        assert_eq!(styles("familiar_bar"), [NeverFocus, KeepOnHideAll, PassesEscape]);
+        assert_eq!(styles("party"), [KeepOnHideAll, PassesEscape]);
+        assert_eq!(styles("catapult"), [KeepOnHideAll, IgnoresEscape]);
+        assert_eq!(styles("quest_tracker"), [KeepOnHideAll, IgnoresEscape]);
+        assert_eq!(styles("war_timer"), [KeepOnHideAll, IgnoresEscape]);
+        for name in [
+            "loot",
+            "item_exchange",
+            "npc_menu_anvil",
+            "quest_reward",
+            "class_change",
+            "mail_address",
+        ] {
+            assert!(styles(name).contains(&IgnoresEscape), "{name}");
+        }
+        assert_eq!(styles("familiar_skills"), [KeepOnHideAll]);
+        assert_eq!(styles("quest_popup"), [AlwaysOnTop, NeverFocus]);
+        assert_eq!(styles("repair_tip"), [AlwaysOnTop, NeverFocus]);
+        assert_eq!(styles("count_dialog"), [AlwaysOnTop]);
+        assert_eq!(styles("vote_board"), [AlwaysOnTop]);
+        assert_eq!(styles("npc_dialogue"), [HidesOthers, HideOnMove]);
+        // TST-044 (Q-1493): MAP-541 row 165.
+        assert_eq!(styles("quest_viewer"), [HideOnMove]);
+        // MAP-210 rows 169 – 171 (LAY-041, Q-1537): scaled, and only `story_top` scales its fonts.
+        for (name, fonts) in [
+            ("story_top", true),
+            ("story_middle", false),
+            ("story_bottom", false),
+        ] {
+            let (place, styles, _) = placement(name);
+            assert_eq!(place.unwrap()["scaled"]["fonts"].as_bool(), Some(fonts), "{name}");
+            assert_eq!(styles, [AlwaysOnTop], "{name}");
+        }
+        assert_eq!(window_name(188), Some("familiar_bar"));
+        assert_eq!(window_name(190), Some("familiar_vitals"));
+        assert_eq!(window_name(97), Some("catapult"));
+    }
+
+    /// A stock UI resource table (51g §1, §2.4) with both nations' rows naming `paths` (one-based column, path),
+    /// read back by the stock reader.
+    fn ui_table(paths: &[(usize, &str)]) -> UiTable {
+        UiTable::from_slice(&ui_table_bytes(paths)).unwrap()
+    }
+
+    /// The stock file bytes of `ui_table`.
+    fn ui_table_bytes(paths: &[(usize, &str)]) -> Vec<u8> {
+        let paths: Vec<_> = paths.iter().map(|&(column, path)| (column, [path; 2])).collect();
+        ui_table_by_nation(&paths)
+    }
+
+    /// A stock UI resource table whose nation rows 1 and 2 name `paths` (one-based column, [row 1, row 2]).
+    fn ui_table_by_nation(paths: &[(usize, [&str; 2])]) -> Vec<u8> {
+        let mut bytes: Vec<_> = std::iter::once(COLUMN_COUNT as u32)
+            .chain(std::iter::once(6))
+            .chain(std::iter::repeat_n(7, COLUMN_COUNT - 1))
+            .chain(std::iter::once(2))
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        for nation in [1_u32, 2] {
+            bytes.extend(nation.to_le_bytes());
+            for column in 2..=COLUMN_COUNT {
+                let path = paths
+                    .iter()
+                    .find(|(named, _)| *named == column)
+                    .map_or("", |(_, path)| path[nation as usize - 1]);
+                bytes.extend((path.len() as u32).to_le_bytes());
+                bytes.extend(path.bytes());
+            }
+        }
+        let mut key = 0x0816_u16;
+        for byte in &mut bytes {
+            *byte ^= (key >> 8) as u8;
+            key = key
+                .wrapping_add(u16::from(*byte))
+                .wrapping_mul(0x6081)
+                .wrapping_add(0x1608);
+        }
+        bytes
+    }
+
+    fn registry(paths: &[(usize, &str)]) -> cs_formats::layout::registry::WindowRegistry {
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let context = ConversionContext {
+            index: &index,
+            parsed: &BTreeMap::new(),
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
+        };
+        let (bytes, _) = window_registry(&ui_table(paths), &context).unwrap();
+        cs_formats::layout::registry::read(&bytes).unwrap()
+    }
+
+    // MAP-210, MAP-230, MAP-445, MAP-819 and MAP-821: the columns the spec leaves out get no window, under a stem
+    // or a column name; their neighbours keep theirs.
+    #[test]
+    fn map_230_445_819_821_excluded_columns_are_not_registered() {
+        let excluded = [
+            (22, "co_help"),
+            (34, "ka_change"),
+            (53, "co_dead"),
+            (79, "co_shoppingmall"),
+            (107, "co_inn_password"),
+            (109, "co_webpage"),
+            (113, "co_rental_transaction"),
+            (114, "co_rental_entry"),
+            (115, "co_rental_item"),
+            (116, "co_rental_message"),
+            (117, "co_rental_count"),
+            (223, "co_movie_save"),
+            (224, "co_movie_resolution"),
+            (225, "co_movie_result"),
+        ];
+        let mut paths: Vec<_> = excluded
+            .iter()
+            .map(|(column, stem)| (*column, format!("UI_us\\{stem}_us.uif")))
+            .collect();
+        paths.push((108, "UI_us\\co_rookietip_us.uif".into()));
+        paths.push((112, "UI_us\\co_rental_npc_us.uif".into()));
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, path)| (*column, path.as_str()))
+            .collect();
+        let windows = registry(&paths);
+        for (column, stem) in excluded {
+            assert!(!windows.contains_key(stem), "{stem}");
+            assert!(!windows.contains_key(&format!("column_{column}")), "{column}");
+        }
+        // A column without a registry name keeps its stem; MAP-821 keeps the rental NPC menu (column 112).
+        assert!(windows.contains_key("co_rookietip"));
+        assert!(windows.contains_key("npc_menu_rental"));
+    }
+
+    // MAP-819 and MAP-445: the layouts of columns 79, 109 and 107 do not become assets, even with `--all`; nor do
+    // those of MAP-210's column 53, MAP-821's 113 to 117 and MAP-230's 223 to 225 (Q-1553). The layout of MAP-445's
+    // column 34, only "not registered", does, without a window. MAP-741 row 208: `familiar_balloon` is a LAY-040
+    // template.
+    #[test]
+    fn map_819_445_unconverted_layouts_and_map_741_balloon_template() {
+        const LAYOUT: &[u8] = include_bytes!("../../../../ko-formats/fuzz/seed_corpus/uif_read/controls.uif");
+        let unconverted = [
+            (79, "co_shoppingmall"),
+            (107, "co_inn_password"),
+            (109, "co_webpage"),
+            (53, "co_dead"),
+            (113, "co_rental_transaction"),
+            (114, "co_rental_entry"),
+            (115, "co_rental_item"),
+            (116, "co_rental_message"),
+            (117, "co_rental_count"),
+            (223, "co_movie_save"),
+            (224, "co_movie_resolution"),
+            (225, "co_movie_result"),
+        ];
+        let unregistered_only = [(34, "ka_change")];
+        let registered = [(108, "co_rookietip"), (208, "co_pet_balloon")];
+        let columns = || unconverted.iter().chain(&unregistered_only).chain(&registered);
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("ui_us")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        for (_, stem) in columns() {
+            std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), LAYOUT).unwrap();
+        }
+        let paths: Vec<_> = columns()
+            .map(|(column, stem)| (*column, format!("UI_us\\{stem}_us.uif")))
+            .collect();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, path)| (*column, path.as_str()))
+            .collect();
+        std::fs::write(root.join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
+        let index = ClientIndex::build(root).unwrap();
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        let asset = |package: &Package, stem: &str| {
+            let id = Target::Layout.asset_id(&format!("ui_us/{stem}_us.uif")).unwrap();
+            package.asset(&id).map(|asset| asset.bytes.clone())
+        };
+        for all in [false, true] {
+            let options = crate::report::RunOptions {
+                all,
+                only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+                ..Default::default()
+            };
+            let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+            assert!(report.errors.is_empty(), "all = {all}");
+            for (_, stem) in unconverted {
+                assert!(asset(&package, stem).is_none(), "{stem}, all = {all}");
+                // CONV-012: listed as unused, and the table's reference is not reported missing.
+                assert!(
+                    report.unused_files.contains(&format!("ui_us/{stem}_us.uif")),
+                    "{stem}"
+                );
+                assert!(
+                    report
+                        .missing_references
+                        .iter()
+                        .all(|missing| !fold(&missing.reference).contains(stem)),
+                    "{stem}, all = {all}"
+                );
+            }
+            for (_, stem) in unregistered_only.into_iter().chain(registered) {
+                let bytes = asset(&package, stem).unwrap_or_else(|| panic!("{stem}, all = {all}"));
+                layout::read(&bytes).unwrap();
+            }
+            let bytes = &package
+                .asset(&layout::registry::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes;
+            let windows = layout::registry::read(bytes).unwrap();
+            for (column, stem) in unconverted.into_iter().chain(unregistered_only) {
+                assert!(!windows.contains_key(stem), "{stem}");
+                assert!(!windows.contains_key(&format!("column_{column}")), "{column}");
+            }
+            assert!(windows["co_rookietip"].layout.is_some());
+            assert!(!windows["co_rookietip"].template);
+            assert!(windows["familiar_balloon"].layout.is_some());
+            assert!(windows["familiar_balloon"].template);
+            assert_eq!(
+                windows.values().filter(|window| window.template).count(),
+                1,
+                "only MAP-741's row 208 is a template"
+            );
+        }
+    }
+
+    /// A stock layout file (51f §1) holding only a root window over `region`.
+    fn window_uif(region: [i32; 4]) -> Vec<u8> {
+        let string = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend((text.len() as u32).to_le_bytes());
+            bytes.extend(text.bytes());
+        };
+        let mut bytes = Vec::new();
+        string(&mut bytes, "base");
+        // No children, node version 0.
+        bytes.extend([0; 4]);
+        string(&mut bytes, "base");
+        // The region, then the drag rectangle, style and role index.
+        bytes.extend(region.into_iter().flat_map(i32::to_le_bytes));
+        bytes.extend([0; 24]);
+        // Tooltip text, open and close sounds.
+        for _ in 0..3 {
+            string(&mut bytes, "");
+        }
+        bytes
+    }
+
+    /// The origin the pinned engine's LAY-041 rule (`cs-ui` `placement.rs::anchored`, scale 1) gives a root of
+    /// `size` anchored after a window whose rect is `reference`. `cs-ui` is not a converter dependency.
+    fn anchored_after(
+        anchor: &cs_formats::layout::registry::Anchor,
+        [width, height]: [i32; 2],
+        [left, top, right, bottom]: Rect,
+    ) -> [i32; 2] {
+        use cs_formats::layout::registry::AnchorEdge::*;
+        let [dx, dy] = anchor.offset;
+        let x = match anchor.edge {
+            TopLeft | BottomLeft => left,
+            Top | Bottom => left + (right - left - width).div_euclid(2),
+            TopRight | BottomRight => right - width,
+            Left => left - width,
+            Right => right,
+        };
+        let y = match anchor.edge {
+            TopLeft | Top | TopRight => top - height,
+            Left | Right => top + (bottom - top - height).div_euclid(2),
+            BottomLeft | Bottom | BottomRight => bottom,
+        };
+        [x + dx, y + dy]
+    }
+
+    // MAP-402 (Q-1561, Q-1562): the pages shown as tabs of `status` are anchored bottom-left after `status`, the
+    // offset being their root's origin in the frame's file coordinates less the frame's height in y, taken from the
+    // converted layouts; placed by the engine's rule, each page's top-left lands at the frame's origin plus that
+    // origin, inside the frame, wherever the frame is in its slide. The frame keeps its own placement, and without a
+    // converted frame the pages keep the file rule. The pinned registry reader accepts the anchors.
+    #[test]
+    fn map_402_status_pages_anchor_to_the_frame_q_1561() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement};
+        // The frame's root is 348 x 495.
+        let frame = (7, "co_various_frame", [2, 5, 350, 500]);
+        let pages = [
+            (8, "co_page_state", [2, 58, 340, 480], "status_page", [0, 53]),
+            (11, "co_page_friends", [12, 65, 300, 470], "friends", [10, 60]),
+            (9, "co_page_clan", [2, 58, 338, 490], "clan", [0, 53]),
+            (73, "co_page_knights", [7, 61, 330, 495], "clan_alt", [5, 56]),
+        ];
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        for with_frame in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            std::fs::create_dir_all(root.join("ui_us")).unwrap();
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            let files: Vec<_> = pages
+                .iter()
+                .map(|&(column, stem, region, _, _)| (column, stem, region))
+                .chain(with_frame.then_some(frame))
+                .collect();
+            for &(_, stem, region) in &files {
+                std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(region)).unwrap();
+            }
+            let paths: Vec<_> = files
+                .iter()
+                .map(|&(column, stem, _)| (column, format!("UI_us\\{stem}_us.uif")))
+                .collect();
+            let paths: Vec<_> = paths
+                .iter()
+                .map(|(column, path)| (*column, path.as_str()))
+                .collect();
+            std::fs::write(root.join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
+            let index = ClientIndex::build(root).unwrap();
+            let options = crate::report::RunOptions {
+                only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+                ..Default::default()
+            };
+            let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let bytes = &package
+                .asset(&layout::registry::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes;
+            let windows = layout::registry::read(bytes).unwrap();
+            for (_, _, [left, top, right, bottom], name, [ox, oy]) in pages {
+                let window = &windows[name];
+                assert!(window.layout.is_some(), "{name}");
+                assert!(window.slide.is_none(), "{name}");
+                if !with_frame {
+                    assert_eq!(window.place, Placement::File, "{name}");
+                    continue;
+                }
+                let anchor = Anchor {
+                    edge: AnchorEdge::BottomLeft,
+                    offset: [ox, oy - 495],
+                    after: Some("status".into()),
+                };
+                assert_eq!(window.place, Placement::Anchor(anchor.clone()), "{name}");
+                // The frame at rest (0, 90) and part-way through its slide in from the left.
+                for [frame_x, frame_y] in [[0, 90], [-200, 90]] {
+                    let reference = [frame_x, frame_y, frame_x + 348, frame_y + 495];
+                    let [x, y] = anchored_after(&anchor, [right - left, bottom - top], reference);
+                    assert_eq!([x, y], [frame_x + ox, frame_y + oy], "{name}");
+                    assert!(
+                        (frame_x..frame_x + 348).contains(&x) && (frame_y..frame_y + 495).contains(&y),
+                        "{name}"
+                    );
+                }
+            }
+            assert_eq!(
+                windows["status"].place,
+                Placement::Anchor(Anchor {
+                    edge: AnchorEdge::TopLeft,
+                    offset: [0, 90],
+                    after: None,
+                })
+            );
+            assert_eq!(windows["status"].layout.is_some(), with_frame);
+        }
+    }
+
+    // MAP-741 (Q-1571): the familiar frame is anchored top-right at y 10 and slides in from the right edge (51u §4.1);
+    // the command window slides in from the left edge to x 0 at y 80 (51u §12), both at 51f §1.5's sliding-panel speed.
+    #[test]
+    fn map_741_familiar_and_command_window_slides() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement, SlideEdge};
+        let windows = registry(&[]);
+        for (name, edge, offset, from) in [
+            ("familiar", AnchorEdge::TopRight, [0, 10], SlideEdge::Right),
+            (
+                "companion_commands",
+                AnchorEdge::TopLeft,
+                [0, 80],
+                SlideEdge::Left,
+            ),
+        ] {
+            let window = &windows[name];
+            assert_eq!(
+                window.place,
+                Placement::Anchor(Anchor {
+                    edge,
+                    offset,
+                    after: None
+                }),
+                "{name}"
+            );
+            let slide = window.slide.unwrap();
+            assert_eq!(slide.from, from, "{name}");
+            assert_eq!(
+                (slide.speed, slide.out_speed(), slide.min_step),
+                (5000.0, 5000.0, 2.0),
+                "{name}"
+            );
+        }
+    }
+
+    // TST-044 (Q-1565): MAP-541 row 167. The registry writer places `quest_reward` `centre_on_show`, read back by the
+    // pinned registry reader; the viewer it used to sit beside keeps its file position.
+    #[test]
+    fn map_541_quest_reward_centres_on_show_q_1565() {
+        use cs_formats::layout::registry::Placement;
+        let windows = registry(&[]);
+        let reward = &windows["quest_reward"];
+        assert_eq!(reward.place, Placement::CentreOnShow { offset: [0, 0] });
+        assert_eq!(windows["quest_viewer"].place, Placement::File);
+        assert!(reward.styles.contains(&WindowStyle::IgnoresEscape));
+    }
+
+    // TST-044 (Q-1095, Q-1150): MAP-541's party anchor and the talk window's one-time centring.
+    #[test]
+    fn map_541_party_anchor_and_talk_window_centre() {
+        let (party, _, _) = placement("party");
+        let party = party.unwrap();
+        assert_eq!(party["anchor"]["edge"].as_str(), Some("top-right"));
+        assert_eq!(party["anchor"]["offset"], Value::Array(vec![0.into(), 80.into()]));
+        let (talk, _, _) = placement("npc_dialogue");
+        assert_eq!(talk, Some(Value::String("centre".into())));
+        let (menu, _, _) = placement("npc_dialogue_menu");
+        assert_eq!(menu, Some(Value::String("centre_on_show".into())));
+    }
+
+    /// MAP-126 and MAP-198: one window per column with the layouts of both nation rows, or of the one row a fixed
+    /// column takes (51g column 131 `splash` from the nation-1 row, 120 `world_entry` and 28 `loading` from the
+    /// nation-2 row); a column naming a missing file gives a window without a layout and a reported reference;
+    /// MAP-198's placements. A synthetic UI table and seed layouts through the stock readers and a run in process.
+    #[test]
+    fn map_126_198_window_layouts_by_nation_and_placement() {
+        use cs_formats::layout::registry::{Placement, WindowLayout};
+
+        const LAYOUT: &[u8] = include_bytes!("../../../../ko-formats/fuzz/seed_corpus/uif_read/controls.uif");
+        let stems = [
+            "ka_login",
+            "el_login",
+            "ka_logo",
+            "el_logo",
+            "ka_entry",
+            "el_entry",
+            "char_create",
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("ui_us")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        for stem in stems {
+            std::fs::write(root.join(format!("ui_us/{stem}.uif")), LAYOUT).unwrap();
+        }
+        std::fs::write(
+            root.join(UI_TABLE),
+            ui_table_by_nation(&[
+                (119, ["UI_us\\ka_login.uif", "UI_us\\el_login.uif"]),
+                (131, ["UI_us\\ka_logo.uif", "UI_us\\el_logo.uif"]),
+                (120, ["UI_us\\ka_entry.uif", "UI_us\\el_entry.uif"]),
+                (122, ["UI_us\\char_create.uif", "UI_us\\char_create.uif"]),
+                (28, ["", "UI_us\\missing_loading.uif"]),
+            ]),
+        )
+        .unwrap();
+        let index = ClientIndex::build(root).unwrap();
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        let options = crate::report::RunOptions {
+            all: true,
+            only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+            ..Default::default()
+        };
+        let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+        let windows = layout::registry::read(
+            &package
+                .asset(&layout::registry::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let id = |stem: &str| {
+            Target::Layout
+                .asset_id(&format!("ui_us/{stem}.uif"))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            windows["login"].layout,
+            Some(WindowLayout::ByNation(BTreeMap::from([
+                ("1".to_owned(), id("ka_login")),
+                ("2".to_owned(), id("el_login")),
+            ])))
+        );
+        assert_eq!(
+            windows["splash"].layout,
+            Some(WindowLayout::Shared(id("ka_logo")))
+        );
+        assert_eq!(
+            windows["world_entry"].layout,
+            Some(WindowLayout::Shared(id("el_entry")))
+        );
+        assert_eq!(windows["loading"].layout, None);
+        assert!(
+            report
+                .missing_references
+                .iter()
+                .any(|missing| missing.reference == "UI_us\\missing_loading.uif")
+        );
+        assert_eq!(windows["splash"].place, Placement::Centre { offset: [0, 0] });
+        assert_eq!(windows["login"].place, Placement::Centre { offset: [0, 0] });
+        assert_eq!(windows["world_entry"].place, Placement::File);
+        assert_eq!(windows["character_create"].place, Placement::FullViewport);
+    }
+
+    // MAP-700, MAP-781, MAP-831 (MAP-860's information window), MAP-871 and MAP-897: the registry rows of the help, command, notice, sub task bar and world map
+    // windows, the stall and rental windows and the item extras windows, from a synthetic UI table through the
+    // registry writer; the written registry passes the engine's reader.
+    #[test]
+    fn map_700_781_831_860_871_897_registry_rows() {
+        let columns = [
+            105, 77, 76, 23, 158, 147, 67, 68, 69, 181, 70, 71, 72, 144, 13, 112, 98, 154, 191, 195, 196,
+            197, 221,
+        ];
+        let paths: Vec<_> = columns
+            .iter()
+            .map(|column| (*column, format!("UI_us\\synthetic_{column}_us.uif")))
+            .collect();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, path)| (*column, path.as_str()))
+            .collect();
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let context = ConversionContext {
+            index: &index,
+            parsed: &BTreeMap::new(),
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
+        };
+        let (bytes, _) = window_registry(&ui_table(&paths), &context).unwrap();
+        cs_formats::layout::registry::read(&bytes).unwrap();
+        let windows: Table = toml::from_slice(&bytes).unwrap();
+        let value = |source: &str| -> Value {
+            toml::from_str::<Table>(&format!("v = {source}")).unwrap()["v"].clone()
+        };
+        let right = "{ anchor = { edge = 'top-right', offset = [0, 10] } }";
+        for (name, place, styles, slide) in [
+            // MAP-700.
+            (
+                "help",
+                Some("'centre_on_show'"),
+                &["hides_others", "hide_on_move"][..],
+                None,
+            ),
+            ("command_prompt", Some("'centre'"), &[], None),
+            (
+                "command_list",
+                Some(right),
+                &["dock_right"],
+                Some("{ from = 'right', speed = 2500, min_step = 2 }"),
+            ),
+            (
+                "notice",
+                Some(right),
+                &[],
+                Some("{ from = 'right', speed = 5000, min_step = 2, speed_out = 2000 }"),
+            ),
+            (
+                "task_bar_sub",
+                Some("{ anchor = { edge = 'top-left', offset = [0, 2], after = 'task_bar' } }"),
+                &["hide_on_move"],
+                None,
+            ),
+            ("world_map", None, &["hides_others"], None),
+            // MAP-781.
+            (
+                "stall_setup",
+                Some("'centre'"),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            (
+                "stall_buy",
+                Some("'centre'"),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            ("stall_board", None, &["never_focus"], None),
+            ("stall_board_wide", None, &["never_focus"], None),
+            (
+                "stall_price",
+                Some("'centre_on_show'"),
+                &["exclusive_mouse"],
+                None,
+            ),
+            (
+                "stall_count",
+                Some("'centre_on_show'"),
+                &["exclusive_mouse"],
+                None,
+            ),
+            (
+                "stall_confirm",
+                Some("'centre_on_show'"),
+                &["exclusive_mouse"],
+                None,
+            ),
+            (
+                "stall_advert",
+                Some("'centre'"),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            (
+                "npc_menu_rental",
+                Some("'centre'"),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            // MAP-831.
+            (
+                "form_choice",
+                Some(right),
+                &[],
+                Some("{ from = 'right', speed = 2000, min_step = 2 }"),
+            ),
+            (
+                "showcase",
+                Some("{ centre = { offset = [0, -200] } }"),
+                &["never_focus"],
+                None,
+            ),
+            (
+                "preview",
+                Some("'centre'"),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            ("char_seal", Some(right), &["hide_on_move"], None),
+            (
+                "char_seal_items",
+                Some(right),
+                &["hides_others", "hide_on_move"],
+                None,
+            ),
+            (
+                "char_seal_info",
+                Some("{ anchor = { edge = 'top-left', offset = [0, 0] } }"),
+                &[],
+                None,
+            ),
+            ("fortune", Some("'centre'"), &["keep_on_hide_all"], None),
+        ] {
+            let window = windows[name].as_table().unwrap_or_else(|| panic!("{name}"));
+            if let Some(place) = place {
+                assert_eq!(window.get("place"), Some(&value(place)), "{name}");
+            }
+            let written: Vec<_> = window
+                .get("styles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|style| style.as_str().unwrap())
+                .collect();
+            assert_eq!(written, styles, "{name}");
+            assert_eq!(window.get("slide"), slide.map(value).as_ref(), "{name}");
+        }
+        // MAP-871 (column 40: the nation-1 row only) and MAP-897 (with the cloak shop's columns).
+        let paths: Vec<_> = [
+            (40, "UI_us\\co_endmessage_ka_us.uif"),
+            (46, "UI_us\\synthetic_46_us.uif"),
+            (47, "UI_us\\synthetic_47_us.uif"),
+            (48, "UI_us\\synthetic_48_us.uif"),
+            (49, "UI_us\\synthetic_49_us.uif"),
+            (93, "UI_us\\synthetic_93_us.uif"),
+            (204, "UI_us\\synthetic_204_us.uif"),
+        ]
+        .into();
+        let (bytes, _) = window_registry(&ui_table(&paths), &context).unwrap();
+        cs_formats::layout::registry::read(&bytes).unwrap();
+        let more: Table = toml::from_slice(&bytes).unwrap();
+        for (name, place, styles) in [
+            ("sale_board", "'centre_on_show'", &[][..]),
+            ("sale_board_select", "'centre_on_show'", &[]),
+            ("sale_board_edit", "'centre_on_show'", &["exclusive_mouse"]),
+            ("sale_board_memo", "'centre_on_show'", &[]),
+            ("end_screen", "'centre'", &[]),
+            ("cloak_shop", "{ centre_on_show = { offset = [-30, 0] } }", &[]),
+            (
+                "cloak_palette",
+                "{ anchor = { edge = 'right', offset = [0, 0], after = 'cloak_shop' } }",
+                &[],
+            ),
+        ] {
+            let window = more[name].as_table().unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(window.get("place"), Some(&value(place)), "{name}");
+            let written: Vec<_> = window
+                .get("styles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|style| style.as_str().unwrap())
+                .collect();
+            assert_eq!(written, styles, "{name}");
+        }
+        // The mall is a second registration of the shop (MAP-781).
+        assert_eq!(windows["mall"], windows["shop"]);
+    }
+
+    // MAP-672: column 182 names a layout the stock tree lacks; when `co_check_us.uif` was converted, `report_check`
+    // uses it and the substitution is reported; without it the window has no layout and nothing is substituted.
+    #[test]
+    fn map_672_report_check_uses_co_check_us() {
+        let fallback = Target::Layout.asset_id("ui_us/co_check_us.uif").unwrap();
+        let layout = "format = 1\ndesign_size = [1024, 768]\n\n[root]\nkind = \"window\"\nid = \"root\"\nrect = [0, 0, 100, 100]\n";
+        let mut package = crate::writer::Package::default();
+        package
+            .add(vec![
+                crate::asset::ValidatedAsset::new(crate::asset::Asset {
+                    id: fallback.clone(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: layout.as_bytes().to_vec(),
+                })
+                .unwrap(),
+            ])
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let table = ui_table(&[(182, "ui_us\\co_check.uif")]);
+        for (with_fallback, expected) in [(true, Some(fallback.to_string())), (false, None)] {
+            let empty = crate::writer::Package::default();
+            let context = ConversionContext {
+                index: &index,
+                parsed: &BTreeMap::new(),
+                texture_uses: &BTreeMap::new(),
+                options: &Default::default(),
+                package: Some(if with_fallback { &package } else { &empty }),
+                unresolved: None,
+            };
+            let (bytes, substituted) = window_registry(&table, &context).unwrap();
+            let windows: Table = toml::from_slice(&bytes).unwrap();
+            assert_eq!(substituted, with_fallback);
+            assert_eq!(
+                windows["report_check"].get("layout").and_then(Value::as_str),
+                expected.as_deref()
+            );
+        }
+    }
+}

@@ -1,0 +1,14 @@
+# KOP-075. The converter adds the resolved sound asset.
+window = "splash"
+backdrop = 0xff000000
+sound_delay = 1
+sound_fade_group = 2
+sound_fade = 4
+skip = "key"
+groups = [
+    { id = "group_k2", fade_in = 1.5, hold = 1.5, fade_out = 1.5 },
+    { id = "group_mgame", fade_in = 1.0, hold = 1.0, fade_out = 1.0 },
+    { id = "group_noasystem", fade_in = 1.5, hold = 1.5, fade_out = 1.5 },
+    { id = "group_presents", fade_in = 1.5, hold = 1.5, fade_out = 1.5 },
+    { id = "group_knight", fade_in = 1.5, hold = 1.5, fade_out = 1.5 },
+]

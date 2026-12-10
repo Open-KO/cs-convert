@@ -1,0 +1,972 @@
+//! Stock UI layouts and window registration (MAP-120–128).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+};
+
+use cs_formats::layout::{
+    self, AreaKind, ButtonMode, Entry, FillDirection, Font, HorizontalAlign, Layout, LayoutNode, NodeKind,
+    NodeSounds, Rect, Residency, Text, TextValue, VerticalAlign, WindowStyle,
+};
+use cs_pack_core::{AssetKind, Role};
+use ko_formats::{
+    tables::uis::{COLUMN_COUNT, UiRow, UiTable},
+    ui::{self, Control, Node, RootKind},
+};
+use serde_json::{Value, json};
+
+use crate::{
+    asset::{Asset, Target},
+    cli::sound::{MappedSound, SoundSource},
+    index::{ClientIndex, FileClass, extension, fold, relative_key},
+    plugin::{
+        ConversionContext, Converted, DeviationNote, ErasedParsed, Format, FormatResult, Parsed, Registry,
+        TextureUse,
+    },
+    report::Report,
+    texture::{self, TextureInput},
+    writer::Package,
+};
+
+pub struct LayoutFormat;
+pub struct UiTableFormat;
+
+pub(crate) const UI_TABLE: &str = "data/uis_us.tbl";
+/// CONV-012 (Q-1567): MAP-725's by-name exceptions, the layouts in no UI-table column that are still converted:
+/// the costume preview tabs (MAP-831) and the layouts the client opens by name (MAP-672, Q-1567).
+const BY_NAME: [&str; 3] = [
+    "ui_us/co_cos_p_us.uif",
+    "ui_us/co_check_us.uif",
+    "ui_us/co_hotkey_us.uif",
+];
+const OBSOLETE: &str = "chrselect/char_select.uif";
+const TARGET_SHAPE: usize = 16;
+
+pub fn register(registry: &mut Registry) -> FormatResult<()> {
+    registry.register(LayoutFormat)?;
+    registry.register(UiTableFormat)
+}
+
+impl Format for LayoutFormat {
+    type Data = Option<ui::Layout>;
+    const KIND: &'static str = "uif";
+    const EXTENSIONS: &'static [&'static str] = &["uif"];
+
+    /// CONV-012 (Q-1567): layouts from the UI table's columns (its reader names them) plus MAP-725's by-name
+    /// exceptions.
+    fn roots(&self, index: &ClientIndex) -> Vec<String> {
+        UiTableFormat
+            .roots(index)
+            .into_iter()
+            .chain(
+                BY_NAME
+                    .into_iter()
+                    .filter_map(|path| index.lookup(path))
+                    .filter(|file| file.class() == FileClass::Data)
+                    .map(|file| file.key().to_owned()),
+            )
+            .collect()
+    }
+
+    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+        self.read_named("", file)
+    }
+
+    fn read_named(&self, source: &str, file: File) -> FormatResult<Parsed<Self::Data>> {
+        if source == OBSOLETE {
+            return Ok(Parsed {
+                data: None,
+                references: Vec::new(),
+                known_defects: vec!["MAP-127: obsolete character-select layout omitted".into()],
+            });
+        }
+        let data = ui::Layout::read_as(file, root_kind(source))?;
+        let mut references = BTreeSet::new();
+        let mut known_defects = BTreeSet::new();
+        for node in data.root.preorder() {
+            references.extend(
+                sound_paths(node)
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned),
+            );
+            if let Control::Image { texture, .. } = &node.control
+                && !texture.is_empty()
+            {
+                if valid_texture_path(texture) {
+                    references.insert(texture.clone());
+                } else {
+                    known_defects.insert(format!("MAP-123: invalid texture reference {texture:?} omitted"));
+                }
+            }
+            let hit = match node.control {
+                Control::Button { click_rect, .. } => click_rect,
+                _ => [0; 4],
+            };
+            if [node.region, node.drag_rect, hit].into_iter().any(inverted) {
+                known_defects.insert("MAP-120: collapsed a reversed rectangle extent to zero".into());
+            }
+            match node.control {
+                Control::Tooltip {
+                    omitted_tail: true, ..
+                } => {
+                    known_defects.insert("MAP-128: omitted tooltip click sound defaulted to empty".into());
+                }
+                Control::Text {
+                    text_had_errors: true,
+                    ..
+                } => {
+                    known_defects
+                        .insert("MAP-124: malformed CP949 label decoded with replacement characters".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(Parsed {
+            data: Some(data),
+            references: references.into_iter().collect(),
+            known_defects: known_defects.into_iter().collect(),
+        })
+    }
+
+    fn convert(
+        &self,
+        source: &str,
+        data: &Self::Data,
+        context: &ConversionContext<'_>,
+    ) -> FormatResult<Converted> {
+        let Some(data) = data else {
+            return Ok(Converted::default());
+        };
+        let mut root = convert_node(&data.root, [0, 0], context)?;
+        if source.rsplit('/').next() == Some("co_quest_edit_us.uif") {
+            hide_prompt_cancel(&mut root);
+        }
+        hide_never_drawn(source, &mut root);
+        let mut layout = Layout {
+            format: layout::FORMAT_VERSION,
+            design_size: [1024, 768],
+            root,
+        };
+        crate::profile::helper::hide_unused_map_controls(source, &mut layout.root);
+        c7_layout(source, &mut layout.root);
+        if source.rsplit('/').next() == Some("co_fortune_us.uif") {
+            let light = Target::Texture.asset_id("ui/cardimg/fx_taro_back_w_0000.dxt")?;
+            if context
+                .package
+                .is_some_and(|package| package.asset(&light).is_some())
+            {
+                replace_fortune_light(&mut layout.root, light.as_str());
+            }
+        }
+        Ok(Converted {
+            assets: vec![Asset {
+                id: Target::Layout.asset_id(source)?,
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: layout::write(&layout)?.into_bytes(),
+            }],
+            deviations: Vec::new(),
+        })
+    }
+
+    fn inspect(&self, data: &Self::Data) -> FormatResult<Value> {
+        Ok(json!({ "node_count": data.as_ref().map(|layout| layout.root.preorder().count()) }))
+    }
+}
+
+pub(crate) fn root_kind(key: &str) -> RootKind {
+    match key.rsplit('/').next() {
+        Some("co_tooltip_us.uif") => RootKind::Tooltip,
+        _ => RootKind::Window,
+    }
+}
+
+// MAP-742 and MAP-843: disambiguate numeric controls before string IDs are assigned.
+fn c7_layout(source: &str, root: &mut LayoutNode) {
+    fn familiar_controls(node: &mut LayoutNode, inventory: bool) {
+        if inventory
+            && node.id.eq_ignore_ascii_case("feeding_message")
+            && let Some(question) = node
+                .children
+                .iter_mut()
+                .find(|child| child.id.is_empty() && matches!(child.kind, NodeKind::Text(_)))
+        {
+            question.id = "text_msg".into();
+        }
+        node.children.retain(|child| {
+            let [left, top, ..] = child.rect;
+            !(inventory
+                && child.id.is_empty()
+                && matches!(
+                    (&child.kind, [left, top]),
+                    (
+                        NodeKind::Area {
+                            area_kind: AreaKind::Number(14)
+                        },
+                        [130, 157]
+                    ) | (
+                        NodeKind::Area {
+                            area_kind: AreaKind::Number(0)
+                        },
+                        [152, 354]
+                    )
+                ))
+        });
+        for child in &mut node.children {
+            if let Ok(index) = child.id.parse::<u8>() {
+                let prefix = match (&child.kind, inventory, index) {
+                    (
+                        NodeKind::Area {
+                            area_kind: AreaKind::Number(14),
+                        },
+                        true,
+                        0..=6,
+                    ) => "place",
+                    (
+                        NodeKind::Area {
+                            area_kind: AreaKind::Number(13),
+                        },
+                        true,
+                        0..=27,
+                    ) => "bag",
+                    (NodeKind::Text(_), true, 0..=27) => "count",
+                    (
+                        NodeKind::Area {
+                            area_kind: AreaKind::Number(15),
+                        },
+                        false,
+                        0..=9,
+                    ) => "skill",
+                    _ => "",
+                };
+                if !prefix.is_empty() {
+                    child.id = format!("{prefix}_{index}");
+                }
+            }
+            familiar_controls(child, inventory);
+        }
+    }
+
+    fn seal_info(node: &mut LayoutNode) {
+        for id in ["1", "4"] {
+            let first = node
+                .children
+                .iter()
+                .enumerate()
+                .filter(|(_, child)| child.id == id && matches!(child.kind, NodeKind::Area { .. }))
+                .min_by_key(|(_, child)| child.rect[0]);
+            if let Some((index, child)) = first
+                && child.rect[0] <= 1
+                && node.children.iter().enumerate().any(|(other, child)| {
+                    other != index && child.id == id && matches!(child.kind, NodeKind::Area { .. })
+                })
+            {
+                node.children.remove(index);
+            }
+        }
+        if node.id.starts_with("str_skill_") {
+            node.hidden = true;
+        }
+        for child in &mut node.children {
+            seal_info(child);
+        }
+    }
+
+    match source.rsplit('/').next() {
+        Some("co_pet_page_inventory_us.uif") => familiar_controls(root, true),
+        Some("co_pet_page_skil_us.uif") => familiar_controls(root, false),
+        Some("co_character_seal_tooltip_us.uif") => seal_info(root),
+        Some("co_pet_hpbar_us.uif") if root.find_child("area_statuses").is_none() => {
+            root.children.push(LayoutNode {
+                kind: NodeKind::Area {
+                    area_kind: AreaKind::Number(0),
+                },
+                id: "area_statuses".into(),
+                rect: [0, 70, 146, 86],
+                drag: None,
+                role: 0,
+                tooltip: None,
+                sounds: NodeSounds::default(),
+                resident: Residency::OnOpen,
+                hidden: false,
+                children: vec![],
+            });
+        }
+        _ => {}
+    }
+}
+
+fn replace_fortune_light(node: &mut LayoutNode, asset: &str) {
+    if node.id.eq_ignore_ascii_case("img_cardback_light")
+        && let NodeKind::Image { texture, .. } = &mut node.kind
+    {
+        *texture = Some(asset.into());
+    }
+    for child in &mut node.children {
+        replace_fortune_light(child, asset);
+    }
+}
+
+/// MAP-210 (Q-1396): controls the stock client never draws start hidden; the chat window's second entry frame
+/// (KOP-086).
+fn hide_never_drawn(source: &str, root: &mut LayoutNode) {
+    fn hide(node: &mut LayoutNode, ids: &[&str]) {
+        if ids.iter().any(|id| node.id.eq_ignore_ascii_case(id)) {
+            node.hidden = true;
+        }
+        for child in &mut node.children {
+            hide(child, ids);
+        }
+    }
+    if source.rsplit('/').next() == Some("co_chatting_box_us.uif") {
+        hide(root, &["img_edit2"]);
+    }
+}
+
+fn hide_prompt_cancel(node: &mut LayoutNode) {
+    if node.id == "Btn_Cancel" {
+        node.hidden = true;
+    }
+    for child in &mut node.children {
+        hide_prompt_cancel(child);
+    }
+}
+
+fn sound_paths(node: &Node) -> impl Iterator<Item = &str> {
+    let (hover, click, typing) = control_sounds(&node.control);
+    [node.open_sound.as_str(), &node.close_sound, hover, click, typing].into_iter()
+}
+
+fn valid_texture_path(reference: &str) -> bool {
+    let path = fold(reference);
+    !path.contains("load fail.") && relative_key(&path).is_some()
+}
+
+fn control_sounds(control: &Control) -> (&str, &str, &str) {
+    match control {
+        Control::Button {
+            hover_sound,
+            click_sound,
+            ..
+        } => (hover_sound, click_sound, ""),
+        Control::Entry {
+            click_sound,
+            typing_sound,
+        } => ("", click_sound, typing_sound),
+        Control::Tooltip { click_sound, .. } | Control::Static { click_sound } => ("", click_sound, ""),
+        _ => ("", "", ""),
+    }
+}
+
+pub(crate) fn texture_references(layout: &ui::Layout) -> impl Iterator<Item = &str> {
+    layout.root.preorder().filter_map(|node| match &node.control {
+        Control::Image { texture, .. } if valid_texture_path(texture) => Some(texture.as_str()),
+        _ => None,
+    })
+}
+
+pub(crate) fn texture_sources<'a>(
+    index: &'a ClientIndex,
+    parsed: &BTreeMap<String, ErasedParsed>,
+) -> BTreeSet<&'a str> {
+    parsed
+        .values()
+        .filter_map(|data| data.data.downcast_ref::<Option<ui::Layout>>()?.as_ref())
+        .flat_map(texture_references)
+        .filter_map(|reference| {
+            let file = index.lookup(reference)?;
+            (file.class() == FileClass::Data).then(|| file.key())
+        })
+        .collect()
+}
+
+pub(crate) fn preserve_textures(
+    index: &ClientIndex,
+    parsed: &BTreeMap<String, ErasedParsed>,
+    uses: &mut BTreeMap<&str, TextureUse>,
+) {
+    for key in texture_sources(index, parsed) {
+        if let Some(usage) = uses.get_mut(key) {
+            usage.character_first = false;
+            usage.mixed = false;
+        }
+    }
+}
+
+fn convert_node(node: &Node, parent: [i32; 2], context: &ConversionContext<'_>) -> FormatResult<LayoutNode> {
+    let bit = |mask| node.style & mask != 0_u32;
+    let (hover, click, typing) = control_sounds(&node.control);
+    let sounds = NodeSounds {
+        open: sound(&node.open_sound, context)?,
+        close: sound(&node.close_sound, context)?,
+        hover: sound(hover, context)?,
+        click: sound(click, context)?,
+        typing: sound(typing, context)?,
+    };
+    let kind = match &node.control {
+        Control::Window => NodeKind::Window {
+            styles: [
+                (0x1, WindowStyle::AlwaysOnTop),
+                (0x4, WindowStyle::NeverFocus),
+                (0x8, WindowStyle::HidesOthers),
+                (0x10, WindowStyle::KeepOnHideAll),
+                (0x20, WindowStyle::HideOnMove),
+                (0x40, WindowStyle::DockLeft),
+                (0x80, WindowStyle::DockRight),
+                (0x100, WindowStyle::ExclusiveMouse),
+            ]
+            .into_iter()
+            .filter_map(|(mask, style)| bit(mask).then_some(style))
+            .collect(),
+        },
+        Control::Button { click_rect, .. } => NodeKind::Button {
+            mode: if bit(0x20000) {
+                ButtonMode::Toggle
+            } else {
+                ButtonMode::Push
+            },
+            hit: (*click_rect != node.region)
+                .then(|| relative_rect(*click_rect, parent))
+                .transpose()?,
+        },
+        Control::Static { .. } => NodeKind::Static,
+        Control::Progress => NodeKind::Progress {
+            direction: match node.style & 0xe0000000 {
+                0x20000000 => FillDirection::Left,
+                0x40000000 => FillDirection::Down,
+                0x80000000 => FillDirection::Up,
+                _ => FillDirection::Right,
+            },
+        },
+        Control::Image {
+            texture,
+            uv,
+            frame_rate,
+        } => {
+            let (texture, uv) = image(texture, *uv, context)?;
+            NodeKind::Image {
+                texture,
+                uv,
+                animated: bit(0x10000),
+                fps: *frame_rate,
+            }
+        }
+        Control::ScrollBar => NodeKind::Scrollbar {
+            vertical: node.style != 0x10000,
+        },
+        Control::Text {
+            font,
+            color,
+            text,
+            line_spacing,
+            ..
+        } => NodeKind::Text(Text {
+            font: font.as_ref().map_or_else(
+                || ui_font(16, false, false),
+                |font| ui_font(font.point_size, font.flags & 1 != 0, font.flags & 2 != 0),
+            ),
+            colour: *color,
+            text: literal(text),
+            line_spacing: line_spacing.unwrap_or(0),
+            single_line: bit(0x100000),
+            align: if bit(0x800000) {
+                HorizontalAlign::Centre
+            } else if bit(0x400000) {
+                HorizontalAlign::Right
+            } else {
+                HorizontalAlign::Left
+            },
+            valign: if bit(0x4000000) {
+                VerticalAlign::Middle
+            } else if bit(0x2000000) {
+                VerticalAlign::Bottom
+            } else {
+                VerticalAlign::Top
+            },
+            shadow: bit(0x8000000),
+        }),
+        Control::TrackBar => NodeKind::Slider {
+            vertical: bit(0x20000),
+        },
+        Control::Entry { .. } => NodeKind::Entry(Entry {
+            text: Text {
+                font: ui_font(16, false, false),
+                colour: u32::MAX,
+                text: None,
+                line_spacing: 0,
+                single_line: !bit(0x80000000),
+                align: HorizontalAlign::Left,
+                valign: VerticalAlign::Top,
+                shadow: false,
+            },
+            password: bit(0x10000000),
+            digits: bit(0x20000000),
+            multi_line: bit(0x80000000),
+            auto_scroll: bit(0x1000000),
+            replace_on_first_key: bit(0x40000000),
+            max_bytes: u16::MAX,
+        }),
+        Control::HotArea { kind } => NodeKind::Area {
+            area_kind: AreaKind::Number(u16::try_from(*kind)?),
+        },
+        Control::Tooltip { .. } => NodeKind::Tooltip,
+        Control::List { font } => NodeKind::List {
+            font: font.as_ref().map_or_else(
+                || ui_font(10, false, false),
+                |font| ui_font(font.point_size, font.bold != 0, font.italic != 0),
+            ),
+            row_colour: font.as_ref().map_or(u32::MAX, |font| font.color),
+        },
+        Control::Tree => NodeKind::Tree,
+        Control::TreeNode => NodeKind::TreeNode,
+    };
+    let mut ordered: Vec<_> = node.children.iter().collect();
+    if matches!(kind, NodeKind::Image { animated: true, .. }) {
+        let is_frame = |child: &&Node| matches!(child.control, Control::Image { .. });
+        let mut frames: Vec<_> = ordered.iter().copied().filter(is_frame).collect();
+        frames.sort_by_key(|frame| frame.role_index);
+        ordered
+            .iter_mut()
+            .filter(|child| is_frame(child))
+            .zip(frames)
+            .for_each(|(slot, frame)| *slot = frame);
+    }
+    let children = ordered
+        .into_iter()
+        .map(|child| convert_node(child, [node.region[0], node.region[1]], context))
+        .collect::<FormatResult<Vec<_>>>()?;
+    Ok(LayoutNode {
+        kind,
+        id: node.id.clone(),
+        rect: relative_rect(node.region, parent)?,
+        drag: (node.drag_rect != [0; 4])
+            .then(|| relative_rect(node.drag_rect, parent))
+            .transpose()?,
+        role: node.role_index,
+        tooltip: literal(&node.tooltip_text),
+        sounds,
+        resident: match node.texture_residency {
+            None | Some(0) => Residency::OnOpen,
+            Some(1) => Residency::Always,
+            Some(2) => Residency::Linger,
+            Some(other) => return Err(format!("MAP-125: unsupported residency {other}").into()),
+        },
+        hidden: false,
+        children,
+    })
+}
+
+fn inverted([left, top, right, bottom]: Rect) -> bool {
+    right < left || bottom < top
+}
+
+fn relative_rect(rect: Rect, origin: [i32; 2]) -> FormatResult<Rect> {
+    let mut relative = rect;
+    for (value, base) in relative.iter_mut().zip(origin.into_iter().cycle()) {
+        *value = value
+            .checked_sub(base)
+            .ok_or("MAP-120: relative rectangle overflow")?;
+    }
+    if relative
+        .iter()
+        .any(|value| !(-layout::MAX_RECT_COORD..=layout::MAX_RECT_COORD).contains(value))
+    {
+        return Err("LAY-003: relative rectangle exceeds the coordinate limit".into());
+    }
+    relative[2] = relative[2].max(relative[0]);
+    relative[3] = relative[3].max(relative[1]);
+    Ok(relative)
+}
+
+fn literal(text: &str) -> Option<TextValue> {
+    (!text.is_empty()).then(|| TextValue::Literal(crate::strings::rewrite_markup(text)))
+}
+
+fn ui_font(size: u32, bold: bool, italic: bool) -> Font {
+    Font {
+        role: "ui".into(),
+        size: size as f32,
+        bold,
+        italic,
+    }
+}
+
+fn image(
+    reference: &str,
+    uv: [f32; 4],
+    context: &ConversionContext<'_>,
+) -> FormatResult<(Option<String>, [f32; 4])> {
+    if valid_texture_path(reference)
+        && let Some(asset) = texture::referenced_asset_id(context, reference, None)?
+        && context
+            .package
+            .is_some_and(|package| package.asset(&asset).is_some())
+    {
+        let extent = match context.reference::<TextureInput>(reference) {
+            Some(TextureInput::Dxt(record)) => record
+                .levels
+                .first()
+                .map(|level| (level.layout.width, level.layout.height)),
+            Some(TextureInput::Direct(image)) => Some((image.width, image.height)),
+            _ => None,
+        };
+        if let Some((w, h)) = extent {
+            return Ok((
+                Some(asset.to_string()),
+                [
+                    uv[0] * w as f32,
+                    uv[1] * h as f32,
+                    uv[2] * w as f32,
+                    uv[3] * h as f32,
+                ],
+            ));
+        }
+    }
+    Ok((None, uv))
+}
+
+fn sound(reference: &str, context: &ConversionContext<'_>) -> FormatResult<Option<String>> {
+    if reference.is_empty() {
+        return Ok(None);
+    }
+    let Some(source) = context.resolve(reference) else {
+        return Ok(None);
+    };
+    if context.reference::<SoundSource>(source).is_none() {
+        return Ok(None);
+    }
+    let id = MappedSound::new(context.index, source)?.id;
+    let encoded = cs_pack_core::folder::AudioSource::resolve(&id, false)?;
+    Ok(encoded
+        .filter(|_| {
+            context
+                .package
+                .is_some_and(|package| package.asset(&id).is_some())
+        })
+        .map(|(_, id)| id.to_string()))
+}
+
+impl Format for UiTableFormat {
+    type Data = UiTable;
+    const KIND: &'static str = "ui_table";
+    const EXTENSIONS: &'static [&'static str] = &[];
+    const PATHS: &'static [&'static str] = &[UI_TABLE];
+
+    fn roots(&self, index: &ClientIndex) -> Vec<String> {
+        index
+            .lookup(UI_TABLE)
+            .map(|_| UI_TABLE.to_owned())
+            .into_iter()
+            .collect()
+    }
+
+    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+        let data = UiTable::read(file)?;
+        let references = data
+            .rows
+            .iter()
+            .flat_map(|row| {
+                (2..=COLUMN_COUNT)
+                    // MAP-700's column 22 and MAP-819's and MAP-445's columns name layouts that are not converted.
+                    .filter(|&column| column != 22 && !windows::unconverted(column))
+                    .filter_map(move |column| row.path(column))
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect::<BTreeSet<_>>();
+        Ok(Parsed {
+            data,
+            references: references.into_iter().collect(),
+            known_defects: Vec::new(),
+        })
+    }
+
+    fn convert(
+        &self,
+        _source: &str,
+        data: &Self::Data,
+        context: &ConversionContext<'_>,
+    ) -> FormatResult<Converted> {
+        let (bytes, substituted_report_check) = window_registry(data, context)?;
+        Ok(Converted {
+            assets: vec![Asset {
+                id: layout::registry::ASSET_ID.parse()?,
+                kind: AssetKind::Profile,
+                role: Role::Client,
+                bytes,
+            }],
+            deviations: substituted_report_check
+                .then(|| DeviationNote {
+                    requirement: "MAP-672".into(),
+                    reason: "report_check uses ui_us/co_check_us.uif for missing ui_us/co_check.uif".into(),
+                })
+                .into_iter()
+                .collect(),
+        })
+    }
+
+    fn inspect(&self, data: &Self::Data) -> FormatResult<Value> {
+        Ok(json!({ "rows": data.rows_read(), "columns": COLUMN_COUNT }))
+    }
+}
+
+#[path = "layout/windows.rs"]
+mod windows;
+
+pub(crate) use windows::unconverted_file;
+use windows::window_registry;
+
+pub(crate) fn report_textures(context: &ConversionContext<'_>, package: &Package, report: &mut Report) {
+    // LAY-051 derives the sampler from layout use, even when another asset uses the same texture.
+    report.ui_point_textures = context
+        .parsed
+        .iter()
+        .filter_map(|(source, parsed)| {
+            let layout = parsed.data.downcast_ref::<Option<ui::Layout>>()?.as_ref()?;
+            package.asset(&Target::Layout.asset_id(source).ok()?)?;
+            Some(layout)
+        })
+        .flat_map(texture_references)
+        .filter_map(|reference| {
+            texture::referenced_asset_id(context, reference, None)
+                .ok()
+                .flatten()
+        })
+        .filter(|id| package.asset(id).is_some())
+        .map(|id| id.to_string())
+        .collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // TST-044 (Q-1396): MAP-210 starts the chat window's `img_edit2` hidden; other layouts keep it.
+    #[test]
+    fn map_210_chat_second_entry_frame_starts_hidden_q_1396() {
+        let leaf = |id: &str| LayoutNode {
+            kind: NodeKind::Static,
+            id: id.into(),
+            rect: [0, 0, 1, 1],
+            drag: None,
+            role: 0,
+            tooltip: None,
+            sounds: NodeSounds::default(),
+            resident: Residency::OnOpen,
+            hidden: false,
+            children: vec![],
+        };
+        let tree = || {
+            let mut root = leaf("chat");
+            root.children = vec![leaf("img_edit1"), leaf("IMG_Edit2")];
+            root
+        };
+        let mut chat = tree();
+        hide_never_drawn("ui_us/co_chatting_box_us.uif", &mut chat);
+        assert!(!chat.children[0].hidden);
+        assert!(chat.children[1].hidden);
+        let mut other = tree();
+        hide_never_drawn("ui_us/co_chat_name_us.uif", &mut other);
+        assert!(!other.children[1].hidden);
+    }
+
+    #[test]
+    fn t_conv_02_map_120_and_121_relative_rectangles_and_animation_order() {
+        let node = |control, region, style, role_index| Node {
+            name: String::new(),
+            version: 2,
+            children: Vec::new(),
+            id: String::new(),
+            region,
+            drag_rect: [0; 4],
+            style,
+            role_index,
+            tooltip_text: String::new(),
+            open_sound: String::new(),
+            close_sound: String::new(),
+            texture_residency: Some(1),
+            control,
+        };
+        let image = || Control::Image {
+            texture: String::new(),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            frame_rate: 12.0,
+        };
+        let mut animation = node(image(), [92, 37, 144, 80], 0x10000, 0);
+        animation.children = vec![
+            node(image(), [92, 37, 144, 80], 0, 2),
+            node(Control::Window, [92, 37, 144, 93], 0, 7),
+            node(image(), [92, 37, 86, 80], 0, 1),
+            node(image(), [92, 37, 144, 80], 0, 0),
+        ];
+        animation.drag_rect = [90, 39, 140, 73];
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let context = ConversionContext {
+            index: &index,
+            parsed: &BTreeMap::new(),
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
+        };
+        let converted = convert_node(&animation, [100, 31], &context).unwrap();
+        assert_eq!(converted.rect, [-8, 6, 44, 49]);
+        assert_eq!(converted.drag, Some([-10, 8, 40, 42]));
+        assert_eq!(converted.resident, Residency::Always);
+        assert_eq!(
+            converted
+                .children
+                .iter()
+                .map(|child| child.role)
+                .collect::<Vec<_>>(),
+            [0, 7, 1, 2],
+        );
+        assert_eq!(converted.children[2].rect, [0, 0, 0, 43]);
+        assert_eq!(converted.children[2].drag, None);
+        assert!(matches!(
+            converted.kind,
+            NodeKind::Image {
+                animated: true,
+                fps: 12.0,
+                ..
+            }
+        ));
+    }
+}
+
+#[cfg(test)]
+mod c7_tests {
+    use super::*;
+
+    fn area(id: &str, kind: u16, left: i32) -> LayoutNode {
+        LayoutNode {
+            kind: NodeKind::Area {
+                area_kind: AreaKind::Number(kind),
+            },
+            id: id.into(),
+            rect: [left, 0, left + 10, 10],
+            drag: None,
+            role: 0,
+            tooltip: None,
+            sounds: NodeSounds::default(),
+            resident: Residency::OnOpen,
+            hidden: false,
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn map_742_numeric_inventory_and_skill_ids_are_qualified_by_area_kind() {
+        let mut inventory = area("", 0, 0);
+        inventory.children = vec![area("0", 14, 0), area("0", 13, 10)];
+        c7_layout("ui_us/co_pet_page_inventory_us.uif", &mut inventory);
+        assert_eq!(inventory.children[0].id, "place_0");
+        assert_eq!(inventory.children[1].id, "bag_0");
+
+        let mut skills = area("", 0, 0);
+        skills.children.push(area("9", 15, 0));
+        c7_layout("ui_us/co_pet_page_skil_us.uif", &mut skills);
+        assert_eq!(skills.children[0].id, "skill_9");
+    }
+
+    #[test]
+    fn map_833_seal_information_keeps_the_usable_duplicate_area() {
+        let mut root = area("", 0, 0);
+        root.children = vec![area("1", 1, 40), area("1", 1, 0), area("1", 2, 80)];
+        root.children[2].kind = NodeKind::Static;
+        c7_layout("ui_us/co_character_seal_tooltip_us.uif", &mut root);
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(root.children[0].rect[0], 40);
+        assert!(matches!(root.children[1].kind, NodeKind::Static));
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use cs_formats::layout::{self, NodeKind as Kind, Residency as Resident};
+
+    use crate::{
+        report::RunOptions,
+        test_support::{Client, character_fixture, convert_with},
+    };
+
+    const CONTROLS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/uif_read/controls.uif");
+    const TOOLTIP: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/uif_read/tooltip.uif");
+
+    /// MAP-123: an image's texture maps by MAP-001 and its UVs become texel coordinates of the texture's size,
+    /// those outside 0..1 beyond it; a missing texture becomes none. MAP-125: residency 2 → `linger`. MAP-127: the
+    /// obsolete character-select layout is not converted. MAP-128: the tooltip's missing tail reads as an empty
+    /// click sound, reported. The seed layouts through the stock reader and a run in process.
+    #[test]
+    fn map_123_125_127_128_layouts_in_process() {
+        let client = Client::new();
+        client
+            .file("UI/Synthetic.uif", CONTROLS)
+            .file("UI/Missing.uif", CONTROLS)
+            .file("UI_US/Co_ToolTip_us.uif", TOOLTIP)
+            .file("ChrSelect/char_select.uif", CONTROLS)
+            .file("Art/Synthetic.dxt", character_fixture::dxt());
+        let options = RunOptions {
+            all: true,
+            only: ["uif".to_owned(), "texture".to_owned()].into(),
+            ..RunOptions::default()
+        };
+        // The texture is present for the first layout only.
+        let (package, report) = convert_with(&client, options.clone());
+        let read = |package: &crate::writer::Package, id: &str| {
+            layout::read(
+                &package
+                    .asset(&id.parse().unwrap())
+                    .unwrap_or_else(|| panic!("{id}"))
+                    .bytes,
+            )
+            .unwrap()
+        };
+        let synthetic = read(&package, "ui/synthetic.cslayout");
+        assert_eq!(synthetic.root.resident, Resident::Linger);
+        let Kind::Image { texture, uv, .. } = &synthetic.root.children[4].kind else {
+            panic!("image")
+        };
+        assert_eq!(texture.as_deref(), Some("art/synthetic.ktx2"));
+        // UVs (-0.5, 0, 1.25, 1) on a 4 × 4 texture.
+        assert_eq!(*uv, [-2.0, 0.0, 5.0, 4.0]);
+
+        assert!(
+            package
+                .asset(&"chrselect/char_select.cslayout".parse().unwrap())
+                .is_none()
+        );
+        let warned = |file: &str, text: &str| {
+            report
+                .warnings
+                .iter()
+                .any(|w| w.file == file && w.reason.contains(text))
+        };
+        assert!(warned(
+            "chrselect/char_select.uif",
+            "MAP-127: obsolete character-select layout omitted"
+        ));
+        assert!(warned(
+            "ui_us/co_tooltip_us.uif",
+            "MAP-128: omitted tooltip click sound defaulted to empty"
+        ));
+        read(&package, "ui_us/co_tooltip_us.cslayout");
+
+        let without = Client::new();
+        without.file("UI/Synthetic.uif", CONTROLS);
+        let (package, report) = convert_with(&without, options);
+        let Kind::Image { texture, uv, .. } = &read(&package, "ui/synthetic.cslayout").root.children[4].kind
+        else {
+            panic!("image")
+        };
+        assert_eq!((texture.as_deref(), *uv), (None, [-0.5, 0.0, 1.25, 1.0]));
+        assert!(
+            report
+                .missing_references
+                .iter()
+                .any(|missing| missing.reference == "Art\\Synthetic.dxt")
+        );
+    }
+}

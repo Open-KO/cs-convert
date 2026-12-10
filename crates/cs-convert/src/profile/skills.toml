@@ -1,0 +1,223 @@
+# KOP-040 and SKS-120. Absent entries use their schema defaults.
+[skills]
+range_margin = 2.0
+range_caster_radius = true
+range_margin_ground = 1.0
+area_skip_protected = true
+miss_resets_cooldown = true
+over_time_max = 40
+stun_status = "ko_stun"
+auto_attack_gap = 0.15
+# MAP-506 (Q-1131): the stock client tests a bow or long bow in the left hand and a crossbow in the right.
+auto_attack = [
+    { weapon_kinds = [70, 80], classes = [102], skill = 102003, hand = "left" },
+    { weapon_kinds = [71], classes = [102], skill = 102003, hand = "right" },
+    { weapon_kinds = [70, 80], classes = [107], skill = 107003, hand = "left" },
+    { weapon_kinds = [71], classes = [107], skill = 107003, hand = "right" },
+    { weapon_kinds = [70, 80], classes = [108], skill = 108003, hand = "left" },
+    { weapon_kinds = [71], classes = [108], skill = 108003, hand = "right" },
+    { weapon_kinds = [70, 80], classes = [202], skill = 202003, hand = "left" },
+    { weapon_kinds = [71], classes = [202], skill = 202003, hand = "right" },
+    { weapon_kinds = [70, 80], classes = [207], skill = 207003, hand = "left" },
+    { weapon_kinds = [71], classes = [207], skill = 207003, hand = "right" },
+    { weapon_kinds = [70, 80], classes = [208], skill = 208003, hand = "left" },
+    { weapon_kinds = [71], classes = [208], skill = 208003, hand = "right" },
+]
+stealth_despawn_delay = 2.0
+# KOP-040 (Q-1261): the stock spell state lasts to the cast clip's end, after fire too.
+busy_through_action = true
+# KOP-040 (Q-1260): the stock client refuses a repeated self cast only while an attack-speed or move-speed buff, or a
+# kind-0 heal over time, is held; other repeats go to the server.
+repeat_statuses = ["ko_buff_5", "ko_buff_6", "ko_heal_over_time_0"]
+# KOP-040 (Q-1293): the stock archery auto-attack prints the too-far text once per interval and stays on.
+auto_attack_on_fail = "continue"
+# MAP-525 (SKS-035, Q-1605): the stock client rolled the cast interruption on every basic or monster strike naming
+# the caster and on arrow and lightning skill hits only (the skill rows' `interrupts_casts` flag, MAP-482).
+interrupt_on = "strikes_and_flagged"
+# MAP-489 (Q-1107): the stock choice of a melee skill's clip: b for a two-handed right-hand weapon, a for another
+# right-hand melee weapon or a left-hand one, nothing for a crossbow or no melee weapon.
+weapon_kinds = [
+    { name = "crossbow", right = [71] },
+    { name = "crossbow", left = [71] },
+    { name = "two_handed", right = [22, 32, 42, 52] },
+    { name = "one_handed", right = [11, 12, 21, 31, 41, 43, 51, 110] },
+    { name = "one_handed", left = [11, 12, 21, 31, 41, 43, 52, 110] },
+]
+release_sounds = [{ weapon_kinds = [70, 71, 80], sound = 5500 }]
+check_order = ["dead", "rule.pre", "cooldown", "zone", "form", "busy", "state", "rule.first", "known", "mp", "hp", "weapon", "rule.stones", "item", "rule.gem", "target", "sight", "rule.last", "repeat", "range"]
+sight_affects = ["npcs", "enemies", "everyone", "dead_friends"]
+sight_ignore_zones = [300, 610, 620, 630]
+aim_ring_shrink = 1.0
+queue_classes = [102, 107, 108, 202, 207, 208]
+reset_hotkeys = "clear"
+class_change_hotkeys = "clear"
+class_change_effects = [{ nation = 1, effect = 30401 }, { nation = 2, effect = 30402 }]
+
+[npc]
+cast_min = 0.0
+heal_notice_range = 10.0
+
+[ko]
+reset_discount = 0
+
+[skills.window]
+blocked_by = ["trade"]
+pages = 7
+rebuild_keeps_page = false
+blink_pages = [5, 6, 7, 8]
+closes = ["inventory", "shop", "storage"]
+slot_area_kind = 7
+unknown_icon = "ui/skillicon_enigma.ktx2"
+show = [
+    { classes = [101, 102, 103, 104, 201, 202, 203, 204], controls = ["img_public"] },
+    { classes = [105], controls = ["img_berserker", "img_berserker_0", "img_berserker_1", "img_berserker_2"] },
+    { classes = [106], controls = ["img_Berserker Hero", "img_berserker_0", "img_berserker_1", "img_berserker_2", "img_master", "string_7"] },
+    { classes = [107], controls = ["img_hunter", "img_hunter_0", "img_hunter_1", "img_hunter_2"] },
+    { classes = [108], controls = ["img_Shadow Bane", "img_hunter_0", "img_hunter_1", "img_hunter_2", "img_master", "string_7"] },
+    { classes = [109], controls = ["img_sorcerer", "img_sorcerer_0", "img_sorcerer_1", "img_sorcerer_2"] },
+    { classes = [110], controls = ["img_Elemental Lord", "img_sorcerer_0", "img_sorcerer_1", "img_sorcerer_2", "img_master", "string_7"] },
+    { classes = [111], controls = ["img_shaman", "img_shaman_0", "img_shaman_1", "img_shaman_2"] },
+    { classes = [112], controls = ["img_Shadow Knight", "img_shaman_0", "img_shaman_1", "img_shaman_2", "img_master", "string_7"] },
+    { classes = [205], controls = ["img_blade", "img_blade_0", "img_blade_1", "img_blade_2"] },
+    { classes = [206], controls = ["img_Blade Master", "img_blade_0", "img_blade_1", "img_blade_2", "img_master", "string_7"] },
+    { classes = [207], controls = ["img_ranger", "img_ranger_0", "img_ranger_1", "img_ranger_2"] },
+    { classes = [208], controls = ["img_kasar hood", "img_ranger_0", "img_ranger_1", "img_ranger_2", "img_master", "string_7"] },
+    { classes = [209], controls = ["img_mage", "img_mage_0", "img_mage_1", "img_mage_2"] },
+    { classes = [210], controls = ["img_Arc Mage", "img_mage_0", "img_mage_1", "img_mage_2", "img_master", "string_7"] },
+    { classes = [211], controls = ["img_cleric", "img_cleric_0", "img_cleric_1", "img_cleric_2"] },
+    { classes = [212], controls = ["img_Paladin", "img_cleric_0", "img_cleric_1", "img_cleric_2", "img_master", "string_7"] },
+]
+
+[skills.window.ids]
+points_free = "string_skillpoint"
+tab_0 = "btn_public"
+tab_25 = "btn_master"
+prev = "btn_left"
+next = "btn_right"
+page_number = "string_page"
+close = "btn_close"
+page_points_1 = "string_0"
+spend_1 = "btn_0"
+page_points_2 = "string_1"
+spend_2 = "btn_1"
+page_points_3 = "string_2"
+spend_3 = "btn_2"
+page_points_4 = "string_3"
+spend_4 = "btn_3"
+page_points_5 = "string_4"
+spend_5 = "btn_4"
+page_points_6 = "string_5"
+spend_6 = "btn_5"
+page_points_7 = "string_6"
+spend_7 = "btn_6"
+page_points_8 = "string_7"
+spend_8 = "btn_7"
+tab_1 = "btn_berserker0"
+tab_2 = "btn_berserker1"
+tab_3 = "btn_berserker2"
+tab_4 = "btn_hunter0"
+tab_5 = "btn_hunter1"
+tab_6 = "btn_hunter2"
+tab_7 = "btn_sorcerer0"
+tab_8 = "btn_sorcerer1"
+tab_9 = "btn_sorcerer2"
+tab_10 = "btn_shaman0"
+tab_11 = "btn_shaman1"
+tab_12 = "btn_shaman2"
+tab_13 = "btn_blade0"
+tab_14 = "btn_blade1"
+tab_15 = "btn_blade2"
+tab_16 = "btn_ranger0"
+tab_17 = "btn_ranger1"
+tab_18 = "btn_ranger2"
+tab_19 = "btn_mage0"
+tab_20 = "btn_mage1"
+tab_21 = "btn_mage2"
+tab_22 = "btn_cleric0"
+tab_23 = "btn_cleric1"
+tab_24 = "btn_cleric2"
+slot_0 = "0"
+slot_name_0 = "string_list_0"
+tip_0 = "string_info"
+slot_1 = "1"
+slot_name_1 = "string_list_1"
+tip_1 = "string_skill_mp"
+slot_2 = "2"
+slot_name_2 = "string_list_2"
+tip_2 = "string_skill_point"
+slot_3 = "3"
+slot_name_3 = "string_list_3"
+tip_3 = "string_skill_item0"
+slot_4 = "4"
+slot_name_4 = "string_list_4"
+tip_4 = "string_skill_item1"
+slot_5 = "5"
+slot_name_5 = "string_list_5"
+tip_5 = "string_skill_item2"
+
+[skills.class_window]
+ids = { message = "Text_Message", warning = "Text_Waring", info = "Text_Info", ok = "Btn_Ok", cancel = "Btn_Cancel", accept = "Btn_Class" }
+
+# KOP-175. Omitted messages are silent in the stock client.
+[skills.messages]
+known = { string = "ko.text.4003", colour = 0xffffff00 }
+not_known = { string = "ko.text.4003", colour = 0xffffff00 }
+mp = { string = "ko.text.4008", colour = 0xffffff00, by_class = [{ classes = [103, 104, 109, 110, 111, 112, 203, 204, 209, 210, 211, 212], string = "ko.text.3004" }] }
+no_mp = { string = "ko.text.4008", colour = 0xffffff00, by_class = [{ classes = [103, 104, 109, 110, 111, 112, 203, 204, 209, 210, 211, 212], string = "ko.text.3004" }] }
+hp = { string = "ko.text.4006", colour = 0xffffff00 }
+no_hp = { string = "ko.text.4006", colour = 0xffffff00 }
+weapon = { string = "ko.text.4005", colour = 0xffffff00 }
+no_weapon = { string = "ko.text.7658", colour = 0xffffff00 }
+item = { string = "ko.text.4007", colour = 0xffffff00 }
+no_item = { string = "ko.text.4007", colour = 0xffffff00 }
+range = { string = "ko.text.4009", colour = 0xffffff00 }
+too_far = { string = "ko.text.4009", colour = 0xffffff00 }
+sight = { string = "ko.text.4010", colour = 0xffffff00 }
+form = { string = "ko.text.4004", colour = 0xffff3b3b }
+zone = { string = "ko.text.4004", colour = 0xffff3b3b }
+already = { string = "ko.text.4004", colour = 0xffff3b3b }
+cooldown_group = { string = "ko.text.4004", colour = 0xffff3b3b }
+unknown = { string = "ko.text.4002", colour = 0xffff3b3b }
+not_allowed = { string = "ko.text.4002", colour = 0xffff3b3b }
+other = { string = "ko.text.4002", colour = 0xffff3b3b }
+state = { string = "ko.text.4002", colour = 0xffff3b3b }
+stunned = { string = "ko.text.4002", colour = 0xffff3b3b }
+silenced = { string = "ko.text.4002", colour = 0xffff3b3b }
+using = { string = "ko.text.4402", colour = 0xffffff00 }
+
+[skills.points]
+none = "ko.text.4102"
+not_available = "ko.text.4103"
+no_class = "ko.text.4101"
+level_cap = "ko.text.4401"
+
+[skills.reset]
+done = "ko.text.12903"
+money = "ko.text.6086"
+nothing = "ko.text.6087"
+not_allowed = "ko.text.6090"
+
+[skills.class]
+offer = "ko.text.1303"
+too_low = "ko.text.1302"
+none = "ko.text.1301"
+
+# MAP-502
+[hotkeys]
+mouse_frame_time = 0.08
+mouse_alpha = 1.0
+
+[hotkeys.window]
+layout_button = "btn_change"
+page_up = "btn_up"
+page_down = "btn_down"
+start_layout = 1
+
+[hotkeys.cooldown]
+segments = 6
+colour = 0x8cf46161
+clockwise = true
+shape = "square"
+per_group = false # MAP-502 (Q-1113): the stock bar draws the pie only on the cast skill's slots
+flash_frame_time = 0.016666666666666666 # MAP-502 (Q-1265): 1 / 60 s, the stock one frame per rendered frame at 60 frames/s
+flash_alpha = 0.39215686274509803 # 100 / 255

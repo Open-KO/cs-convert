@@ -1,0 +1,8 @@
+attack_start = { text = "ko.text.3002", colour = 0xff00ffff, args = ["name"] }
+attack_stop = { text = "ko.text.3003", colour = 0xff00ffff }
+attack_unreachable = { text = "ko.text.3001", colour = 0xffffff00 }
+too_far_npc = { text = "ko.text.6116", colour = 0xffff8080 }
+too_far_object = { text = "ko.text.1914", colour = 0xffff8080 }
+exit_in_battle = { text = "ko.text.7634", colour = 0xffff0000 }
+exit_countdown = { text = "ko.text.7632", colour = 0xffff0000, args = ["seconds"] }
+exit_cancelled = { text = "ko.text.7633" }

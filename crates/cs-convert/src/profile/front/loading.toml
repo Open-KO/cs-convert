@@ -1,0 +1,23 @@
+# KOP-078. These use converted zone numbers (MAP-130).
+variants = [
+    { window = "loading_event", zones = [810, 820, 830] },
+    { window = "loading", zones = [840, 870] },
+    { window = "loading_karus", winner = 1 },
+    { window = "loading_elmorad", winner = 2 },
+]
+phases = [
+    { phase = "start", text = "ko.front.loading.start", bar = 0 },
+    { phase = "effects", text = "ko.front.loading.effects", bar = [0, 100] },
+    { phase = "zone", text = "ko.front.loading.zone", bar = 0 },
+    { phase = "terrain_alloc", text = "ko.front.loading.terrain_alloc", bar = [0, 100] },
+    { phase = "terrain_patches", text = "ko.front.loading.terrain_patches", bar = [0, 100] },
+    { phase = "grass", text = "ko.front.loading.grass", bar = [0, 100] },
+    { phase = "terrain_tiles", text = "ko.front.loading.terrain_tiles", bar = [0, 100] },
+    { phase = "terrain_lightmap", text = "ko.front.loading.terrain_lightmap", bar = [0, 100] },
+    { phase = "water", text = "ko.front.loading.water", bar = 0 },
+    { phase = "colour_map", text = "ko.front.loading.colour_map", bar = [60, 75] },
+    { phase = "objects", text = "ko.front.loading.objects", bar = [0, 100] },
+    { phase = "object_effects", text = "ko.front.loading.object_effects", bar = [0, 100] },
+    { phase = "characters", text = "ko.front.loading.characters", bar = [0, 100] },
+    { phase = "world_data", text = "ko.front.loading.world_data", bar = "count" },
+]

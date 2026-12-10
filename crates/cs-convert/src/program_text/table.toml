@@ -1,0 +1,730 @@
+# Generated, do not edit: the texts cs-convert takes from the user's own program files at conversion time.
+# Each entry is a string id, the program group it is read from, the SHA-256 of the normalised text and the
+# engine placeholder each printf conversion becomes, in order (see `program_text.rs`). An id can have more
+# than one entry; the first found wins. Ids with `@` are forms the converter assembles (`server/war.rs`).
+
+[[text]]
+id = "ko.front.invalid_tables"
+source = "client"
+hash = "0e13482209bd05f96bb9869797e242ba805d5c0d265282adcc8c7f6582cc6474"
+placeholders = []
+
+[[text]]
+id = "ko.front.unknown_result"
+source = "client"
+hash = "ddc3c96755b248a0732f3dda0192082eb872e28b0f7697df9c30a2387eb75879"
+placeholders = []
+
+[[text]]
+id = "ko.front.use_launcher"
+source = "client"
+hash = "05d339e7cad254cd49209aef9f8551d07436058f50a105d816b743219a621a71"
+placeholders = []
+
+[[text]]
+id = "ko.front.version"
+source = "client"
+hash = "67160f668c6c734b7359f08f9c6d4faa3ac9f9061c385af6c566ad1ae608a057"
+placeholders = ["version"]
+
+[[text]]
+id = "ko.front.loading.start"
+source = "client"
+hash = "85c22ff132dad02e142b91c72843bae1a17d4009e2050497e34f619162e63e0f"
+placeholders = []
+
+[[text]]
+id = "ko.front.loading.effects"
+source = "client"
+hash = "3a2781d19558fa9d8c7ae03dff1e6dfe083f926bdbda7b1b34811d762ff3109c"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.terrain_alloc"
+source = "client"
+hash = "eafbfa8075cc5aeb5baee378da6868a388c042037980faf4c59764b047784dda"
+placeholders = []
+
+[[text]]
+id = "ko.front.loading.terrain_patches"
+source = "client"
+hash = "73d4b0d69d9b93395c0762b91199f85f1e62df42c5cc060c4cb6a4fb5cdf9520"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.grass"
+source = "client"
+hash = "73935f766a465bae743db2aa4aa0393b9903b091e2e617d04136f1bdb03ab778"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.terrain_tiles"
+source = "client"
+hash = "504f54334f6ff30703ea4ef21f18e132a6ba12e83883fc1f5f10fdbea6bcb78b"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.terrain_lightmap"
+source = "client"
+hash = "52061f23b99b4b942b4d14f8fb21e645f370676903a5f8bea40d6528fd7c79f7"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.water"
+source = "client"
+hash = "f6500772fbf2f70ca77fc3045326ac10fa4c54b8df34ab465ddfc2b1fa780e3b"
+placeholders = []
+
+[[text]]
+id = "ko.front.loading.colour_map"
+source = "client"
+hash = "2855b7bf0f7d6f5feb261cd1bdc8399f2e0386897efdb23ea9b03df65555dcfe"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.objects"
+source = "client"
+hash = "f88b2bf077353b300a1831969a96cb1a011a7e300489124d33d1a943ee52aec6"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.object_effects"
+source = "client"
+hash = "771e9e5fd6f4dddc81735644ac8ec543fe7b79cb4557af69ce2c43bd41870f3f"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.characters"
+source = "client"
+hash = "4c5dc4441442bd552aa9b9b70b428629342e61ffe2711dc7a57efb91451c5651"
+placeholders = ["percent"]
+
+[[text]]
+id = "ko.front.loading.world_data"
+source = "client"
+hash = "42cfa5c27f9072eb18430e5870eae6a2620991d8ed15674c4e6c0ee0919726b1"
+placeholders = ["page", "count"]
+
+[[text]]
+id = "ko.front.stat.str"
+source = "client"
+hash = "63ee3a1b965a7bd2581227dff2147a504c3b0926f2120180630fdfe2fc1a5b77"
+placeholders = []
+
+[[text]]
+id = "ko.front.stat.sta"
+source = "client"
+hash = "cc350ea3393968f7cd7cbf135e8c1ec826c85b881b68dc619c699667805a3e96"
+placeholders = []
+
+[[text]]
+id = "ko.front.stat.dex"
+source = "client"
+hash = "c072f44b1cf38fdb5a353a9bebd82d54e25a5e1ca06551cfb8f8226801fefa9b"
+placeholders = []
+
+[[text]]
+id = "ko.front.stat.int"
+source = "client"
+hash = "78ea5ef30f1e6270b71278c1e2c091384430b690d20179d5b5c88f57242c21c2"
+placeholders = []
+
+[[text]]
+id = "ko.front.stat.mp"
+source = "client"
+hash = "e402290a13471262ba5ae79bd4ad9f68babe431a1e17a4e0879a24c2ddada680"
+placeholders = []
+
+[[text]]
+id = "ko.front.stat.mp"
+source = "client"
+hash = "bc9747d4ae1b6fca8e3d5c1d2410da484cd27ddbe86d04eb169cb65e99d2d6b9"
+placeholders = []
+
+[[text]]
+id = "ko.object.invalid"
+source = "client"
+hash = "bcb4d78b1d3b9c4f732260497854146a1f4b9b3aa4e72e78513e57c7bc400eba"
+placeholders = []
+
+[[text]]
+id = "quests.progress.kill"
+source = "client"
+hash = "78b69c919f75f3afbaf4bd86caac436239ece62fa2294783c4427334afa5b3b8"
+placeholders = ["name", "done", "count"]
+
+[[text]]
+id = "quests.progress.item"
+source = "client"
+hash = "78b69c919f75f3afbaf4bd86caac436239ece62fa2294783c4427334afa5b3b8"
+placeholders = ["name", "done", "count"]
+
+[[text]]
+id = "quests.guide.level"
+source = "client"
+hash = "d81892ea663a9b9f2051df394575e2d4d8a10caebe9ff574a896b81de3047361"
+placeholders = ["level:int", "percent:int"]
+
+[[text]]
+id = "ko.seal.slot"
+source = "client"
+hash = "31306da9a530d57549f376919e2d640c8a2c0856be2537089090ff19cb331f2c"
+placeholders = ["name", "level", "class"]
+
+[[text]]
+id = "ko.extra.unique"
+source = "client"
+hash = "4fbf74b39dd2c4a821de2654e43a0ba3243be048fd394886da313d9a00483400"
+placeholders = []
+
+[[text]]
+id = "ko.extra.no_pet"
+source = "client"
+hash = "d8f26da0ebaae962b5941d2c8741732fc2e940db5c6ee888435873b732c590d1"
+placeholders = []
+
+[[text]]
+id = "familiars.none_worn"
+source = "client"
+hash = "d8f26da0ebaae962b5941d2c8741732fc2e940db5c6ee888435873b732c590d1"
+placeholders = []
+
+[[text]]
+id = "ko.extra.frozen"
+source = "client"
+hash = "887736641bc2f77dd0f885bb5e280dc411956a8c3afb7032c3ff60b6f3d2135c"
+placeholders = []
+
+[[text]]
+id = "ko.extra.petrified"
+source = "client"
+hash = "f965e4751b2b9deba031a7d2893751079fbac636ab85afa1f3f22b7752cc2626"
+placeholders = []
+
+[[text]]
+id = "ko.setup.btn_cancel"
+source = "setup"
+hash = "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27"
+placeholders = []
+
+[[text]]
+id = "ko.setup.btn_ok"
+source = "setup"
+hash = "565339bc4d33d72817b583024112eb7f5cdf3e5eef0252d6ec1b9c9a94e12bb3"
+placeholders = []
+
+[[text]]
+id = "ko.setup.btn_save_start"
+source = "setup"
+hash = "98fca1c7e2761ba97336e4ffa2ababb1cf78c4423f41cc71b7d3a4394c23458f"
+placeholders = []
+
+[[text]]
+id = "ko.setup.display"
+source = "setup"
+hash = "34e108c0896d0158ca4f2797d4f12a143943803be2151aa5d2136ea1bcd9a468"
+placeholders = []
+
+[[text]]
+id = "ko.setup.effects"
+source = "setup"
+hash = "358511c8c09805c9c10b1ba11157ed0c08ced8599d59e27e16fa226bdc32d63e"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_bgm"
+source = "setup"
+hash = "17daf857fbcec78e15eebc9c17eee75f25518253a23d542f06ecd4ff372edd4d"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_duplicate"
+source = "setup"
+hash = "36dd37eb52eb9be82da3a14bf0ae9e5e24c6a723bdc82717ce1d613b05e253ed"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_effect_sound"
+source = "setup"
+hash = "f60573aa1c49d6acb029aab79cf3ac3413f90437dd73adb7fc2d65c0daabbd74"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_shadow"
+source = "setup"
+hash = "9f2141a2187dbd60b5e4eaa56ccd1bbd2b8d342cc6f8ca51300acd9b59ec82f8"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_weapon_effect"
+source = "setup"
+hash = "2f8c8c146f534f22e1b99b9d316b9d65e911ec3d07d10fc55a51a0f8477212f9"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_window_cursor"
+source = "setup"
+hash = "6587ce575e281a0f92f5cf16ecacfcdf2d6648028bf3087c5ee5e53eee755e79"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_chk_window_mode"
+source = "setup"
+hash = "b63e857488f49396979935294718cbc9462fe7e9f0514dfd9eeb586c922eeb17"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_effect_count"
+source = "setup"
+hash = "7d170544e39d91f1c49334a3e25ead57b67372f41162f90bf14efe2718031f78"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_resolution"
+source = "setup"
+hash = "d4055fafa3794fa88b1e89e70c167d5a9575067a1442a6d94e9520d65a575378"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_sound_distance"
+source = "setup"
+hash = "0e863f68a3a7c03b7cac8a95b11f841d1a6ce29b7ef43fca15bb5b94c79b957f"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_tex_chr"
+source = "setup"
+hash = "1405a63e8a78b85c1b035b3c5277e3cc39fa98621c110bc522c85547d8afab1a"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_tex_obj"
+source = "setup"
+hash = "62a6da8735c18e2d66fe5de3dc5440252a1da49e3cbaa7c1d2d5068ad73ffba0"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_tex_ter"
+source = "setup"
+hash = "5dd6e0396c9df27d3535f32afe0049cfbe0108aefcd2b5bbd745ed5170f7aa6e"
+placeholders = []
+
+[[text]]
+id = "ko.setup.label_view"
+source = "setup"
+hash = "084b0c60c8323f4b8b7f042231de0f27d24d52847e42c5f1458b5287ce45ff80"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_chr_high"
+source = "setup"
+hash = "c4ebc6d4a5832cd9415f906ad03661110c705a72381c8b8b145761d02e2dd23a"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_chr_low"
+source = "setup"
+hash = "f793de205ead5ac302c4a1627829dea41f176b1068b993a32373fc869918374b"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_obj_high"
+source = "setup"
+hash = "c4ebc6d4a5832cd9415f906ad03661110c705a72381c8b8b145761d02e2dd23a"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_obj_low"
+source = "setup"
+hash = "f793de205ead5ac302c4a1627829dea41f176b1068b993a32373fc869918374b"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_ter_high"
+source = "setup"
+hash = "c4ebc6d4a5832cd9415f906ad03661110c705a72381c8b8b145761d02e2dd23a"
+placeholders = []
+
+[[text]]
+id = "ko.setup.rad_tex_ter_low"
+source = "setup"
+hash = "f793de205ead5ac302c4a1627829dea41f176b1068b993a32373fc869918374b"
+placeholders = []
+
+[[text]]
+id = "ko.setup.sound"
+source = "setup"
+hash = "46124e023603420f8670526e3eb9a603935e8916cb8e0428ea84bbe42d85d297"
+placeholders = []
+
+[[text]]
+id = "ko.setup.textures"
+source = "setup"
+hash = "d8d88a0167799d68ab6425eb8dcaa8e9876eaa56d3afd2509a93bdd6ff1c77b3"
+placeholders = []
+
+[[text]]
+id = "ko.setup.title"
+source = "setup"
+hash = "6bdd6b6691ac45773292dc1a674ba7c9c2e27426958772e584eab75b3b2eb8e6"
+placeholders = []
+
+[[text]]
+id = "ko.social.alliance_total"
+source = "server"
+hash = "e1a7b9d3d138f393c48c7bc97ce30a00761c50080b19b29b9c43c33cca497302"
+placeholders = ["count"]
+
+[[text]]
+id = "ko.social.clan_notice_title"
+source = "server"
+hash = "c01cfaf5284476e99645188778927ac81a899523bae5b96ad85be4dfb5adc5c2"
+placeholders = []
+
+[[text]]
+id = "ko.social.unknown_grade"
+source = "server"
+hash = "e7ae15b16cf084b3bf12fd154a71debf58b4e480e014ede75f07e4ebe980ff95"
+placeholders = []
+
+[[text]]
+id = "ko.war.temple.upcoming"
+source = "server"
+hash = "f4559d37c767b038197e432f5b222909377384d76da81e72f0eb62ae803b59c2"
+placeholders = ["min_level", "max_level", "start"]
+
+[[text]]
+id = "ko.war.temple.opened"
+source = "server"
+hash = "bed898e0a33b4662d2ff90c0cb35275199cdd7e741568d08d33184de48f75933"
+placeholders = []
+
+[[text]]
+id = "ko.war.temple.monsters_appearing"
+source = "server"
+hash = "561169a02b9d76650bfe4b49c94cba36c4fc556297b446650c871f909d7fda1e"
+placeholders = []
+
+[[text]]
+id = "ko.war.temple.cleared"
+source = "server"
+hash = "9626dacfdea9f1b938aa82676b9cc507c622be30f84049c2d00fc839f727c552"
+placeholders = []
+
+[[text]]
+id = "ko.war.temple.cleared_or_over"
+source = "server"
+hash = "b10668b066333c763c8c09cbaf62226bce34a6ffca09d5dd62dbf0aeb3123d38"
+placeholders = []
+
+[[text]]
+id = "ko.war.clock"
+source = "server"
+hash = "c2e183003e8a83eb31e7bf9a2b385a65291d6b100f5de4c0e1cc4630df14c97e"
+placeholders = ["hh", "mm", "ss", "ampm"]
+
+[[text]]
+id = "ko.war.clock@no_ampm"
+source = "server"
+hash = "8ffda028d8149d56c707049f6db05048551d03cf5fbc5d0d3c7b5540b4bf9bd1"
+placeholders = ["hh", "mm", "ss"]
+
+[[text]]
+id = "ko.war.name.national"
+source = "server"
+hash = "a8131eef680a27563bf52be229758ddf818b9fdf6ee73fffd4fbdb58a1c0245b"
+placeholders = []
+
+[[text]]
+id = "ko.war.prize"
+source = "server"
+hash = "25bd707200b576460bae01e3695de4f9c669691c407795f60cd8fddaab2c38ac"
+placeholders = ["nation", "name", "amount"]
+
+[[text]]
+id = "ko.war.captains"
+source = "server"
+hash = "012138488e22900774bb662f4f6afe32f7ee861ebb52ba4fcae249932bb30242"
+placeholders = ["nation", "list"]
+
+[[text]]
+id = "ko.war.notice@wrapper"
+source = "server"
+hash = "20ed14f1b174a7b6ac330e4c59bfc05418e94fd18579bd1bb326267724cd8ae5"
+placeholders = ["text"]
+
+[[text]]
+id = "ko.war.opened"
+source = "server"
+hash = "560ed82f3d785b8a76123501f862ec90f4968fc6d87ab40df48bbc7c06588c96"
+placeholders = []
+
+[[text]]
+id = "ko.war.opened@inner"
+source = "server"
+hash = "5ef5bc19a4ac8b44f0004576916f3de51a3486440b35fe93aa8646ff9360124e"
+placeholders = []
+
+[[text]]
+id = "ko.war.closing"
+source = "server"
+hash = "b76a8d7c7a59d7353b0622eebf886581ab0d9e05d9dcb0100d6ee9234a2303d9"
+placeholders = []
+
+[[text]]
+id = "ko.war.closing@inner"
+source = "server"
+hash = "4e32d5175730bde7aa0b677a949323e060eb805048733686872b0c344024fcbc"
+placeholders = []
+
+[[text]]
+id = "ko.war.captain_killed"
+source = "server"
+hash = "02e5d83ae22bf7cfed04e72eea5fd16dde0d391060c7d1cc4607d3e58c8def14"
+placeholders = ["clan", "name", "nation"]
+
+[[text]]
+id = "ko.war.captain_killed@inner"
+source = "server"
+hash = "c2eee1a6c10466d7ec10d7bce291325c7673e3a3e344f83160d3026f4ccb26e2"
+placeholders = ["clan", "name", "nation"]
+
+[[text]]
+id = "ko.war.banish"
+source = "server"
+hash = "929bad06a0a9b76897df37153662535dce6a29d76753476ce3412375b525c7de"
+placeholders = []
+
+[[text]]
+id = "ko.war.banish@inner"
+source = "server"
+hash = "c1266427aef984f3e732a7027303a75760bd5c34654b81a1e59711272d8f7117"
+placeholders = []
+
+[[text]]
+id = "ko.war.victory"
+source = "server"
+hash = "61d7e08e4607fa6d4d0de46c7147ef444215244b3e199e201b104588aff91e19"
+placeholders = ["winner", "killed", "lost"]
+
+[[text]]
+id = "ko.war.victory@inner"
+source = "server"
+hash = "e112a9979365599d9effa3a67fc3a0c870071c29f7cf43da8b56718da3bf8aa6"
+placeholders = ["winner", "killed", "lost"]
+
+[[text]]
+id = "ko.war.won"
+source = "server"
+hash = "61d7e08e4607fa6d4d0de46c7147ef444215244b3e199e201b104588aff91e19"
+placeholders = ["nation", "killed", "lost"]
+
+[[text]]
+id = "ko.war.won@inner"
+source = "server"
+hash = "e112a9979365599d9effa3a67fc3a0c870071c29f7cf43da8b56718da3bf8aa6"
+placeholders = ["nation", "killed", "lost"]
+
+[[text]]
+id = "ko.war.lost"
+source = "server"
+hash = "1c447fb8cf4820c848b28d9009c4ed8b6cacddb7367dcf99ad15f8cb898aa366"
+placeholders = ["nation", "killed", "lost"]
+
+[[text]]
+id = "ko.war.lost@inner"
+source = "server"
+hash = "bef3e1628a35ed17c801c1280af1c8bc47d0263d9a845e08874f74160f520147"
+placeholders = ["nation", "killed", "lost"]
+
+[[text]]
+id = "ko.war.keeper.90"
+source = "server"
+hash = "82a59ae04324adc8e245fe3fe47407dcf0150f877660734f1adfdd106fb8369d"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.90@inner"
+source = "server"
+hash = "5ffd7eca49587e6e554faa9f792a251041505ce372d6b81ae8fecdc3a61342ba"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.90@template"
+source = "server"
+hash = "efc48b3044205b5093848065732baa5288c46a7e1875fe9dcc50f018452eb2cd"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.90@template_inner"
+source = "server"
+hash = "2d8328e95f0639838541106b684457c2babafdd4cc8663c34bd818d84c6a13bc"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.91"
+source = "server"
+hash = "e2182549d4b4da27861e2040f97194a1ab811786ecfeb959f0a54de993a9526d"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.91@inner"
+source = "server"
+hash = "9e91b713f91e8b10e51c65780954e26fe43dfc6b2dd0c9b059729f0a5231b3ea"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.91@template"
+source = "server"
+hash = "efc48b3044205b5093848065732baa5288c46a7e1875fe9dcc50f018452eb2cd"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.91@template_inner"
+source = "server"
+hash = "2d8328e95f0639838541106b684457c2babafdd4cc8663c34bd818d84c6a13bc"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.92"
+source = "server"
+hash = "cccd36a1601a6e6ba5de50d925581b2de21eb487bae69869af620012d4d0ff4a"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.92@inner"
+source = "server"
+hash = "2dcf3a0d2d9769f1904eece371c04c009003d85b59fc57b3b6f5e30e4f4da61b"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.92@template"
+source = "server"
+hash = "efc48b3044205b5093848065732baa5288c46a7e1875fe9dcc50f018452eb2cd"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.92@template_inner"
+source = "server"
+hash = "2d8328e95f0639838541106b684457c2babafdd4cc8663c34bd818d84c6a13bc"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.93"
+source = "server"
+hash = "ab479d04e68967885de70f05c37e4feb222567cd99c601805bab0db477c716a4"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.93@inner"
+source = "server"
+hash = "98faef424433801bbed97749875d3e988b1103ffa0da98b6bb2303591159af25"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.93@template"
+source = "server"
+hash = "efc48b3044205b5093848065732baa5288c46a7e1875fe9dcc50f018452eb2cd"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.93@template_inner"
+source = "server"
+hash = "2d8328e95f0639838541106b684457c2babafdd4cc8663c34bd818d84c6a13bc"
+placeholders = ["nation", "fortress", "clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.98"
+source = "server"
+hash = "af492a025a7b2e309537da5699d15b59f21f23cc0a512a6f10d60f7745186ac8"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.98@inner"
+source = "server"
+hash = "e01df2984c9700f27e6ee0b3c729a9460ece642b1e64c3ed568ee2a489b61a66"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.99"
+source = "server"
+hash = "af492a025a7b2e309537da5699d15b59f21f23cc0a512a6f10d60f7745186ac8"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.99@inner"
+source = "server"
+hash = "e01df2984c9700f27e6ee0b3c729a9460ece642b1e64c3ed568ee2a489b61a66"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.100"
+source = "server"
+hash = "b18deb93dc535b427244247bd225db91c06c19059629ed4fc9a29b4c318b9892"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "ko.war.keeper.100@inner"
+source = "server"
+hash = "d0d9639a6691b78cfea0aaf34fbe74c86e1e68b4a09c8094db2ff88d3175c07f"
+placeholders = ["clan", "name"]
+
+[[text]]
+id = "name_filter.0"
+source = "server"
+hash = "e9752b8f0fabcfce06f13cdfaaf1d329ca745810e8bd4f4d983401657890bbe0"
+placeholders = []
+
+[[text]]
+id = "name_filter.1"
+source = "server"
+hash = "407ff9adf3e78116a9cab750768be2a27e90d68d34454a2550d331ba514f1ed0"
+placeholders = []
+
+[[text]]
+id = "name_filter.2"
+source = "server"
+hash = "44c0808ff0c21c086e09b9946ffa31ab33d1b930d043c314c4486d5781ac82dd"
+placeholders = []
+
+[[text]]
+id = "name_filter.3"
+source = "server"
+hash = "f24b52468bfaef30631b50cbfdccfbcf0cd36cbf0390f1cbf59d8cdea9ad0f52"
+placeholders = []
+
+[[text]]
+id = "name_filter.4"
+source = "server"
+hash = "9dfc41584d45e430f965c6cca4b5072be5a62b3196be25916f83233556f0763e"
+placeholders = []
+
+[[text]]
+id = "name_filter.5"
+source = "server"
+hash = "960a98a3f9d1bf801222269c8683ac4040c63b481be8a4f21a4f46b9f9816ab7"
+placeholders = []
+
+[[text]]
+id = "name_filter.6"
+source = "server"
+hash = "bc4997ec49179e424e2914ddad863ec7623ad8d3666ccbbc443811256ed95473"
+placeholders = []
+
+[[text]]
+id = "name_filter.7"
+source = "server"
+hash = "3e87e4dedf71a4f421381467d8e44aac2819b6506f35ef4c1be523189ce27ee7"
+placeholders = []
+
+[[text]]
+id = "name_filter.8"
+source = "server"
+hash = "173fc4af0976fe6ecb68341f8927a50569fed181db9d19e7b0001408fe3d9a49"
+placeholders = []
+
+[[text]]
+id = "name_filter.9"
+source = "server"
+hash = "7e47f05df08e73a3acf2aff76bf05940ff457e641b31e6faf305e93d2f40b0df"
+placeholders = []

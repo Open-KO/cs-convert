@@ -1,0 +1,3 @@
+# STR-032: no blocked words by default; `cs-convert convert --name-filter <file>` supplies the realm owner's list in
+# this row format (`[[row]]` tables with one `word`).
+row = []

@@ -1,0 +1,379 @@
+[wkc.strip]
+styles = ["premium", "quest", "notice"]
+foldable = ["notice"]
+fold_carriers = ["quest"]
+clock = "ko.war.clock"
+
+# MAP-636, MAP-640, MAP-649, KOP-235, KOP-237 and KOP-238.
+
+[wkc.event]
+marker = 30017
+
+[wkc.windows.vote_board.ids]
+nation_image_1 = "img_karu"
+nation_image_2 = "img_elmo"
+
+[wkc.windows.event_strip_premium.ids]
+btn_item = "btn_premium"
+
+[wkc.windows.event_strip_notice.ids]
+btn_item = "btn_notice"
+btn_unfold = "btn_extention"
+btn_fold = "btn_reduction"
+
+[wkc.windows.event_strip_quest.ids]
+btn_item = "btn_quest"
+# Q-1243: the quest strip carries the fold buttons too (WKC-052).
+btn_unfold = "btn_extention"
+btn_fold = "btn_reduction"
+
+# MAP-636: canonical WKC ids (specs/2G) to the stock layout names.
+[wkc.windows.ruler_choice.ids]
+btn_against = "btn_opposition"
+text_against = "text_opposite"
+
+[wkc.windows.castle_tariff.ids]
+btn_fee = "btn_dungeon"
+
+[wkc.windows.map_vote.ids]
+nation_image_1 = "image_karu"
+nation_image_2 = "image_elmo"
+
+[wkc.windows.election.ids]
+nation_image_1 = "image_karu"
+nation_image_2 = "image_elmo"
+
+[wkc.windows.election_nominate.ids]
+nation_image_1 = "image_karu"
+nation_image_2 = "image_elmo"
+
+[wkc.windows.treasury.ids]
+nation_image_1 = "image_karu"
+nation_image_2 = "image_elmo"
+
+# HUD-007 rule 1: the king's nation-introduction window has no nation images.
+[wkc.windows.introduction.ids]
+nation_image_1 = ""
+nation_image_2 = ""
+
+
+# KOP-237/238 and MAP-649 use the duel dialogs of 51o §7.12.
+[wkc.duel]
+colour = 0xffffff00
+in_party = "ko.text.10959"
+challenged = "ko.text.10950"
+waiting = "ko.text.10951"
+
+[wkc.arena]
+chat_colour = 0xffff00ff
+music = 20010
+kind = { clan = "ko.text.7001", single = "ko.text.7002" }
+state = { waiting = "ko.text.7005", playing = "ko.text.7004" }
+visit = "ko.text.7046"
+password_prompt = "ko.text.7047"
+not_manager = "ko.text.7103"
+count_prompt = "ko.text.6034"
+# KOP-238: the arena keys, the music fade, the state colours and the manager and ready colours.
+keys = { join = "J", create = "C", visit = "V" }
+music_fade = 3.0
+state_colour = { waiting = 0xff80ff80, playing = 0xffff8080 }
+manager_colour = 0xffffff00
+ready_colour = 0xffffff00
+
+[wkc.arena.stadium]
+1 = "ko.text.7200"
+2 = "ko.text.7201"
+3 = "ko.text.7202"
+
+[wkc.arena.rule]
+1 = "ko.text.7300"
+2 = "ko.text.7301"
+
+[wkc.ruler]
+order_max = 100
+exp_rates = [10, 30, 50]
+coin_rates = [1, 2, 3]
+weather_exclusive = [[2, 3]]
+exp_rates_text = "ko.text.11382"
+coin_rates_text = "ko.text.11383"
+same_weather = "ko.text.11386"
+clear_only = "ko.text.11385"
+commands = [
+    { word = "ko.text.9400", command = "royal_order", args = ["text"] },
+    { word = "ko.text.9401", command = "prize", args = ["name", "amount"] },
+    { word = "ko.text.9402", command = "exp_event", args = ["rate"] },
+    { word = "ko.text.9403", command = "coin_event", args = ["rate"] },
+    { word = "ko.text.9404", command = "weather", args = ["rate"], weather = 2 },
+    { word = "ko.text.9405", command = "weather", args = ["rate"], weather = 3 },
+    { word = "ko.text.9406", command = "weather", args = ["rate"], weather = 1 },
+]
+
+[wkc.treasury]
+amount = "ko.text.11405"
+check = "ko.text.11412"
+item_check = "base"
+ruler = { 1 = "ko.text.11399", 2 = "ko.text.11400" }
+citizen = { 1 = "ko.text.11403", 2 = "ko.text.11404" }
+
+[wkc.siege]
+dates = "ko.text.10216"
+dates_none = "ko.war.siege_dates_none"
+cancel_confirm = "ko.text.10236"
+applicants_text = "ko.text.10214"
+chosen_text = "ko.text.10215"
+fee_text = "ko.text.10217"
+fee_changed = "ko.text.10234"
+no_tax = "ko.text.10235"
+collect_text = "ko.text.10228"
+
+[wkc.siege.kind]
+register_from = "ko.text.10102"
+register_until = "ko.text.10102"
+siege = "ko.text.10101"
+
+[wkc.siege.day]
+1 = "ko.text.10201"
+2 = "ko.text.10202"
+3 = "ko.text.10203"
+4 = "ko.text.10204"
+5 = "ko.text.10205"
+6 = "ko.text.10206"
+7 = "ko.text.10207"
+
+[[wkc.siege.towns]]
+town = 0
+control = "btn_moradon"
+message = "ko.text.10223"
+prompt = "ko.text.10222"
+changed = "ko.text.10232"
+
+[[wkc.siege.towns]]
+town = 1
+control = "btn_delos"
+message = "ko.text.10225"
+prompt = "ko.text.10224"
+changed = "ko.text.10233"
+
+[wkc.election]
+start_page = 0
+lost_page = 13
+schedule_page = 1
+nominate_back = 2
+war = 1
+board_spacing = 6
+no_ruler = "ko.text.11361"
+nominate_text = "ko.text.11314"
+no_schedule = "ko.text.11402"
+enter_name = "ko.text.11362"
+bad_name = "ko.text.11363"
+no_clan = "ko.text.11371"
+
+[[wkc.election.pages]]
+page = 0
+texts = { textmain_half_up = "ko.text.11308", textmain_half_down = "ko.text.11360" }
+buttons = [
+    { control = "btn00", label = "ko.text.11336", action = "request:schedule" },
+    { control = "btn01", label = "ko.text.11337", action = "page:2" },
+    { control = "btn02", label = "ko.text.11338", action = "page:4" },
+]
+
+[[wkc.election.pages]]
+page = 1
+texts = { textmain_full = { nomination = "ko.text.11309", election = "ko.text.11310", impeachment_election = "ko.text.11398" } }
+buttons = [
+    { control = "btn00", label = "ko.text.11339", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 2
+back_to = 0
+texts = { textmain_full = "ko.text.11311" }
+buttons = [
+    { control = "btn00", label = "ko.text.11340", action = "request:schedule", for_nomination = true },
+    { control = "btn01", label = "ko.text.11341", action = "choice:turn_down" },
+    { control = "btn02", label = "ko.text.11342", action = "page:3" },
+    { control = "btn03", label = "ko.text.11343", action = "request:nominees" },
+    { control = "btn04", label = "ko.text.11344", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 3
+texts = { textmain_full = "ko.text.11315" }
+buttons = [
+    { control = "btn00", label = "ko.text.11345", action = "window:election_plan" },
+    { control = "btn01", label = "ko.text.11346", action = "request:plans" },
+    { control = "btn02", label = "ko.text.11347", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 4
+back_to = 0
+texts = { textmain_full = "ko.text.11316" }
+buttons = [
+    { control = "btn00", label = "ko.text.11348", action = "page:5" },
+    { control = "btn01", label = "ko.text.11349", action = "request:supporters" },
+    { control = "btn02", label = "ko.text.11350", action = "request:status" },
+    { control = "btn03", label = "ko.text.11351", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 5
+texts = { textmain_half = "ko.text.11317" }
+buttons = [
+    { control = "btn00", label = "ko.text.11352", action = "choice:propose" },
+    { control = "btn01", label = "ko.text.11353", action = "request:status" },
+    { control = "btn02", label = "ko.text.11354", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 6
+texts = { textmain_half_up = "ko.text.11318" }
+buttons = [
+    { control = "btn00", label = "ko.text.11355", action = "back" },
+]
+
+[[wkc.election.pages]]
+page = 13
+texts = { textmain_half_up = "ko.text.11308", textmain_half_down = "ko.text.11360" }
+buttons = [
+    { control = "btn00", label = "ko.text.11336", action = "request:schedule" },
+    { control = "btn01", label = "ko.text.11337", action = "page:2" },
+    { control = "btn02", label = "ko.text.11338", action = "page:4" },
+]
+
+[wkc.ruler_choice]
+in_favour = "ko.text.11392"
+ok = "ko.text.11394"
+against_label = "ko.text.11393"
+nominate = { text = "ko.text.11325", ok = "request:nominate", cancel = "window:election_nominate" }
+vote = { text = "ko.text.11378", ok = "request:vote", cancel = "request:nominees" }
+turn_down = { text = "ko.text.11377", ok = "request:turn_down", cancel = "page:2" }
+collect = { text = "ko.text.11406", ok = "request:collect", cancel = "window:treasury" }
+propose = { text = "ko.text.11389", ok = "request:propose", cancel = "page:5" }
+senate_vote = { text = "ko.text.11391", ok = "request:senate_vote", against = "request:senate_vote", cancel = "page:5" }
+public_vote = { text = "ko.text.11395", ok = "request:public_vote", against = "request:public_vote", cancel = "page:4" }
+
+[wkc]
+zone_rule_not = [4]
+objective_own = "ko.text.13001"
+objective_other = "ko.text.13002"
+objective_route = "chat"
+objective_colour = 0xffffff00
+
+[[wkc.war_map]]
+window = "world_map"
+zones = [640]
+page = 12
+group = "Group_luna_D/flagbase"
+area = "a{n:02}"
+labels = { style = "bold 10 pt", colour = 0xffe7d189 }
+scores = { 1 = "scoreboard/karuscore", 2 = "scoreboard/elmoscore" }
+totals = { 1 = "flagboard/karuflag", 2 = "flagboard/elmoflag" }
+show = ["flagbase", "scoreboard", "flagboard", "s00", "s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13"]
+
+[[wkc.war_map]]
+window = "minimap"
+zones = [640]
+group = "Group_MiniMap/Group_WarMap/flagbase"
+area = "a{n:02}"
+totals = { 1 = "Group_Toggle/karu_score", 2 = "Group_Toggle/elmo_score" }
+toggle = "Btn_WarMap"
+full_view = "Group_MiniMap/Group_WarMap/Img_WarMap"
+
+[wkc.report]
+max_bytes = 30
+authority = "gm_level >= 2 | title:1"
+prompt = "ko.text.11529"
+empty = "ko.text.11515"
+too_long = "ko.text.11514"
+# KOP-238: agreement stays at its bare count (11520 calls for consenting names, which the reply does not carry).
+fields = { target = "ko.text.11518", reporter = "ko.text.11519", date = "ko.text.11521" }
+labels = { cancel = "ko.text.11522", close = "ko.text.11523", consent = "ko.text.11524", object = "ko.text.11525" }
+
+[wkc.question]
+prompt = "ko.text.11505"
+asked = "ko.text.11506"
+answered = "ko.text.11507"
+no_answer = "ko.text.11509"
+detained = "ko.text.11510"
+remaining = "ko.text.11508"
+
+[wkc.introduction]
+default = "ko.text.11413"
+too_long = "ko.text.11416"
+saved = "ko.text.3429"
+failed = "ko.text.6305"
+
+[wkc.map_vote]
+reply_pages = { voted = 3, vote_over = 7, already_voted = 6, not_authorised = 5 }
+frame_colour = 0xff00ff00
+
+[[wkc.map_vote.pages]]
+page = 0
+view = "menu"
+texts = { "group_menu/Main_talk" = "ko.text.11423", "group_menu/str_time" = "ko.text.11440" }
+buttons = [
+    { control = "btn00", label = "ko.text.11431", action = "request:maps" },
+    { control = "btn01", label = "ko.text.11432", action = "request:results" },
+    { control = "btn02", label = "ko.text.11433", action = "window:election" },
+]
+
+[[wkc.map_vote.pages]]
+page = 1
+view = "maps"
+back_to = 0
+texts = { "group_mapList/textmain_half_up" = "ko.text.11424" }
+buttons = [
+    { control = "btn01", label = "ko.text.11431", action = "page:2" },
+    { control = "btn02", label = "ko.text.11436", action = "back" },
+]
+
+[[wkc.map_vote.pages]]
+page = 2
+view = "chosen"
+back_to = 1
+texts = { "group_mapSelect/str_selectmap" = "ko.text.11439" }
+buttons = [
+    { control = "btn01", label = "ko.text.11434", action = "request:vote" },
+    { control = "btn02", label = "ko.text.11435", action = "back" },
+]
+
+[[wkc.map_vote.pages]]
+page = 3
+view = "voted"
+texts = { "group_mapResult/str_end" = "ko.text.11437" }
+buttons = [
+    { control = "btn02", label = "ko.text.11436", action = "window:election" },
+]
+
+[[wkc.map_vote.pages]]
+page = 4
+view = "results"
+texts = { "group_mapResult/str_end" = "ko.text.11438" }
+buttons = [
+    { control = "btn02", label = "ko.text.11436", action = "window:election" },
+]
+
+[[wkc.map_vote.pages]]
+page = 5
+view = "not_authorised"
+texts = { "group_mapSelect/str_selectmap" = "ko.text.11441" }
+buttons = [
+    { control = "btn02", label = "ko.text.11443", action = "window:election" },
+]
+
+[[wkc.map_vote.pages]]
+page = 6
+view = "already_voted"
+texts = { "group_mapSelect/str_selectmap" = "ko.text.11442" }
+buttons = [
+    { control = "btn02", label = "ko.text.11444", action = "window:election" },
+]
+
+[[wkc.map_vote.pages]]
+page = 7
+view = "vote_over"
+texts = { "group_mapSelect/str_selectmap" = "ko.text.11445" }
+buttons = [
+    { control = "btn02", label = "ko.text.11444", action = "window:election" },
+]

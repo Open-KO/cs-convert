@@ -1,0 +1,2635 @@
+//! Stock text conversion and layout literals (MAP-124, MAP-197, KOP-020–022).
+
+use std::{collections::BTreeMap, fmt::Write as _, fs::File};
+
+use cs_formats::{
+    layout::{self, LayoutNode, NodeKind, TextValue},
+    strings::{self, StringId},
+};
+use cs_pack_core::{AssetKind, BlobHash, Role};
+use ko_formats::tables::texts::TextTable;
+use serde_json::{Value, json};
+
+use crate::{
+    asset::{Target, ValidatedAsset},
+    index::ClientIndex,
+    plugin::{ConversionContext, Converted, Format, FormatResult, Parsed},
+    profile::{controls, settings},
+    report::{Report, Warning, WarningClass},
+    writer::Package,
+};
+
+pub struct StringsFormat;
+const STOCK: &str = "data/texts_us.tbl";
+pub(crate) const LANGUAGE: &str = "en";
+const DATE_TEMPLATE: u32 = 10804; // 51g §2.3 uses a date formatter for this row.
+const NAMESPACE: &str = "ko";
+
+impl Format for StringsFormat {
+    type Data = TextTable;
+    const KIND: &'static str = "strings";
+    const EXTENSIONS: &'static [&'static str] = &[];
+    const PATHS: &'static [&'static str] = &[STOCK];
+
+    fn roots(&self, index: &ClientIndex) -> Vec<String> {
+        index
+            .lookup(STOCK)
+            .map(|_| STOCK.to_owned())
+            .into_iter()
+            .collect()
+    }
+
+    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+        let data = TextTable::read(file)?;
+        let mut known_defects = Vec::new();
+        if data.duplicate_rows > 0 {
+            known_defects.push(format!("KOP-020: {} duplicate text rows", data.duplicate_rows));
+        }
+        if data.trailing_bytes > 0 {
+            known_defects.push(format!(
+                "KOP-020: {} trailing text table bytes",
+                data.trailing_bytes
+            ));
+        }
+        Ok(Parsed {
+            data,
+            references: Vec::new(),
+            known_defects,
+        })
+    }
+
+    fn convert(&self, _: &str, _: &Self::Data, _: &ConversionContext<'_>) -> FormatResult<Converted> {
+        // Texts and layout literals share the ko namespace, assembled after the layouts.
+        Ok(Converted::default())
+    }
+
+    fn inspect(&self, data: &Self::Data) -> FormatResult<Value> {
+        Ok(json!({ "rows": data.rows_read(), "columns": 2 }))
+    }
+}
+
+/// MAP-821: the texts of the user item rental (51v §4).
+const RENTAL_TEXTS: std::ops::RangeInclusive<u32> = 10701..=10760;
+
+/// MAP-821 (Q-1549, Q-1551, Q-1553): the rental texts another mapping binds, which stay converted: MAP-412's and
+/// MAP-422's 10711, 10747, 10748 and 10760, KOP-217's 10714 and MAP-410's 10737 (also `ko.tooltip.10737`). The
+/// test `map_821_bound_rental_texts_are_the_ones_the_sources_name` fails when a source names another.
+const RENTAL_TEXTS_BOUND: [u32; 6] = [10711, 10714, 10737, 10747, 10748, 10760];
+
+pub(crate) fn write(
+    context: &ConversionContext<'_>,
+    items: crate::items::Text,
+    emit_front: bool,
+    emit_settings: bool,
+    report: &mut Report,
+    package: &mut Package,
+) -> FormatResult<()> {
+    let texts = context.reference::<TextTable>(STOCK);
+    let mut entries = BTreeMap::new();
+    let skill_strings = ["skill_check", "skill_client_check"]
+        .iter()
+        .any(|name| cs_profile::rules::engine_rule(name).is_some());
+    if let Some(texts) = texts {
+        for row in &texts.rows {
+            // MAP-819: the store window's and web pages' texts are not converted (an exception to KOP-020).
+            if matches!(row.id, 10500 | 10501 | 10504..=10506) {
+                continue;
+            }
+            // MAP-821 (Q-1553): the user item rental's texts are not converted unless another mapping binds them.
+            if RENTAL_TEXTS.contains(&row.id) && !RENTAL_TEXTS_BOUND.contains(&row.id) {
+                continue;
+            }
+            let mut text = rewrite_markup(&row.text);
+            if matches!(row.id, 11437 | 11438)
+                && text.match_indices('%').count() == 2
+                && printf_placeholders(&text).is_empty()
+            {
+                text = text.replace('%', "%d");
+                report.warnings.insert(Warning {
+                    file: STOCK.into(),
+                    class: WarningClass::KnownDefect,
+                    reason: format!("MAP-641: rewrote bare percent placeholders in row {}", row.id),
+                });
+            }
+            let text = if row.id == DATE_TEMPLATE {
+                escape_braces(&text)
+            } else if let Some((expected, names)) = controls::text_arguments(row.id) {
+                bound_text(row.id, &text, expected, names, report)
+            } else {
+                // KOP-175 and SKC-090 name the formatted skill and reset-message arguments.
+                let args: Option<&[&str]> = match (skill_strings, row.id) {
+                    (true, 4004 | 4402) => Some(&["name"]),
+                    // KOP-175 and MAP-500: the skill tooltip lines of 51n §1.5.
+                    (true, 4323..=4325) => Some(&["value"]),
+                    (true, 4321 | 4327 | 4329) => Some(&["name"]),
+                    (true, 6086) => Some(&["price"]),
+                    (_, 15700..=15702 | 15724) => Some(&["grade"]),
+                    (_, 10311 | 10315) => Some(&["price"]),
+                    // MAP-882 (Q-1550): the cloak grade line; WKC-110 fills `{grade}` with CSC-014's line.
+                    (_, 15711) => Some(&["grade"]),
+                    (_, 15712) => Some(&["points"]),
+                    (_, 15713) => Some(&["money"]),
+                    (_, 14002..=14005 | 14008 | 14011 | 14019) => Some(&["value"]),
+                    (_, 4586) => Some(&["name"]),
+                    (_, 4587) => Some(&["level"]),
+                    (_, 4588) => Some(&["progress"]),
+                    (_, 4589) => Some(&["satiety"]),
+                    (_, 14006) => Some(&["target", "value"]),
+                    (_, 14007) => Some(&["value", "target"]),
+                    (_, 7700) => Some(&["x", "z"]),
+                    (_, 7703) => Some(&["hour", "minute", "buyer", "item"]),
+                    (_, 7704 | 7705) => Some(&["price"]),
+                    (_, 4523) => Some(&["buy_price"]),
+                    // MAP-410: the remaining rental time of 51m §3.4.3 line 33 (`ko.tooltip.10737`).
+                    (_, 10737) => Some(&["expires_in"]),
+                    // MAP-404 (Q-1556): `iwn.weight_text` names `ko.text.2603`, the carried weight and capacity.
+                    (_, 2603) => Some(&["weight", "capacity"]),
+                    // MAP-414: the repair tooltip lines of 51m §4.7.
+                    (_, 4536) => Some(&["durability_max"]),
+                    (_, 4524) => Some(&["durability"]),
+                    (_, 6082) => Some(&["repair_price"]),
+                    // MAP-416: 51m §6.3 and §6.4 fill the player's name, then the other's.
+                    (_, 3501 | 3502) => Some(&["self", "other"]),
+                    (_, 6072) => Some(&["other"]),
+                    // MAP-423 (Q-1413): the loot lines name the receiver and item; the money line the own credit.
+                    (_, 3413) => Some(&["receiver", "item"]),
+                    (_, 6067) => Some(&["count"]),
+                    // MAP-423 (Q-1412, Q-1413): the player's own loot line and the sale question name the item.
+                    (_, 6069 | 11500) => Some(&["item"]),
+                    // MAP-423: the worn-out, broken and expired lines name the item; the shop lines the price.
+                    (_, 6068 | 7685 | 7679) => Some(&["item"]),
+                    (_, 7683 | 7682) => Some(&["price"]),
+                    // MAP-557 (Q-1433): the kick question names the member.
+                    (_, 3402) => Some(&["name"]),
+                    (_, 7706 | 7707) => Some(&["hour", "minute"]),
+                    (_, 7681) => Some(&["name", "item"]),
+                    (_, 10350) => Some(&["level"]),
+                    (_, 13001 | 13002) => Some(&["objective"]),
+                    (_, 11854 | 11855 | 15901) => Some(&["value"]),
+                    (_, 10214 | 11508) => Some(&["count"]),
+                    (_, 6302..=6304 | 10217 | 10236) => Some(&["fee"]),
+                    (_, 10228 | 11405 | 11412) => Some(&["amount"]),
+                    (_, 11307) => Some(&["text"]),
+                    (_, 11314) => Some(&["hour", "hour_before"]),
+                    (_, 11506) => Some(&["question"]),
+                    (_, 11507) => Some(&["answer"]),
+                    (_, 11510) => Some(&["name"]),
+                    (_, 10223 | 10225 | 10232 | 10233) => Some(&["rate"]),
+                    (_, 10234) => Some(&["fee"]),
+                    (_, 11309 | 11310 | 11398) => {
+                        Some(&["month", "day", "hour", "minute", "end_hour", "end_minute"])
+                    }
+                    (_, 11325 | 11378) => Some(&["name"]),
+                    (_, 11360) => Some(&["ruler"]),
+                    (_, 10231 | 11406 | 11407) => Some(&["amount"]),
+                    (_, 11359) => Some(&["rate"]),
+                    (_, 11437 | 11438 | 11440) => Some(&["h", "m"]),
+                    (_, 11518) => Some(&["name"]),
+                    (_, 11519) => Some(&["reporter"]),
+                    (_, 11521) => Some(&["date"]),
+                    (_, 12401) => Some(&["subject"]),
+                    (_, 6501 | 6506 | 2733) => Some(&["cost"]),
+                    (_, 2736) => Some(&["count", "max"]),
+                    (_, 6089) => Some(&["amount"]),
+                    (_, 6521 | 10000 | 10953) => Some(&["clan"]),
+                    (_, 6900 | 10950..=10952) => Some(&["name"]),
+                    (_, 10216) => Some(&[
+                        "from_day",
+                        "from_hour",
+                        "from_minute",
+                        "until_day",
+                        "until_hour",
+                        "until_minute",
+                    ]),
+                    (_, 15720) => Some(&["clan", "name"]),
+                    (_, 15721) => Some(&["value"]),
+                    (_, 15703) => Some(&["amount"]),
+                    (_, 15722) => Some(&["name"]),
+                    (_, 15731) => Some(&["amount", "amount_words"]),
+                    (_, 12404 | 12405) => Some(&["yy", "month", "day"]),
+                    // MAP-558 (NQP-091, Q-1565): `quests.progress.title` names the quest title and
+                    // `quests.guide.too_high` the levels above the player's.
+                    (_, 7420) => Some(&["title"]),
+                    (_, 10100) => Some(&["levels"]),
+                    // MAP-555 (NQP-032, NQP-091, Q-1565): `warp.no_money` names the entry and its price
+                    // (51o §2.13: "with the name and gold"), `warp.result.ok` the warp, `.level` the level.
+                    (_, 7612) => Some(&["name", "price"]),
+                    (_, 6606) => Some(&["name"]),
+                    (_, 6610) => Some(&["level"]),
+                    // MAP-557 (NQP-091, Q-1565): `party.sign.seeking` names the level band, `party.board.asked`
+                    // the seeker's name, level and class (MAP-569).
+                    (_, 6123) => Some(&["low", "high"]),
+                    (_, 3422) => Some(&["name", "level", "class"]),
+                    // MAP-410 (MAP-221, IWN-051, Q-1565): the tooltip rows' directives become the item columns and
+                    // prices 51m §3.4.3 and §3.5 fill them with; `TOOLTIP_TEXTS` adds the row formats.
+                    (_, 4507) => Some(&["reach"]),
+                    (_, 4324 | 4541) => Some(&["level_min"]),
+                    (_, 4326 | 4558) => Some(&["level_min", "level_max"]),
+                    (_, 4552) => Some(&["sell_price"]),
+                    (_, 15715) => Some(&["buy_price"]),
+                    // KOP-127 (Q-1041): `tooltip_extra`'s line 11 weight and the `%s` of lines 19 and 20.
+                    (_, 4553) => Some(&["value"]),
+                    (_, 4545 | 4559) => Some(&["title"]),
+                    _ => None,
+                };
+                // KOP-127: the set-bonus lines of 51m §3.4.5 and the integer lines of `tooltip_extra`'s 51m §3.4.3
+                // parts take `args = {value = amount}` as `{value:int}`; line 21 adds the text-4554 suffix as
+                // `{reduce}` (Q-1038, Q-1041).
+                if SET_BONUS_TEXTS.contains(&row.id) || TOOLTIP_PART_TEXTS.contains(&row.id) {
+                    rewrite_placeholders(&text, Some(&["value"]))
+                        .0
+                        .replace("{value}", "{value:int}")
+                } else if TOOLTIP_REQUIREMENT_TEXTS.contains(&row.id) {
+                    rewrite_placeholders(&text, Some(&["value", "reduce"]))
+                        .0
+                        .replace("{value}", "{value:int}")
+                } else {
+                    let (text, count) = rewrite_placeholders(&text, args);
+                    if args.is_none() && count > 0 {
+                        // KOP-020 (Q-1219): a directive no binding rewrites stays as text, reported once per row.
+                        report.warnings.insert(Warning {
+                            file: STOCK.into(),
+                            class: WarningClass::KnownDefect,
+                            reason: format!(
+                                "KOP-020: text {} keeps {count} printf directive(s) no binding rewrites",
+                                row.id
+                            ),
+                        });
+                    }
+                    text
+                }
+            };
+            let text = if row.id == 11439 && !text.is_empty() {
+                format!("{{map}}{text}")
+            } else if row.id == 2603 {
+                // MAP-404 (IWN-008, Q-1556): both numbers with one decimal, whatever directive the stock text uses.
+                rename_placeholders(&text, &["weight:float:1", "capacity:float:1"])
+            } else if row.id == 10100 {
+                // MAP-558 (Q-1565): `{levels:int}`, whatever directive the stock text uses.
+                rename_placeholders(&text, &["levels:int"])
+            } else if row.id == 14030 {
+                text.replace("\\n", "\n")
+            } else if row.id == 10216 {
+                // MAP-649 (51o §8.14): `{from_time}` and the stock end's 24:00 replace the hour and minute fields, which
+                // the stock `%.2d` writes padded (MAP-221, Q-1575) and a plain `%d` bare.
+                let mut text = text;
+                for pad in [":int:02", ""] {
+                    text = text
+                        .replace(&format!("{{from_hour{pad}}}:{{from_minute{pad}}}"), "{from_time}")
+                        .replace(&format!("{{until_hour{pad}}}:{{until_minute{pad}}}"), "24:00");
+                }
+                text
+            } else {
+                text
+            };
+            entries.insert(format!("ko.text.{}", row.id), text);
+        }
+    }
+    if texts.is_some() {
+        place_names(&mut entries, report);
+        zone_names(&mut entries, report);
+    }
+    if let Some(server) = &mut report.server {
+        write_c6_texts(texts, &mut entries, |id, reason| {
+            server.missing_c6_text(id, reason)
+        });
+        crate::server::clans::composite_texts(&mut entries);
+    }
+    if report.server.is_some() {
+        // KOP-213 (CSC-084): `clans.symbol.confirm` from text 7617, which `write_c6_texts` above reports if absent.
+        let clans = crate::server::clans::strings(&entries);
+        package.add(vec![namespace("clans", Role::Client, &clans, report)?])?;
+    }
+    if emit_front {
+        crate::profile::front::write_texts(texts, &mut entries, report)?;
+    }
+    // KOP-175 and MAP-500. The skill rules can reference this profile string once registered.
+    if skill_strings {
+        entries.insert(
+            "ko.extra.unique".into(),
+            "That has no effect on unique monsters.".into(),
+        );
+    }
+    let text_rows = texts.map_or(0, |table| table.rows.len());
+    let before_literals = entries.len();
+    for (source, parsed) in context.parsed {
+        if parsed
+            .data
+            .downcast_ref::<Option<ko_formats::ui::Layout>>()
+            .is_none_or(Option::is_none)
+        {
+            continue;
+        }
+        let asset = Target::Layout.asset_id(source)?;
+        let Some(asset) = package.asset(&asset) else {
+            continue;
+        };
+        let layout = layout::read(&asset.bytes)?;
+        add_literals(&layout.root, &layout_prefix(source), &mut entries)?;
+    }
+    let literal_rows = entries.len() - before_literals;
+    let item_rows = items.ko.keys().filter(|id| id.starts_with("ko.item")).count();
+    let mut fixed_strings = BTreeMap::<String, BTreeMap<String, String>>::new();
+    for (id, text) in items.ko {
+        let prefix = id.split_once('.').map(|(prefix, _)| prefix).unwrap_or("");
+        if prefix == NAMESPACE {
+            entries.insert(id, text);
+        } else {
+            fixed_strings
+                .entry(prefix.to_owned())
+                .or_default()
+                .insert(id, text);
+        }
+    }
+    for (prefix, strings) in fixed_strings {
+        package.add(vec![namespace(&prefix, Role::Client, &strings, report)?])?;
+    }
+    if report.server.is_some() {
+        // The gatekeeper notices name the nations by texts 11901 and 11902 (51j §11.6); absent, they are empty.
+        for id in [11901, 11902] {
+            write_absent_text(id, STOCK, &mut entries, report);
+        }
+        crate::server::war::keeper_texts(&mut entries);
+    }
+    if emit_settings {
+        // STR-003 identifies a namespace by the first segment of the ID.
+        entries.extend(settings::ko_strings()?);
+        let mut labels = settings::labels()?;
+        labels.extend(controls::labels()?);
+        package.add(vec![namespace("settings", Role::Client, &labels, report)?])?;
+        for id in [7351, 7352, 7353, 7354, 7437, 7438, 7441] {
+            if texts.is_some() {
+                write_absent_text(id, "strings/settings", &mut entries, report);
+            } else if !entries.contains_key(&format!("ko.text.{id}")) {
+                report.settings_unresolved.insert(format!("ko.text.{id}"));
+            }
+        }
+    }
+    if package.asset(&"profile/ui/boards.toml".parse()?).is_some() {
+        for id in [3503, 4533].into_iter().chain(6302..=6310) {
+            write_absent_text(id, STOCK, &mut entries, report);
+        }
+        package.add(vec![namespace(
+            "board",
+            Role::Client,
+            &sale_board_texts(&entries),
+            report,
+        )?])?;
+    }
+    if report.full_client || emit_settings {
+        entries.extend(controls::command_labels()?);
+        if package.asset(&cs_profile::engine::hud::FILE.parse()?).is_some() {
+            for id in [7635, 7637, 7638, 7639, 7640, 7641] {
+                write_absent_text(id, STOCK, &mut entries, report);
+            }
+        }
+    }
+    // The profile requires this namespace when opening either release role (SKC-090). Spec 53 binds
+    // `skills.class.offer` to text 1303. A text table that lacks it gives the empty text, reported (MAP-499A, Q-960);
+    // without a text table (partial client data) the string is its own ID, so no wording stands in either way.
+    let offer = if texts.is_some() {
+        write_absent_text(1303, "strings/skills", &mut entries, report);
+        entries["ko.text.1303"].clone()
+    } else {
+        "skills.class.offer".into()
+    };
+    package.add(vec![namespace(
+        "skills",
+        Role::Both,
+        &BTreeMap::from([("skills.class.offer".into(), offer)]),
+        report,
+    )?])?;
+    if report.server.is_some() {
+        for (name, rows) in crate::profile::npc::messages(&mut entries, report) {
+            package.add(vec![namespace(name, Role::Client, &rows, report)?])?;
+        }
+    }
+    if report.server.is_some() {
+        for id in [14009, 14022, 14023, 14027, 14038] {
+            write_absent_text(id, STOCK, &mut entries, report);
+        }
+        let (familiar, guard) = companion_texts(&mut entries, report);
+        package.add(vec![
+            namespace("familiars", Role::Both, &familiar, report)?,
+            namespace("guards", Role::Both, &guard, report)?,
+            namespace(
+                "fam",
+                Role::Client,
+                &BTreeMap::from([("fam.commands.dismiss".into(), entries["ko.text.9206"].clone())]),
+                report,
+            )?,
+        ])?;
+    }
+    let mut item_strings = items.items;
+    if report.server.is_some() {
+        c7_texts(&mut entries, &mut item_strings, report);
+    }
+    if report.items.is_some() {
+        // MAP-404 (Q-1556): the written `iwn.weight_text` names this text; absent, it is empty (MAP-499A).
+        write_absent_text(2603, STOCK, &mut entries, report);
+        status_formats(&mut entries, report);
+        tooltip_texts(&mut entries, report);
+    }
+    if let Some(server) = &mut report.server {
+        crate::profile::npc::check_heading_titles(&entries, server);
+    }
+    let emitted_ko = !entries.is_empty() || texts.is_some();
+    if emitted_ko {
+        package.add(vec![namespace(NAMESPACE, Role::Client, &entries, report)?])?;
+    }
+    if report.items.is_some()
+        || package
+            .asset(&cs_profile::engine::items_ui::FILE.parse()?)
+            .is_some()
+    {
+        // MAP-407, MAP-411, MAP-414, MAP-416 and MAP-423: bind item UI strings from the text table.
+        for (key, id) in [
+            ("items.cannot_equip", 3028),
+            ("items.count.amount", 6033),
+            ("items.count.quantity", 6034),
+            ("items.service.secret_wrong", 15113),
+            ("items.repair.title", 6084),
+            ("items.repair.max", 4536),
+            ("items.repair.current", 4524),
+            ("items.repair.price", 6082),
+            ("items.repair.cannot", 6085),
+            ("items.repair.no_money", 3801),
+            ("items.repair.refused", 7615),
+            ("items.trade.waiting", 3501),
+            ("items.trade.asked", 3502),
+            ("items.trade.confirm", 7655),
+            ("items.trade.declined", 6311),
+            ("items.trade.cancelled", 6072),
+            ("items.trade.left", 6072),
+            ("items.trade.failed", 6071),
+            ("items.trade.busy", 3504),
+            ("items.trade.refused_auto", 7604),
+            ("items.trade.cannot", 7680),
+            // KOP-124 and MAP-423 (Q-1031, Q-1032): refusal texts by window or request, then code.
+            ("items.code.storage.not_allowed", 10411),
+            ("items.code.storage.not_enough_money", 10412),
+            ("items.code.storage.no_space", 10762),
+            ("items.code.storage", 1708),
+            ("items.code.repair", 7614),
+            ("items.code.loot_take.no_space", 2301),
+            // MAP-423 (Q-1413): a refused take for weight prints 1708.
+            ("items.code.loot_take.too_heavy", 1708),
+            ("items.loot.notice", 3413),
+            ("items.loot.notice_money", 6067),
+            ("items.loot.self", 6069),
+            // MAP-423 (Q-1412, Q-1422): the sale question and the refusal of a purchase over the stack limit.
+            ("items.shop.sell_confirm", 11500),
+            ("items.shop.too_many", 1701),
+            // MAP-423: the general refusal codes, the destroy refusal, the durability and expiry lines and the
+            // shop's paid and received lines.
+            ("items.code.too_heavy", 2601),
+            ("items.code.not_enough_money", 1702),
+            ("items.code.stack_limit", 1703),
+            ("items.code.no_space", 1708),
+            // MAP-406 (Q-1579): a server `ItemResult` of `requirements` prints the equip refusal text.
+            ("items.code.requirements", 3028),
+            ("items.cannot_destroy", 15104),
+            ("items.worn_out", 6068),
+            ("items.broken", 7685),
+            ("items.expired", 7679),
+            ("items.shop.bought", 7683),
+            ("items.shop.sold", 7682),
+        ] {
+            let text = entries.get(&format!("ko.text.{id}")).cloned().unwrap_or_default();
+            item_strings.insert(key.into(), text);
+        }
+        // MAP-416 (IWN-081, Q-1621): the line printed on asking to trade is the target's name followed by text 3503,
+        // as MAP-874's `board.sale.trade_sent`.
+        item_strings.insert("items.trade.asking".into(), composite(&entries, "{other}", 3503));
+        // MAP-423: the page label is the page number alone; the layout's fixed "/ 12" label follows it (51m §4.3).
+        item_strings.insert("items.shop.page".into(), "{page}".into());
+        // MAP-407: the confirmation is `string_Destroy`'s layout text, a child of the inventory's `area_samma`
+        // (51m §2.9). Absent from the operator's layout, it is empty (MAP-499A).
+        let destroy = entries
+            .iter()
+            .find(|(id, _)| {
+                id.starts_with("ko.ui.") && id.contains(".area_samma.") && id.ends_with(".string_destroy")
+            })
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        item_strings.insert("items.destroy_confirm".into(), destroy);
+    }
+    if !item_strings.is_empty() {
+        package.add(vec![namespace("items", Role::Client, &item_strings, report)?])?;
+    }
+    if texts.is_some() {
+        report.kinds.entry(StringsFormat::KIND).or_default().converted += 1;
+        if let Some(counts) = report.source_formats.get_mut("tbl") {
+            counts.converted += 1;
+        }
+    }
+    if emitted_ko {
+        report.string_rows = Some(crate::report::StringCounts {
+            text_rows,
+            literal_rows,
+            item_rows,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn printf_placeholders(mut rest: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    while let Some((_, after)) = rest.split_once('%') {
+        if let Some(next) = after.strip_prefix('%') {
+            rest = next;
+        } else if let Some((length, _)) = printf_conversion(after) {
+            found.push(&after[..length]);
+            rest = &after[length..];
+        } else {
+            rest = after;
+        }
+    }
+    found
+}
+
+/// MAP-410: the tooltip lines' texts with the tooltip's field names (51m §3.4.3, §3.5). Each is the converted
+/// stock text with its placeholders renamed in order, as `ko.tooltip.<id>`; the stock texts keep their other
+/// bindings. Prices use the comma form of 51m §3.4.6, remaining time STR-010's `time`.
+const TOOLTIP_TEXTS: [(u32, &[&str]); 11] = [
+    (4507, &["reach"]),
+    (4536, &["durability_max"]),
+    (4524, &["durability"]),
+    (4526, &["defence"]),
+    (4541, &["level_min"]),
+    (4558, &["level_min", "level_max"]),
+    (4324, &["level_min"]),
+    (4326, &["level_min", "level_max"]),
+    (10737, &["expires_in:time"]),
+    (4523, &["buy_price:int:grouped"]),
+    (4552, &["sell_price:int:grouped"]),
+];
+
+/// MAP-410: the stock texts the tooltip rows name directly (6820 has no stock row, 51m §3.4.3).
+const TOOLTIP_PLAIN_TEXTS: [u32; 86] = [
+    1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1312, 1313, 1314, 1315, 1316, 1401, 1402, 1403, 1404,
+    1405, 1406, 1407, 1408, 1409, 1410, 1411, 1412, 1413, 1414, 1415, 1416, 1417, 1418, 1420, 1421, 2501,
+    2502, 2503, 2504, 2505, 2506, 2507, 2508, 2509, 2510, 2511, 2512, 2513, 2514, 2515, 2517, 2518, 2519,
+    2520, 2521, 2522, 2523, 2524, 2525, 2526, 2527, 2528, 2529, 2530, 2533, 2534, 2535, 2536, 3103, 3602,
+    3603, 3604, 3605, 3606, 3607, 3608, 4561, 4562, 4563, 4564, 4580, 4581, 4583, 4584, 4585, 6815, 6820,
+    15117,
+];
+
+/// MAP-410: every `ko.tooltip.<id>` alias with its names: `TOOLTIP_TEXTS` and the national-point price 15715.
+fn tooltip_aliases() -> impl Iterator<Item = (u32, &'static [&'static str])> {
+    TOOLTIP_TEXTS.into_iter().chain([(15715, &["buy_price"][..])])
+}
+
+fn tooltip_texts(entries: &mut BTreeMap<String, String>, report: &mut Report) {
+    for id in TOOLTIP_PLAIN_TEXTS {
+        write_absent_text(id, STOCK, entries, report);
+    }
+    // KOP-127: every text a `tooltip_extra` part names (MAP-499A).
+    for id in TOOLTIP_PART_TEXTS
+        .into_iter()
+        .chain(TOOLTIP_REQUIREMENT_TEXTS)
+        .chain(TOOLTIP_PART_OTHER_TEXTS)
+    {
+        write_absent_text(id, STOCK, entries, report);
+    }
+    for (id, names) in tooltip_aliases() {
+        write_absent_text(id, STOCK, entries, report);
+        let text = rename_placeholders(&entries[&format!("ko.text.{id}")], names);
+        entries.insert(format!("ko.tooltip.{id}"), text);
+    }
+}
+
+/// Renames a converted text's placeholders in order. A name with its own format (`name:spec`) replaces the
+/// placeholder's; otherwise the placeholder keeps its format. Escaped braces (`{{`, `}}`) are kept.
+fn rename_placeholders(text: &str, names: &[&str]) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut index = 0;
+    while let Some(start) = rest.find(['{', '}']) {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if rest[start..].starts_with("{{") || rest[start..].starts_with("}}") {
+            output.push_str(&rest[start..start + 2]);
+            rest = &rest[start + 2..];
+            continue;
+        }
+        if rest.as_bytes()[start] == b'}' {
+            output.push('}');
+            rest = after;
+            continue;
+        }
+        let Some(end) = after.find('}') else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let placeholder = &after[..end];
+        let format = placeholder.find(':').map_or("", |colon| &placeholder[colon..]);
+        match names.get(index) {
+            Some(name) if name.contains(':') => output.push_str(&format!("{{{name}}}")),
+            Some(name) => output.push_str(&format!("{{{name}{format}}}")),
+            None => output.push_str(&format!("{{{placeholder}}}")),
+        }
+        index += 1;
+        rest = &after[end + 1..];
+    }
+    output.push_str(rest);
+    output
+}
+
+/// KOP-127: the 51m §3.4.5 bonus texts, filled by `tooltip_extra` with an integer `value`.
+const SET_BONUS_TEXTS: [u32; 14] = [
+    4519, 4522, 4521, 4802, 4518, 4520, 4517, 4548, 4549, 4547, 4550, 4551, 4546, 4526,
+];
+
+/// KOP-127 (Q-1038, Q-1041): the other texts of `tooltip_extra`'s 51m §3.4.3 parts with one integer `value`: lines
+/// 6, 9 and 10, the defences of line 14, the damages of line 15, lines 22 and 23 and the costume lines of line 24.
+/// Lines 16 and 17 use the set-bonus texts.
+const TOOLTIP_PART_TEXTS: [u32; 31] = [
+    4525, 4534, 4515, 4527, 4528, 4529, 4530, 4531, 4532, 4508, 4509, 4510, 4511, 4512, 4513, 4514, 4555,
+    4591, 9600, 9601, 9602, 9603, 9604, 9605, 9606, 9607, 9608, 9609, 9610, 9611, 9612,
+];
+
+/// KOP-127 (Q-1041): line 21's requirement texts, `%d %s` as `{value:int} {reduce}`.
+const TOOLTIP_REQUIREMENT_TEXTS: [u32; 5] = [4544, 4543, 4538, 4540, 4537];
+
+/// KOP-127: the texts `tooltip_extra` names without arguments (line 7's speeds, line 35's grade 4), and line 11's
+/// weight and the title lines 19 and 20, bound above.
+const TOOLTIP_PART_OTHER_TEXTS: [u32; 10] = [4502, 4503, 4504, 4505, 4506, 4564, 4582, 4553, 4545, 4559];
+
+fn bound_text(id: u32, text: &str, expected: &[&str], names: &[&str], report: &mut Report) -> String {
+    if !printf_placeholders(text)
+        .into_iter()
+        .eq(expected.iter().map(|placeholder| &placeholder[1..]))
+    {
+        report.warnings.insert(Warning {
+            file: STOCK.into(),
+            class: WarningClass::KnownDefect,
+            reason: format!("MAP-221: text row {id} has unexpected placeholders"),
+        });
+        return rewrite_placeholders(text, Some(&[])).0;
+    }
+    let converted = rewrite_placeholders(text, Some(names)).0;
+    if id == 7441 {
+        converted.replace("{version:float:3}", "{version}")
+    } else {
+        converted
+    }
+}
+
+/// MAP-874 and MAP-416 (Q-1621): `head` followed by text `id`, or empty when the text is (MAP-499A).
+fn composite(entries: &BTreeMap<String, String>, head: &str, id: u32) -> String {
+    let tail = entries.get(&format!("ko.text.{id}")).map_or("", String::as_str);
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!("{head}{tail}")
+    }
+}
+
+fn sale_board_texts(entries: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let text = |id| entries.get(&format!("ko.text.{id}")).map_or("", String::as_str);
+    let composite = |head, id| composite(entries, head, id);
+    [
+        ("price", composite("{price} ", 4533)),
+        ("page", "{page}".into()),
+        ("confirm_register.buy", text(6304).into()),
+        ("confirm_register.sell", text(6302).into()),
+        ("confirm_trade", text(6303).into()),
+        ("trade_sent", composite("{name}", 3503)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (format!("board.sale.{key}"), value))
+    .collect()
+}
+
+pub(crate) fn namespace(
+    namespace: &str,
+    role: Role,
+    entries: &BTreeMap<String, String>,
+    report: &mut Report,
+) -> FormatResult<ValidatedAsset> {
+    let file = format!("strings/{LANGUAGE}/{namespace}.toml");
+    // The game's own wording, where the user's programs hold it, replaces the fallback texts.
+    let program_texts = std::sync::Arc::clone(&report.options.program_texts);
+    let entries = program_texts.apply(entries);
+    check_written(&file, namespace, &entries, report);
+    let source = ValidatedAsset::toml(&file, AssetKind::Strings, role, &*entries)?;
+    strings::parse_source(LANGUAGE, namespace, &source.asset().bytes)?;
+    Ok(source)
+}
+
+/// Q-1565: the stock-free checks of every written string namespace, listed in the report (MAP-499A, KOP-020).
+/// - A string written for a layout control (a `ko.ui.` literal or caption alias, or another namespace's caption
+///   alias) or for a binding (every key outside the `ko` namespace, which the engine or profile names by ID) is
+///   non-empty, unless the spec writes it empty (MAP-557's party results and block toggles, MAP-673's
+///   `quests.tracker.full`, Q-1567). The `ko.text.<id>` rows and the table texts in `ko` are data: a stock row can
+///   be empty.
+/// - No string still carries a printf directive where the engine declares named placeholders for its key (the
+///   pinned `cs-profile` string catalogues and NQP-091's arguments) or MAP-410 names them (`ko.tooltip.<id>`).
+fn check_written(file: &str, namespace: &str, entries: &BTreeMap<String, String>, report: &mut Report) {
+    for (key, text) in entries {
+        let bound = namespace != NAMESPACE || key.starts_with("ko.ui.");
+        if bound && text.is_empty() && !crate::profile::npc::written_empty_by_spec(key) {
+            report.warnings.insert(Warning {
+                file: file.into(),
+                class: WarningClass::Absent,
+                reason: format!("Q-1565: {key} names a layout control or binding but is written empty"),
+            });
+        }
+        if !printf_placeholders(text).is_empty() && declares_placeholders(key) {
+            report.warnings.insert(Warning {
+                file: file.into(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "Q-1565: {key} keeps a printf directive where the engine declares named placeholders"
+                ),
+            });
+        }
+    }
+}
+
+/// Q-1565: whether the pinned engine fills `key` with named arguments: its `cs-profile` string catalogues with at
+/// least one placeholder, and the message keys of NQP-091; and MAP-410's tooltip aliases, whose rows the tooltip
+/// fills by the names of `TOOLTIP_TEXTS` (IWN-051).
+fn declares_placeholders(key: &str) -> bool {
+    use cs_profile::engine::{
+        familiar_profile::FAMILIAR_STRINGS,
+        hud::HudString,
+        items_ui::{ItemExtraString, ItemString, MerchantString},
+        skills_ui::SkillString,
+    };
+    HudString::ALL
+        .iter()
+        .map(|string| string.descriptor())
+        .chain(ItemString::ALL.iter().map(|string| string.descriptor()))
+        .chain(ItemExtraString::ALL.iter().map(|string| string.descriptor()))
+        .chain(MerchantString::ALL.iter().map(|string| string.descriptor()))
+        .chain(SkillString::ALL.iter().map(|string| string.descriptor()))
+        .chain(FAMILIAR_STRINGS.iter().map(|string| string.descriptor))
+        .any(|descriptor| descriptor.id == key && !descriptor.placeholders.is_empty())
+        || crate::profile::npc::NQP_ARGUMENT_KEYS
+            .iter()
+            .any(|&declared| key == declared || declared.ends_with('.') && key.starts_with(declared))
+        || key
+            .strip_prefix("ko.tooltip.")
+            .and_then(|id| id.parse::<u32>().ok())
+            .is_some_and(|id| tooltip_aliases().any(|(alias, names)| alias == id && !names.is_empty()))
+}
+
+/// KOP-022: the string ID prefix of a layout's literals, `ko.ui.` and the layout's stock path without `.uif`, each
+/// folder an ID segment (`ui_us/co_quest_viewer_us.uif` → `ko.ui.ui_us.co_quest_viewer_us`). Code that reads a
+/// layout's literal back derives its prefix here, not from a written-out string (KOP-183, Q-1565).
+pub(crate) fn layout_prefix(source: &str) -> String {
+    let mut prefix = String::from("ko.ui");
+    for segment in source.strip_suffix(".uif").unwrap_or(source).split('/') {
+        prefix.push('.');
+        prefix.push_str(&id_segment(segment));
+    }
+    prefix
+}
+
+fn add_literals(node: &LayoutNode, prefix: &str, entries: &mut BTreeMap<String, String>) -> FormatResult<()> {
+    if let Some(TextValue::Literal(tooltip)) = &node.tooltip {
+        add_literal(format!("{prefix}.__tooltip"), tooltip, entries)?;
+    }
+    if let NodeKind::Text(text) = &node.kind
+        && let Some(TextValue::Literal(literal)) = &text.text
+    {
+        add_literal(prefix.to_owned(), literal, entries)?;
+    }
+
+    let segments: Vec<_> = node.children.iter().map(|child| id_segment(&child.id)).collect();
+    let last: BTreeMap<_, _> = segments
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index))
+        .collect();
+    for (index, (child, id)) in node.children.iter().zip(&segments).enumerate() {
+        let path = match (id.is_empty(), last.get(id.as_str()) == Some(&index)) {
+            (true, _) => format!("{prefix}.__{index}"),
+            (false, true) => format!("{prefix}.{id}"),
+            (false, false) => format!("{prefix}.{id}.__duplicate_{index}"),
+        };
+        add_literals(child, &path, entries)?;
+    }
+    Ok(())
+}
+
+fn add_literal(mut id: String, literal: &str, entries: &mut BTreeMap<String, String>) -> FormatResult<()> {
+    if id.len() > 128 {
+        id = format!("ko.ui.__long.{}", BlobHash::digest(id.as_bytes()));
+    }
+    let _: StringId = id.parse()?;
+    if entries.insert(id, escape_braces(literal)).is_some() {
+        return Err("KOP-022: layout string IDs collide".into());
+    }
+    Ok(())
+}
+
+fn id_segment(value: &str) -> String {
+    let mut id = String::new();
+    for (i, byte) in value.to_lowercase().bytes().enumerate() {
+        match byte {
+            // Double underscore introduces an escape or a generated path component.
+            b'_' if i == 0 || id.ends_with('_') => id.push_str("__5f"),
+            b'a'..=b'z' | b'0'..=b'9' | b'_' => id.push(char::from(byte)),
+            _ => {
+                let _ = write!(id, "__{byte:02x}");
+            }
+        }
+    }
+    id
+}
+
+pub(crate) fn escape_braces(text: &str) -> String {
+    text.replace('{', "{{").replace('}', "}}")
+}
+
+/// Lower-case hex only, with the first digit of each component in the low nibble (KOP-021).
+pub(crate) fn rewrite_markup(mut text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    while let Some(start) = text.find("<font color=") {
+        output.push_str(&text[..start]);
+        let tag = &text[start..];
+        let rest = &tag["<font color=".len()..];
+        let digits = rest.strip_prefix("@#").or_else(|| rest.strip_prefix('#'));
+        if let Some((hex, trailer)) = digits.and_then(|digits| digits.split_at_checked(6))
+            && hex.is_ascii()
+            && !hex.contains(['<', '>'])
+            && let Some(tail) = trailer.strip_prefix("@>").or_else(|| trailer.strip_prefix('>'))
+        {
+            let nibble = |digit| match digit {
+                b'0'..=b'9' => digit - b'0',
+                b'a'..=b'f' => digit - b'a' + 10,
+                _ => 0,
+            };
+            output.push_str("<font color=#");
+            for [low, high] in hex.as_bytes().as_chunks::<2>().0 {
+                let _ = write!(output, "{:02x}", (nibble(*high) << 4) | nibble(*low));
+            }
+            output.push('>');
+            text = tail;
+        } else {
+            output.push('<');
+            text = &tag[1..];
+        }
+    }
+    output.push_str(text);
+    output
+}
+
+/// MAP-197 rewrites a bound text's printf conversions to its argument names. Without an argument list (KOP-020,
+/// Q-1219) each conversion stays as literal text for the caller to report.
+/// Returns the number of printf conversions seen, including surplus bound arguments.
+pub fn rewrite_placeholders(mut text: &str, arguments: Option<&[&str]>) -> (String, usize) {
+    let mut output = String::with_capacity(text.len());
+    let mut count = 0;
+    while let Some(start) = text.find('%') {
+        output.push_str(&escape_braces(&text[..start]));
+        let after = &text[start + 1..];
+        if let Some(rest) = after.strip_prefix('%') {
+            output.push('%');
+            text = rest;
+        } else if let Some((length, format)) = printf_conversion(after) {
+            match arguments {
+                Some(names) => {
+                    // A name with its own format (`name:spec`) is the binding's and wins over the directive's
+                    // (STR-010, Q-1570).
+                    if let Some(name) = names.get(count) {
+                        if name.contains(':') {
+                            let _ = write!(output, "{{{name}}}");
+                        } else {
+                            let _ = write!(output, "{{{name}{format}}}");
+                        }
+                    }
+                }
+                None => output.push_str(&text[start..start + 1 + length]),
+            }
+            count += 1;
+            text = &after[length..];
+        } else {
+            output.push('%');
+            text = after;
+        }
+    }
+    output.push_str(&escape_braces(text));
+    (output, count)
+}
+
+/// A printf directive's length after the `%` and the STR-010 format suffix it maps to. `%0Nd` and `%0Nu` (zero
+/// flag, width N 1–9, Q-1570) and `%.Nd` and `%.Nu` (precision N 1–9 alone, the same zero padding in printf,
+/// Q-1575) become `:int:0N` (MAP-221, STR-010); `%.Nf` becomes `:float:N` (MAP-221). Every other flag, width and
+/// precision is dropped, so bare `%2d` (space padding) stays `{name}`.
+pub(crate) fn printf_conversion(text: &str) -> Option<(usize, String)> {
+    let mut tail = text.trim_start_matches(['-', '+', '#', '0']);
+    let flags = &text[..text.len() - tail.len()];
+    let after_flags = tail;
+    tail = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+    let width = &after_flags[..after_flags.len() - tail.len()];
+    let mut precision = None;
+    if let Some(after_dot) = tail.strip_prefix('.') {
+        tail = after_dot.trim_start_matches(|c: char| c.is_ascii_digit());
+        let digits = &after_dot[..after_dot.len() - tail.len()];
+        let value = if digits.is_empty() {
+            0
+        } else {
+            digits.parse::<u8>().ok()?
+        };
+        precision = Some((digits, value));
+    }
+    let format = match *tail.as_bytes().first()? {
+        b'd' | b'u'
+            if precision.is_none()
+                && flags == "0"
+                && let [digit @ b'1'..=b'9'] = width.as_bytes() =>
+        {
+            format!(":int:0{}", char::from(*digit))
+        }
+        // MAP-221 (Q-1575): a precision on an integer is its minimum digit count (51g §2.3).
+        b'd' | b'u'
+            if flags.is_empty()
+                && width.is_empty()
+                && let Some((digits, _)) = precision
+                && let [digit @ b'1'..=b'9'] = digits.as_bytes() =>
+        {
+            format!(":int:0{}", char::from(*digit))
+        }
+        b's' | b'x' | b'd' | b'u' => String::new(),
+        b'f' => format!(":float:{}", precision.map_or(6, |(_, value)| value).min(18)),
+        _ => return None,
+    };
+    Some((text.len() - tail.len() + 1, format))
+}
+
+fn write_c6_texts(
+    texts: Option<&TextTable>,
+    entries: &mut BTreeMap<String, String>,
+    mut report: impl FnMut(u32, &str),
+) {
+    // MAP-673 (Q-1567): the quest tracker's 11809 (`quests.tracker.full`) is checked with the clan and war texts.
+    let ids: std::collections::BTreeSet<_> = crate::server::clans::text_ids()
+        .chain(crate::server::war::text_ids())
+        .chain([11809])
+        .collect();
+    for id in ids {
+        let raw = texts.and_then(|table| {
+            let index = table.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+            Some(table.rows[index].text.trim())
+        });
+        let reason = match raw {
+            None => "MAP-499A: absent",
+            Some("") => "MAP-499A: empty",
+            Some(text) => {
+                // 51o §7.3: the item counts can have a format token before the untranslated counter.
+                let words = if matches!(id, 11854 | 11855) {
+                    text.strip_prefix("%d").unwrap_or(text)
+                } else {
+                    text
+                };
+                // These known untranslated rows can also retain sentence punctuation.
+                let known_untranslated = matches!(id, 11424 | 11805..=11809 | 11850..=11855);
+                if !words.contains('?')
+                    || !words.chars().all(|c| {
+                        c == '?'
+                            || c.is_whitespace()
+                            || (known_untranslated && matches!(c, '.' | ',' | '!' | ';' | ':'))
+                            // MAP-673 (Q-1567): 11809's question marks keep the tracked-quest count (51o §3.7.2).
+                            || (id == 11809 && c.is_ascii_digit())
+                    })
+                {
+                    continue;
+                }
+                "MAP-673: untranslated"
+            }
+        };
+        entries.insert(format!("ko.text.{id}"), String::new());
+        report(id, reason);
+    }
+}
+
+/// MAP-499A (Q-960): a `ko.text.<id>` a profile key or binding names, absent from the operator's text table, is
+/// written as the empty string and reported once; the converter never authors substitute wording.
+/// MAP-136 (Q-1345): a zone's place name `ko.zone.<full id>.place.<type>` is the stock text 51d §7.3 computes with
+/// its first `/` as a line break; later ones stay as text. A text the table lacks is empty (MAP-499A).
+fn place_names(entries: &mut BTreeMap<String, String>, report: &mut Report) {
+    for (id, text) in report.place_names.clone() {
+        write_absent_text(text, STOCK, entries, report);
+        let name = entries[&format!("ko.text.{text}")].replacen('/', "<br>", 1);
+        entries.insert(id, name);
+    }
+}
+
+/// MAP-549 (Q-1567): each written zone's `ko.zone.<full id>` alias carries the text MAP-213 gives its `name` (the
+/// banner text, else the label text), the title the quest headings name. A text the table lacks is empty
+/// (MAP-499A).
+fn zone_names(entries: &mut BTreeMap<String, String>, report: &mut Report) {
+    for (id, text) in report.zone_names.clone() {
+        write_absent_text(text, STOCK, entries, report);
+        let name = entries[&format!("ko.text.{text}")].clone();
+        entries.insert(format!("ko.zone.{id}"), name);
+    }
+}
+
+fn write_absent_text(id: u32, file: &str, entries: &mut BTreeMap<String, String>, report: &mut Report) {
+    let key = format!("ko.text.{id}");
+    if entries.contains_key(&key) {
+        return;
+    }
+    entries.insert(key, String::new());
+    report.warnings.insert(crate::report::Warning {
+        file: file.into(),
+        class: crate::report::WarningClass::Absent,
+        reason: format!("text {id} is absent; written empty (MAP-499A)"),
+    });
+}
+
+/// MAP-408: the character page's line formats. They are the placeholders and punctuation MAP-408 gives, not stock
+/// wording; the stock texts they sit beside (nation 3101–3103, title tooltips 15800–15805) are bound as
+/// `ko.text.<id>`.
+pub(crate) const STATUS_STATS: [&str; 5] = ["str", "sta", "dex", "cha", "int"];
+pub(crate) const STATUS_RESISTANCES: [&str; 6] = [
+    "res_fire",
+    "res_cold",
+    "res_lightning",
+    "res_magic",
+    "res_curse",
+    "res_poison",
+];
+
+fn status_formats(entries: &mut BTreeMap<String, String>, report: &mut Report) {
+    for id in [3101, 3102, 3103, 15800, 15801, 15802, 15803, 15804, 15805] {
+        write_absent_text(id, STOCK, entries, report);
+    }
+    let mut formats = vec![
+        ("ko.status.name".to_owned(), "{name}".to_owned()),
+        ("ko.status.class".to_owned(), "{class}".to_owned()),
+        ("ko.status.level".to_owned(), "{level}".to_owned()),
+        (
+            "ko.status.experience".to_owned(),
+            "{experience} / {experience_next}".to_owned(),
+        ),
+        (
+            "ko.status.national_points".to_owned(),
+            "{stat.national_points} / {stat.national_points_month}".to_owned(),
+        ),
+        ("ko.status.attack".to_owned(), "{stat.attack}".to_owned()),
+        ("ko.status.defence".to_owned(), "{stat.defence}".to_owned()),
+        ("ko.status.manner".to_owned(), "{stat.manner}".to_owned()),
+        (
+            "ko.status.stat_points".to_owned(),
+            "{stat.free_stat_points}".to_owned(), // MAP-408 (Q-1330)
+        ),
+    ];
+    for stat in STATUS_STATS {
+        formats.push((
+            format!("ko.status.{stat}.raised"),
+            format!("{{stat.{stat}.base}}(+{{stat.{stat}.bonus}})"),
+        ));
+        formats.push((
+            format!("ko.status.{stat}.lowered"),
+            format!("{{stat.{stat}.base}}({{stat.{stat}.bonus}})"),
+        ));
+        formats.push((format!("ko.status.{stat}.plain"), format!("{{stat.{stat}.base}}")));
+    }
+    for stat in STATUS_RESISTANCES {
+        formats.push((format!("ko.status.{stat}"), format!("{{stat.{stat}}}")));
+    }
+    entries.extend(formats);
+}
+
+// MAP-786, MAP-845, KOP-285 and KOP-319.
+fn c7_texts(
+    entries: &mut BTreeMap<String, String>,
+    items: &mut BTreeMap<String, String>,
+    report: &mut Report,
+) {
+    for (namespace, aliases) in [
+        (
+            "ko",
+            &[
+                ("ko.stall.room", 16006),
+                ("ko.mall.confirm_open", 10507),
+                ("ko.mall.no_space", 10208),
+                ("ko.mall.unavailable", 10209),
+                ("ko.mall.in_shop", 10503),
+                ("ko.mall.in_trade", 10502),
+                ("ko.rental.unavailable", 10747),
+                ("ko.rental.level_max", 10711),
+            ][..],
+        ),
+        (
+            "items",
+            &[
+                ("items.trade.block.on", 7600),
+                ("items.trade.block.off", 7602),
+                ("items.stall.cannot", 7701),
+                ("items.stall.confirm_price", 7704),
+                ("items.stall.confirm_buy", 7705),
+                ("items.stall.quit_confirm", 7660),
+                ("items.stall.opened", 7706),
+                ("items.stall.closed", 7707),
+                ("items.stall.advert_location", 7700),
+                ("items.stall.sold", 7703),
+                ("items.stall.busy_browse", 7702),
+                ("items.stall.sealed", 15102),
+                ("items.form.too_low", 10351),
+                ("items.form.in_form", 10353),
+            ][..],
+        ),
+    ] {
+        for &(key, id) in aliases {
+            write_absent_text(id, STOCK, entries, report);
+            let mut value = entries[&format!("ko.text.{id}")].clone();
+            if matches!(id, 7704 | 7705) {
+                value = value.replace("{price}", "{price:int:grouped}");
+            }
+            if namespace == "ko" {
+                entries.insert(key.into(), value);
+            } else {
+                items.insert(key.into(), value);
+            }
+        }
+    }
+    for id in [
+        1511, 1513, 7045, 7681, 10350, 10352, 14030, 14031, 14032, 14033, 14034, 14035, 14036, 15118, 15119,
+        15121,
+    ] {
+        write_absent_text(id, STOCK, entries, report);
+    }
+    for (key, layout) in [
+        ("items.stall.count_prompt", "co_tradecount"),
+        ("items.stall.price_prompt", "co_tradeprice"),
+    ] {
+        let value = entries
+            .iter()
+            .filter_map(|(id, text)| {
+                if !id.starts_with("ko.ui.") || !id.contains(layout) {
+                    return None;
+                }
+                if id.ends_with(".text_title") {
+                    return Some((usize::MAX, text));
+                }
+                let (_, index) = id.rsplit_once(".text_title.__duplicate_")?;
+                Some((index.parse::<usize>().ok()?, text))
+            })
+            .min_by_key(|(index, _)| *index);
+        if value.is_none() {
+            report.warnings.insert(Warning {
+                file: layout.into(),
+                class: WarningClass::Absent,
+                reason: format!("MAP-499A: {key} layout caption absent; written empty"),
+            });
+        }
+        items.insert(
+            key.into(),
+            value.map_or_else(String::new, |(_, text)| text.clone()),
+        );
+    }
+    for (id, old, new) in [
+        (4586, "{name}", "{sealed_name}"),
+        (4587, "{level}", "{sealed_level}"),
+        (4588, "{progress:float:0}", "{sealed_progress}"),
+        (14028, "", "{sealed_race}"),
+        (14029, "", "{sealed_class}"),
+    ] {
+        write_absent_text(id, STOCK, entries, report);
+        let value = &entries[&format!("ko.text.{id}")];
+        let template = if value.is_empty() {
+            String::new()
+        } else if old.is_empty() {
+            format!("{value}{new}")
+        } else {
+            value.replace(old, new)
+        };
+        entries.insert(format!("ko.seal.tooltip.{id}"), template);
+    }
+    write_absent_text(4523, STOCK, entries, report);
+    let stall_price = entries["ko.text.4523"].replace("{buy_price}", "{stall_price}");
+    entries.insert("ko.stall.price".into(), stall_price);
+    let greeting = entries
+        .iter()
+        .find(|(id, _)| id.starts_with("ko.ui.") && id.contains("co_fortune") && id.ends_with(".str_2_1"));
+    let caption = if let Some((_, caption)) = greeting {
+        caption.as_str()
+    } else {
+        report.warnings.insert(Warning {
+            file: "ui_us/co_fortune_us.uif".into(),
+            class: WarningClass::Absent,
+            reason: "MAP-499A: fortune greeting layout caption absent; written empty".into(),
+        });
+        ""
+    };
+    entries.insert(
+        "ko.fortune.greeting".into(),
+        format!("<font color=#ffff00>{{name}}</font>{caption}"),
+    );
+    entries.extend([
+        ("ko.seal.empty".into(), "(empty)".into()),
+        ("ko.preview.page".into(), "{page}/{pages}".into()),
+        ("ko.seal.slot".into(), "{name}, level {level} {class}".into()),
+        ("ko.seal.money".into(), "{money:int:grouped}".into()),
+    ]);
+    items.extend(
+        [
+            ("items.mall.balance", "Mall points: {balance:int:grouped}"),
+            ("items.mall.price", "Price : {mall_price:int:grouped} mall points"),
+            (
+                "items.mall.confirm",
+                "Buy {item} ({count}) for {price:int:grouped} mall points? You have {balance:int:grouped}.",
+            ),
+            ("items.mall.bought", "Bought {item}."),
+            ("items.mall.limit", "You cannot buy this offer any more."),
+            ("items.mall.no_points", "You do not have enough mall points."),
+            ("items.mall.to_storage", "The item was delivered to your storage."),
+            ("items.fortune.used", "You have already drawn your fortune today."),
+            ("items.seal.leader", "A clan leader cannot be sealed."),
+            (
+                "items.seal.office",
+                "A character holding an office cannot be sealed.",
+            ),
+            (
+                "items.seal.level",
+                "That character's level is too low to be sealed.",
+            ),
+            ("items.seal.nation", "That character cannot join this account."),
+        ]
+        .map(|(key, value)| (key.into(), value.into())),
+    );
+}
+
+// MAP-751 and KOP-268. String namespaces follow the public detail IDs.
+fn companion_texts(
+    entries: &mut BTreeMap<String, String>,
+    report: &mut Report,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    for id in (14000..=14039)
+        .chain(7671..=7676)
+        .chain(9200..=9206)
+        .chain(9300..=9306)
+        .chain(4586..=4589)
+    {
+        write_absent_text(id, STOCK, entries, report);
+    }
+    let no_pet = "No pet equipped.";
+    entries.insert("ko.extra.no_pet".into(), no_pet.into());
+    let mut familiar = BTreeMap::from([("familiars.none_worn".into(), no_pet.into())]);
+    for (key, id) in [
+        ("name_invalid", 14013),
+        ("name_taken", 14016),
+        ("limit", 14015),
+        ("cannot_hatch", 14014),
+        ("loot_too_far", 14039),
+        ("none", 14017),
+        ("not_familiar_skill", 14018),
+    ] {
+        familiar.insert(
+            format!("familiars.{key}"),
+            entries[&format!("ko.text.{id}")].clone(),
+        );
+    }
+    (
+        familiar,
+        BTreeMap::from([("guards.limit".into(), entries["ko.text.7672"].clone())]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn map_410_tooltip_aliases_rename_placeholders_in_order() {
+        use super::rename_placeholders;
+        assert_eq!(rename_placeholders("A : {value}", &["defence"]), "A : {defence}");
+        assert_eq!(
+            rename_placeholders("R : {arg1:float:2}", &["reach"]),
+            "R : {reach:float:2}"
+        );
+        assert_eq!(
+            rename_placeholders("{{x}} {arg1} ~ {arg2}", &["level_min", "level_max"]),
+            "{{x}} {level_min} ~ {level_max}"
+        );
+        assert_eq!(
+            rename_placeholders("P : {buy_price}", &["buy_price:int:grouped"]),
+            "P : {buy_price:int:grouped}"
+        );
+    }
+
+    use super::*;
+
+    // TST-044 (Q-1330): MAP-408's bonus-point text shows the pool level_rewards fills.
+    #[test]
+    fn map_408_bonus_points_show_the_free_stat_pool() {
+        let mut entries = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        status_formats(&mut entries, &mut report);
+        assert_eq!(entries["ko.status.stat_points"], "{stat.free_stat_points}");
+    }
+
+    #[test]
+    fn map_874_sale_board_composites_and_fees() {
+        let rows = BTreeMap::from([
+            ("ko.text.4533".into(), "Tokens".into()),
+            ("ko.text.3503".into(), " received the request".into()),
+            (
+                "ko.text.6304".into(),
+                rewrite_placeholders("Pay %d?", Some(&["fee"])).0,
+            ),
+        ]);
+        let board = sale_board_texts(&rows);
+        assert_eq!(board["board.sale.price"], "{price} Tokens");
+        assert_eq!(board["board.sale.trade_sent"], "{name} received the request");
+        assert_eq!(board["board.sale.confirm_register.buy"], "Pay {fee}?");
+        assert!(board["board.sale.confirm_register.sell"].is_empty());
+    }
+
+    #[test]
+    fn map_786_and_845_c7_aliases_keep_operator_text_and_report_absence() {
+        let mut entries = BTreeMap::from([("ko.text.7704".into(), "Sample {price}".into())]);
+        let mut items = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        c7_texts(&mut entries, &mut items, &mut report);
+        assert_eq!(items["items.stall.confirm_price"], "Sample {price:int:grouped}");
+        assert_eq!(items["items.form.too_low"], "");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("10351"))
+        );
+    }
+
+    /// Writes a synthetic stock text table (51g §1) through the registered reader and the strings writer.
+    fn write_texts(rows: &[(u32, &str)], package: Package) -> Package {
+        convert_texts(rows, &[], false, package).0
+    }
+
+    /// The text table of `rows` and the synthetic `layouts` (client path, `.uif` bytes) through their real readers,
+    /// the layouts through the layout writer, then the strings writer; with `server`, as a server conversion does.
+    fn convert_texts(
+        rows: &[(u32, &str)],
+        layouts: &[(&str, Vec<u8>)],
+        server: bool,
+        mut package: Package,
+    ) -> (Package, Report) {
+        use crate::{layout::LayoutFormat, plugin::RegisteredFormat};
+
+        // 51g §1: column count, column types (u32, string), row count, rows; then the table obfuscation.
+        let mut bytes: Vec<_> = [2_u32, 6, 7, rows.len() as u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        for (id, text) in rows {
+            bytes.extend(id.to_le_bytes());
+            bytes.extend((text.len() as u32).to_le_bytes());
+            bytes.extend(text.bytes());
+        }
+        let mut key = 0x0816_u16;
+        for byte in &mut bytes {
+            *byte ^= (key >> 8) as u8;
+            key = key
+                .wrapping_add(u16::from(*byte))
+                .wrapping_mul(0x6081)
+                .wrapping_add(0x1608);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("data")).unwrap();
+        let path = directory.path().join(STOCK);
+        std::fs::write(&path, bytes).unwrap();
+        for (source, layout) in layouts {
+            let path = directory.path().join(source);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, layout).unwrap();
+        }
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let mut parsed = BTreeMap::from([(
+            STOCK.to_owned(),
+            RegisteredFormat::read(&StringsFormat, STOCK, File::open(path).unwrap()).unwrap(),
+        )]);
+        for (source, _) in layouts {
+            let file = File::open(directory.path().join(source)).unwrap();
+            let layout = RegisteredFormat::read(&LayoutFormat, source, file).unwrap();
+            parsed.insert((*source).to_owned(), layout);
+        }
+        let context = ConversionContext {
+            index: &index,
+            parsed: &parsed,
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
+        };
+        for (source, _) in layouts {
+            let (converted, _) =
+                RegisteredFormat::convert(&LayoutFormat, source, &parsed[*source], &context).unwrap();
+            let assets = converted
+                .assets
+                .into_iter()
+                .map(|asset| ValidatedAsset::new(asset).unwrap());
+            package.add(assets.collect()).unwrap();
+        }
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        if server {
+            use crate::server::{NpcHostility, ServerData};
+            use ko_formats::server_export::ServerExport;
+            let data = ServerData::new(
+                Default::default(),
+                ServerExport {
+                    manifest: Default::default(),
+                    tables: Default::default(),
+                    maps: Vec::new(),
+                    accepted_not_read: Default::default(),
+                    findings: Vec::new(),
+                },
+                NpcHostility::Literal,
+            );
+            report.server = Some(data.report());
+        }
+        write(
+            &context,
+            Default::default(),
+            false,
+            false,
+            &mut report,
+            &mut package,
+        )
+        .unwrap();
+        (package, report)
+    }
+
+    /// A synthetic `.uif` (51f): a window whose `group_bottom` holds a button per `(id, caption)`, each with an
+    /// unnamed text child carrying the caption; no caption, no text child.
+    fn viewer_uif(buttons: &[(&str, Option<&str>)]) -> Vec<u8> {
+        fn string(bytes: &mut Vec<u8>, text: &str) {
+            bytes.extend((text.len() as u32).to_le_bytes());
+            bytes.extend(text.bytes());
+        }
+        // A node of version 0: name, children (type, node), ID, region, drag rectangle, style, role index, tooltip,
+        // open and close sounds, then the control's own fields.
+        fn node(id: &str, children: &[(i32, Vec<u8>)], control: &[u8]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            string(&mut bytes, id);
+            bytes.extend((children.len() as i16).to_le_bytes());
+            bytes.extend(0_i16.to_le_bytes());
+            for (kind, child) in children {
+                bytes.extend(kind.to_le_bytes());
+                bytes.extend(child);
+            }
+            string(&mut bytes, id);
+            bytes.extend([0, 0, 64, 16].into_iter().flat_map(i32::to_le_bytes));
+            bytes.extend([0; 24]);
+            for _ in 0..3 {
+                string(&mut bytes, "");
+            }
+            bytes.extend(control);
+            bytes
+        }
+        let buttons = buttons
+            .iter()
+            .map(|(id, caption)| {
+                let text = caption.map(|caption| {
+                    // No font, a colour, then the text.
+                    let mut control = vec![0; 8];
+                    string(&mut control, caption);
+                    (6, node("", &[], &control))
+                });
+                // The click rectangle, hover and click sounds.
+                let mut control = vec![0; 16];
+                string(&mut control, "");
+                string(&mut control, "");
+                (1, node(id, &Vec::from_iter(text), &control))
+            })
+            .collect::<Vec<_>>();
+        node("base", &[(0, node("group_bottom", &buttons, &[]))], &[])
+    }
+
+    // TST-044 (Q-1565): KOP-183's quest choice labels through the real layout reader and the strings writer. The
+    // viewer layout's literals are written under the prefix its own path gives (`ko.ui.ui_us.co_quest_viewer_us.`),
+    // and the labels take the buttons' captions; a caption the layout lacks fails the conversion (an error), and the
+    // empty label is listed by the written-string check. A client without the layout at all reports both labels absent.
+    #[test]
+    fn kop_183_quest_viewer_labels_are_the_layout_captions_q_1565() {
+        let source = crate::profile::npc::QUEST_VIEWER;
+        let viewer = viewer_uif(&[
+            ("btn_accept", Some("Synthetic yes")),
+            ("btn_giveup", Some("Synthetic drop")),
+            ("btn_close", Some("Synthetic no")),
+        ]);
+        let (package, report) = convert_texts(&[], &[(source, viewer)], true, Package::default());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        assert_eq!(table.get("ko.ui.quest_viewer.btn_accept"), Some("Synthetic yes"));
+        assert_eq!(table.get("ko.ui.quest_viewer.btn_close"), Some("Synthetic no"));
+        let literal = layout_prefix(source) + ".group_bottom.btn_accept.__0";
+        assert_eq!(table.get(&literal), Some("Synthetic yes"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.reason.contains("quest_viewer")),
+            "{:?}",
+            report.warnings
+        );
+
+        let viewer = viewer_uif(&[("btn_accept", Some("Synthetic yes")), ("btn_close", None)]);
+        let (package, report) = convert_texts(&[], &[(source, viewer)], true, Package::default());
+        let errors: Vec<_> = report
+            .errors
+            .iter()
+            .map(|error| (error.file.as_str(), error.stage))
+            .collect();
+        assert_eq!(errors, [(source, crate::report::ErrorStage::Convert)]);
+        assert!(
+            report
+                .errors
+                .first()
+                .unwrap()
+                .reason
+                .contains("ko.ui.quest_viewer.btn_close")
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        assert_eq!(table.get("ko.ui.quest_viewer.btn_accept"), Some("Synthetic yes"));
+        assert_eq!(table.get("ko.ui.quest_viewer.btn_close"), Some(""));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.file == "strings/en/ko.toml"
+                    && warning.reason.contains("ko.ui.quest_viewer.btn_close"))
+        );
+
+        // A client with no viewer layout at all: the labels are written empty and reported absent, not an error.
+        let (package, report) = convert_texts(&[], &[], true, Package::default());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        for control in ["btn_accept", "btn_close"] {
+            let id = format!("ko.ui.quest_viewer.{control}");
+            assert_eq!(table.get(&id), Some(""));
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.file == source && warning.reason.contains(&id)),
+                "{:?}",
+                report.warnings
+            );
+        }
+    }
+
+    // TST-044 (Q-1565): MAP-558's quest texts take NQP-091's placeholders (`{title}`, `{levels:int}`) whatever
+    // directive the stock text uses, and no written quest string keeps a directive. A directive left on a declared
+    // key is listed (here a synthetic `%d` in 7447, which `quests.journal.count` copies after its `{count:int}`).
+    #[test]
+    fn map_558_quest_texts_take_the_declared_placeholders_q_1565() {
+        for (title, guide) in [
+            ("Synthetic << %s >>", "Synthetic +%d levels"),
+            ("<%d>", "Synthetic %u"),
+        ] {
+            let rows = [(7420, title), (10100, guide), (7447, "Synthetic %d")];
+            let (package, report) = convert_texts(&rows, &[], true, Package::default());
+            let asset = package.asset(&"strings/en/quests.toml".parse().unwrap()).unwrap();
+            let quests = strings::parse_source(LANGUAGE, "quests", &asset.bytes).unwrap();
+            let expected_title = title.replace("%s", "{title}").replace("%d", "{title}");
+            assert_eq!(quests.get("quests.progress.title"), Some(expected_title.as_str()));
+            let expected_guide = guide.replace("%d", "{levels:int}").replace("%u", "{levels:int}");
+            assert_eq!(quests.get("quests.guide.too_high"), Some(expected_guide.as_str()));
+            for (id, text) in &quests.entries {
+                if id.as_str() != "quests.journal.count" {
+                    assert!(printf_placeholders(text).is_empty(), "{text}");
+                }
+            }
+            assert_eq!(
+                directives_listed(&report),
+                [("strings/en/quests.toml", "quests.journal.count")]
+            );
+        }
+    }
+
+    /// The written strings the Q-1565 check lists as keeping a printf directive, by file and key.
+    fn directives_listed(report: &Report) -> Vec<(&str, &str)> {
+        report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.contains("keeps a printf directive where"))
+            .map(|warning| (warning.file.as_str(), warning.reason.split(' ').nth(1).unwrap()))
+            .collect()
+    }
+
+    // TST-044 (Q-1565): MAP-557's texts 6123 and 3422 and MAP-555's 7612, 6606 and 6610 take NQP-091's
+    // placeholders in the strings writer, in the order 51o §2.13 and §4 fill them, so the party and warp strings
+    // copied from them keep no directive and the written-string check lists none of them.
+    #[test]
+    fn map_555_557_party_and_warp_texts_take_the_declared_placeholders_q_1565() {
+        let rows = [
+            (6123, "Synthetic %d ~ %d"),
+            (3422, "Synthetic %s %d, %s?"),
+            (7612, "Synthetic %s %d"),
+            (6606, "Synthetic %s."),
+            (6610, "Synthetic %u"),
+        ];
+        let (package, report) = convert_texts(&rows, &[], true, Package::default());
+        let read = |namespace: &str| {
+            let file = format!("strings/en/{namespace}.toml");
+            let asset = package.asset(&file.parse().unwrap()).unwrap();
+            strings::parse_source(LANGUAGE, namespace, &asset.bytes).unwrap()
+        };
+        let party = read("party");
+        assert_eq!(party.get("party.sign.seeking"), Some("Synthetic {low} ~ {high}"));
+        assert_eq!(
+            party.get("party.board.asked"),
+            Some("Synthetic {name} {level}, {class}?")
+        );
+        let warp = read("warp");
+        assert_eq!(warp.get("warp.no_money"), Some("Synthetic {name} {price}"));
+        assert_eq!(warp.get("warp.result.ok"), Some("Synthetic {name}."));
+        assert_eq!(warp.get("warp.result.level"), Some("Synthetic {level}"));
+        for text in party.entries.values().chain(warp.entries.values()) {
+            assert!(printf_placeholders(text).is_empty(), "{text}");
+        }
+        assert_eq!(directives_listed(&report), Vec::<(&str, &str)>::new());
+        for id in [6123, 3422, 7612, 6606, 6610] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .all(|warning| !warning.reason.contains(&format!("text {id} keeps"))),
+                "{id}"
+            );
+        }
+    }
+
+    // TST-044 (Q-1565): MAP-410's tooltip aliases take their rows' names in place of the stock directives (51m
+    // §3.4.3 lines 8, 18, 26 and 27, §3.5's prices; `%.2f` keeps two decimals by MAP-221), and the written-string
+    // check covers the aliases: quiet for these, listing an alias that keeps a directive.
+    #[test]
+    fn map_410_tooltip_aliases_take_the_row_placeholders_q_1565() {
+        let rows = [
+            (4507, "Synthetic %.2f"),
+            (4541, "Synthetic %d"),
+            (4558, "Synthetic %d ~ %d"),
+            (4324, "Synthetic %d"),
+            (4326, "Synthetic %d ~ %d"),
+            (4552, "Synthetic %s"),
+            (15715, "Synthetic %d"),
+        ];
+        let package = write_texts(&rows, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let mut entries: BTreeMap<String, String> = table
+            .entries
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.to_string()))
+            .collect();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        tooltip_texts(&mut entries, &mut report);
+        for (id, expected) in [
+            (4507, "Synthetic {reach:float:2}"),
+            (4541, "Synthetic {level_min}"),
+            (4558, "Synthetic {level_min} ~ {level_max}"),
+            (4324, "Synthetic {level_min}"),
+            (4326, "Synthetic {level_min} ~ {level_max}"),
+            (4552, "Synthetic {sell_price:int:grouped}"),
+            (15715, "Synthetic {buy_price}"),
+        ] {
+            assert_eq!(entries[&format!("ko.tooltip.{id}")], expected, "{id}");
+        }
+        let file = "strings/en/ko.toml";
+        check_written(file, NAMESPACE, &entries, &mut report);
+        assert_eq!(directives_listed(&report), Vec::<(&str, &str)>::new());
+        entries.insert("ko.tooltip.4507".into(), "Synthetic %.2f".into());
+        check_written(file, NAMESPACE, &entries, &mut report);
+        assert_eq!(directives_listed(&report), [(file, "ko.tooltip.4507")]);
+    }
+
+    /// MAP-404 (IWN-008, Q-1556): `iwn.weight_text` names `ko.text.2603` itself (no other mapping binds text 2603, so
+    /// no tooltip-style alias is needed). Its two directives, whether the reader sees 51m's `%.1f` or a plain `%s`,
+    /// become the weight and capacity with one decimal; nothing else in the text changes.
+    #[test]
+    fn map_404_text_2603_names_weight_and_capacity_q_1556() {
+        for (stock, expected) in [
+            (
+                "Synthetic : %.1f/%.1f",
+                "Synthetic : {weight:float:1}/{capacity:float:1}",
+            ),
+            (
+                "Synthetic %s / %s {x}",
+                "Synthetic {weight:float:1} / {capacity:float:1} {{x}}",
+            ),
+        ] {
+            let package = write_texts(&[(2603, stock)], Package::default());
+            let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+            let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+            assert_eq!(table.get("ko.text.2603"), Some(expected), "{stock}");
+        }
+    }
+
+    /// MAP-882 (Q-1549): the cloak price texts name their arguments. WKC-110 fills `{money}` with the price already
+    /// grouped by `wkc.number.group` (WKC-002), so 15713's `%s` becomes the plain `{money}`: a number format on it
+    /// would not apply to the engine's text argument.
+    #[test]
+    fn map_882_cloak_price_texts_name_their_arguments_q_1549() {
+        let package = write_texts(
+            &[(15712, "Synthetic %d points"), (15713, "Synthetic %s coins")],
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let text = |id: u32| table.entries[&format!("ko.text.{id}").parse::<StringId>().unwrap()].as_str();
+        assert_eq!(text(15713), "Synthetic {money} coins");
+        assert_eq!(text(15712), "Synthetic {points} points");
+    }
+
+    /// MAP-882 (Q-1550): text 15711's `%s` becomes `{grade}`, and the cloak profile binds `wkc.cloak.grade` to it
+    /// with the argument the engine declares for the key.
+    #[test]
+    fn map_882_cloak_grade_text_binds_wkc_cloak_grade_q_1550() {
+        let mut package = write_texts(&[(15711, "Synthetic %s grade")], Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let id: StringId = "ko.text.15711".parse().unwrap();
+        assert_eq!(table.entries[&id].as_str(), "Synthetic {grade} grade");
+        crate::server::war::write_cloak_ui(&mut package).unwrap();
+        let wkc = package.asset(&"profile/wkc.toml".parse().unwrap()).unwrap();
+        let written: toml::Table = toml::from_slice(&wkc.bytes).unwrap();
+        let grade = &written["wkc"]["cloak"]["grade"];
+        assert_eq!(grade.as_str(), Some("ko.text.15711"));
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        schema
+            .entry("wkc.cloak.grade")
+            .unwrap()
+            .ty
+            .from_toml(grade)
+            .unwrap();
+    }
+
+    // MAP-819: texts 10500, 10501 and 10504 to 10506 are not converted; their neighbours are (KOP-020).
+    #[test]
+    fn map_819_store_and_web_page_texts_are_not_emitted() {
+        let texts = [10499_u32, 10500, 10501, 10502, 10504, 10505, 10506, 10507]
+            .map(|id| (id, format!("Synthetic {id}")));
+        let rows: Vec<_> = texts.iter().map(|(id, text)| (*id, text.as_str())).collect();
+        let package = write_texts(&rows, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let has = |id: u32| {
+            table
+                .entries
+                .contains_key(&format!("ko.text.{id}").parse::<StringId>().unwrap())
+        };
+        for id in [10500, 10501, 10504, 10505, 10506] {
+            assert!(!has(id), "{id}");
+        }
+        for id in [10499, 10502, 10507] {
+            assert!(has(id), "{id}");
+        }
+    }
+
+    // MAP-821 (Q-1553): texts 10701 to 10760 are not converted, except those another mapping binds; their
+    // neighbours are (KOP-020). The kept 10737 still gives MAP-410's `ko.tooltip.10737` its stock text
+    // (not reported absent), its `%s` (51m §3.4.3 line 33) named `{expires_in:time}`.
+    #[test]
+    fn map_821_unbound_rental_texts_are_not_emitted_q_1553() {
+        let texts: Vec<_> = (10700_u32..=10762)
+            .map(|id| {
+                let directive = if id == 10737 { " %s" } else { "" };
+                (id, format!("Synthetic {id}{directive}"))
+            })
+            .collect();
+        let rows: Vec<_> = texts.iter().map(|(id, text)| (*id, text.as_str())).collect();
+        let package = write_texts(&rows, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        for id in 10700_u32..=10762 {
+            let kept =
+                !(10701..=10760).contains(&id) || matches!(id, 10711 | 10714 | 10737 | 10747 | 10748 | 10760);
+            assert_eq!(table.get(&format!("ko.text.{id}")).is_some(), kept, "{id}");
+        }
+        let mut entries: BTreeMap<String, String> = table
+            .entries
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.to_string()))
+            .collect();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        tooltip_texts(&mut entries, &mut report);
+        assert_eq!(entries["ko.text.10737"], "Synthetic 10737 {expires_in}");
+        assert_eq!(entries["ko.tooltip.10737"], "Synthetic 10737 {expires_in:time}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.reason.contains("10737"))
+        );
+    }
+
+    // MAP-821 (Q-1553): `RENTAL_TEXTS_BOUND` is exactly the set of rental text ids the converter's sources name
+    // (`ko.text.<id>`, `ko.tooltip.<id>`, `Stock(<id>)`, the alias and tooltip tables), so a binding added in the
+    // range without its id there fails here. Test code and the two constants themselves are not read.
+    #[test]
+    fn map_821_bound_rental_texts_are_the_ones_the_sources_name() {
+        fn visit(directory: &std::path::Path, named: &mut std::collections::BTreeSet<u32>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, named);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_str().unwrap();
+                let source = matches!(
+                    path.extension().and_then(|extension| extension.to_str()),
+                    Some("rs" | "toml" | "luau")
+                );
+                if !source || name == "tests.rs" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap();
+                for line in code.lines().filter(|line| !line.contains("RENTAL_TEXTS")) {
+                    for token in line.split(|character: char| !character.is_ascii_digit()) {
+                        if let Ok(id) = token.parse::<u32>()
+                            && token.len() == 5
+                            && RENTAL_TEXTS.contains(&id)
+                        {
+                            named.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+        let mut named = std::collections::BTreeSet::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut named,
+        );
+        assert_eq!(named.into_iter().collect::<Vec<_>>(), RENTAL_TEXTS_BOUND);
+    }
+
+    // MAP-423 (Q-1412, Q-1413, Q-1422): with the item UI profile in the package, the written `items` strings bind
+    // every row of MAP-423's table to its text with the row's arguments, and every argument is one the engine
+    // declares for the string (IWN-100).
+    #[test]
+    fn map_423_item_strings_q_1412_q_1413_q_1422() {
+        use cs_profile::engine::items_ui::ItemString;
+
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_profile::engine::items_ui::FILE,
+                    AssetKind::Profile,
+                    Role::Client,
+                    &toml::Table::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let package = write_texts(
+            &[
+                (1701, "Synthetic limit"),
+                (1702, "Synthetic money"),
+                (1703, "Synthetic stack"),
+                (1708, "Synthetic space"),
+                (2601, "Synthetic weight"),
+                (3028, "Synthetic equip"),
+                (15104, "Synthetic destroy"),
+                (6068, "Synthetic worn %s"),
+                (7685, "Synthetic broken %s"),
+                (7679, "Synthetic expired %s"),
+                (6033, "Synthetic amount"),
+                (6034, "Synthetic quantity"),
+                (7683, "Synthetic paid %d"),
+                (7682, "Synthetic received %d"),
+                (11500, "Synthetic ask %s"),
+                (6084, "Synthetic repair"),
+                (4536, "Synthetic max %d"),
+                (4524, "Synthetic current %d"),
+                (6082, "Synthetic price %d"),
+                (6085, "Synthetic cannot"),
+                (3801, "Synthetic no money"),
+                (7615, "Synthetic refused"),
+                (3413, "Synthetic loot %s %s"),
+                (6067, "Synthetic coins %d"),
+                (6069, "Synthetic own %s"),
+            ],
+            package,
+        );
+        let asset = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, "items", &asset.bytes).unwrap();
+        for (id, expected) in [
+            ("items.code.too_heavy", "Synthetic weight"),
+            ("items.code.not_enough_money", "Synthetic money"),
+            ("items.code.stack_limit", "Synthetic stack"),
+            ("items.code.no_space", "Synthetic space"),
+            ("items.code.requirements", "Synthetic equip"),
+            ("items.cannot_equip", "Synthetic equip"),
+            ("items.cannot_destroy", "Synthetic destroy"),
+            ("items.worn_out", "Synthetic worn {item}"),
+            ("items.broken", "Synthetic broken {item}"),
+            ("items.expired", "Synthetic expired {item}"),
+            ("items.count.amount", "Synthetic amount"),
+            ("items.count.quantity", "Synthetic quantity"),
+            ("items.shop.page", "{page}"),
+            ("items.shop.bought", "Synthetic paid {price}"),
+            ("items.shop.sold", "Synthetic received {price}"),
+            ("items.shop.sell_confirm", "Synthetic ask {item}"),
+            ("items.shop.too_many", "Synthetic limit"),
+            ("items.repair.title", "Synthetic repair"),
+            ("items.repair.max", "Synthetic max {durability_max}"),
+            ("items.repair.current", "Synthetic current {durability}"),
+            ("items.repair.price", "Synthetic price {repair_price}"),
+            ("items.repair.cannot", "Synthetic cannot"),
+            ("items.repair.no_money", "Synthetic no money"),
+            ("items.repair.refused", "Synthetic refused"),
+            ("items.loot.notice", "Synthetic loot {receiver} {item}"),
+            ("items.loot.notice_money", "Synthetic coins {count}"),
+            ("items.loot.self", "Synthetic own {item}"),
+        ] {
+            assert_eq!(table.get(id), Some(expected), "{id}");
+            let descriptor = ItemString::ALL
+                .iter()
+                .map(|string| string.descriptor())
+                .find(|descriptor| descriptor.id == id)
+                .unwrap_or_else(|| panic!("{id} is not declared"));
+            // The pinned engine declares `{item}` on the three condition notices too (IWN-100).
+            let declared = descriptor.placeholders;
+            let mut rest = expected;
+            while let Some(start) = rest.find('{') {
+                let end = start + rest[start..].find('}').unwrap();
+                let name = &rest[start + 1..end];
+                assert!(
+                    declared.contains(&name),
+                    "{id} uses an undeclared argument {name:?}"
+                );
+                rest = &rest[end..];
+            }
+        }
+    }
+
+    #[test]
+    fn map_751_copies_operator_rows_and_reports_missing_text_once() {
+        let mut entries = BTreeMap::from([("ko.text.7672".into(), "Operator guard message".into())]);
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let (familiar, guards) = companion_texts(&mut entries, &mut report);
+        assert_eq!(guards["guards.limit"], "Operator guard message");
+        assert_eq!(familiar["familiars.none"], "");
+        assert_eq!(entries["ko.text.14017"], "");
+        assert!(!familiar.contains_key("familiars.not_food"));
+        let before = report.warnings.len();
+        companion_texts(&mut entries, &mut report);
+        assert_eq!(report.warnings.len(), before);
+    }
+
+    #[test]
+    fn map_641_map_673_c6_text_inventory_and_unusable_rows() {
+        use ko_formats::tables::texts::TextRow;
+
+        let texts = TextTable {
+            rows: [
+                (11423, "Synthetic translation?"),
+                (11424, " ? ??. "),
+                (11805, ""),
+                (11806, " \t "),
+                (11808, "???"),
+                (11809, "?? 4???."),
+                (11854, "%d ?"),
+                (11855, "%d objects"),
+            ]
+            .map(|(id, text)| TextRow {
+                id,
+                text: text.into(),
+            })
+            .into(),
+            duplicate_rows: 0,
+            trailing_bytes: 0,
+        };
+        let mut entries = texts
+            .rows
+            .iter()
+            .map(|row| (format!("ko.text.{}", row.id), row.text.clone()))
+            .collect();
+        let mut warnings = BTreeMap::new();
+        write_c6_texts(Some(&texts), &mut entries, |id, reason| {
+            assert!(warnings.insert(id, reason.to_owned()).is_none());
+        });
+        for (id, reason) in [
+            (10200, "MAP-499A: absent"),
+            (11424, "MAP-673: untranslated"),
+            (11805, "MAP-499A: empty"),
+            (11806, "MAP-499A: empty"),
+            (11808, "MAP-673: untranslated"),
+            (11809, "MAP-673: untranslated"),
+            (11854, "MAP-673: untranslated"),
+        ] {
+            assert_eq!(entries[&format!("ko.text.{id}")], "");
+            assert_eq!(warnings[&id], reason);
+        }
+        for id in [
+            1101, 1479, 1486, 1490, 1492, 4533, 7203, 7302, 8000, 8607, 9007, 11357, 15013,
+        ] {
+            assert_eq!(warnings[&id], "MAP-499A: absent");
+        }
+        assert_eq!(entries["ko.text.11423"], "Synthetic translation?");
+        assert_eq!(entries["ko.text.11855"], "%d objects");
+        assert!(!warnings.contains_key(&11423));
+        assert!(!warnings.contains_key(&11855));
+    }
+
+    // TST-044 (Q-1567): MAP-673 blanks 11809, so `quests.tracker.full` is written empty and the report lists the row
+    // with its neighbours; the Q-1565 written-string check takes the blank as intended. A translation is kept.
+    #[test]
+    fn map_673_quest_tracker_full_11809_is_blanked_and_reported_q_1567() {
+        for (row, expected) in [("?? 4???.", ""), ("Synthetic 4 quests.", "Synthetic 4 quests.")] {
+            let (package, report) = convert_texts(&[(11809, row)], &[], true, Package::default());
+            let asset = package.asset(&"strings/en/quests.toml".parse().unwrap()).unwrap();
+            let quests = strings::parse_source(LANGUAGE, "quests", &asset.bytes).unwrap();
+            assert_eq!(quests.get("quests.tracker.full"), Some(expected));
+            let server = serde_json::to_value(report.server.as_ref().unwrap()).unwrap();
+            let listed = server["c6_findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["reason"] == "MAP-673: untranslated ko.text.11809; written empty");
+            assert_eq!(listed, expected.is_empty(), "{row}");
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .all(|warning| !warning.reason.contains("quests.tracker.full")),
+                "{:?}",
+                report.warnings
+            );
+        }
+    }
+
+    // KOP-213 (CSC-084, CSC-180): a server conversion writes `clans.symbol.confirm` from text 7617 into the clans
+    // string namespace. An absent 7617 is written empty and reported with the other missing server texts (MAP-499A); a printf directive
+    // is kept as text and reported once for the row (KOP-020, Q-1219), since the key takes no arguments.
+    #[test]
+    fn kop_213_symbol_confirm_is_text_7617() {
+        for (rows, expected) in [
+            (
+                &[(7617, "Synthetic symbol confirm")][..],
+                "Synthetic symbol confirm",
+            ),
+            (&[(7617, "Synthetic %s")][..], "Synthetic %s"),
+            (&[(7616, "Synthetic neighbour")][..], ""),
+        ] {
+            let (package, report) = convert_texts(rows, &[], true, Package::default());
+            let asset = package.asset(&"strings/en/clans.toml".parse().unwrap()).unwrap();
+            let clans = strings::parse_source(LANGUAGE, "clans", &asset.bytes).unwrap();
+            assert_eq!(clans.get("clans.symbol.confirm"), Some(expected), "{rows:?}");
+            assert_eq!(clans.entries.len(), 1);
+            let server = serde_json::to_value(report.server.as_ref().unwrap()).unwrap();
+            let absent = server["c6_findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["reason"] == "MAP-499A: absent ko.text.7617; written empty");
+            assert_eq!(absent, expected.is_empty(), "{rows:?}");
+            let kept = report.warnings.iter().any(|warning| {
+                warning.reason == "KOP-020: text 7617 keeps 1 printf directive(s) no binding rewrites"
+            });
+            assert_eq!(kept, expected.contains('%'), "{rows:?}");
+        }
+        let (package, _) = convert_texts(&[(7617, "Synthetic")], &[], false, Package::default());
+        assert!(package.asset(&"strings/en/clans.toml".parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn t_kop_03_colour_digits_are_lowercase_and_low_nibble_first() {
+        let converted =
+            rewrite_markup("<p><font color=@#12aBCf@><b>色</b></font><br><font color=#0f3cE1>test</font>");
+        assert_eq!(
+            converted,
+            "<p><font color=#210af0><b>色</b></font><br><font color=#f0c310>test</font>"
+        );
+        let spans = strings::markup::parse(&converted);
+        assert_eq!(spans[0].style.colour, Some([0x21, 0x0a, 0xf0]));
+        assert!(spans[0].style.bold);
+        assert_eq!(spans[1].text, "\n");
+        assert_eq!(spans[1].style.colour, None);
+        assert_eq!(
+            rewrite_markup("x <font color=#bad> y <other>"),
+            "x <font color=#bad> y <other>"
+        );
+    }
+
+    /// The `namespace` strings a server conversion of the text `rows` writes.
+    fn server_strings(rows: &[(u32, &str)], namespace: &str) -> BTreeMap<String, String> {
+        let (package, _) = convert_texts(rows, &[], true, Package::default());
+        let asset = package
+            .asset(&format!("strings/en/{namespace}.toml").parse().unwrap())
+            .unwrap();
+        let table = strings::parse_source(LANGUAGE, namespace, &asset.bytes).unwrap();
+        table
+            .entries
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect()
+    }
+
+    /// KOP-285 and KOP-319: the English profile strings the spec lists, as the server conversion writes them.
+    #[test]
+    fn kop_285_kop_319_profile_strings() {
+        let items = server_strings(&[], "items");
+        let ko = server_strings(&[], "ko");
+        for (key, text) in [
+            ("items.mall.balance", "Mall points: {balance:int:grouped}"),
+            ("items.mall.price", "Price : {mall_price:int:grouped} mall points"),
+            (
+                "items.mall.confirm",
+                "Buy {item} ({count}) for {price:int:grouped} mall points? You have {balance:int:grouped}.",
+            ),
+            ("items.mall.bought", "Bought {item}."),
+            ("items.mall.limit", "You cannot buy this offer any more."),
+            ("items.mall.no_points", "You do not have enough mall points."),
+            ("items.mall.to_storage", "The item was delivered to your storage."),
+            ("items.fortune.used", "You have already drawn your fortune today."),
+            ("items.seal.leader", "A clan leader cannot be sealed."),
+            (
+                "items.seal.office",
+                "A character holding an office cannot be sealed.",
+            ),
+            (
+                "items.seal.level",
+                "That character's level is too low to be sealed.",
+            ),
+            ("items.seal.nation", "That character cannot join this account."),
+        ] {
+            assert_eq!(items.get(key).map(String::as_str), Some(text), "{key}");
+        }
+        for (key, text) in [
+            ("ko.seal.empty", "(empty)"),
+            ("ko.preview.page", "{page}/{pages}"),
+        ] {
+            assert_eq!(ko.get(key).map(String::as_str), Some(text), "{key}");
+        }
+    }
+
+    /// KOP-287 (51v §2.4, §2.5, §2.8; MAP-786): the stall open and close lines take the local hour and minute, the
+    /// sale line the time, buyer and item, and the buy confirmation the unit price.
+    #[test]
+    fn kop_287_stall_message_arguments() {
+        let items = server_strings(
+            &[
+                (7706, "Synthetic open %d:%02d"),
+                (7707, "Synthetic close %d:%02d"),
+                (7703, "Synthetic %d:%02d %s %s"),
+                (7705, "Synthetic buy %d"),
+            ],
+            "items",
+        );
+        for (key, text) in [
+            // Q-1570: the stock `%02d` keeps its zero padding.
+            ("items.stall.opened", "Synthetic open {hour}:{minute:int:02}"),
+            ("items.stall.closed", "Synthetic close {hour}:{minute:int:02}"),
+            (
+                "items.stall.sold",
+                "Synthetic {hour}:{minute:int:02} {buyer} {item}",
+            ),
+            ("items.stall.confirm_buy", "Synthetic buy {price:int:grouped}"),
+        ] {
+            assert_eq!(items.get(key).map(String::as_str), Some(text), "{key}");
+        }
+    }
+
+    #[test]
+    fn map_197_rewrites_generic_and_bound_placeholders() {
+        assert_eq!(
+            rewrite_placeholders("é %s %03d %u %08x %.2f %2.f %% {%Z}", None),
+            ("é %s %03d %u %08x %.2f %2.f % {{%Z}}".into(), 6),
+        );
+        assert_eq!(
+            rewrite_placeholders("%s (%d) %u", Some(&["place", "code"])),
+            ("{place} ({code}) ".into(), 3),
+        );
+    }
+
+    // MAP-233 (KOP-096): each message role's text is `ko.text.<id>` with MAP-221's rewrite and the role's INP-162
+    // argument names in order; the confirmation text 10431 has none.
+    #[test]
+    fn map_233_message_role_texts_take_their_argument_names() {
+        let rows = [
+            (3002, "Synthetic %s strike"),
+            (7632, "Synthetic %d s"),
+            (10431, "Synthetic confirm"),
+        ];
+        let (package, _) = convert_texts(&rows, &[], false, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let ko = strings::parse_source(LANGUAGE, "ko", &asset.bytes).unwrap();
+        assert_eq!(ko.get("ko.text.3002"), Some("Synthetic {name} strike"));
+        assert_eq!(ko.get("ko.text.7632"), Some("Synthetic {seconds} s"));
+        assert_eq!(ko.get("ko.text.10431"), Some("Synthetic confirm"));
+        let messages: toml::Table =
+            toml::from_str(include_str!("../profile/controls/messages.toml")).unwrap();
+        for (role, text, args) in [
+            ("attack_start", "ko.text.3002", Some(vec!["name"])),
+            ("exit_countdown", "ko.text.7632", Some(vec!["seconds"])),
+            ("attack_stop", "ko.text.3003", None),
+        ] {
+            assert_eq!(messages[role]["text"].as_str(), Some(text), "{role}");
+            assert_eq!(
+                messages[role].get("args").map(|args| args
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap())
+                    .collect::<Vec<_>>()),
+                args,
+                "{role}"
+            );
+        }
+        let controls: toml::Table =
+            toml::from_str(include_str!("../profile/controls/controls.toml")).unwrap();
+        assert_eq!(
+            controls["interact"]["confirm"][0]["text"].as_str(),
+            Some("ko.text.10431")
+        );
+    }
+
+    // MAP-414 (51m §4.7) and MAP-416 (51m §6): with the item UI profile in the package, the repair failure and the
+    // trade strings bind their stock texts through the text table reader and the strings writer.
+    #[test]
+    fn map_414_416_repair_failure_and_trade_strings() {
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_profile::engine::items_ui::FILE,
+                    AssetKind::Profile,
+                    Role::Client,
+                    &toml::Table::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let texts = [3501_u32, 3502, 3504, 6071, 6072, 6311, 7604, 7614, 7655, 7680]
+            .map(|id| (id, format!("Synthetic {id}")));
+        let rows: Vec<_> = texts.iter().map(|(id, text)| (*id, text.as_str())).collect();
+        let package = write_texts(&rows, package);
+        let asset = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, "items", &asset.bytes).unwrap();
+        for (id, text) in [
+            ("items.code.repair", 7614),
+            ("items.trade.waiting", 3501),
+            ("items.trade.asked", 3502),
+            ("items.trade.confirm", 7655),
+            ("items.trade.declined", 6311),
+            ("items.trade.cancelled", 6072),
+            ("items.trade.left", 6072),
+            ("items.trade.failed", 6071),
+            ("items.trade.busy", 3504),
+            ("items.trade.refused_auto", 7604),
+            ("items.trade.cannot", 7680),
+        ] {
+            assert_eq!(table.get(id), Some(format!("Synthetic {text}").as_str()), "{id}");
+        }
+    }
+
+    // MAP-416 (IWN-081, Q-1621): with the item UI profile in the package, `items.trade.asking` is "{other}" followed
+    // by text 3503, as MAP-874's `board.sale.trade_sent`, read back through the pinned strings reader; `{other}` is
+    // an argument the pinned engine declares for it. Without text 3503 it is empty (MAP-499A).
+    #[test]
+    fn map_416_trade_asking_line_q_1621() {
+        use cs_profile::engine::items_ui::ItemString;
+
+        let items_ui = || {
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::toml(
+                        cs_profile::engine::items_ui::FILE,
+                        AssetKind::Profile,
+                        Role::Client,
+                        &toml::Table::new(),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let asking = |package: &Package| {
+            let asset = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+            let table = strings::parse_source(LANGUAGE, "items", &asset.bytes).unwrap();
+            table.get("items.trade.asking").map(str::to_owned)
+        };
+        let package = write_texts(&[(3503, " synthetic 3503"), (3501, "Synthetic 3501")], items_ui());
+        assert_eq!(asking(&package).as_deref(), Some("{other} synthetic 3503"));
+        let descriptor = ItemString::ALL
+            .iter()
+            .map(|string| string.descriptor())
+            .find(|descriptor| descriptor.id == "items.trade.asking")
+            .expect("the pin declares items.trade.asking");
+        assert!(descriptor.placeholders.contains(&"other"));
+        let package = write_texts(&[(3501, "Synthetic 3501")], items_ui());
+        assert_eq!(asking(&package).as_deref(), Some(""));
+    }
+
+    // MAP-844 (51m line 5′), MAP-845, MAP-846 and MAP-865 (KOP-319): the seal tooltip rows take their stock texts
+    // with the sealed character's placeholders, the fortune greeting is the coloured name followed by the layout's
+    // caption, and the seal, preview and empty-slot strings are the converter's.
+    #[test]
+    fn map_844_845_846_865_item_extras_strings() {
+        let mut entries: BTreeMap<String, String> = [
+            (4586, "Synthetic {name}"),
+            (4587, "Level : {level}"),
+            (4588, "Progress : {progress:float:0}%"),
+            (14028, "Race : "),
+            (14029, "Class : "),
+            (10351, "Too low"),
+            (10353, "In form"),
+        ]
+        .into_iter()
+        .map(|(id, text)| (format!("ko.text.{id}"), text.to_owned()))
+        .collect();
+        entries.insert("ko.ui.ui_us.co_fortune_us.str_2_1".into(), "!".into());
+        let mut items = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        c7_texts(&mut entries, &mut items, &mut report);
+        for (key, expected) in [
+            ("ko.seal.tooltip.4586", "Synthetic {sealed_name}"),
+            ("ko.seal.tooltip.4587", "Level : {sealed_level}"),
+            ("ko.seal.tooltip.4588", "Progress : {sealed_progress}%"),
+            ("ko.seal.tooltip.14028", "Race : {sealed_race}"),
+            ("ko.seal.tooltip.14029", "Class : {sealed_class}"),
+            ("ko.fortune.greeting", "<font color=#ffff00>{name}</font>!"),
+            ("ko.seal.slot", "{name}, level {level} {class}"),
+            ("ko.seal.money", "{money:int:grouped}"),
+            ("ko.seal.empty", "(empty)"),
+            ("ko.preview.page", "{page}/{pages}"),
+        ] {
+            assert_eq!(entries[key], expected, "{key}");
+        }
+        assert_eq!(items["items.form.too_low"], "Too low");
+        assert_eq!(items["items.form.in_form"], "In form");
+        // The texts the item extras profile names are written, reported when the stock table lacks them.
+        for id in [
+            1511, 1513, 7045, 10350, 10352, 14030, 14031, 14032, 14033, 14034, 14035, 14036,
+        ] {
+            assert!(entries.contains_key(&format!("ko.text.{id}")), "{id}");
+        }
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("14030"))
+        );
+    }
+
+    // MAP-500 (KOP-175, SKC-090): skill texts become `ko.text.<id>` with their placeholders named, and the fixed
+    // native-language messages are English converter strings (frozen and petrified: the skill tables' test).
+    #[test]
+    fn map_500_skill_texts_and_fixed_messages() {
+        let package = write_texts(
+            &[
+                (4004, "Synthetic %s"),
+                (4321, "Synthetic %s"),
+                (4323, "Synthetic %d"),
+                (6086, "Synthetic %d"),
+            ],
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let text = |id: &str| {
+            table.entries[&id.parse::<StringId>().unwrap()]
+                .as_str()
+                .to_owned()
+        };
+        assert_eq!(text("ko.text.4004"), "Synthetic {name}");
+        assert_eq!(text("ko.text.4321"), "Synthetic {name}");
+        assert_eq!(text("ko.text.4323"), "Synthetic {value}");
+        assert_eq!(text("ko.text.6086"), "Synthetic {price}");
+        assert_eq!(text("ko.extra.unique"), "That has no effect on unique monsters.");
+        let mut entries = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let (familiar, _) = companion_texts(&mut entries, &mut report);
+        assert_eq!(entries["ko.extra.no_pet"], "No pet equipped.");
+        assert_eq!(familiar["familiars.none_worn"], "No pet equipped.");
+    }
+
+    // MAP-456 (MAP-221, SET-063): the frame and version line's `%.1f` and `%.3f` become `{fps:float:1}` and
+    // `{version}`; a row with other placeholders is reported and written without them.
+    #[test]
+    fn map_456_frame_and_version_line() {
+        let read = |row: &str| {
+            let (package, report) = convert_texts(&[(7441, row)], &[], false, Package::default());
+            let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+            let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+            let text = table.entries[&"ko.text.7441".parse::<StringId>().unwrap()]
+                .as_str()
+                .to_owned();
+            let reported = report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason == "MAP-221: text row 7441 has unexpected placeholders");
+            (text, reported)
+        };
+        assert_eq!(
+            read("Synthetic %.1f / %.3f"),
+            ("Synthetic {fps:float:1} / {version}".to_owned(), false)
+        );
+        let (text, reported) = read("Synthetic %d / %.3f");
+        assert!(reported);
+        assert!(!text.contains('{') && !text.contains('%'), "{text}");
+    }
+
+    // MAP-592 (CSC-132, Q-1575): the letter dates' `%.2d` fields become `{yy}`, `{month}` and `{day}`, padded to two
+    // digits (`int:02`).
+    #[test]
+    fn map_592_letter_date_texts() {
+        let package = write_texts(
+            &[
+                (12404, "Synthetic 20%.2d-%.2d-%.2d"),
+                (12405, "Synthetic %.2d/%.2d/%.2d"),
+            ],
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let text = |id: &str| {
+            table.entries[&id.parse::<StringId>().unwrap()]
+                .as_str()
+                .to_owned()
+        };
+        assert_eq!(
+            text("ko.text.12404"),
+            "Synthetic 20{yy:int:02}-{month:int:02}-{day:int:02}"
+        );
+        assert_eq!(
+            text("ko.text.12405"),
+            "Synthetic {yy:int:02}/{month:int:02}/{day:int:02}"
+        );
+    }
+
+    // MAP-569 (Q11): the party board's automatic-entry refusal prints text 15410.
+    #[test]
+    fn map_569_board_auto_entry_prints_15410() {
+        let (package, _) = convert_texts(
+            &[(15410, "Synthetic"), (15411, "Other")],
+            &[],
+            true,
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/party.toml".parse().unwrap()).unwrap();
+        let party = strings::parse_source(LANGUAGE, "party", &asset.bytes).unwrap();
+        assert_eq!(party.get("party.board.no_auto"), Some("Synthetic"));
+    }
+
+    // STR-010 `int:0N` (Q-1570, MAP-197, KOP-020): `%0Nd` and `%0Nu` keep their zero padding as `:int:0N`; other
+    // widths and flags keep today's bare names (`%.Nd` is Q-1575's, below), and a binding's own format wins.
+    #[test]
+    fn str_010_q_1570_zero_padded_directives_become_padded_ints() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        assert_eq!(
+            rewrite_placeholders("%02d:%02d", Some(&names)),
+            ("{a:int:02}:{b:int:02}".into(), 2)
+        );
+        assert_eq!(
+            rewrite_placeholders("%d %u %01u %09d", Some(&names)).0,
+            "{a} {b} {c:int:01} {d:int:09}"
+        );
+        assert_eq!(
+            rewrite_placeholders("%2d %-2d %-02d %+02d %010d %0d %02x %02s %002d", Some(&names)).0,
+            "{a} {b} {c} {d} {e} {f} {g} {h} {i}"
+        );
+        assert_eq!(
+            rewrite_placeholders("%02d %05u", Some(&["t:time", "p:int:grouped"])).0,
+            "{t:time} {p:int:grouped}"
+        );
+        assert_eq!(printf_placeholders("%02d:%02d"), ["02d", "02d"]);
+
+        // Through the stock table reader, the strings writer (as a server conversion, which writes MAP-786's stall
+        // aliases) and the pinned compiled-table writer and reader.
+        let rows = [
+            (7706, "Synthetic %02d:%02d"),
+            (7707, "Synthetic %d:%d"),
+            // MAP-404 and MAP-558 give these rows their own formats, which win over the directive's.
+            (2603, "Synthetic %02d/%02d"),
+            (10100, "Synthetic %03d"),
+        ];
+        let (package, _) = convert_texts(&rows, &[], true, Package::default());
+        let compiled = |namespace: &str| {
+            let file = format!("strings/en/{namespace}.toml");
+            let asset = package.asset(&file.parse().unwrap()).unwrap();
+            let source = strings::parse_source(LANGUAGE, namespace, &asset.bytes).unwrap();
+            strings::write(&source).unwrap()
+        };
+        let ko = compiled(NAMESPACE);
+        let ko = strings::read(&ko, &strings::asset_path(LANGUAGE, NAMESPACE).unwrap()).unwrap();
+        assert_eq!(
+            ko.get("ko.text.7706"),
+            Some("Synthetic {hour:int:02}:{minute:int:02}")
+        );
+        assert_eq!(ko.get("ko.text.7707"), Some("Synthetic {hour}:{minute}"));
+        assert_eq!(
+            ko.get("ko.text.2603"),
+            Some("Synthetic {weight:float:1}/{capacity:float:1}")
+        );
+        assert_eq!(ko.get("ko.text.10100"), Some("Synthetic {levels:int}"));
+        let items = compiled("items");
+        let items = strings::read(&items, &strings::asset_path(LANGUAGE, "items").unwrap()).unwrap();
+        assert_eq!(
+            items.get("items.stall.opened"),
+            Some("Synthetic {hour:int:02}:{minute:int:02}")
+        );
+
+        // The pinned formatter draws 9:05 as `09:05`; `%d` stays unpadded.
+        use strings::format::{Formatter, Value};
+        let en = Formatter::new(LANGUAGE);
+        let clock = |name: &str| Some(Value::UInt(if name == "hour" { 9 } else { 5 }));
+        assert_eq!(
+            en.format(ko.get("ko.text.7706").unwrap(), clock),
+            "Synthetic 09:05"
+        );
+        assert_eq!(en.format(ko.get("ko.text.7707").unwrap(), clock), "Synthetic 9:5");
+        assert_eq!(en.format("{m:int:02}", |_| Some(Value::UInt(5))), "05");
+    }
+
+    // MAP-221 (Q-1575, 51g §2.3): `%.Nd` and `%.Nu` (precision N 1–9 alone) are printf's zero padding and become
+    // `:int:0N`; MAP-592's mail dates and MAP-649's siege dates (the stock `%.2d` rows) come out padded, and every
+    // other precision form keeps its meaning.
+    #[test]
+    fn map_221_map_592_q_1575_precision_pads_integers() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        assert_eq!(
+            rewrite_placeholders("%.2d-%.2d", Some(&names)),
+            ("{a:int:02}-{b:int:02}".into(), 2)
+        );
+        assert_eq!(
+            rewrite_placeholders("%.1u %.9d %.2u", Some(&names)).0,
+            "{a:int:01} {b:int:09} {c:int:02}"
+        );
+        // Floats keep MAP-221's `float:N`; zero, two-digit and flagged or widened precisions, and precisions on
+        // other kinds, keep today's bare names.
+        assert_eq!(
+            rewrite_placeholders("%.2f %.1f %.3f %2.f %.f %f", Some(&names)).0,
+            "{a:float:2} {b:float:1} {c:float:3} {d:float:0} {e:float:0} {f:float:6}"
+        );
+        assert_eq!(
+            rewrite_placeholders("%.0d %.02d %.10d %5.2d %0.2d %-.2d %.2x %.2s %.d", Some(&names)).0,
+            "{a} {b} {c} {d} {e} {f} {g} {h} {i}"
+        );
+        // A binding's own format still wins.
+        assert_eq!(
+            rewrite_placeholders("%.2d %.2d", Some(&["t:time", "p:int:grouped"])).0,
+            "{t:time} {p:int:grouped}"
+        );
+        assert_eq!(printf_placeholders("%.2d:%.2f"), [".2d", ".2f"]);
+
+        // Through the stock table reader, the strings writer (as a server conversion) and the pinned compiled-table
+        // writer and reader.
+        let rows = [
+            (12404, "Synthetic received 20%.2d-%.2d-%.2d"),
+            (12405, "Synthetic picked up 20%.2d-%.2d-%.2d"),
+            (10216, "[Synthetic %s %.2d:%.2d ~ %s %.2d:%.2d]"),
+            (7441, "Synthetic %.1f / %.3f"),
+        ];
+        let (package, _) = convert_texts(&rows, &[], true, Package::default());
+        let asset = format!("strings/en/{NAMESPACE}.toml");
+        let asset = package.asset(&asset.parse().unwrap()).unwrap();
+        let source = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let ko = strings::write(&source).unwrap();
+        let ko = strings::read(&ko, &strings::asset_path(LANGUAGE, NAMESPACE).unwrap()).unwrap();
+        // `mail.date_text` and `mail.history_date_text` name these rows (MAP-592, `kop_210_letter_values`).
+        assert_eq!(
+            ko.get("ko.text.12404"),
+            Some("Synthetic received 20{yy:int:02}-{month:int:02}-{day:int:02}")
+        );
+        assert_eq!(
+            ko.get("ko.text.12405"),
+            Some("Synthetic picked up 20{yy:int:02}-{month:int:02}-{day:int:02}")
+        );
+        // MAP-649: `wkc.siege.dates` keeps `{from_time}` and the stock 24:00 in place of the padded fields.
+        assert_eq!(
+            ko.get("ko.text.10216"),
+            Some("[Synthetic {from_day} {from_time} ~ {until_day} 24:00]")
+        );
+        // SET-063's frame line keeps its one-decimal `fps` (its version is MAP-221's plain `{version}`).
+        assert_eq!(
+            ko.get("ko.text.7441"),
+            Some("Synthetic {fps:float:1} / {version}")
+        );
+
+        // The pinned formatter draws 3 as `03`, and a letter's yymmdd 060309 as 2006-03-09.
+        use strings::format::{Formatter, Value};
+        let en = Formatter::new(LANGUAGE);
+        assert_eq!(
+            en.format("{a:int:02}-{b:int:02}", |name| Some(Value::UInt(
+                if name == "a" { 3 } else { 12 }
+            ))),
+            "03-12"
+        );
+        let date = |name: &str| {
+            Some(Value::UInt(match name {
+                "yy" => 6,
+                "month" => 3,
+                _ => 9,
+            }))
+        };
+        assert_eq!(
+            en.format(ko.get("ko.text.12404").unwrap(), date),
+            "Synthetic received 2006-03-09"
+        );
+    }
+}

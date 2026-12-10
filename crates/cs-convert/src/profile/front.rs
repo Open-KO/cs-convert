@@ -1,0 +1,1285 @@
+//! Front-end profile output for MAP-190–205 and KOP-070–079.
+
+mod scene;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+};
+
+use cs_formats::layout::{self, registry};
+use cs_pack_core::{AssetId, AssetKind, Role, folder::AudioSource};
+use cs_profile::engine::front::{FRONT_FILE, LOADING_FILE, MESSAGES_FILE, SCREENS_FILE, SPLASH_FILE};
+use ko_formats::{
+    server_ini::{MAX_BYTES, version_files},
+    tables::{texts::TextTable, uis::UiTable},
+};
+use serde::Deserialize;
+use toml::{Table, Value};
+
+use crate::{
+    asset::{Target, ValidatedAsset},
+    cli::sound::MappedSound,
+    index::{ClientIndex, FileClass, extension},
+    plugin::{ConversionContext, FormatResult},
+    report::{Deviation, Report, Warning, WarningClass},
+    strings::{escape_braces, rewrite_markup, rewrite_placeholders},
+    writer::Package,
+};
+
+const SERVER_INI: &str = "server.ini";
+const TEXTS: &str = "data/texts_us.tbl";
+const UI_TABLE: &str = "data/uis_us.tbl";
+const LOOKS_TABLE: &str = "tables/looks.toml";
+const LOADING_WINDOWS: [&str; 3] = ["loading_karus", "loading_elmorad", "loading_event"];
+/// MAP-172 (MAP-190's roots): `front.music` and the splash sound, opened by a fixed name (CONV-012, Q-1567).
+pub(crate) const MUSIC: &str = "snd/intro_sound.mp3";
+const SPLASH_SOUND: &str = "snd/bless.wav";
+pub(crate) const SOUNDS: [&str; 2] = [MUSIC, SPLASH_SOUND];
+/// MAP-640 (Q-1555): the event-result swap textures (51h §11.3). They are always converted and kept, with or
+/// without a server export; MAP-202 does not list them.
+pub(crate) const WAR_LOADING_TEXTURES: [&str; 8] = [
+    "ui/main_win01.dxt",
+    "ui/main_win02.dxt",
+    "ui/main_lose01.dxt",
+    "ui/main_lose02.dxt",
+    "ui/elmo_wina.dxt",
+    "ui/elmo_winb.dxt",
+    "ui/karu_wina.dxt",
+    "ui/karu_winb.dxt",
+];
+
+/// MAP-202: the shipped front-end files the stock flow never shows (51h §12), reported as unused (CONV-012).
+/// The warning, symbol and separate create and select layouts are found through the UI table in `Sources::load`.
+fn never_shown(key: &str) -> bool {
+    key.starts_with("intro/")
+        || key.starts_with("knightmovie/")
+        // `<n>_light_2`: loaded by the stock client but never applied (MAP-193, 51h §8.5).
+        || scene::is_unapplied_light(key)
+        // The chair and cave shapes, the other `upc_*` files, `*_defaultlight*`, the `.n3scene` files and
+        // `char_select.uif`: everything of `ChrSelect\` but the camera paths, lights 0 and 1 and the select rigs.
+        || (key.starts_with("chrselect/") && !scene::is_scene_input(key) && !scene::is_select_rig(key))
+        || matches!(
+            key,
+            "snd/bgm_login.mp3" | "snd/char_select_turn.wav" | "item/upc_ka_pu_hair03.n3cpart"
+        )
+}
+
+pub(crate) struct Sources {
+    pub(crate) enabled: bool,
+    pub(crate) omitted: BTreeSet<String>,
+}
+
+impl Sources {
+    pub(crate) fn load(index: &ClientIndex, full_client: bool) -> Self {
+        let enabled = full_client
+            && index.files().any(|file| {
+                let key = file.key();
+                key.starts_with("chrselect/") && (scene::is_scene_input(key) || scene::is_select_rig(key))
+            });
+        let mut omitted = BTreeSet::new();
+        if enabled {
+            // The normal registry pass reports errors in the UI resource table.
+            if let Ok(table) = read_source(index, UI_TABLE, UiTable::read) {
+                for row in table.rows {
+                    for path in [24, 25, 104, 111]
+                        .into_iter()
+                        .filter_map(|column| row.path(column))
+                    {
+                        if let Some(file) = index.lookup(path) {
+                            omitted.insert(file.key().to_owned());
+                        }
+                    }
+                }
+            }
+            omitted.extend(
+                index
+                    .files()
+                    .map(|file| file.key())
+                    .filter(|key| never_shown(key))
+                    .map(str::to_owned),
+            );
+        }
+        Self { enabled, omitted }
+    }
+
+    pub(crate) fn roots(&self) -> impl Iterator<Item = String> + '_ {
+        scene::SELECT_RIGS
+            .into_iter()
+            .filter(|_| self.enabled)
+            .flat_map(|(_, race)| ["n3joint", "n3anim"].map(|suffix| scene::rig_source(race, suffix)))
+    }
+}
+
+pub(crate) fn select_character(package: &Package, race: u32) -> FormatResult<Option<AssetId>> {
+    let Some((_, name)) = scene::SELECT_RIGS.into_iter().find(|&(id, _)| id == race) else {
+        return Ok(None);
+    };
+    let id = Target::Character.asset_id(&scene::rig_source(name, "n3joint"))?;
+    Ok(package.asset(&id).is_some().then_some(id))
+}
+
+pub(crate) fn select_scene(package: &Package, nation: u8) -> FormatResult<Option<AssetId>> {
+    let name = match nation {
+        1 => "ka",
+        2 => "el",
+        _ => return Ok(None),
+    };
+    let id = format!("profile/front/scenes/{name}.toml").parse()?;
+    Ok(package.asset(&id).is_some().then_some(id))
+}
+
+#[derive(Deserialize)]
+struct Rows<T> {
+    row: Vec<T>,
+}
+
+type ZoneRows = Rows<ZoneRow>;
+
+#[derive(Deserialize)]
+struct ZoneRow {
+    id: u32,
+    zone: String,
+}
+
+#[derive(Deserialize)]
+struct Look {
+    id: u32,
+    face_pattern: Option<String>,
+    hair_pattern: Option<String>,
+}
+
+pub(crate) fn write(
+    context: &ConversionContext<'_>,
+    report: &mut Report,
+    package: &mut Package,
+) -> FormatResult<()> {
+    if context.reference::<TextTable>(TEXTS).is_none() {
+        return Err("MAP-197: missing stock text table".into());
+    }
+    let zones: ZoneRows = toml::from_slice(&required(package, "tables/zones.toml")?.bytes)?;
+    let mut assets = Vec::new();
+    for ext in ["n3camera", "n3light"] {
+        report.source_formats.entry(ext.into()).or_default().found = context
+            .index
+            .files()
+            .filter(|file| file.class() == FileClass::Data && extension(file.key()) == Some(ext))
+            .count();
+    }
+    scene::write(context.index, &zones, package, report, &mut assets)?;
+
+    let mut values: Table = toml::from_str(include_str!("front/values.toml"))?;
+    let version = if context.index.lookup(SERVER_INI).is_some() {
+        let mut ini = Vec::new();
+        context
+            .index
+            .open_server_version()?
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut ini)?;
+        version_value(version_files(&ini)?)
+    } else {
+        warn(
+            report,
+            SERVER_INI,
+            "MAP-201: missing version file. Used the ko1534 profile version",
+        );
+        "1.534".to_owned()
+    };
+    table_mut(&mut values, "loading")?.insert("version_value".into(), Value::String(version));
+    values.insert(
+        "music".into(),
+        Value::String(sound(context.index, package, MUSIC, AssetKind::Music)?),
+    );
+    assets.push(profile_asset(FRONT_FILE, &values)?);
+    report.unused_files.remove(SERVER_INI);
+
+    let mut splash: Table = toml::from_str(include_str!("front/splash.toml"))?;
+    splash.insert(
+        "sound".into(),
+        Value::String(sound(context.index, package, SPLASH_SOUND, AssetKind::Sound)?),
+    );
+    assets.push(profile_asset(SPLASH_FILE, &splash)?);
+
+    assets.push(profile_asset(LOADING_FILE, &loading_values()?)?);
+    let messages: Table = toml::from_str(include_str!("front/messages.toml"))?;
+    assets.push(profile_asset(MESSAGES_FILE, &messages)?);
+
+    let mut screens: Table = toml::from_str(include_str!("front/screens.toml"))?;
+    let loading = table_mut(&mut screens, "loading")?.clone();
+    for name in LOADING_WINDOWS {
+        screens.insert(name.into(), Value::Table(loading.clone()));
+    }
+    check_controls(&screens, &splash, package, report)?;
+    assets.push(profile_asset(SCREENS_FILE, &screens)?);
+
+    let names: Table = toml::from_str(
+        r#"
+name_filter = { chat = false, case = "exact", uses = ["character"] }
+
+[name]
+chars = "ascii_alnum"
+min_bytes = 1
+max_bytes = 20
+forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
+"#,
+    )?;
+    assets.push(ValidatedAsset::toml(
+        "profile/strings.toml",
+        AssetKind::Profile,
+        Role::Both,
+        &names,
+    )?);
+    let name_filter = name_filter_table(name_filter_words(context.options()).as_deref())?;
+    assets.push(ValidatedAsset::toml(
+        "tables/name_filter.toml",
+        AssetKind::Table,
+        Role::Both,
+        &name_filter,
+    )?);
+    let animation = Table::from_iter([(
+        "bindings".into(),
+        Value::try_from(["player preview - 0 index:0"])?,
+    )]);
+    assets.push(profile_asset("profile/anim.toml", &animation)?);
+
+    check_looks(package, report)?;
+    report_deviations(report);
+    package.add(assets)
+}
+
+/// STR-032: the blocked words: the realm owner's (`--name-filter`), else those found in the server programs
+/// (`program_text`), else none (the profile's empty list).
+fn name_filter_words(options: &crate::report::RunOptions) -> Option<Vec<String>> {
+    options
+        .name_filter
+        .clone()
+        .or_else(|| options.program_texts.name_filter_words())
+}
+
+/// STR-032: the blocked-word table, the given words or the profile's empty list.
+fn name_filter_table(words: Option<&[String]>) -> FormatResult<Table> {
+    let Some(words) = words else {
+        return Ok(toml::from_str(include_str!(
+            "../../profile-source/tables/name_filter.toml"
+        ))?);
+    };
+    let rows = words
+        .iter()
+        .map(|word| Value::Table(Table::from_iter([("word".into(), Value::String(word.clone()))])))
+        .collect();
+    Ok(Table::from_iter([("row".into(), Value::Array(rows))]))
+}
+
+fn version_value(value: i32) -> String {
+    let sign = if value.is_negative() { "-" } else { "" };
+    let magnitude = value.unsigned_abs();
+    format!("{sign}{}.{:03}", magnitude / 1000, magnitude % 1000)
+}
+
+fn sound(index: &ClientIndex, package: &Package, file: &str, kind: AssetKind) -> FormatResult<String> {
+    let sound = MappedSound::new(index, file)?;
+    let asset = package
+        .asset(&sound.id)
+        .ok_or_else(|| format!("MAP-172: missing converted {file}"))?;
+    if asset.kind != kind {
+        return Err(format!("MAP-172: {file} must be converted as {kind}").into());
+    }
+    // cs-pack encodes the staged WAV to Opus at build time.
+    let (_, id) = AudioSource::resolve(&sound.id, false)?.ok_or("expected WAV audio source")?;
+    Ok(id.to_string())
+}
+
+/// KOP-078's loading variants. MAP-640 writes no war variant (Q-1193): the stock client never shows the lunar
+/// loading layout, and its event won/lost pictures follow an event-zone result MAP-198 does not convert. Those
+/// pictures are still converted (`WAR_LOADING_TEXTURES`) for a later event spec.
+fn loading_values() -> FormatResult<Table> {
+    Ok(toml::from_str(include_str!("front/loading.toml"))?)
+}
+
+fn table_mut<'a>(root: &'a mut Table, key: &str) -> FormatResult<&'a mut Table> {
+    root.get_mut(key)
+        .and_then(Value::as_table_mut)
+        .ok_or_else(|| format!("missing front-end source table {key}").into())
+}
+
+fn required<'a>(package: &'a Package, id: &str) -> FormatResult<&'a crate::asset::Asset> {
+    package
+        .asset(&id.parse()?)
+        .ok_or_else(|| format!("MAP-190: missing converted {id}").into())
+}
+
+fn read_source<T, E: std::fmt::Display>(
+    index: &ClientIndex,
+    path: &str,
+    read: impl FnOnce(File) -> Result<T, E>,
+) -> FormatResult<T> {
+    let input = index.open(path)?;
+    read(input).map_err(|error| format!("{path}: {error}").into())
+}
+
+fn profile_asset(id: &str, doc: &Table) -> FormatResult<ValidatedAsset> {
+    ValidatedAsset::toml(id, AssetKind::Profile, Role::Client, doc)
+}
+
+fn warn(report: &mut Report, file: &str, reason: impl Into<String>) {
+    report.warnings.insert(Warning {
+        file: file.to_owned(),
+        class: WarningClass::KnownDefect,
+        reason: reason.into(),
+    });
+}
+
+fn check_controls(
+    screens: &Table,
+    splash: &Table,
+    package: &Package,
+    report: &mut Report,
+) -> FormatResult<()> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    for (window, controls) in screens {
+        let controls = controls.as_table().ok_or("invalid screen source")?;
+        for (id, layout) in layouts(window, &registry, package)? {
+            for path in controls.values() {
+                let path = path.as_str().ok_or("invalid control path source")?;
+                for path in expand_path(window, path) {
+                    if !path.is_empty() && layout.root.find_path(path.split('/')).is_none() {
+                        warn(
+                            report,
+                            &id,
+                            format!("MAP-200: unresolved {window} control {path}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for (id, layout) in layouts("loading", &registry, package)? {
+        let [left, top, right, bottom] = layout.root.rect;
+        if [right - left, bottom - top] != [1024, 768] {
+            warn(
+                report,
+                &id,
+                "MAP-205: common loading root differs from the specified size. Preserved the authored bounds",
+            );
+        }
+    }
+    for (id, layout) in layouts("splash", &registry, package)? {
+        for group in splash
+            .get("groups")
+            .and_then(Value::as_array)
+            .ok_or("missing splash groups")?
+        {
+            let name = group
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("missing splash group ID")?;
+            if layout.root.find_child(name).is_none() {
+                warn(report, &id, format!("MAP-199: missing splash group {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn layouts(
+    window: &str,
+    registry: &registry::WindowRegistry,
+    package: &Package,
+) -> FormatResult<Vec<(String, layout::Layout)>> {
+    let layout = registry
+        .get(window)
+        .and_then(|entry| entry.layout.as_ref())
+        .ok_or_else(|| format!("MAP-198: {window} has no converted layout"))?;
+    let ids: BTreeSet<_> = match layout {
+        registry::WindowLayout::Shared(id) => BTreeSet::from([id]),
+        registry::WindowLayout::ByNation(ids) => ids.values().collect(),
+    };
+    ids.into_iter()
+        .map(|id| Ok((id.to_owned(), layout::read(&required(package, id)?.bytes)?)))
+        .collect()
+}
+
+fn expand_path(window: &str, path: &str) -> Vec<String> {
+    if path.contains("{key}") {
+        return ["str", "sta", "dex", "int", "map"]
+            .map(|key| path.replace("{key}", key))
+            .into();
+    }
+    if path.contains("{k}") {
+        // Layout k shows k notices (51h §5.4).
+        return (1..=3)
+            .flat_map(|k| {
+                let path = path.replace("{k}", &k.to_string());
+                if path.contains("{nn}") {
+                    (1..=k)
+                        .map(|n| path.replace("{nn}", &format!("{n:02}")))
+                        .collect()
+                } else {
+                    vec![path]
+                }
+            })
+            .collect();
+    }
+    if path.contains("{n}") {
+        let count = if window == "world_entry" { 12 } else { 20 };
+        return (1..=count).map(|n| path.replace("{n}", &n.to_string())).collect();
+    }
+    vec![path.to_owned()]
+}
+
+fn check_looks(package: &Package, report: &mut Report) -> FormatResult<()> {
+    let looks: Rows<Look> = toml::from_slice(&required(package, LOOKS_TABLE)?.bytes)?;
+    for race in [1, 2, 3, 4, 5, 11, 12, 13] {
+        let look = looks
+            .row
+            .iter()
+            .find(|look| look.id == race)
+            .ok_or_else(|| format!("MAP-196: missing player looks row {race}"))?;
+        for (slot, count, pattern) in [("face", 4, &look.face_pattern), ("hair", 3, &look.hair_pattern)] {
+            if let Some(pattern) = pattern {
+                for n in 0..count {
+                    let id = pattern.replace("{nn}", &format!("{n:02}"));
+                    if package.asset(&id.parse()?).is_none() {
+                        warn(
+                            report,
+                            LOOKS_TABLE,
+                            format!("MAP-196: looks row {race} missing {slot} choice {n}"),
+                        );
+                    }
+                }
+            } else if slot == "face" || race != 3 {
+                warn(
+                    report,
+                    LOOKS_TABLE,
+                    format!("MAP-196: looks row {race} missing {slot} pattern"),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn text_ids() -> impl Iterator<Item = u32> {
+    // 51h cites the class-name range as one entry; KOP-071 additionally binds the individual classes.
+    const CITED: &[u32] = &[
+        1501, 1502, 1511, 1512, 1513, 1514, 1515, 1516, 1517, 1518, 1601, 1901, 1902, 1904, 1905, 1906, 1907,
+        1908, 1910, 1911, 1912, 1913, 1915, 2901, 2903, 2904, 2905, 2906, 2908, 2909, 2910, 2911, 2914, 2915,
+        2916, 2918, 3201, 3202, 3203, 3204, 3205, 3206, 3207, 3208, 3209, 3210, 3211, 3212, 3213, 3214, 3215,
+        3216, 3217, 3218, 3219, 3220, 4803, 6066, 6120, 6124, 6125, 6524, 6609, 6950, 6951, 6956, 7630, 7631,
+        7654, 7675, 7698, 7699, 10420, 10421, 10422, 11413, 11414, 11415, 11720, 12500, 12501, 12502, 12503,
+    ];
+    CITED.iter().copied().chain(1401..=1421)
+}
+
+/// KOP-074: the nation names (51j §11.6) and race names (51m §3.4.4) the profile reads from the user's text table.
+pub(crate) const NAME_TEXTS: [(&str, u32); 9] = [
+    ("ko.front.nation.1", 11901),
+    ("ko.front.nation.2", 11902),
+    ("ko.front.race.1", 3605),
+    ("ko.front.race.2", 3607),
+    ("ko.front.race.3", 3608),
+    ("ko.front.race.4", 3606),
+    ("ko.front.race.11", 3602),
+    ("ko.front.race.12", 3603),
+    ("ko.front.race.13", 3604),
+];
+
+pub(crate) fn write_texts(
+    texts: Option<&TextTable>,
+    entries: &mut BTreeMap<String, String>,
+    report: &mut Report,
+) -> FormatResult<()> {
+    entries.extend(toml::from_str::<BTreeMap<String, String>>(include_str!(
+        "../../profile-source/strings/en/ko.front.toml"
+    ))?);
+    let Some(texts) = texts else {
+        return Err("MAP-197: missing stock text table".into());
+    };
+    let mut args = BTreeMap::<u32, &[&str]>::new();
+    let messages: Table = toml::from_str(include_str!("front/messages.toml"))?;
+    collect_message_ids(&messages, &mut args);
+    args.extend([
+        (1517, &["code"][..]),
+        (2905, &["server", "code"]),
+        (2906, &["server", "code"]),
+        (12503, &["name"]),
+    ]);
+    let rows: BTreeMap<_, _> = texts.rows.iter().map(|row| (row.id, &row.text)).collect();
+    let mut present = 0;
+    let mut missing = 0;
+    for id in text_ids() {
+        if let Some(text) = rows.get(&id) {
+            present += 1;
+            if let Some(names) = args.get(&id) {
+                let (text, count) = rewrite_placeholders(&rewrite_markup(text), Some(names));
+                if count != names.len() {
+                    warn(
+                        report,
+                        TEXTS,
+                        format!(
+                            "MAP-197: text {id} has {count} placeholders for {} arguments",
+                            names.len()
+                        ),
+                    );
+                }
+                entries.insert(format!("ko.text.{id}"), text);
+            }
+        } else {
+            missing += 1;
+            warn(
+                report,
+                TEXTS,
+                format!("MAP-197: missing text {id}. Emitted an empty string"),
+            );
+            entries.insert(format!("ko.text.{id}"), String::new());
+        }
+    }
+    report.count_references("front.texts", present, missing);
+    for (key, id) in NAME_TEXTS {
+        let text = rows.get(&id).map_or_else(
+            || {
+                report.warnings.insert(Warning {
+                    file: TEXTS.into(),
+                    class: WarningClass::Absent,
+                    reason: format!("text {id} for {key} is absent; written empty (MAP-499A)"),
+                });
+                String::new()
+            },
+            |text| escape_braces(&rewrite_markup(text)),
+        );
+        entries.insert(key.into(), text);
+    }
+    Ok(())
+}
+
+fn collect_message_ids(messages: &Table, args: &mut BTreeMap<u32, &[&str]>) {
+    for value in messages.values() {
+        match value {
+            Value::Table(table) => collect_message_ids(table, args),
+            Value::String(id) => {
+                if let Some(id) = id.strip_prefix("ko.text.").and_then(|id| id.parse().ok()) {
+                    args.insert(id, &[]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn report_deviations(report: &mut Report) {
+    for (file, reason) in [
+        (
+            FRONT_FILE,
+            "select characters omit wear overlays because character summaries carry no durability",
+        ),
+        (
+            SCREENS_FILE,
+            "world list uses the rulers' labels and a shared default introduction",
+        ),
+        (
+            SCREENS_FILE,
+            "account-status text is empty because the protocol carries no premium state",
+        ),
+        (
+            SCREENS_FILE,
+            "the population gauge uses the four population bands",
+        ),
+        (FRONT_FILE, "the client connects to one configured login address"),
+        (
+            MESSAGES_FILE,
+            "unknown accounts and wrong passwords use the same refusal text",
+        ),
+        (
+            FRONT_FILE,
+            "the server does not remember a nation choice made before the first character",
+        ),
+        (
+            MESSAGES_FILE,
+            "options opens the in-client settings and a login timeout shows one message box",
+        ),
+        (
+            LOADING_FILE,
+            "select and world loading keep the window responsive and quick loading phases can pass between frames",
+        ),
+        (
+            LOADING_FILE,
+            "each loading screen chooses its layout by zone and war winner",
+        ),
+    ] {
+        report.deviations.push(Deviation {
+            requirement: "MAP-204".into(),
+            reason: reason.into(),
+            files: BTreeSet::from([file.into()]),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MAP-199: the splash layout's root must have the five splash groups of KOP-075 as direct children; a missing
+    /// one is reported. MAP-200: every screen control path is checked against the converted layouts of its window
+    /// (both nations' copies) by LAY-030's lookup: direct children, case-insensitive, the later duplicate winning;
+    /// unresolved paths, `{n}` paths expanded, are reported. Real layout and registry files read by the pinned
+    /// readers.
+    #[test]
+    fn map_199_200_splash_groups_and_control_paths() {
+        use crate::asset::Asset;
+
+        let node = |kind: &str, id: &str, children: &str| {
+            format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
+        };
+        let layout = |id: &str, children: &[String]| {
+            let bytes = format!(
+                "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, 0, \
+                 1024, 768], children = [{}] }}\n",
+                children.join(", ")
+            );
+            ValidatedAsset::new(Asset {
+                id: id.parse().unwrap(),
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: bytes.into_bytes(),
+            })
+            .unwrap()
+        };
+        let login = [
+            node("window", "Group_LogIn", &node("static", "edit_id", "")),
+            node("window", "Group_Dup", &node("static", "a", "")),
+            node("window", "group_dup", &node("static", "b", "")),
+            node(
+                "window",
+                "Group_ServerList_01",
+                &node("static", "server_img_left_1", ""),
+            ),
+        ];
+        let splash_groups: Vec<_> = ["group_k2", "group_mgame", "group_noasystem", "group_presents"]
+            .map(|id| node("window", id, ""))
+            .into();
+        let registry = "[login]\nlayout = { 1 = \"ui/login_ka.cslayout\", 2 = \"ui/login_el.cslayout\" }\n\
+                        [loading]\nlayout = \"ui/loading.cslayout\"\n[splash]\nlayout = \"ui/logo.cslayout\"\n";
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: registry::ASSET_ID.parse().unwrap(),
+                    kind: AssetKind::Profile,
+                    role: Role::Client,
+                    bytes: registry.as_bytes().to_vec(),
+                })
+                .unwrap(),
+                layout("ui/login_ka.cslayout", &login),
+                layout("ui/login_el.cslayout", &login[..3]),
+                layout("ui/loading.cslayout", &[]),
+                layout("ui/logo.cslayout", &splash_groups),
+            ])
+            .unwrap();
+        let screens: Table = toml::from_str(
+            "[login]\naccount = \"Group_LogIn/Edit_ID\"\nlater = \"Group_Dup/b\"\nearlier = \"Group_Dup/a\"\n\
+             mark = \"Group_ServerList_01/server_img_left_{n}\"\nregister = \"\"\n",
+        )
+        .unwrap();
+        let splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        check_controls(&screens, &splash, &package, &mut report).unwrap();
+        let mut warned: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| format!("{}: {}", warning.file, warning.reason))
+            .collect();
+        warned.sort();
+        let mut expected: Vec<_> = ["ui/login_ka.cslayout", "ui/login_el.cslayout"]
+            .into_iter()
+            .flat_map(|id| {
+                let first = usize::from(id == "ui/login_ka.cslayout") + 1;
+                std::iter::once(format!("{id}: MAP-200: unresolved login control Group_Dup/a")).chain(
+                    (first..=20).map(move |n| {
+                        format!(
+                            "{id}: MAP-200: unresolved login control Group_ServerList_01/server_img_left_{n}"
+                        )
+                    }),
+                )
+            })
+            .chain(["ui/logo.cslayout: MAP-199: missing splash group group_knight".to_owned()])
+            .collect();
+        expected.sort();
+        assert_eq!(warned, expected);
+    }
+
+    #[test]
+    fn map_201_reads_only_the_version_files_value() {
+        let version = version_files(
+            b"\xef\xbb\xbf[other]\r\nFiles=1234\r\nSite=\xff\r\n[vErSiOn]\r\n fIlEs = +9074 ; comment\r\n",
+        )
+        .unwrap();
+        assert_eq!(version_value(version), "9.074");
+        assert_eq!(version_value(-20), "-0.020");
+        assert_eq!(version_files(b"[other]\nFiles=1234").unwrap(), 0);
+        assert!(version_files(b"[Version]\nFiles=not-a-number").is_err());
+        assert!(version_files(&vec![b' '; MAX_BYTES + 1]).is_err());
+    }
+
+    // MAP-202: `<n>_light_2` is named, not left to the folder rule. The event-result swap textures are not
+    // omitted (MAP-640, Q-1555).
+    #[test]
+    fn map_202_never_shown_files_are_omitted_and_the_scene_inputs_kept() {
+        let client = tempfile::tempdir().unwrap();
+        let never = [
+            "ChrSelect/ka_light_2.n3light",
+            "ChrSelect/el_light_2.n3light",
+            "ChrSelect/ka_defaultlight.n3light",
+            "ChrSelect/ka_chair.n3shape",
+            "ChrSelect/upc_ka_xx.n3chr",
+            "ChrSelect/select.n3scene",
+            "ChrSelect/char_select.uif",
+            "Intro/intro.n3chr",
+            "KnightMovie/dungeon.avi",
+            "Snd/bgm_login.MP3",
+            "Snd/char_select_turn.wav",
+        ];
+        let shown = [
+            "ChrSelect/ka_light_0.n3light",
+            "ChrSelect/el_light_1.n3light",
+            "ChrSelect/Data/ka_lording_camera.n3camera",
+            "ChrSelect/upc_ka_at.n3joint",
+            "Misc/ka_light_2.n3light",
+            "UI/hunter01.dxt",
+            "UI/main_win01.dxt",
+            "UI/main_lose02.dxt",
+            "UI/elmo_wina.dxt",
+            "UI/karu_winb.dxt",
+        ];
+        for path in never.iter().chain(&shown) {
+            let path = client.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, []).unwrap();
+        }
+        let index = ClientIndex::build(client.path()).unwrap();
+        let sources = Sources::load(&index, true);
+        assert!(sources.enabled);
+        for path in never {
+            let key = path.to_lowercase();
+            assert_eq!(index.lookup(path).map(|file| file.key()), Some(key.as_str()));
+            assert!(sources.omitted.contains(&key), "{path}");
+        }
+        for path in shown {
+            assert!(!sources.omitted.contains(&path.to_lowercase()), "{path}");
+        }
+        assert!(scene::is_unapplied_light("chrselect/ka_light_2.n3light"));
+        assert!(!scene::is_unapplied_light("chrselect/ka_light_1.n3light"));
+        assert!(!scene::is_unapplied_light("chrselect/ka_light_3.n3light"));
+        // A run that is not a full-client run converts no front end and omits nothing.
+        let partial = Sources::load(&index, false);
+        assert!(!partial.enabled && partial.omitted.is_empty());
+    }
+
+    // TST-044 (Q-1193): KOP-078's variants stand alone; no war loading variant is written.
+    #[test]
+    fn map_640_writes_no_war_loading_variant() {
+        let loading = loading_values().unwrap();
+        let variants = loading["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 4);
+        assert!(variants.iter().all(|variant| variant.get("when").is_none()));
+        assert!(
+            variants
+                .iter()
+                .all(|variant| variant["window"].as_str() != Some("loading_moon"))
+        );
+    }
+
+    /// MAP-204 (CONV-030): the ten deliberate front-end deviations are reported, each under MAP-204 with the profile
+    /// file that carries it.
+    #[test]
+    fn map_204_front_end_deviations_are_reported() {
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        report_deviations(&mut report);
+        assert_eq!(report.deviations.len(), 10);
+        assert!(
+            report
+                .deviations
+                .iter()
+                .all(|deviation| deviation.requirement == "MAP-204")
+        );
+        let files = |file: &str| {
+            report
+                .deviations
+                .iter()
+                .filter(|deviation| deviation.files == BTreeSet::from([file.to_owned()]))
+                .count()
+        };
+        assert_eq!(
+            [FRONT_FILE, SCREENS_FILE, MESSAGES_FILE, LOADING_FILE].map(files),
+            [3, 3, 2, 2]
+        );
+    }
+
+    /// The front-end files `write` builds from the profile sources (the resolved music, version and splash sound
+    /// set to fixed asset IDs), loaded through the pinned loader.
+    fn front_profile() -> cs_profile::Profile {
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        table_mut(&mut values, "loading")
+            .unwrap()
+            .insert("version_value".into(), "1.534".into());
+        values.insert("music".into(), "snd/intro_sound.opus".into());
+        let mut splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
+        splash.insert("sound".into(), "snd/bless.opus".into());
+        let mut screens: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let loading = table_mut(&mut screens, "loading").unwrap().clone();
+        for name in LOADING_WINDOWS {
+            screens.insert(name.into(), Value::Table(loading.clone()));
+        }
+        let messages: Table = toml::from_str(include_str!("front/messages.toml")).unwrap();
+        // The windows the front-end files name, as MAP-198 registers them.
+        let windows: Table = [
+            "splash",
+            "login",
+            "world_entry",
+            "nation_select",
+            "nation_confirm",
+            "character_select",
+            "character_create",
+            "rename",
+            "message_box",
+            "loading",
+        ]
+        .into_iter()
+        .chain(LOADING_WINDOWS)
+        .map(|name| (name.to_owned(), Value::Table(Table::new())))
+        .collect();
+        let files = [
+            (registry::ASSET_ID, windows),
+            (FRONT_FILE, values),
+            (SPLASH_FILE, splash),
+            (LOADING_FILE, loading_values().unwrap()),
+            (MESSAGES_FILE, messages),
+            (SCREENS_FILE, screens),
+        ]
+        .map(|(file, doc)| (file.to_owned(), toml::to_string(&doc).unwrap().into_bytes()));
+        crate::profile::load_written(&["front"], &files)
+    }
+
+    /// KOP-072 (GST-012): the control paths of `profile/ui/screens.toml`, resolved by the pinned engine's screen
+    /// catalogue, including the numbered families and every loading variant.
+    #[test]
+    fn kop_072_control_paths() {
+        use cs_profile::engine::front::screen_path;
+        let profile = front_profile();
+        for (window, role, path) in [
+            ("login", "panel", "Group_LogIn"),
+            ("login", "account", "Group_LogIn/Edit_ID"),
+            ("login", "password", "Group_LogIn/Edit_PW"),
+            ("login", "submit", "Group_LogIn/btn_ok"),
+            ("login", "quit", "Group_LogIn/Btn_Cancel"),
+            ("login", "options", "Group_LogIn/Btn_Option"),
+            ("login", "homepage", "Group_LogIn/btn_homepage"),
+            ("login", "world_list", "Group_ServerList_01"),
+            ("login", "connect", "Group_ServerList_01/Btn_Connect"),
+            ("login", "group_name.20", "Group_ServerList_01/server_20"),
+            (
+                "login",
+                "group_mark_left.3",
+                "Group_ServerList_01/server_img_left_3",
+            ),
+            (
+                "login",
+                "group_mark_right.3",
+                "Group_ServerList_01/server_img_right_3",
+            ),
+            ("login", "notice.2", "Group_Notice_2"),
+            ("login", "notice_close.2", "Group_Notice_2/btn_ok"),
+            ("login", "notice_title.2.5", "Group_Notice_2/text_notice_name_05"),
+            ("login", "notice_body.1.12", "Group_Notice_1/text_notice_12"),
+            ("login", "introduction", "Group_Introduction"),
+            ("login", "king.1", "Group_Introduction/group_ka_king/text_ka_king"),
+            ("login", "king.2", "Group_Introduction/group_el_king/text_el_king"),
+            ("login", "intro_text.1", "Group_Introduction/text_ka_introduction"),
+            ("login", "intro_text.2", "Group_Introduction/text_el_introduction"),
+            ("login", "account_status", "Premium"),
+            ("world_entry", "name", "server/List_Server"),
+            ("world_entry", "gauge.12", "server/12"),
+            ("nation_select", "nation_button.1", "btn_karus_selection"),
+            ("nation_select", "nation_button.2", "btn_elmo_selection"),
+            ("nation_select", "back", "btn_back"),
+            ("nation_select", "nation_text.1", "text_karus_notice"),
+            ("nation_select", "nation_text.2", "text_elmo_notice"),
+            ("nation_confirm", "text", "text_msg"),
+            ("nation_confirm", "ok", "btn_ok"),
+            ("nation_confirm", "cancel", "btn_cancel"),
+            ("character_select", "start", "btn_start"),
+            ("character_select", "delete", "btn_delete"),
+            ("character_select", "right", "btn_right"),
+            ("character_select", "name", "str_id"),
+            ("character_select", "level", "str_lev"),
+            ("character_select", "class", "str_job"),
+            ("character_create", "race_group", "Group_race"),
+            ("character_create", "race_button.4", "Group_race/btn_race_ka_pt"),
+            ("character_create", "race_button.13", "Group_race/btn_race_el_rf"),
+            ("character_create", "description", "Group_race/text_desc"),
+            ("character_create", "create", "Group_race/btn_create"),
+            ("character_create", "class_button.3", "Group_class/btn_class_mage"),
+            ("character_create", "class_disabled.4", "Group_class/img_priest"),
+            ("character_create", "stat_value.str", "Group_class/text_str"),
+            ("character_create", "stat_favoured.dex", "Group_class/dex_02"),
+            ("character_create", "stat_up.int", "Group_class/btn_int_right"),
+            ("character_create", "points", "Group_class/text_bonus"),
+            ("character_create", "hair_next", "Group_class/btn_hair_right"),
+            ("character_create", "name", "Group_name/edit_name"),
+            ("rename", "message_text", "box_msg/string_msg"),
+            ("rename", "entry_name", "box_edit/edit_id"),
+            ("rename", "entry_cancel", "box_edit/btn_cancel_edit"),
+            ("message_box", "message", "Text_Message"),
+            ("message_box", "title", "Text_Title"),
+            ("message_box", "entry", "Edit_Common"),
+            ("message_box", "ok", "Btn_OK"),
+            ("message_box", "cancel", "Btn_Cancel"),
+        ] {
+            assert_eq!(
+                screen_path(&profile, window, role).as_deref(),
+                Some(path),
+                "{window} {role}"
+            );
+        }
+        for window in ["loading", "loading_karus", "loading_elmorad", "loading_event"] {
+            for (role, path) in [
+                ("info", "Text_Info"),
+                ("progress", "Progress_Loading"),
+                ("version", "Text_Version"),
+            ] {
+                assert_eq!(
+                    screen_path(&profile, window, role).as_deref(),
+                    Some(path),
+                    "{window} {role}"
+                );
+            }
+        }
+        // `register` maps to the empty path: absent.
+        assert!(screen_path(&profile, "login", "register").is_none_or(|path| path.is_empty()));
+    }
+
+    /// KOP-073 (GST-013): the message roles' texts and titles, read through the pinned engine's message catalogue.
+    #[test]
+    fn kop_073_message_roles() {
+        use cs_profile::engine::front::message_ids;
+        let profile = front_profile();
+        let text = |id: &str| {
+            if id.starts_with("ko.") {
+                id.to_owned()
+            } else {
+                format!("ko.text.{id}")
+            }
+        };
+        for (roles, id, title) in [
+            (&["startup.outdated"][..], "4803", None),
+            (&["startup.use_launcher"], "ko.front.use_launcher", None),
+            (&["startup.invalid_data"], "ko.front.invalid_tables", None),
+            (&["login.connecting", "world.connecting"], "6609", None),
+            (&["login.connect_failed", "world.connect_failed"], "2905", None),
+            (&["login.bad_credentials"], "6120", Some("2909")),
+            (&["login.banned", "world.banned"], "6956", Some("2909")),
+            (&["login.already_online"], "2915", Some("2909")),
+            (&["login.maintenance", "world.maintenance"], "2916", Some("2909")),
+            (&["login.full"], "6950", Some("2909")),
+            (&["login.rate_limited", "login.refused"], "2908", Some("2909")),
+            (&["login.timeout", "connection.lost"], "1601", None),
+            (&["login.options"], "6524", None),
+            (&["world.full"], "7699", None),
+            (&["world.closed"], "6951", None),
+            (&["world.login_failed"], "2906", None),
+            (&["nation.confirm"], "10420", None),
+            (&["select.exit"], "1502", None),
+            (&["select.no_free_slot"], "7675", None),
+            (&["select.delete_disabled"], "1501", None),
+            (&["select.delete_failed.name_mismatch"], "1514", None),
+            (&["select.delete_failed.not_found"], "1513", None),
+            (
+                &[
+                    "select.delete_failed.level_too_high",
+                    "select.delete_failed.not_allowed",
+                ],
+                "1517",
+                None,
+            ),
+            (&["select.blocked"], "2914", None),
+            (&["create.name_charset"], "7698", None),
+            (&["create.name_empty"], "1905", Some("1901")),
+            (&["create.race_unset"], "1908", Some("1901")),
+            (&["create.class_unset"], "1904", Some("1901")),
+            (&["create.points_left"], "1913", Some("1901")),
+            (
+                &[
+                    "create.name_forbidden",
+                    "create.name_length",
+                    "create.name_blocked",
+                    "create.name_invalid",
+                ],
+                "1906",
+                Some("1901"),
+            ),
+            (&["create.slot_used"], "1911", Some("1901")),
+            (&["create.name_taken"], "1912", Some("1901")),
+            (&["create.not_allowed"], "1907", Some("1901")),
+            (&["create.refused"], "1915", Some("1901")),
+            (&["rename.required"], "12503", None),
+            (&["rename.too_long"], "12502", None),
+            (&["rename.invalid"], "7654", None),
+            (&["rename.taken"], "12500", None),
+            (&["rename.done"], "12501", None),
+            (&["rename.failed"], "ko.front.unknown_result", None),
+            (
+                &[
+                    "disconnect.shutdown",
+                    "disconnect.kicked",
+                    "disconnect.duplicate_login",
+                    "disconnect.other",
+                ],
+                "6950",
+                None,
+            ),
+            (&["disconnect.protocol_error", "disconnect.timeout"], "1601", None),
+            (&["disconnect.version"], "4803", None),
+            (&["disconnect.maintenance"], "2916", None),
+            (&["disconnect.banned"], "2914", None),
+        ] {
+            for role in roles {
+                let (loaded, loaded_title) = message_ids(&profile, role).unwrap_or_else(|| panic!("{role}"));
+                assert_eq!(loaded, text(id), "{role}");
+                assert_eq!(loaded_title.map(str::to_owned), title.map(text), "{role}");
+            }
+        }
+        // Not bound: the engine's `front.<role>` strings apply.
+        for role in ["select.delete_prompt", "logout.countdown"] {
+            assert_eq!(message_ids(&profile, role).unwrap().0, format!("front.{role}"));
+        }
+    }
+
+    /// KOP-074 and KOP-078: the profile strings the strings writer adds for the front end. The nation and race names
+    /// come from a synthetic text table through the stock reader; a text the table lacks is written empty and
+    /// reported. The other front-end texts are the profile's own.
+    #[test]
+    fn kop_074_kop_078_front_literals() {
+        use crate::test_support::{tbl, text};
+        use ko_formats::tbl::{Cell, Column};
+
+        let rows: Vec<_> = [(11901, "Synthetic {nation} one"), (11902, "Synthetic nation two")]
+            .into_iter()
+            .chain([3602, 3603, 3604, 3605, 3606, 3607].map(|id| (id, "Synthetic race")))
+            .map(|(id, value)| vec![Cell::U32(id), text(value)])
+            .collect();
+        let texts = TextTable::from_slice(&tbl(&[Column::U32, Column::String], &rows)).unwrap();
+        let mut entries = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        write_texts(Some(&texts), &mut entries, &mut report).unwrap();
+        assert_eq!(entries["ko.front.nation.1"], "Synthetic {{nation}} one");
+        assert_eq!(entries["ko.front.nation.2"], "Synthetic nation two");
+        for race in [1, 2, 4, 11, 12, 13] {
+            assert_eq!(
+                entries[&format!("ko.front.race.{race}")],
+                "Synthetic race",
+                "{race}"
+            );
+        }
+        // Race 3 reads text 3608, which the table lacks.
+        assert_eq!(entries["ko.front.race.3"], "");
+        let absent: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.class == WarningClass::Absent)
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(
+            absent,
+            ["text 3608 for ko.front.race.3 is absent; written empty (MAP-499A)"]
+        );
+        assert_eq!(entries["ko.front.level"], "{level}");
+        assert_eq!(entries["ko.front.loading.zone"], "");
+        for (key, text) in [
+            ("invalid_tables", "Game data could not be read."),
+            ("use_launcher", "Please start the game from the launcher."),
+            ("unknown_result", "Unexpected reply."),
+            ("version", "Version {version}"),
+            ("stat.str", "Strength"),
+            ("stat.sta", "Health"),
+            ("stat.dex", "Dexterity"),
+            ("stat.int", "Intelligence"),
+            ("stat.mp", "Magic Power"),
+            ("loading.start", "Loading…"),
+            ("loading.effects", "Loading effects… {percent}%"),
+            ("loading.terrain_alloc", "Preparing terrain…"),
+            ("loading.terrain_patches", "Loading terrain… {percent}%"),
+            ("loading.grass", "Loading grass… {percent}%"),
+            ("loading.terrain_tiles", "Loading terrain textures… {percent}%"),
+            ("loading.terrain_lightmap", "Loading terrain lighting… {percent}%"),
+            ("loading.water", "Loading water…"),
+            ("loading.colour_map", "Loading terrain colours… {percent}%"),
+            ("loading.objects", "Loading objects… {percent}%"),
+            ("loading.object_effects", "Loading object effects… {percent}%"),
+            ("loading.characters", "Loading characters… {percent}%"),
+            ("loading.world_data", "Loading world data ({page}/{count})…"),
+        ] {
+            assert_eq!(entries[&format!("ko.front.{key}")], text, "{key}");
+        }
+    }
+
+    /// STR-032: without `--name-filter` the blocked-word table is empty; with it, the realm owner's words in order.
+    /// Both compile with the pinned `name_filter` schema.
+    #[test]
+    fn str_032_name_filter_is_empty_or_the_realm_owners_words() {
+        use cs_formats::table::{self, NoResolver, SourceOptions};
+
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        let schema = tables.get("name_filter").unwrap();
+        let words = |list: Option<&[String]>| {
+            let source = toml::to_string(&name_filter_table(list).unwrap()).unwrap();
+            let compiled = table::compile_with_schema(
+                schema,
+                "tables/name_filter.toml",
+                source.as_bytes(),
+                &NoResolver,
+                &SourceOptions::default(),
+            )
+            .unwrap();
+            let table = table::Table::from_bytes_expecting(&compiled.bytes, schema).unwrap();
+            table
+                .rows()
+                .map(|row| match row.get("word") {
+                    Some(table::Value::Str(word)) => word.to_owned(),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(words(None).is_empty());
+        let owner = ["Synthetic".to_owned(), "Wörd".to_owned()];
+        assert_eq!(words(Some(&owner)), owner);
+
+        // The words found in the server programs (here CP949 bytes among junk) are used without `--name-filter`;
+        // the file wins over them.
+        use crate::program_text::{Source, scan_files, test_entry};
+        let table = [
+            test_entry("name_filter.1", Source::Server, "Synthwo", &[]),
+            test_entry("name_filter.0", Source::Server, "가나", &[]),
+            test_entry("name_filter.2", Source::Server, "Absent", &[]),
+        ];
+        let program = b"\x01\x02Synthwo\0\xff\xb0\xa1\xb3\xaa\0junk".to_vec();
+        let mut options = crate::report::RunOptions {
+            program_texts: std::sync::Arc::new(scan_files(&table, vec![(Source::Server, "world", program)])),
+            ..Default::default()
+        };
+        let found = name_filter_words(&options).unwrap();
+        assert_eq!(found, ["가나", "Synthwo"]);
+        // The compiled table keeps its rows in its own order.
+        let mut compiled = words(Some(&found));
+        compiled.sort();
+        assert_eq!(compiled, ["Synthwo", "가나"]);
+        options.name_filter = Some(owner.to_vec());
+        assert_eq!(name_filter_words(&options).unwrap(), owner);
+        options.name_filter = Some(Vec::new());
+        assert_eq!(name_filter_words(&options).unwrap(), Vec::<String>::new());
+    }
+
+    /// KOP-075: the splash groups, times (21 s in all), backdrop, sound timing and skip, as loaded.
+    #[test]
+    fn kop_075_splash() {
+        let profile = front_profile();
+        let splash = profile.structured_file(SPLASH_FILE).unwrap();
+        assert_eq!(splash["window"].as_str(), Some("splash"));
+        let groups: Vec<_> = splash["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let time = |key: &str| group[key].as_float().unwrap();
+                (
+                    group["id"].as_str().unwrap(),
+                    [time("fade_in"), time("hold"), time("fade_out")],
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("group_k2", [1.5; 3]),
+                ("group_mgame", [1.0; 3]),
+                ("group_noasystem", [1.5; 3]),
+                ("group_presents", [1.5; 3]),
+                ("group_knight", [1.5; 3]),
+            ]
+        );
+        let total: f64 = groups.iter().flat_map(|(_, times)| times).sum();
+        assert!((total - 21.0).abs() < 1e-9);
+        assert_eq!(splash["backdrop"].as_integer(), Some(0xff00_0000));
+        assert_eq!(splash["sound_delay"].as_integer(), Some(1));
+        assert_eq!(splash["sound_fade_group"].as_integer(), Some(2));
+        assert_eq!(splash["sound_fade"].as_integer(), Some(4));
+        assert_eq!(splash["skip"].as_str(), Some("key"));
+    }
+
+    /// KOP-077 (51h §9.6): the stock client's create checks, in order.
+    #[test]
+    fn kop_077_create_checks() {
+        let profile = front_profile();
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "front.create.checks" = ["name_charset", "name_empty", "race_unset", "class_unset", "points_left", "name_forbidden"]
+            "#,
+        );
+    }
+
+    /// KOP-078 (51h §11.3): the loading variants by zone and winner, and the phases with their texts and bars.
+    #[test]
+    fn kop_078_loading_variants_and_phases() {
+        let profile = front_profile();
+        let loading = profile.structured_file(LOADING_FILE).unwrap();
+        let expected: Table = toml::from_str(
+            r#"
+            variants = [
+                { window = "loading_event", zones = [810, 820, 830] },
+                { window = "loading", zones = [840, 870] },
+                { window = "loading_karus", winner = 1 },
+                { window = "loading_elmorad", winner = 2 },
+            ]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(loading["variants"], expected["variants"]);
+        let phases: Vec<_> = loading["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|phase| {
+                (
+                    phase["phase"].as_str().unwrap().to_owned(),
+                    phase["text"].as_str().unwrap().to_owned(),
+                    phase["bar"].to_string(),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = [
+            ("start", "0"),
+            ("effects", "[0, 100]"),
+            ("zone", "0"),
+            ("terrain_alloc", "[0, 100]"),
+            ("terrain_patches", "[0, 100]"),
+            ("grass", "[0, 100]"),
+            ("terrain_tiles", "[0, 100]"),
+            ("terrain_lightmap", "[0, 100]"),
+            ("water", "0"),
+            ("colour_map", "[60, 75]"),
+            ("objects", "[0, 100]"),
+            ("object_effects", "[0, 100]"),
+            ("characters", "[0, 100]"),
+            ("world_data", "\"count\""),
+        ]
+        .map(|(phase, bar)| {
+            (
+                phase.to_owned(),
+                format!("ko.front.loading.{phase}"),
+                bar.to_owned(),
+            )
+        })
+        .into();
+        assert_eq!(phases, expected);
+    }
+}

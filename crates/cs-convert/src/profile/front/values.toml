@@ -1,0 +1,29 @@
+# KOP-040 and KOP-077. The converter adds the resolved music and version.
+default_nation = 2
+
+[characters]
+slots = 3
+one_nation_per_account = true
+
+[login]
+random_nation_layout = true
+password_max_bytes = 20
+options_confirm = true
+hide_window_on_ban = true
+
+[world_list]
+separator = "|"
+
+[introduction]
+default = "ko.text.11413"
+
+[select]
+level = "ko.front.level"
+delete = "disabled"
+
+[create]
+checks = ["name_charset", "name_empty", "race_unset", "class_unset", "points_left", "name_forbidden"]
+
+[loading]
+version = "ko.front.version"
+version_source = "fixed"

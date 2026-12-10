@@ -1,0 +1,71 @@
+session = [
+  "interface.names", "interface.chat_enabled", "interface.info_enabled",
+  "interface.mini_menu", "interface.buffs_per_row", "social.block_whispers",
+  "social.refuse_trade", "social.refuse_party",
+]
+display_confirm_time = 15
+binding_columns = 2
+exit_menu_options = "btn_option"
+
+[defaults]
+"video.window_mode" = "windowed"
+"video.resolution" = [1024, 768]
+"video.vsync" = true
+"video.msaa" = "off"
+"video.texture_quality_characters" = "medium"
+"video.texture_quality_objects" = "same"
+"video.texture_quality_terrain" = "same"
+"effects.primitive_limit" = 2000
+"audio.music" = true
+"audio.effects" = true
+"interface.buffs_per_row" = 0
+"interface.cursor" = "system"
+"familiar.hide_balloons" = true
+"familiar.loot_stackable" = true
+"familiar.loot_min_value" = 1000
+
+[ranges]
+"effects.primitive_limit" = [1000, 2000]
+
+[locked]
+"interface.damage_numbers" = false
+
+[resolution_filter]
+width = [1024, 16384]
+height = [768, 16384]
+
+[[custom]]
+key = "custom.play_movies"
+type = "bool"
+default = true
+scope = "session"
+
+[[custom]]
+key = "custom.buff_line_unlocked"
+type = "bool"
+default = false
+scope = "session"
+
+[[custom]]
+key = "custom.sound_duplicate"
+type = "bool"
+default = false
+scope = "realm"
+
+[[custom]]
+key = "custom.pet_alpha"
+type = "int"
+range = [0, 100]
+default = 80
+scope = "session"
+
+[messages]
+"settings.display_confirm" = "ko.settings.display_confirm"
+"settings.display_failed" = "ko.settings.display_failed"
+"settings.display_recovered" = "ko.settings.display_recovered"
+"settings.restart_needed" = "ko.settings.restart_needed"
+"settings.unsaved" = "ko.settings.unsaved"
+"settings.binding_conflict" = "ko.settings.binding_conflict"
+"settings.binding_reserved" = "ko.settings.binding_reserved"
+"settings.file_reset" = "ko.settings.file_reset"
+"settings.crash_found" = "ko.settings.crash_found"

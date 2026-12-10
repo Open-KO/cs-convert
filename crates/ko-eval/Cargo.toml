@@ -1,0 +1,12 @@
+[package]
+name = "ko-eval"
+description = "Reference evaluator for Knight Online client runtime behaviour, used to verify converted output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

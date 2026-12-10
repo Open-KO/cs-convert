@@ -1,0 +1,78 @@
+# MAP-422, Q-594
+[[row]]
+id = 1
+key = "ko_upgrade"
+help = 1
+window = "item_upgrade"
+preview = true
+confirm = "ko.text.6705"
+inputs = [
+    { role = 0, key = "a_upgrade", slots = 1, required = 1, accept = "rarity in [4, 5, 11, 12] & ko_wear <= 9 & state = 0" },
+    { role = 1, key = "a_m_0", slots = 9, required = 1, accept = "ko_wear >= 10 & ko_wear <= 17 & ko_marker in [255, 252] & state != 4", limit_when = "kind != 255", limit_max = 1 },
+]
+outcomes = [
+    { id = 1, key = "success", text = "ko.text.6700", colour = 0xFF8080FF, animation = "success" },
+    { id = 2, key = "failure", text = "ko.text.6701", colour = 0xFFFF00FF, animation = "failure" },
+]
+
+[[row]]
+id = 2
+key = "ko_compound"
+help = 2
+window = "item_compound"
+preview = true
+confirm = "ko.text.6705"
+inputs = [
+    { role = 0, key = "a_upgrade_0", slots = 1, required = 1, accept = "rarity in [4, 5] & kind >= 91 & kind <= 94 & state = 0", same_divisor = 100000, same_modulus = 10000 },
+    { role = 1, key = "a_m_0", slots = 2, required = 1, accept = "ko_wear >= 10 & ko_wear <= 17 & ko_marker in [253, 252]", limit_when = "kind != 255", limit_max = 1 },
+    { role = 2, key = "a_upgrade_1", slots = 2, required = 2, accept = "rarity in [4, 5] & kind >= 91 & kind <= 94 & state = 0", same_divisor = 100000, same_modulus = 10000 },
+]
+outcomes = [
+    { id = 1, key = "success", text = "ko.text.6700", colour = 0xFF8080FF, animation = "success" },
+    { id = 2, key = "failure", text = "ko.text.6701", colour = 0xFFFF00FF, animation = "failure" },
+]
+
+[[row]]
+id = 3
+key = "ko_seal"
+window = "item_seal"
+text = "secret"
+confirm = "ko.text.15110"
+unseal_state = 4
+inputs = [{ role = 0, key = "area_upgrade", slots = 1, required = 1, accept = "ko_stack = 0 & state not in [2, 3]" }]
+outcomes = [
+    { id = 1, key = "sealed", animation = "success" },
+    { id = 2, key = "unsealed", animation = "success" },
+]
+
+[[row]]
+id = 4
+key = "ko_exchange"
+help = 3
+window = "item_exchange"
+inputs = [{ role = 0, key = "a_piece", slots = 1, required = 1, accept = "ko_marker = 251" }]
+outcomes = [
+    { id = 1, key = "common", text = "ko.text.6715", animation = "none" },
+    { id = 2, key = "uncommon", text = "ko.text.6714", animation = "none" },
+    { id = 3, key = "rare", text = "ko.text.6713", animation = "none" },
+]
+
+# MAP-749
+[[row]]
+id = 5
+key = "familiar"
+window = "familiar_service"
+text = "optional"
+confirm = "ko.text.14023"
+inputs = [
+    { role = 0, key = "familiar", slots = 1, required = 1, accept = "familiar != none" },
+    { role = 1, key = "helper", slots = 3, required = 0, accept = "ko_marker in [252, 253]", limit_when = "", limit_max = 1 },
+]
+
+outcomes = [
+    { id = 1, key = "hatched", animation = "success" },
+    { id = 2, key = "renamed", animation = "success" },
+    { id = 3, key = "transformed", animation = "success" },
+    # Q-982: the shared failure outcome of every familiar recipe; text null.
+    { id = 255, key = "failed", animation = "failure" },
+]

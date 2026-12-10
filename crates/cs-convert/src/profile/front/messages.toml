@@ -1,0 +1,79 @@
+# KOP-073. Message style, behavior and argument names live in the engine catalogue.
+[startup]
+outdated = "ko.text.4803"
+use_launcher = "ko.front.use_launcher"
+invalid_data = "ko.front.invalid_tables"
+
+[login]
+connecting = "ko.text.6609"
+connect_failed = "ko.text.2905"
+bad_credentials = { text = "ko.text.6120", title = "ko.text.2909" }
+banned = { text = "ko.text.6956", title = "ko.text.2909" }
+already_online = { text = "ko.text.2915", title = "ko.text.2909" }
+maintenance = { text = "ko.text.2916", title = "ko.text.2909" }
+full = { text = "ko.text.6950", title = "ko.text.2909" }
+rate_limited = { text = "ko.text.2908", title = "ko.text.2909" }
+refused = { text = "ko.text.2908", title = "ko.text.2909" }
+timeout = "ko.text.1601"
+options = "ko.text.6524"
+
+[connection]
+lost = "ko.text.1601"
+
+[world]
+connecting = "ko.text.6609"
+connect_failed = "ko.text.2905"
+banned = { text = "ko.text.6956", title = "ko.text.2909" }
+maintenance = { text = "ko.text.2916", title = "ko.text.2909" }
+full = "ko.text.7699"
+closed = "ko.text.6951"
+login_failed = "ko.text.2906"
+
+[nation]
+confirm = "ko.text.10420"
+
+[select]
+exit = "ko.text.1502"
+no_free_slot = "ko.text.7675"
+delete_disabled = "ko.text.1501"
+blocked = "ko.text.2914"
+
+[select.delete_failed]
+name_mismatch = "ko.text.1514"
+not_found = "ko.text.1513"
+level_too_high = "ko.text.1517"
+not_allowed = "ko.text.1517"
+
+[create]
+name_charset = "ko.text.7698"
+name_empty = { text = "ko.text.1905", title = "ko.text.1901" }
+race_unset = { text = "ko.text.1908", title = "ko.text.1901" }
+class_unset = { text = "ko.text.1904", title = "ko.text.1901" }
+points_left = { text = "ko.text.1913", title = "ko.text.1901" }
+name_forbidden = { text = "ko.text.1906", title = "ko.text.1901" }
+name_blocked = { text = "ko.text.1906", title = "ko.text.1901" }
+name_length = { text = "ko.text.1906", title = "ko.text.1901" }
+name_invalid = { text = "ko.text.1906", title = "ko.text.1901" }
+slot_used = { text = "ko.text.1911", title = "ko.text.1901" }
+name_taken = { text = "ko.text.1912", title = "ko.text.1901" }
+not_allowed = { text = "ko.text.1907", title = "ko.text.1901" }
+refused = { text = "ko.text.1915", title = "ko.text.1901" }
+
+[rename]
+required = "ko.text.12503"
+too_long = "ko.text.12502"
+invalid = "ko.text.7654"
+taken = "ko.text.12500"
+done = "ko.text.12501"
+failed = "ko.front.unknown_result"
+
+[disconnect]
+shutdown = "ko.text.6950"
+kicked = "ko.text.6950"
+duplicate_login = "ko.text.6950"
+other = "ko.text.6950"
+protocol_error = "ko.text.1601"
+timeout = "ko.text.1601"
+version = "ko.text.4803"
+maintenance = "ko.text.2916"
+banned = "ko.text.2914"

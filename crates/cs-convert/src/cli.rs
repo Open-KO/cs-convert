@@ -1,0 +1,688 @@
+//! CLI entry point shared by the executable and tests with a synthetic registry.
+
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fs,
+    io::Write,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
+
+pub mod audio;
+pub(crate) mod effects;
+mod server_maps;
+pub(crate) mod settings;
+#[path = "kinds/sound.rs"]
+pub(crate) mod sound;
+#[path = "sound_table.rs"]
+pub(crate) mod sound_table;
+mod zones;
+
+use clap::{Args, Parser, Subcommand, error::ErrorKind};
+
+use crate::{
+    index::{ClientIndex, extension, fold, open_data_file},
+    pipeline,
+    plugin::{FormatResult, Registry},
+    report::{Continuance, RunOptions, ScrollResurrection},
+    verify, writer,
+};
+
+mod terrain;
+mod ui;
+
+#[derive(Parser)]
+#[command(name = "cs-convert", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Convert a read-only client tree to a folder package.
+    Convert(Box<ConvertArgs>),
+    /// Print the parsed contents of one file as JSON.
+    Inspect { file: PathBuf },
+    /// Verify numeric equivalence against a converted package.
+    Verify {
+        #[arg(long)]
+        client: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Translate stock options into a reference-capture settings table.
+    Settings(settings::SettingsArgs),
+}
+
+#[derive(Args)]
+struct ConvertArgs {
+    #[arg(long)]
+    client: PathBuf,
+    #[arg(long)]
+    server: Option<PathBuf>,
+    #[arg(long, requires = "server")]
+    server_choices: Option<PathBuf>,
+    /// The realm owner's rates file (SVD-117): experience per template, replacing MAP-252's.
+    #[arg(long, requires = "server")]
+    server_rates: Option<PathBuf>,
+    #[arg(long, value_enum, default_value = "peaceful")]
+    npc_hostility: crate::server::NpcHostility,
+    /// Convert random journal rewards to a choice, or omit them.
+    #[arg(long, value_enum, default_value = "pick")]
+    quest_random_rewards: crate::server::quests::RandomRewards,
+    /// Use entry 1100 for councillors spawned in the three war zones.
+    #[arg(long, requires = "server")]
+    councillor_entry: bool,
+    /// Forbid PvP in the neutral town (MAP-631).
+    #[arg(long, requires = "server")]
+    ko_neutral_town: bool,
+    /// Enable familiar and guard systems (KOP-260).
+    #[arg(long, requires = "server", default_value_t = true, action = clap::ArgAction::Set)]
+    ko_familiars_enabled: bool,
+    /// Select the stock guard-command window presentation when supported.
+    #[arg(long, requires = "server")]
+    ko_familiars_stock_command_window: bool,
+    /// Stock or converted NPC template IDs that open the preview (KOP-312).
+    #[arg(long, requires = "server", value_delimiter = ',')]
+    ko_preview_npcs: Vec<u32>,
+    /// Stock or converted NPC template IDs that open the fortune draw (KOP-317).
+    #[arg(long, requires = "server", value_delimiter = ',', num_args = 0..=1, default_value = "19005")]
+    ko_fortune_npcs: Vec<u32>,
+    /// Charge a disguise opener before showing its form choices (KOP-310).
+    #[arg(long, requires = "server")]
+    ko_disguise_consume_opener: bool,
+    /// Category-shop rental lifetime in hours (KOP-283).
+    #[arg(long, requires = "server", default_value_t = 24, value_parser = clap::value_parser!(u16).range(1..=8760))]
+    ko_rental_beginner_hours: u16,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    jobs: Option<NonZeroUsize>,
+    /// Emit assets for these stock kinds, separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+    /// Read every registered data file, including files unreachable from roots.
+    #[arg(long)]
+    all: bool,
+    /// Stop on the first file failure and publish only the report.
+    #[arg(long)]
+    strict: bool,
+    /// Write no effect row for the resurrection scrolls, as the stock server (MAP-515).
+    #[arg(long, value_enum)]
+    ko_scroll_resurrection: Option<ScrollResurrection>,
+    /// Write the continuance skills without their extension (MAP-537).
+    #[arg(long, value_enum)]
+    ko_continuance: Option<Continuance>,
+    #[arg(long)]
+    ko_pvp_everywhere: bool,
+    /// The realm owner's blocked character-name words: `[[row]]` tables, each with one `word`.
+    #[arg(long, value_name = "FILE")]
+    name_filter: Option<PathBuf>,
+    /// A folder holding the user's server programs, read for the game's own wording of the server's texts.
+    #[arg(long, value_name = "DIR")]
+    server_programs: Option<PathBuf>,
+}
+
+/// The longest blocked word the engine accepts (STR-032), in bytes.
+pub(crate) const MAX_NAME_FILTER_WORD: usize = 64;
+const MAX_NAME_FILTER_BYTES: u64 = 1 << 20;
+
+/// Reads a `--name-filter` file: TOML whose only key is `row`, an array of tables each holding exactly one `word`,
+/// a string of 1 to 64 bytes. Anything else is refused with its row number.
+fn read_name_filter(path: &Path) -> Result<Vec<String>, String> {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_NAME_FILTER_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() as u64 > MAX_NAME_FILTER_BYTES {
+        return Err(format!(
+            "{}: larger than {MAX_NAME_FILTER_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let invalid = |reason: String| format!("{}: {reason}", path.display());
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid("not UTF-8".into()))?;
+    let document: toml::Table = toml::from_str(text).map_err(|error| invalid(error.message().to_owned()))?;
+    if let Some(key) = document.keys().find(|key| *key != "row") {
+        return Err(invalid(format!("unknown key {key}")));
+    }
+    let Some(rows) = document.get("row") else {
+        return Ok(Vec::new());
+    };
+    let rows = rows
+        .as_array()
+        .ok_or_else(|| invalid("row must be an array of tables".into()))?;
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let bad = |reason: &str| invalid(format!("row {}: {reason}", index + 1));
+            let row = row.as_table().ok_or_else(|| bad("not a table"))?;
+            if let Some(key) = row.keys().find(|key| *key != "word") {
+                return Err(bad(&format!("unknown key {key}")));
+            }
+            let word = row
+                .get("word")
+                .ok_or_else(|| bad("missing word"))?
+                .as_str()
+                .ok_or_else(|| bad("word must be a string"))?;
+            if word.is_empty() || word.len() > MAX_NAME_FILTER_WORD {
+                return Err(bad(&format!("word must be 1 to {MAX_NAME_FILTER_WORD} bytes")));
+            }
+            Ok(word.to_owned())
+        })
+        .collect()
+}
+
+/// Run one invocation and return the CONV-004 exit code.
+pub fn run<I, T>(registry: &Registry, args: I, stdout: &mut impl Write, stderr: &mut impl Write) -> u8
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            return u8::from(write!(stdout, "{error}").is_err());
+        }
+        Err(error) => {
+            let _ = write!(stderr, "{error}");
+            return 2;
+        }
+    };
+    let result = match cli.command {
+        Command::Convert(args) => convert(registry, *args),
+        Command::Inspect { file } => inspect(registry, &file, stdout)
+            .map(|()| 0)
+            .map_err(|error| (1, error)),
+        Command::Verify { client, out } => verify_output(&client, &out, stdout),
+        Command::Settings(args) => settings::run(&args, stdout)
+            .map(|()| 0)
+            .map_err(|error| (1, error)),
+    };
+    match result {
+        Ok(code) => code,
+        Err((code, error)) => {
+            let _ = writeln!(stderr, "cs-convert: {error}");
+            code
+        }
+    }
+}
+
+type CommandResult = Result<u8, (u8, Box<dyn std::error::Error + Send + Sync>)>;
+
+fn convert(registry: &Registry, args: ConvertArgs) -> CommandResult {
+    let only: BTreeSet<_> = args.only.into_iter().collect();
+    if let Some(kind) = only.iter().find(|kind| {
+        !(registry.has_kind(kind) || registry.cover_all_by_default && *kind == crate::zone::KIND)
+    }) {
+        return Err((2, format!("unknown stock format kind {kind:?}").into()));
+    }
+    let name_filter = args
+        .name_filter
+        .as_deref()
+        .map(read_name_filter)
+        .transpose()
+        .map_err(|error| (2, error.into()))?;
+    let server_programs = args
+        .server_programs
+        .as_deref()
+        .map(|dir| {
+            let root = fs::canonicalize(dir)?;
+            let files = crate::program_text::server_program_files(&root)?;
+            Ok::<_, std::io::Error>((root, files))
+        })
+        .transpose()
+        .map_err(|error| {
+            let dir = args.server_programs.as_deref().unwrap_or(Path::new("")).display();
+            (2, format!("--server-programs {dir}: {error}").into())
+        })?;
+    let index = client_index(&args.client)?;
+    let out = writer::output_path(&args.out, index.root()).map_err(|error| (2, error))?;
+    if let Some((root, _)) = &server_programs {
+        writer::check_input_overlap(&out, root, "server programs").map_err(|error| (2, error))?;
+    }
+    // The game's own wording, from the user's programs: for the stock profile, when the strings are written.
+    let program_texts = if registry.cover_all_by_default && (only.is_empty() || args.server.is_some()) {
+        let files = server_programs.map(|(_, files)| files).unwrap_or_default();
+        crate::program_text::scan(&index, &files).map_err(|error| (1, error))?
+    } else {
+        Default::default()
+    };
+    let program_texts = std::sync::Arc::new(program_texts);
+    let server_supplied = args.server.is_some();
+    // Custom format registries exercise the generic converter without stock data tables.
+    let server = args
+        .server
+        .filter(|_| registry.cover_all_by_default)
+        .map(|dir| {
+            let root = fs::canonicalize(dir)?;
+            writer::check_input_overlap(&out, &root, "server")?;
+            let export =
+                ko_formats::server_export::ServerExport::open(&root, args.server_choices.as_deref())?;
+            // SVD-117: without the option no rates file is read.
+            let rates = args
+                .server_rates
+                .as_deref()
+                .map(|path| export.read_rates(path))
+                .transpose()?;
+            let mut server = crate::server::ServerData::new(root, export, args.npc_hostility);
+            server.rates = rates;
+            server.quest_random_rewards = args.quest_random_rewards;
+            server.councillor_entry = args.councillor_entry;
+            server.neutral_town = args.ko_neutral_town;
+            server.familiars_enabled = args.ko_familiars_enabled;
+            server.stock_command_window = args.ko_familiars_stock_command_window;
+            server.preview_npcs = args.ko_preview_npcs.iter().copied().collect();
+            server.fortune_npcs = args.ko_fortune_npcs.iter().copied().collect();
+            server.disguise_consume_opener = args.ko_disguise_consume_opener;
+            server.rental_beginner_hours = args.ko_rental_beginner_hours;
+            server.program_texts = std::sync::Arc::clone(&program_texts);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(server)
+        })
+        .transpose()
+        .map_err(|error| (2, error))?;
+    let options = RunOptions {
+        all: args.all,
+        strict: args.strict,
+        only,
+        server_supplied,
+        ko_scroll_resurrection: args.ko_scroll_resurrection,
+        ko_continuance: args.ko_continuance,
+        ko_pvp_everywhere: args.ko_pvp_everywhere,
+        name_filter,
+        program_texts,
+    };
+    let (package, report) =
+        pipeline::run(&index, registry, args.jobs, options, server).map_err(|error| (1, error))?;
+    writer::write(&out, package, &report).map_err(|error| (1, error))?;
+    Ok(u8::from(
+        !report.errors.is_empty()
+            || report.options.strict && report.server.as_ref().is_some_and(|server| server.has_errors()),
+    ))
+}
+
+fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatResult<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid inspection filename")?;
+    let key = fold(name);
+    if let Some(kind @ ("gtd" | "tct" | "tlt")) = extension(&key) {
+        return terrain::inspect(kind, open_data_file(path)?, stdout);
+    }
+    let value = if let Some(value) = ui::inspect(&key, path)? {
+        value
+    } else if let Some(value) = effects::inspect(&key, path)? {
+        value
+    } else if let Some(value) = zones::inspect(&key, path)? {
+        value
+    } else if let Some(value) = audio::inspect(&key, path)? {
+        value
+    } else if let Some(value) = server_maps::inspect(&key, path)? {
+        value
+    } else {
+        let format = registry
+            .for_inspection(&key)
+            .ok_or("no stock format registered for this file")?;
+        format.inspect(&key, open_data_file(path)?)?
+    };
+    serde_json::to_writer_pretty(&mut *stdout, &value)?;
+    writeln!(stdout)?;
+    Ok(())
+}
+
+/// `--client` takes the client folder only: the one that holds `KnightOnLine.exe` and the game's data folders. An
+/// archive or installer file, or a folder without the program, is refused with exit code 2 and a plain message.
+fn client_index(client: &Path) -> Result<ClientIndex, (u8, Box<dyn std::error::Error + Send + Sync>)> {
+    const FOLDER: &str = "Give the folder that holds KnightOnLine.exe and the game's data folders";
+    if client.is_file() {
+        return Err((
+            2,
+            format!(
+                "--client {}: this is a file, not a folder. {FOLDER}. If you have an installer, install the game \
+                 first and give the install folder; if you have an archive, extract it first (for example with \
+                 7-Zip) and give the extracted folder.",
+                client.display()
+            )
+            .into(),
+        ));
+    }
+    let index = ClientIndex::build(client)
+        .map_err(|error| (2, format!("--client {}: {error}", client.display()).into()))?;
+    if index.lookup(crate::index::CURSOR_PROGRAM).is_none() {
+        let below = index
+            .files()
+            .filter(|file| {
+                file.key().matches('/').count() == 1
+                    && file
+                        .key()
+                        .ends_with(&format!("/{}", crate::index::CURSOR_PROGRAM))
+            })
+            .map(|file| file.path().parent().unwrap_or(file.path()).display().to_string())
+            .collect::<Vec<_>>();
+        let hint = match below.as_slice() {
+            [folder] => format!(" It is in {folder}: give that folder."),
+            _ => String::new(),
+        };
+        return Err((
+            2,
+            format!(
+                "--client {}: this folder has no KnightOnLine.exe. {FOLDER}; if the game is still an installer or \
+                 an archive, install or extract it first.{hint}",
+                client.display()
+            )
+            .into(),
+        ));
+    }
+    Ok(index)
+}
+
+fn verify_output(client: &Path, out: &Path, stdout: &mut impl Write) -> CommandResult {
+    let index = client_index(client)?;
+    let out = fs::canonicalize(out).map_err(|error| (2, error.into()))?;
+    verify::run(&index, &out, stdout)
+        .map(|passed| u8::from(!passed))
+        .map_err(|error| (1, error))
+}
+
+#[cfg(test)]
+mod c7_tests {
+    use super::*;
+
+    /// `--name-filter`: the realm owner's `[[row]]` words are read in order; unknown keys and bad rows are refused,
+    /// and the CLI exits with code 2 before converting.
+    #[test]
+    fn name_filter_file_is_read_and_validated() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("names.toml");
+        let read = |source: &str| {
+            fs::write(&file, source).unwrap();
+            read_name_filter(&file)
+        };
+        assert_eq!(
+            read("[[row]]\nword = \"Synthetic\"\n\n[[row]]\nword = \"Wörd\"\n").unwrap(),
+            ["Synthetic", "Wörd"]
+        );
+        assert_eq!(read("row = []").unwrap(), Vec::<String>::new());
+        assert_eq!(read("").unwrap(), Vec::<String>::new());
+        for (source, reason) in [
+            ("words = []", "unknown key words"),
+            ("row = 3", "row must be an array of tables"),
+            ("row = [3]", "row 1: not a table"),
+            (
+                "[[row]]\nword = \"a\"\n[[row]]\nname = \"b\"",
+                "row 2: unknown key name",
+            ),
+            ("[[row]]\n", "row 1: missing word"),
+            ("[[row]]\nword = 7", "row 1: word must be a string"),
+            ("[[row]]\nword = \"\"", "row 1: word must be 1 to 64 bytes"),
+            (
+                &format!("[[row]]\nword = \"{}\"", "x".repeat(65)),
+                "row 1: word must be 1 to 64 bytes",
+            ),
+            ("[[row]", "invalid"),
+        ] {
+            let error = read(source).unwrap_err();
+            assert!(error.contains(reason) || reason == "invalid", "{source}: {error}");
+        }
+        fs::write(&file, "[[row]]\nword = 1").unwrap();
+        crate::test_support::write_program(directory.path());
+        let registry = Registry::default();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = run(
+            &registry,
+            [
+                "cs-convert".as_ref(),
+                "convert".as_ref(),
+                "--client".as_ref(),
+                directory.path().as_os_str(),
+                "--out".as_ref(),
+                directory.path().join("out").as_os_str(),
+                "--name-filter".as_ref(),
+                file.as_os_str(),
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(code, 2);
+        assert!(
+            String::from_utf8(stderr)
+                .unwrap()
+                .contains("row 1: word must be a string")
+        );
+        assert!(!directory.path().join("out").exists());
+    }
+
+    #[test]
+    fn kop_283_312_317_item_extra_options() {
+        let cli = Cli::try_parse_from([
+            "cs-convert",
+            "convert",
+            "--client",
+            "client",
+            "--server",
+            "server",
+            "--out",
+            "out",
+            "--ko-preview-npcs",
+            "42,43",
+            "--ko-fortune-npcs",
+            "--ko-rental-beginner-hours",
+            "12",
+        ])
+        .unwrap();
+        let Command::Convert(args) = cli.command else {
+            panic!("expected convert command");
+        };
+        assert_eq!(args.ko_preview_npcs, [42, 43]);
+        assert!(args.ko_fortune_npcs.is_empty());
+        assert_eq!(args.ko_rental_beginner_hours, 12);
+    }
+
+    /// KOP-260 (MAP-760, MAP-764): `ko.familiars.enabled` defaults to true and takes false;
+    /// `ko.familiars.stock_command_window` defaults to false. KOP-317 (Q-222): `ko.fortune.npcs` defaults to
+    /// [19005].
+    #[test]
+    fn kop_260_kop_317_familiar_and_fortune_switches() {
+        let base = [
+            "cs-convert",
+            "convert",
+            "--client",
+            "c",
+            "--server",
+            "s",
+            "--out",
+            "o",
+        ];
+        let parse = |extra: &[&str]| {
+            let Command::Convert(args) = Cli::try_parse_from(base.iter().chain(extra)).unwrap().command
+            else {
+                panic!("expected convert command");
+            };
+            args
+        };
+        let args = parse(&[]);
+        assert!(args.ko_familiars_enabled);
+        assert!(!args.ko_familiars_stock_command_window);
+        assert_eq!(args.ko_fortune_npcs, [19005]);
+        let args = parse(&[
+            "--ko-familiars-enabled",
+            "false",
+            "--ko-familiars-stock-command-window",
+        ]);
+        assert!(!args.ko_familiars_enabled);
+        assert!(args.ko_familiars_stock_command_window);
+    }
+
+    fn convert_args(extra: &[&str]) -> Result<ConvertArgs, clap::Error> {
+        let args = ["cs-convert", "convert", "--client", "client", "--out", "out"];
+        let cli = Cli::try_parse_from(args.iter().chain(extra))?;
+        let Command::Convert(args) = cli.command else {
+            panic!("expected convert command");
+        };
+        Ok(*args)
+    }
+
+    // CONV-001: `--ko-scroll-resurrection stock` (MAP-515) and `--ko-continuance stock` (MAP-537) take the one
+    // value the spec lists, need no `--server`, and are off by default.
+    #[test]
+    fn conv_001_stock_switches_parse() {
+        let args = convert_args(&[]).unwrap();
+        assert!(args.ko_scroll_resurrection.is_none());
+        assert!(args.ko_continuance.is_none());
+        let args = convert_args(&["--ko-scroll-resurrection", "stock", "--ko-continuance", "stock"]).unwrap();
+        assert!(matches!(
+            args.ko_scroll_resurrection,
+            Some(ScrollResurrection::Stock)
+        ));
+        assert!(matches!(args.ko_continuance, Some(Continuance::Stock)));
+        for option in ["--ko-scroll-resurrection", "--ko-continuance"] {
+            assert!(convert_args(&[option]).is_err());
+            assert!(convert_args(&[option, "cs"]).is_err());
+        }
+    }
+}
+
+/// `--client` takes the client folder only, for `convert` and `verify`, through the real `run`.
+#[cfg(test)]
+mod client_folder_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::test_support::write_program;
+
+    /// Runs `command` (`convert` or `verify`) on `client` with `--out`; the exit code, stdout and stderr.
+    fn invoke(command: &str, client: &Path, out: &Path) -> (u8, String, String) {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = run(
+            &Registry::default(),
+            [
+                "cs-convert".as_ref(),
+                command.as_ref(),
+                "--client".as_ref(),
+                client.as_os_str(),
+                "--out".as_ref(),
+                out.as_os_str(),
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        (
+            code,
+            String::from_utf8(stdout).unwrap(),
+            String::from_utf8(stderr).unwrap(),
+        )
+    }
+
+    /// Both commands refuse `client` with exit code 2 and a message holding every one of `parts`; `convert`
+    /// writes nothing to `--out` and `verify` prints no summary.
+    fn refused(client: &Path, parts: &[&str]) -> String {
+        let out = tempfile::tempdir().unwrap();
+        let new_out = out.path().join("out");
+        let mut message = String::new();
+        for (command, out) in [("convert", &new_out), ("verify", &out.path().to_path_buf())] {
+            let (code, stdout, stderr) = invoke(command, client, out);
+            assert_eq!(code, 2, "{command}: {stderr}");
+            assert!(stdout.is_empty(), "{command}: {stdout}");
+            assert!(
+                stderr.starts_with(&format!("cs-convert: --client {}: ", client.display())),
+                "{command}: {stderr}"
+            );
+            for part in parts {
+                assert!(stderr.contains(part), "{command}: {part:?} not in {stderr}");
+            }
+            message = stderr;
+        }
+        assert!(!new_out.exists());
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+        message
+    }
+
+    /// An archive or installer file is refused: the message names it a file and says to install or extract it.
+    #[test]
+    fn a_file_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["game.zip", "setup.exe"] {
+            let file = temp.path().join(name);
+            fs::write(&file, b"synthetic test file\0").unwrap();
+            refused(
+                &file,
+                &[
+                    "this is a file, not a folder",
+                    "Give the folder that holds KnightOnLine.exe",
+                    "install the game first and give the install folder",
+                    "extract it first (for example with 7-Zip) and give the extracted folder",
+                ],
+            );
+        }
+    }
+
+    /// A folder without `KnightOnLine.exe` is refused with the plain message, with no hint when no subfolder (or
+    /// more than one) holds the program.
+    #[test]
+    fn a_folder_without_the_program_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path().join("client");
+        fs::create_dir_all(client.join("Data")).unwrap();
+        fs::write(client.join("Data/Synthetic.tbl"), b"synthetic").unwrap();
+        fs::write(client.join("Other.exe"), b"synthetic").unwrap();
+        let parts = [
+            "this folder has no KnightOnLine.exe",
+            "Give the folder that holds KnightOnLine.exe and the game's data folders",
+            "install or extract it first",
+        ];
+        let message = refused(&client, &parts);
+        assert!(!message.contains("It is in"), "{message}");
+
+        // Two levels down is not a hint, and neither are two candidates.
+        write_program(&client.join("Deep/Game"));
+        let message = refused(&client, &parts);
+        assert!(!message.contains("It is in"), "{message}");
+        write_program(&client.join("First"));
+        write_program(&client.join("Second"));
+        let message = refused(&client, &parts);
+        assert!(!message.contains("It is in"), "{message}");
+    }
+
+    /// The program one folder down: the message names that subfolder.
+    #[test]
+    fn the_program_one_level_down_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path().join("download");
+        write_program(&client.join("Knight Online"));
+        fs::write(client.join("readme.txt"), b"synthetic").unwrap();
+        let folder: PathBuf = fs::canonicalize(client.join("Knight Online")).unwrap();
+        refused(
+            &client,
+            &[
+                "this folder has no KnightOnLine.exe",
+                &format!("It is in {}: give that folder.", folder.display()),
+            ],
+        );
+    }
+
+    /// The program is found in any letter case, and the folder is accepted by both commands.
+    #[test]
+    fn the_program_in_any_letter_case_is_accepted() {
+        for name in ["KnightOnLine.exe", "knightonline.EXE", "KNIGHTONLINE.exe"] {
+            let temp = tempfile::tempdir().unwrap();
+            let client = temp.path().join("client");
+            fs::create_dir_all(&client).unwrap();
+            fs::write(client.join(name), b"synthetic test program\0").unwrap();
+            let out = temp.path().join("out");
+            let (code, _, stderr) = invoke("convert", &client, &out);
+            assert_eq!(code, 0, "{name}: {stderr}");
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("report.json")).unwrap()).unwrap();
+            assert_eq!(report["input"]["executable_or_library"], 1, "{name}");
+            let (code, stdout, stderr) = invoke("verify", &client, &out);
+            assert_eq!(code, 0, "{name}: {stderr} {stdout}");
+            let summary: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(summary["failures"], serde_json::json!({}), "{name}");
+        }
+    }
+}

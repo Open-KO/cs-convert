@@ -1,0 +1,345 @@
+[package]
+name = "ko-formats-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+ko-formats = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "bird_lst_read"
+path = "fuzz_targets/bird_lst_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brd_read"
+path = "fuzz_targets/brd_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dxt_read"
+path = "fuzz_targets/dxt_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ens_read"
+path = "fuzz_targets/ens_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evtsub_read"
+path = "fuzz_targets/evtsub_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flag_read"
+path = "fuzz_targets/flag_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fxb_read"
+path = "fuzz_targets/fxb_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gev_read"
+path = "fuzz_targets/gev_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glo_read"
+path = "fuzz_targets/glo_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gtd_read"
+path = "fuzz_targets/gtd_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mob_read"
+path = "fuzz_targets/mob_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp3_read"
+path = "fuzz_targets/mp3_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3anim_read"
+path = "fuzz_targets/n3anim_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3camera_read"
+path = "fuzz_targets/n3camera_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3chr_read"
+path = "fuzz_targets/n3chr_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3cpart_read"
+path = "fuzz_targets/n3cpart_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3cplug_read"
+path = "fuzz_targets/n3cplug_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3cskin_read"
+path = "fuzz_targets/n3cskin_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3fxplug_read"
+path = "fuzz_targets/n3fxplug_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3joint_read"
+path = "fuzz_targets/n3joint_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3light_read"
+path = "fuzz_targets/n3light_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3mesh_read"
+path = "fuzz_targets/n3mesh_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3pmesh_read"
+path = "fuzz_targets/n3pmesh_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3shape_read"
+path = "fuzz_targets/n3shape_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3sky_read"
+path = "fuzz_targets/n3sky_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "n3vmesh_read"
+path = "fuzz_targets/n3vmesh_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opd_read"
+path = "fuzz_targets/opd_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opdext_read"
+path = "fuzz_targets/opdext_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opdsub_read"
+path = "fuzz_targets/opdsub_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pond_read"
+path = "fuzz_targets/pond_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "river_read"
+path = "fuzz_targets/river_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_ini_read"
+path = "fuzz_targets/server_ini_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sky_image_read"
+path = "fuzz_targets/sky_image_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sound_tbl_read"
+path = "fuzz_targets/sound_tbl_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tbl_read"
+path = "fuzz_targets/tbl_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tct_read"
+path = "fuzz_targets/tct_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tlt_read"
+path = "fuzz_targets/tlt_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uif_read"
+path = "fuzz_targets/uif_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wav_read"
+path = "fuzz_targets/wav_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zones_tbl_read"
+path = "fuzz_targets/zones_tbl_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "option_ini_read"
+path = "fuzz_targets/option_ini_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cursor_resources_read"
+path = "fuzz_targets/cursor_resources_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_csv_read"
+path = "fuzz_targets/server_csv_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export_manifest_read"
+path = "fuzz_targets/export_manifest_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export_rates_read"
+path = "fuzz_targets/export_rates_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smd_read"
+path = "fuzz_targets/smd_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evt_read"
+path = "fuzz_targets/evt_read.rs"
+test = false
+doc = false
+bench = false

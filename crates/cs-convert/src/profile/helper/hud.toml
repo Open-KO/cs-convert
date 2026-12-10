@@ -1,0 +1,277 @@
+alias = [{ zones = [310], names = ["ko.text.1450", "ko.text.1451"] }]
+
+[alerts]
+enabled = false
+
+[buffs]
+minutes_plus_one = true
+
+[plate]
+npc_title_types = [15]
+# KOP-201 (Q-1160): the stock client draws the clan line for every clan type.
+clan_min_grade = 1
+# KOP-040, HUD-078 (Q-1161): in zone 310 the stock client draws an enemy's plate with its name and balloon only.
+hide_social_zones = [310]
+# KOP-040, HUD-081 (Q-1470): the stock client keeps a dead player's name, clan line and symbols over its body.
+dead_players = true
+
+[death]
+# KOP-040, HUD-170 (Q-1479): the stock killer line prints only from a killing basic strike.
+killed_by_strikes_only = true
+
+[respawn]
+# KOP-040, HUD-171 (Q-1477): the converted stock zones 69, 55 and 84 never offer the resurrection window.
+scroll_zones_excluded = [690, 550, 840]
+
+[plate.npc]
+unload_from = 10
+unload_to = 20
+
+[target]
+hp_from_events = false
+# KOP-040 (HUD-050, HUD-052, Q-1606): the stock target stays selected, its bar polling, while it dies.
+clear_dead = "corpse"
+marker_classes = [
+  { width = 2.0, height = 1.3, lift = 0.1 },
+  { width = 0.8, height = 0.5, lift = 0.5, ring_ground = "centre" },
+]
+objects = [
+  { kind = 5, nation = 1, name = "ko.text.12701" },
+  { kind = 5, nation = 2, name = "ko.text.12702" },
+  { kind = 5, name = "ko.text.12700" },
+]
+
+[combat]
+damage_lines = "target_hp"
+
+[relation]
+neutral_types = [
+  { zones = [210], uses = ["target", "name"], min_type = 10 },
+  { zones = [300], uses = ["name"], min_type = 10 },
+  { zones = [], nations = [3], uses = ["target"], min_type = 10 },
+  { zones = [], nations = [3], uses = ["name"], min_type = 0 },
+]
+
+[minimap]
+hide_hidden_zones = [10, 20, 30, 40]
+zoom_by_class = [{ classes = [102, 107, 108, 202, 207, 208], zoom = 3.0 }]
+
+[banner]
+arrival_on_enter = false
+# KOP-040, HUD-139 (Q-1370): the stock second place-name line is 50 px below the first.
+line_gap = 50.0
+
+# KOP-040, HUD-081 (Q-1364): the stock names key hides the player's own plate too, never NPC or monster plates; a
+# party member's plate, and a plate with a balloon, is drawn whole.
+[names]
+exempt = ["npc"]
+keep = ["party"]
+balloon_plate = true
+
+# KOP-040, HUD-014 (Q-1365): the stock client draws each plate and balloon right after its character's model.
+[world_text]
+pass = "with_characters"
+
+[vitals]
+mp_sets = [
+  { classes = [101, 105, 106, 102, 107, 108, 201, 205, 206, 202, 207, 208], used = "hud.vitals.sp_used", gained = "hud.vitals.sp_gained" },
+]
+layers = [
+  { control = "Progress_HP_lasting", layer = 1, delay = 0.3, rate = 100.0 },
+  { control = "Progress_HP_drop", layer = 2, delay = 0.0, rate = 100.0 },
+  { control = "Progress_HP_slow", layer = 3, delay = 0.0, rate = 100.0 },
+  { control = "", layer = 4, effect = 30011 },
+]
+
+[level_up]
+blink = ["btn_04", "btn_05"]
+
+[whisper]
+max = 64
+
+[cmd]
+multi_word = true
+
+[notice]
+tips = [
+ "ko.text.5001", "ko.text.5002", "ko.text.5003", "ko.text.5004",
+ "ko.text.5005", "ko.text.5006", "ko.text.5007", "ko.text.5008",
+ "ko.text.5009", "ko.text.5010", "ko.text.5011", "ko.text.5012",
+ "ko.text.5013", "ko.text.5014", "ko.text.5015", "ko.text.5016",
+ "ko.text.5017", "ko.text.5018", "ko.text.5019", "ko.text.5020",
+ "ko.text.5021", "ko.text.5022", "ko.text.5023", "ko.text.5024",
+ "ko.text.5025", "ko.text.5026", "ko.text.5027", "ko.text.5028",
+ "ko.text.5029", "ko.text.5030", "ko.text.5031", "ko.text.5032",
+]
+
+[exp]
+bonus_effects = [
+  { times = 2, effect = 30727 }, { times = 10, effect = 30726 },
+  { times = 50, effect = 30725 }, { times = 100, effect = 30724 },
+  { times = 500, effect = 30723 }, { times = 1000, effect = 30722 },
+]
+
+# KOP line 130 and MAP-222: displayed z is negated, so the numbers equal the stock client's own z (MAP-010 mirrors z).
+[coords]
+z_sign = -1
+
+[taskbar]
+buttons = [
+  { control = "btn_00", action = "posture", show_when = "standing" },
+  { control = "btn_01", action = "posture", show_when = "sitting" },
+  # KOP-085 (Q-1442): the stock button treats a hostile target as none and prints no invitation line.
+  { control = "btn_02", action = "server", arg = "party_invite_quiet" },
+  { control = "btn_03", action = "server", arg = "trade" },
+  { control = "btn_04", action = "window", arg = "skills" },
+  { control = "btn_05", action = "window", arg = "status" },
+  { control = "btn_06", action = "window", arg = "inventory" },
+  { control = "btn_07", action = "command", arg = "ko.text.8001", delay = 1.0 },
+  { control = "btn_powerup", action = "server", arg = "mall", confirm = "ko.mall.confirm_open" },
+  { control = "btn_menu", action = "window", arg = "task_bar_sub" },
+  { control = "btn_question_karu", action = "none", show_when = ["helper_locked", "nation:1"] },
+  { control = "btn_question_elmo", action = "none", show_when = ["helper_locked", "nation:2"] },
+  { control = "btn_seed_karu", action = "window", arg = "helper", show_when = ["helper_ready", "nation:1"] },
+  { control = "btn_seed_elmo", action = "window", arg = "helper", show_when = ["helper_ready", "nation:2"] },
+]
+
+[windows.task_bar]
+search = ["root", "base_task00", "base_task01", "base_right", "base_menu"]
+
+[windows.task_bar_sub.ids]
+img_head_strip = "img_powerup_back"
+
+[windows.help.ids]
+grp_page = "help"
+"grp_page/txt_title" = "help/text_Npcname"
+"grp_page/area_body" = "help/Text_Title"
+"grp_page/scroll" = "help/scroll"
+"grp_page/btn_list" = "help/btn_Menu"
+"grp_page/btn_return" = "help/btn_ReturnToUI"
+"grp_page/btn_close" = "help/btn_close"
+grp_list = "help_list"
+"grp_list/txt_heading" = "help_list/text_npcname"
+"grp_list/btn_prev" = "help_list/btn_Pre"
+"grp_list/btn_next" = "help_list/btn_Next"
+"grp_list/btn_close" = "help_list/btn_close"
+
+[windows.command_list.ids]
+list_categories = "list_curtailment"
+list_commands = "list_content"
+btn_close = "btn_cancel"
+
+[windows.command_prompt.ids]
+edit_arg = "edit_cmd"
+txt_command = "Text_cmd"
+
+[windows.notice.ids]
+txt_notice = "text_notice"
+txt_event_heading = "text_event_name"
+txt_event = "text_event"
+txt_tip = "text_tip"
+btn_close = "btn_quit"
+
+[windows.world_map.ids]
+btn_close = "Group_uiform/btn_close"
+txt_page = "Group_uiform/string_select"
+btn_page_list = "Group_uiform/btn_togglelist"
+grp_page_list = "Group_list"
+"grp_page_list/list_pages" = "Group_list/list_select"
+btn_finder = "Group_uiform/btn_togglefindlist"
+txt_finder = "Group_uiform/string_find_select"
+grp_finder = "Group_find_list"
+"grp_finder/scroll" = "Group_find_list/scr_scrollbar"
+area_notes = "area_client"
+grp_note_edit = "Group_NoteEdit"
+"grp_note_edit/edit_note" = "Group_NoteEdit/edit_note"
+"grp_note_edit/btn_kind" = "Group_NoteEdit/btn_iconchange"
+"grp_note_edit/btn_save" = "Group_NoteEdit/btn_regist"
+"grp_note_edit/btn_revise" = "Group_NoteEdit/btn_modify"
+"grp_note_edit/btn_send" = "Group_NoteEdit/btn_sendnote"
+"grp_note_edit/btn_cancel" = "Group_NoteEdit/btn_cancel"
+"grp_note_edit/btn_delete" = "Group_NoteEdit/btn_delete"
+"grp_note_edit/btn_close_edit" = "Group_NoteEdit/btn_close_edit"
+grp_kind = "Group_MarkSelect"
+"grp_kind/btn_kind_0" = "Group_MarkSelect/btn_memo"
+"grp_kind/btn_kind_1" = "Group_MarkSelect/btn_mob"
+"grp_kind/btn_kind_2" = "Group_MarkSelect/btn_flag"
+"grp_kind/btn_kind_3" = "Group_MarkSelect/btn_knight"
+grp_note_tip = "Group_Note"
+"grp_note_tip/txt_note" = "Group_Note/string_note"
+grp_msg = "Group_MsgBox"
+"grp_msg/txt_msg" = "Group_MsgBox/str_msg01"
+"grp_msg/btn_msg_ok" = "Group_MsgBox/btn_ok_single"
+
+[windows.minimap.ids]
+scroll_alpha = "scroll_Alpah_line"
+area_notes = "area_note"
+grp_note_tip = "Group_Note"
+"grp_note_tip/txt_note" = "Group_Note/string_note"
+
+# KOP-082 and MAP-790. Only say, shout and stall lines give balloons (Q-1392); stall adverts are garbled (Q-1398).
+[chat]
+filter_lowercase = true
+garble_enemy = true
+whisper_plain = "first_word_cut"
+# KOP-040 (HUD-116, Q-1393): the stock client returns to normal mode when a whisper partner is not found.
+whisper_fail_select = "say"
+# KOP-040 (HUD-114, Q-1399): the stock filter drops lines as they arrive.
+filter_on_arrival = true
+# KOP-040 (HUD-113, Q-1443): the stock client returns to normal chat on a zone change.
+reset_on_zone = true
+views = [
+  { hide = [] },
+  { hide = ["img_background", "img_scroll1", "img_scroll2", "img_scroll3", "img_scrollback", "img_sizeline", "img_sizechange"] },
+  { output_only = true, fade = true },
+  { hidden = true },
+]
+stretch = ["text0", "img_background", "scroll", "img_scrollback", "img_sizeline"]
+# KOP-086 (MAP-210, Q-1396): the entry and its frame are drawn only while typing.
+entry_controls = ["edit0", "img_edit1"]
+# KOP-086 (Q-1397, Q-1401): the mouse areas, drag controls and edge snap of views 0 to 3.
+hit = ["base_chat", "base_chat", "btn_option", "btn_option"]
+pass_through = ["base_area"]
+drag_handles = [
+  { control = "btn_normal", views = [0, 1] },
+  { control = "btn_private", views = [0, 1] },
+  { control = "btn_party_force", views = [0, 1] },
+  { control = "btn_clan", views = [0, 1] },
+  { control = "btn_knights", views = [0, 1] },
+  { control = "btn_shout", views = [0, 1] },
+  { control = "btn_union", views = [0, 1] },
+  { control = "btn_option" },
+]
+snap = 10.0
+channels = [
+  { name = "say", receive = ["say"], send = "say", colour = 0xffffffff, button = "btn_normal", filter_toggle = "btn_check_normal", blocked_text = "ko.text.7641", balloon = true, word_filter = true, garble = true, gm_colour = true, route = "chat" },
+  { name = "whisper", receive = ["whisper"], send = "whisper", prefix = "@", colour = 0xffc0c000, button = "btn_private", filter_toggle = "btn_check_private", blocked_text = "ko.text.7635", balloon = false, word_filter = true, garble = true, gm_colour = true, route = "whisper" },
+  { name = "shout", receive = ["shout"], send = "shout", prefix = "!", colour = 0xfff86605, button = "btn_shout", filter_toggle = "btn_check_shout", blocked_text = "ko.text.7637", balloon = true, word_filter = true, garble = true, gm_colour = true, route = "chat" },
+  { name = "gm", receive = ["gm"], send = "gm", colour = 0xffffffff, balloon = false, word_filter = true, gm_colour = true, route = "chat" },
+  { name = "nation", receive = ["nation"], colour = 0xffffffff, balloon = false, word_filter = true, gm_colour = true, route = "chat" },
+  { name = "public", colour = 0xffffff00, balloon = false, word_filter = false, gm_colour = false, route = "chat" },
+  { name = "system", colour = 0xffffffff, balloon = false, word_filter = false, gm_colour = false, route = "info" },
+  { name = "party", receive = ["party"], send = "party", prefix = "#", colour = 0xff00c0c0, button = "btn_party_force", filter_toggle = "btn_check_party_force", blocked_text = "ko.text.7638", requires = "party", balloon = false, route = "chat" },
+  { name = "clan", receive = ["clan"], send = "clan", prefix = "$", colour = 0xff00ff00, button = "btn_clan", filter_toggle = "btn_check_clan", blocked_text = "ko.text.7639", requires = "own_clan", balloon = false, route = "chat" },
+  { name = "alliance", receive = ["alliance"], send = "alliance", prefix = "&", colour = 0xff80ffff, button = "btn_union", filter_toggle = "btn_check_union", blocked_text = "ko.text.7640", requires = "allied_clan", balloon = false, route = "chat" },
+  { name = "command", receive = ["command"], send = "command", prefix = "%", colour = 0xff00ff00, requires = "clan_duty:100", balloon = false, route = "top_notice" },
+  { name = "stall", receive = ["stall"], colour = 0xffc6c6fb, balloon = true, word_filter = true, garble = true, gm_colour = true, repeat_block = false, route = "chat" },
+]
+
+# KOP-086 (Q-1397, Q-1401): the information box's mouse areas, drag control, edge snap and docking distance.
+[info]
+hit = ["base_msgwnd", "base_msgwnd", "btn_option", "btn_option"]
+pass_through = ["text_message", "base_area"]
+drag_handles = [{ control = "btn_option" }]
+snap = 10.0
+dock = 10.0
+
+# KOP-083 and KOP-239. The stock client filters every chat mode but public notices (Q-1403).
+[notices]
+gm = { show = "top", queue = 3, passes = 1, colour = 0xff32f640 }
+system = { show = "top", queue = 3, passes = 1, colour = 0xff32f640 }
+announcement = { show = "top", queue = 3, passes = 1, colour = 0xff32f640, word_filter = true }
+war = { show = "top", queue = 2, passes = 2, colour = 0xffffff00, word_filter = true }
+command = { show = "top", queue = 3, passes = 2, colour = 0xff00ff00, word_filter = true }
+command_named = { show = "top", queue = 0, passes = 1, colour = 0xff00ff00, named = true, word_filter = true }
+public = { show = "chat", channel = "public", named = true }
+ticker = { show = "ticker", colour = 0xffffff00 }
+centre = { show = "centre", colour = 0xffffff00 }

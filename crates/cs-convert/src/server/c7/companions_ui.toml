@@ -1,0 +1,297 @@
+# KOP-268, KOP-269; MAP-750, MAP-751, MAP-753
+[fam]
+hp_low = 30
+idle_time = 300
+percent_format = "{value:.2}"
+box_codes = ["none", "limit", "too_far"]
+
+[fam.window]
+page_offset = [0, 55]
+blocked_by = ["npc_menu", "npc_menu_inn", "clan_name", "trade"]
+close_only_by = ["storage", "shop"]
+closes = ["skills", "inventory"]
+
+[fam.vitals]
+anchor = { window = "hp_bar", control = "area_HPBar" }
+delay = 0.3
+rate = 100
+satiety = "{cur}/{max}"
+
+[fam.helper]
+events = ["familiar_unused", "familiar_hp_low", "familiar_replaced", "familiar_summoned", "familiar_fed", "familiar_idle"]
+
+[fam.speech]
+timeout = 60
+
+# KOP-268 (Q-1373): the stock state page shadows these four texts.
+[fam.state]
+text_effects = [{ controls = ["txt_progress", "txt_hp", "txt_mp", "txt_satiety"], effect = "drop" }]
+
+[fam.balloon]
+offset = 65
+time = 7
+fade = 1
+
+[fam.texts]
+none = "ko.text.14017"
+not_familiar_skill = "ko.text.14018"
+
+[fam.stance_lines]
+assist = "ko.text.14000"
+protect = "ko.text.14001"
+loot = "ko.text.14037"
+
+[fam.lines]
+lost_colour = 0xffff3b3b
+gained_colour = 0xff6565ff
+hp_lost = "ko.text.14002"
+hp_gained = "ko.text.14003"
+mp_spent = { text = "ko.text.14004", colour = 0xffff0000 }
+mp_gained = "ko.text.14005"
+hit = "ko.text.14006"
+healed = { text = "ko.text.14007", colour = 0xffffffff }
+experience = "ko.text.14008"
+experience_lost = "ko.text.14011"
+fed = "ko.text.14019"
+
+[fam.skills]
+aim_at_target = [301021]
+auto = "ko.text.14020"
+no_auto = "ko.text.14021"
+
+[fam.tooltip]
+rows = [{ text = "ko.text.4586" }, { text = "ko.text.4587" }, { text = "ko.text.4588" }, { text = "ko.text.4589" }]
+progress_format = "{value:.0}"
+satiety_format = "{value:.0}"
+
+[fam.codes]
+none = "ko.text.7671"
+limit = "ko.text.7672"
+too_far = "ko.text.7676"
+
+[fam.stance_names]
+hide = "ko.text.9200"
+guard = "ko.text.9201"
+hold = "ko.text.9202"
+watch = "ko.text.9203"
+formation = "ko.text.9204"
+rest = "ko.text.9205"
+unknown = "ko.text.7674"
+
+[fam.commands]
+roles = ["guard"]
+only_without_familiar = true
+mode = "ko.text.7673"
+list = [
+  { label = "ko.text.9200", command = "stance", stance = "hide" },
+  { label = "ko.text.9201", command = "stance", stance = "guard" },
+  { label = "ko.text.9202", command = "stance", stance = "hold" },
+  { label = "ko.text.9203", command = "stance", stance = "watch" },
+  { label = "ko.text.9204", command = "stance", stance = "formation" },
+  { label = "ko.text.9205", command = "stance", stance = "rest" },
+  { label = "ko.text.9206", command = "dismiss" },
+]
+
+[fam.bar]
+keys = ["stance_next", "attack", "slot:0", "slot:1", "slot:2", "slot:3", "slot:4", "slot:5", "slot:6", "slot:7"]
+stance_cycle = ["assist", "protect", "loot"]
+# KOP-268 (Q-1373): the stock bar's counts carry the string shadow.
+count_effect = "drop"
+slots = 8
+snap = 10
+flash = 20
+auto_interval = 0.05
+
+[fam.windows.familiar.ids]
+btn_items = "btn_item"
+btn_skills = "btn_skill"
+btn_items_active = "btn_item_active"
+btn_skills_active = "btn_skill_active"
+btn_close = "btn_exit"
+
+[fam.windows.familiar_state.ids]
+txt_level = "str0"
+txt_progress = "str1"
+txt_attack = "str2"
+txt_defence = "str3"
+txt_name = "str10"
+txt_hp = "str11"
+txt_mp = "str12"
+txt_satiety = "str13"
+bar_hp = "prog_hp"
+bar_mp = "prog_mp"
+bar_satiety = "prog_stomach"
+bar_progress = "prog_exp"
+img_familiar = "img_pet"
+txt_resist_0 = "str4"
+txt_resist_1 = "str5"
+txt_resist_2 = "str6"
+txt_resist_3 = "str7"
+txt_resist_4 = "str8"
+txt_resist_5 = "str9"
+
+[fam.windows.familiar_vitals.ids]
+bar_hp = "Progress_HP"
+bar_mp = "Progress_MSP"
+bar_satiety = "Progress_Stomach"
+bar_progress = "Progress_EXP"
+txt_hp = "Text_HP"
+txt_mp = "Text_MSP"
+txt_satiety = "Text_Stomach"
+txt_name = "text_id"
+txt_level = "text_level"
+
+[fam.windows.familiar_balloon.ids]
+img_top = "img_0"
+img_middle = "img_1"
+img_bottom = "img_2"
+txt_text = "str"
+
+[fam.windows.familiar_service.ids]
+txt_final_name = "str_finname"
+img_final_0 = "img_name0"
+img_final_1 = "img_name1"
+
+[fam.windows.companion_commands.ids]
+img_nation_1 = "img_karu"
+img_nation_2 = "img_elmo"
+txt_name = "text_name"
+txt_level = "text_lv"
+txt_hp = "text_hp"
+txt_mp = "text_mp"
+txt_progress = "text_exp"
+txt_message = "text_message"
+list_commands = "list_command"
+btn_close = "btn_cancel"
+
+[fam.windows.familiar_bar.ids]
+group_layout_0 = "Hotkey_Vertical"
+group_layout_1 = "HotKey_Horizontal"
+"group_layout_0/btn_layout" = "Hotkey_Vertical/btn_change"
+"group_layout_0/btn_stance_assist" = "Hotkey_Vertical/btn_att"
+"group_layout_0/btn_stance_protect" = "Hotkey_Vertical/btn_def"
+"group_layout_0/btn_stance_loot" = "Hotkey_Vertical/btn_loot"
+"group_layout_0/area_slot_0" = "Hotkey_Vertical/0"
+"group_layout_0/txt_count_0" = "Hotkey_Vertical/str0"
+"group_layout_0/area_slot_1" = "Hotkey_Vertical/1"
+"group_layout_0/txt_count_1" = "Hotkey_Vertical/str1"
+"group_layout_0/area_slot_2" = "Hotkey_Vertical/2"
+"group_layout_0/txt_count_2" = "Hotkey_Vertical/str2"
+"group_layout_0/area_slot_3" = "Hotkey_Vertical/3"
+"group_layout_0/txt_count_3" = "Hotkey_Vertical/str3"
+"group_layout_0/area_slot_4" = "Hotkey_Vertical/4"
+"group_layout_0/txt_count_4" = "Hotkey_Vertical/str4"
+"group_layout_0/area_slot_5" = "Hotkey_Vertical/5"
+"group_layout_0/txt_count_5" = "Hotkey_Vertical/str5"
+"group_layout_0/area_slot_6" = "Hotkey_Vertical/6"
+"group_layout_0/txt_count_6" = "Hotkey_Vertical/str6"
+"group_layout_0/area_slot_7" = "Hotkey_Vertical/7"
+"group_layout_0/txt_count_7" = "Hotkey_Vertical/str7"
+"group_layout_1/btn_layout" = "HotKey_Horizontal/btn_change"
+"group_layout_1/btn_stance_assist" = "HotKey_Horizontal/btn_att"
+"group_layout_1/btn_stance_protect" = "HotKey_Horizontal/btn_def"
+"group_layout_1/btn_stance_loot" = "HotKey_Horizontal/btn_loot"
+"group_layout_1/area_slot_0" = "HotKey_Horizontal/10"
+"group_layout_1/txt_count_0" = "HotKey_Horizontal/str20"
+"group_layout_1/area_slot_1" = "HotKey_Horizontal/11"
+"group_layout_1/txt_count_1" = "HotKey_Horizontal/str21"
+"group_layout_1/area_slot_2" = "HotKey_Horizontal/12"
+"group_layout_1/txt_count_2" = "HotKey_Horizontal/str22"
+"group_layout_1/area_slot_3" = "HotKey_Horizontal/13"
+"group_layout_1/txt_count_3" = "HotKey_Horizontal/str23"
+"group_layout_1/area_slot_4" = "HotKey_Horizontal/14"
+"group_layout_1/txt_count_4" = "HotKey_Horizontal/str24"
+"group_layout_1/area_slot_5" = "HotKey_Horizontal/15"
+"group_layout_1/txt_count_5" = "HotKey_Horizontal/str25"
+"group_layout_1/area_slot_6" = "HotKey_Horizontal/16"
+"group_layout_1/txt_count_6" = "HotKey_Horizontal/str26"
+"group_layout_1/area_slot_7" = "HotKey_Horizontal/17"
+"group_layout_1/txt_count_7" = "HotKey_Horizontal/str27"
+
+[fam.windows.familiar_items.ids]
+area_feed = "Feeding"
+group_feed_confirm = "feeding_message"
+"group_feed_confirm/btn_cancel" = "feeding_message/btn_cancle"
+area_place_0 = "place_0"
+area_place_1 = "place_1"
+area_place_2 = "place_2"
+area_place_3 = "place_3"
+area_place_4 = "place_4"
+area_place_5 = "place_5"
+area_place_6 = "place_6"
+area_bag_0 = "bag_0"
+area_bag_1 = "bag_1"
+area_bag_2 = "bag_2"
+area_bag_3 = "bag_3"
+area_bag_4 = "bag_4"
+area_bag_5 = "bag_5"
+area_bag_6 = "bag_6"
+area_bag_7 = "bag_7"
+area_bag_8 = "bag_8"
+area_bag_9 = "bag_9"
+area_bag_10 = "bag_10"
+area_bag_11 = "bag_11"
+area_bag_12 = "bag_12"
+area_bag_13 = "bag_13"
+area_bag_14 = "bag_14"
+area_bag_15 = "bag_15"
+area_bag_16 = "bag_16"
+area_bag_17 = "bag_17"
+area_bag_18 = "bag_18"
+area_bag_19 = "bag_19"
+area_bag_20 = "bag_20"
+area_bag_21 = "bag_21"
+area_bag_22 = "bag_22"
+area_bag_23 = "bag_23"
+area_bag_24 = "bag_24"
+area_bag_25 = "bag_25"
+area_bag_26 = "bag_26"
+area_bag_27 = "bag_27"
+txt_count_0 = "count_0"
+txt_count_1 = "count_1"
+txt_count_2 = "count_2"
+txt_count_3 = "count_3"
+txt_count_4 = "count_4"
+txt_count_5 = "count_5"
+txt_count_6 = "count_6"
+txt_count_7 = "count_7"
+txt_count_8 = "count_8"
+txt_count_9 = "count_9"
+txt_count_10 = "count_10"
+txt_count_11 = "count_11"
+txt_count_12 = "count_12"
+txt_count_13 = "count_13"
+txt_count_14 = "count_14"
+txt_count_15 = "count_15"
+txt_count_16 = "count_16"
+txt_count_17 = "count_17"
+txt_count_18 = "count_18"
+txt_count_19 = "count_19"
+txt_count_20 = "count_20"
+txt_count_21 = "count_21"
+txt_count_22 = "count_22"
+txt_count_23 = "count_23"
+txt_count_24 = "count_24"
+txt_count_25 = "count_25"
+txt_count_26 = "count_26"
+txt_count_27 = "count_27"
+
+[fam.windows.familiar_skills.ids]
+btn_prev = "btn_left"
+btn_next = "btn_right"
+txt_name = "str_name"
+txt_info = "str_info"
+txt_mp = "str_mp"
+txt_level = "str_lv"
+txt_auto = "str_auto"
+txt_item = "str_item"
+area_skill_0 = "skill_0"
+area_skill_1 = "skill_1"
+area_skill_2 = "skill_2"
+area_skill_3 = "skill_3"
+area_skill_4 = "skill_4"
+area_skill_5 = "skill_5"
+area_skill_6 = "skill_6"
+area_skill_7 = "skill_7"
+area_skill_8 = "skill_8"
+area_skill_9 = "skill_9"

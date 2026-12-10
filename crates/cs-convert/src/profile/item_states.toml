@@ -1,0 +1,25 @@
+# MAP-405.
+[[row]]
+id = 1
+key = "rental"
+tint = 0x46FFFF80
+countdown = true
+flags = ["no_trade", "no_sell", "no_store", "no_service"]
+
+[[row]]
+id = 2
+key = "timed"
+tint = 0x46FFFF80
+flags = ["no_service", "no_sell"]
+
+[[row]]
+id = 3
+key = "duplicate"
+tint = 0xA0282828
+flags = ["no_service", "no_sell"]
+
+[[row]]
+id = 4
+key = "sealed"
+tint = 0x461414FF
+flags = ["no_trade", "no_destroy", "no_service", "no_sell"]

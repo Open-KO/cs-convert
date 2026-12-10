@@ -1,0 +1,232 @@
+use std::io;
+
+use crate::n3vmesh::{Reader, invalid};
+
+#[derive(Debug, PartialEq)]
+pub enum PartData {
+    Particle(Particle),
+    Billboard(Billboard),
+    Mesh(Mesh),
+    GroundBoard(GroundBoard),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Particle {
+    pub max_particles: u32,
+    pub size_min: f32,
+    pub size_max: f32,
+    pub particle_life_min: f32,
+    pub particle_life_max: f32,
+    pub spawn_box_min: [f32; 3],
+    pub spawn_box_max: [f32; 3],
+    pub emit_interval: f32,
+    pub burst_count: u32,
+    pub emission: Emission,
+    pub emit_direction: [f32; 3],
+    pub particle_speed: f32,
+    pub particle_acceleration: f32,
+    pub particle_spin: f32,
+    pub particle_gravity: f32,
+    /// Stored ARGB keys. The remaining keys up to 100 default to opaque white.
+    pub colour_keys: Option<Vec<u32>>,
+    pub emitter_shape: Option<EmitterShape>,
+    pub texture_spin: f32,
+    pub growth: [f32; 2],
+    pub no_distance_thinning: bool,
+    pub upright: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Emission {
+    None,
+    Spread { angle: f32 },
+    Gather { point: [f32; 3] },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct EmitterShape {
+    pub fps: f32,
+    pub shape: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Billboard {
+    pub board_count: u32,
+    pub width: f32,
+    pub height: f32,
+    pub loop_frames: bool,
+    pub camera_pull: f32,
+    pub upright: bool,
+    pub grow_rate: [f32; 2],
+    pub grow_acceleration: [f32; 2],
+    /// Stored row-major orientation. Versions before 5 omit it.
+    pub orientation: Option<[f32; 16]>,
+    pub on_screen: bool,
+    pub turning: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Mesh {
+    pub shape: String,
+    pub uv_scroll: u8,
+    pub scroll_u: f32,
+    pub scroll_v: f32,
+    pub grow_rate: [f32; 3],
+    pub loop_frames: bool,
+    pub grow_acceleration: [f32; 3],
+    pub shape_fps: Option<f32>,
+    /// Older versions take their initial scale from the referenced shape.
+    pub base_scale: Option<[f32; 3]>,
+    pub loop_shape: bool,
+    pub face_camera: bool,
+    pub blink_fade: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GroundBoard {
+    pub size_x: f32,
+    pub size_z: f32,
+    pub grow_x: f32,
+    pub grow_z: f32,
+    pub loop_frames: bool,
+    pub lift: f32,
+    pub on_objects: bool,
+}
+
+impl PartData {
+    pub(super) fn read(r: &mut Reader<'_>, kind: u8, version: u8) -> io::Result<Self> {
+        match (kind, version) {
+            (1, 3..=7) => Particle::read(r, version).map(Self::Particle),
+            (2, 0..=7) => Billboard::read(r, version).map(Self::Billboard),
+            (3, 1..=8) => Mesh::read(r, version).map(Self::Mesh),
+            (4, 0..=2) => GroundBoard::read(r, version).map(Self::GroundBoard),
+            _ => Err(invalid("unsupported effect part type version")),
+        }
+    }
+
+    /// A client-root .n3shape reference. The shape's own meshes and textures are
+    /// resolved relative to its directory using the existing effect-shape rules.
+    pub fn shape_reference(&self) -> Option<&str> {
+        match self {
+            Self::Mesh(mesh) => Some(&mesh.shape),
+            Self::Particle(particle) => particle.emitter_shape.as_ref().map(|shape| shape.shape.as_str()),
+            Self::Billboard(_) | Self::GroundBoard(_) => None,
+        }
+    }
+}
+
+impl Particle {
+    fn read(r: &mut Reader<'_>, version: u8) -> io::Result<Self> {
+        let max_particles = r.count()? as u32;
+        let size_min = r.f32()?;
+        let size_max = if version >= 4 { r.f32()? } else { size_min };
+        let particle_life_min = r.f32()?;
+        let particle_life_max = r.f32()?;
+        let spawn_box_min = r.floats()?;
+        let spawn_box_max = r.floats()?;
+        let emit_interval = r.f32()?;
+        let burst_count = r.count()? as u32;
+        let emission = match r.u32()? {
+            0 => Emission::None,
+            1 => Emission::Spread { angle: r.f32()? },
+            2 => Emission::Gather { point: r.floats()? },
+            _ => return Err(invalid("unknown particle emission kind")),
+        };
+        let emit_direction = r.floats()?;
+        let particle_speed = r.f32()?;
+        let particle_acceleration = r.f32()?;
+        let particle_spin = r.f32()?;
+        let particle_gravity = r.f32()?;
+        let colour_keys = if r.bool8()? {
+            let count = r.count()?;
+            if count > 100 {
+                return Err(invalid("particle colour key count exceeds 100"));
+            }
+            Some((0..count).map(|_| r.u32()).collect::<io::Result<Vec<_>>>()?)
+        } else {
+            None
+        };
+        let emitter_shape = if r.bool8()? {
+            Some(EmitterShape {
+                fps: r.f32()?,
+                shape: r.fixed_name()?,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            max_particles,
+            size_min,
+            size_max,
+            particle_life_min,
+            particle_life_max,
+            spawn_box_min,
+            spawn_box_max,
+            emit_interval,
+            burst_count,
+            emission,
+            emit_direction,
+            particle_speed,
+            particle_acceleration,
+            particle_spin,
+            particle_gravity,
+            colour_keys,
+            emitter_shape,
+            texture_spin: if version >= 5 { r.f32()? } else { 0.0 },
+            growth: if version >= 5 { r.floats()? } else { [0.0; 2] },
+            no_distance_thinning: version >= 6 && r.bool8()?,
+            upright: version >= 7 && r.bool8()?,
+        })
+    }
+}
+
+impl Billboard {
+    fn read(r: &mut Reader<'_>, version: u8) -> io::Result<Self> {
+        Ok(Self {
+            board_count: r.count()? as u32,
+            width: r.f32()?,
+            height: r.f32()?,
+            loop_frames: r.bool8()?,
+            camera_pull: r.f32()?,
+            upright: version >= 3 && r.bool8()?,
+            grow_rate: if version >= 4 { r.floats()? } else { [0.0; 2] },
+            grow_acceleration: if version >= 4 { r.floats()? } else { [0.0; 2] },
+            orientation: (version >= 5).then(|| r.floats()).transpose()?,
+            on_screen: version >= 6 && r.bool8()?,
+            turning: version >= 7 && r.bool8()?,
+        })
+    }
+}
+
+impl Mesh {
+    fn read(r: &mut Reader<'_>, version: u8) -> io::Result<Self> {
+        Ok(Self {
+            shape: r.fixed_name()?,
+            uv_scroll: r.byte()?,
+            scroll_u: r.f32()?,
+            scroll_v: r.f32()?,
+            grow_rate: r.floats()?,
+            loop_frames: version >= 2 && r.bool8()?,
+            grow_acceleration: if version >= 3 { r.floats()? } else { [0.0; 3] },
+            shape_fps: (version >= 4).then(|| r.f32()).transpose()?,
+            base_scale: (version >= 5).then(|| r.floats()).transpose()?,
+            loop_shape: version >= 6 && r.bool8()?,
+            face_camera: version >= 7 && r.bool8()?,
+            blink_fade: version >= 8 && r.bool8()?,
+        })
+    }
+}
+
+impl GroundBoard {
+    fn read(r: &mut Reader<'_>, version: u8) -> io::Result<Self> {
+        Ok(Self {
+            size_x: r.f32()?,
+            size_z: r.f32()?,
+            grow_x: r.f32()?,
+            grow_z: r.f32()?,
+            loop_frames: r.bool8()?,
+            lift: if version >= 1 { r.f32()? } else { 0.0 },
+            on_objects: version >= 2 && r.bool8()?,
+        })
+    }
+}

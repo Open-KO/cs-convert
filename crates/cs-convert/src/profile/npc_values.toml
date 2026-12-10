@@ -1,0 +1,193 @@
+# MAP-542 and KOP-181, KOP-187–191
+[nqp.npc]
+ignore_types = [15]
+[nqp.dialogue]
+# KOP-185, KOP-188 (Q-1148): the stock talk window titles with the name plate while the NPC is in view.
+plate_title = true
+fit = true
+line_gap = 5
+portrait_frame = 0.5
+[nqp.menu]
+page_size = 10
+previous = "ko.text.12904"
+next = "ko.text.12905"
+[nqp.popup]
+priority = 5
+bottom = 41
+# KOP-187 (Q-1154): the stock quest-talk pop-up's 30 s, the helper's 60 s; the stock helper rows' colour value 0.
+max_time = 30
+max_time_helper = 60
+helper_colour = 0xff000000
+[nqp.prompt]
+escape = false
+[nqp.quests]
+skip_single = true
+# KOP-183 (Q-1504): the stock quest menu's more-quests label (text 4160).
+more = "ko.quest_menu.4160"
+box_codes = ["too_heavy", "money_limit", "no_space"]
+[nqp.reset]
+unequipped_first = true
+# MAP-556 (Q-1143): all reset lines.
+colour = 0xffff3b3b
+[nqp.warp]
+check_money = true
+hold_movement = true
+box_codes = ["level_range", "not_allowed", "cooldown", "full"]
+# MAP-555 (Q-1143).
+colour = 0xffffff00
+no_money_colour = 0xffff3b3b
+[nqp.complete]
+progress = true
+[nqp.markers]
+below = 5
+# KOP-187 (Q-1500): the stock client shows no new-quest marker for an experience-0 offer at level 1 (51o §3.6).
+hide_zero_experience_at = 1
+[nqp.journal]
+ungrouped = false
+[nqp.guide]
+above = 5
+per_page = 3
+# KOP-187 (Q-1505): the stock guide's title button does nothing (51o §3.7.3).
+title_opens_viewer = false
+[nqp.map]
+arrow_colour = 0xff00ff00
+[nqp.tracker]
+max = 4
+save = true
+title_bytes = 20
+# KOP-187 (Q-1508): the stock tracker-limit notice's colour (51o §3.7.2).
+full_colour = 0xffff6600
+colours = { title = 0xfffaf4c9, title_ready = 0xffcccccc, line = 0xffdad4a9, line_ready = 0xff999999 }
+[nqp.viewer]
+tags = []
+# KOP-187 and MAP-547 (Q-1498): item 900002000 is the national points reward's display item.
+reward_icons = { money = 900000000, experience = 900001000, national_points = 900002000 }
+[nqp.helper]
+requires = { quest = 500, status = "done" }
+# KOP-187 (Q-1152): the stock mute lets no helper row through; stock types 14, 17-29 and 101-106 are dropped while
+# a row of the same event is queued or shown; a respawn clears a queued low-HP row.
+always = []
+once_queued = [
+    "lunar_notice", "hp_low", "respawn", "war_zone_enter", "enemy_home_enter", "war_result", "zone_enter",
+    "item_service", "gold_event", "rare_item", "mail", "chat_keyword", "milestone", "experience_event",
+    "familiar_unused", "familiar_hp_low", "familiar_replaced", "familiar_summoned", "familiar_fed", "familiar_idle",
+]
+removes = [{ event = "respawn", removes = "hp_low" }]
+# KOP-187 (Q-1157): only the stock upgrade window raises the item-service tip.
+item_services = ["ko_upgrade"]
+[nqp.party]
+layers = [{kind=1,suffix="lasting"}, {kind=2,suffix="drop"}, {kind=3,suffix="slow"}]
+repeat = 3
+check_level = true
+provisional_row = true
+accept_zones = [840, 870]
+locked_zones = [840, 870]
+invite_zone_close = true
+leader_button = "disband"
+# KOP-181 (Q-1145): the stock leader's recruiting dialog opens when the party reaches two members.
+recruit_at = 2
+leader_colour = 0xffffff00
+select_colour = 0xff00ff00
+info_colour = 0xffffff00
+sign_colour = 0xff00ff00
+# KOP-189 (Q-1143): the stock party lines are white; a blocked invitation is red.
+line_colour = 0xffffffff
+blocked_colour = 0xffff3b3b
+# KOP-189 (Q-1373): the stock member names carry the string shadow.
+name_effect = "drop"
+bar_rate = 50
+layer_period = 1
+[nqp.board]
+rows = 12
+columns = [
+    { content = "number", first = 0 },
+    { content = "kind", first = 12 },
+    { content = "message", first = 24 },
+    { content = "name", first = 36 },
+    { content = "classes", first = 48 },
+    { content = "zone", first = 60 },
+    { content = "levels", first = 72 },
+    { content = "members", first = 84 },
+]
+off_zones = [810, 820, 830, 840, 870]
+page_resets = true
+auto_interval = 5
+default_wanted = 1
+# KOP-190 (Q-1158): a player in no party and not recruiting registers as a seeker with Text 8402.
+seek_message = "ko.text.8402"
+row_colour = 0xff80ff00
+ask_colour = 0xff80ffff
+zone_other = "ko.text.11900"
+level_texts = ["ko.text.15401", "ko.text.15402", "ko.text.15403", "ko.text.15404", "ko.text.15405", "ko.text.15406", "ko.text.15407", "ko.text.15408", "ko.text.15409"]
+
+[nqp.object]
+confirm = [{ kind = 0, text = "ko.text.3901" }]
+texts = [
+    { service = "bind", code = "ok", text = "ko.text.1003", colour = 0xff00ff00 },
+    { service = "bind", text = "ko.text.1001", colour = 0xff00ff00 },
+    { service = "warp", code = "failed", text = "ko.text.1004", colour = 0xff00ff00 },
+    # MAP-554 (Q-1574): the stock server refuses another nation's gate with the same line.
+    { service = "warp", code = "nation", text = "ko.text.1004", colour = 0xff00ff00 },
+    # MAP-554 (Q-1151): the stock line for a refused gate, lever or flag.
+    { service = "switch", text = "ko.text.1005", colour = 0xff00ff00 },
+]
+# MAP-554 (Q-1613): the stock line for a bind out of reach.
+far = [{ kind = 0, text = "ko.text.1002", colour = 0xffff8080 }]
+
+[nqp.windows.quest_tracker.ids]
+bar_title = "MiniBar_Title"
+bar_list = "MiniBar_List"
+txt_line = "szText"
+btn_line_title = "btn_list_title"
+[nqp.windows.story_top.ids]
+str_story = "str_mainstory"
+[nqp.windows.story_middle.ids]
+img_left = "img_background1"
+img_right = "img_background2"
+str_intro = "str_introtext"
+[nqp.windows.story_bottom.ids]
+txt_skip = "texts_skip"
+[nqp.windows.npc_prompt.ids]
+txt_title = "Text_Title"
+txt_message = "Text_Message"
+edit_value = "Edit_Common1"
+btn_ok = "Btn_OK"
+btn_cancel = "Btn_Cancel"
+[nqp.windows.helper.ids]
+btn_tab_quests = "btn_questlist"
+btn_tab_guide = "btn_questguide"
+btn_tab_help = "btn_help"
+btn_tab_story = "btn_story"
+btn_tab_options = "btn_option"
+img_portrait = { 1 = "img_seed", 2 = "img_misel" }
+edit_find = "edit_findtext"
+tree_help = "group_help_sub_menu/tree_help_menu"
+[nqp.windows.reset_bill.ids]
+string_info = "String_info"
+[nqp.windows.warp_list.ids]
+list_warps = "List_Infos"
+txt_notice = "Text_Agreement"
+btn_ok = "Btn_Ok"
+btn_cancel = "Btn_Cancel"
+[nqp.windows.party_board.ids]
+btn_kind = "btn_state"
+text_kind = "text_state"
+list_kind = "list_state"
+btn_zone = "btn_location"
+text_zone = "text_location"
+list_zone = "list_location"
+btn_auto = "btn_autosearch"
+btn_invite = "btn_party"
+btn_register = "btn_add"
+btn_cancel = "btn_delete"
+btn_edit = "btn_adjust"
+[nqp.windows.board_party_dialog.ids]
+btn_class_0 = "btn_warrior"
+btn_class_1 = "btn_rogue"
+btn_class_2 = "btn_mage"
+btn_class_3 = "btn_priest"
+btn_cancel = "btn_cencel"
+[nqp.windows.board_seeker_dialog.ids]
+btn_cancel = "btn_cencel"
+[nqp.windows.party_ask_bar.ids]
+txt_name = "exit_id"

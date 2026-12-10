@@ -1,0 +1,52 @@
+name = "settings"
+open_on = ["options", "exit_menu"]
+on_close = "discard"
+stats_line = { control = "page_help/txt_stats", text = "ko.settings.stats", interval = 1 }
+
+pages = [
+  { id = "setup", group = "page_setup", title = "ko.setup.btn_page_setup", selector = { button = "btn_page_setup" } },
+  { id = "display", group = "page_display", title = "ko.setup.btn_page_display", selector = { button = "btn_page_display" }, generate = { rows = ["video.window_mode", "video.monitor", "video.refresh_rate", "video.vsync", "video.frame_cap", "video.background_fps", "video.msaa", "video.brightness", "ui.scale", "video.texture_quality", "video.terrain_detail", "video.character_detail", "video.character_limit", "effects.detail"], template = "page_display/template", area = "page_display/area", scroll = "page_display/scroll", row_height = 30 } },
+  { id = "audio", group = "page_audio", title = "ko.setup.btn_page_audio", selector = { button = "btn_page_audio" }, generate = { rows = ["audio.master_volume", "audio.music_volume", "audio.effects_volume", "audio.ambience_volume", "audio.mute_in_background"], template = "page_audio/template", area = "page_audio/area", scroll = "page_audio/scroll", row_height = 30 } },
+  { id = "controls", group = "page_controls", title = "ko.setup.btn_page_controls", selector = { button = "btn_page_controls" }, generate = { rows = ["bindings", "input.mouse_scale", "input.wheel_scale", "input.invert_pitch", "input.hold_cursor_on_drag", "input.drag_motion", "input.edge_turn", "input.confine_cursor", "screenshot.hide_ui"], template = "page_controls/template", area = "page_controls/area", scroll = "page_controls/scroll", row_height = 30 } },
+  { id = "interface", group = "page_interface", title = "ko.setup.btn_page_interface", selector = { button = "btn_page_interface" }, generate = { rows = ["interface.language", "interface.alerts", "interface.stats_overlay", "interface.stats_corner"], template = "page_interface/template", area = "page_interface/area", scroll = "page_interface/scroll", row_height = 30 } },
+  { id = "help", group = "page_help", title = "ko.setup.btn_page_help", selector = { button = "btn_page_help" } },
+]
+
+controls = [
+  { kind = "radio", control = "page_setup/rad_tex_chr_high", setting = "video.texture_quality_characters", value = "high" },
+  { kind = "radio", control = "page_setup/rad_tex_chr_low", setting = "video.texture_quality_characters", value = "medium" },
+  { kind = "radio", control = "page_setup/rad_tex_obj_high", setting = "video.texture_quality_objects", value = "high" },
+  { kind = "radio", control = "page_setup/rad_tex_obj_low", setting = "video.texture_quality_objects", value = "medium" },
+  { kind = "radio", control = "page_setup/rad_tex_ter_high", setting = "video.texture_quality_terrain", value = "high" },
+  { kind = "radio", control = "page_setup/rad_tex_ter_low", setting = "video.texture_quality_terrain", value = "medium" },
+  { kind = "toggle", control = "page_setup/chk_shadow", setting = "video.shadows" },
+  { kind = "toggle", control = "page_setup/chk_bgm", setting = "audio.music" },
+  { kind = "toggle", control = "page_setup/chk_effect_sound", setting = "audio.effects" },
+  { kind = "toggle", control = "page_setup/chk_duplicate", setting = "custom.sound_duplicate" },
+  # MAP-459: the unavailable image mode makes SET-051 disable the checked toggle.
+  { kind = "toggle", control = "page_setup/chk_window_cursor", setting = "interface.cursor", on = "system", off = "image" },
+  { kind = "toggle", control = "page_setup/chk_window_mode", setting = "video.window_mode", on = "windowed", off = "fullscreen" },
+  { kind = "toggle", control = "page_setup/chk_weapon_effect", setting = "effects.weapon_effects" },
+  { kind = "slider", control = "page_setup/sld_view", setting = "video.view_distance", positions = [128, 512] },
+  { kind = "value", control = "page_setup/txt_view", setting = "video.view_distance", format = "ko.settings.number" },
+  { kind = "slider", control = "page_setup/sld_sound_distance", setting = "audio.effect_distance", positions = [20, 48] },
+  { kind = "value", control = "page_setup/txt_sound_distance", setting = "audio.effect_distance", format = "ko.settings.number" },
+  { kind = "slider", control = "page_setup/sld_effect_count", setting = "effects.primitive_limit", positions = [1000, 2000] },
+  { kind = "value", control = "page_setup/txt_effect_count", setting = "effects.primitive_limit", format = "ko.settings.number" },
+  { kind = "list", control = "page_setup/lst_resolution", setting = "video.resolution", format = "ko.settings.resolution" },
+  { kind = "binding", control = "page_controls/bind_stats_overlay_0", setting = "input.bindings", action = "stats_overlay", slot = 0 },
+  { kind = "binding", control = "page_controls/bind_stats_overlay_1", setting = "input.bindings", action = "stats_overlay", slot = 1 },
+  { kind = "binding", control = "page_controls/bind_stats_page_0", setting = "input.bindings", action = "stats_page", slot = 0 },
+  { kind = "binding", control = "page_controls/bind_stats_page_1", setting = "input.bindings", action = "stats_page", slot = 1 },
+]
+
+commands = [
+  { control = "btn_ok", command = "ok" },
+  { control = "btn_cancel", command = "cancel" },
+  { control = "btn_save_start", command = "ok" },
+  { control = "btn_apply", command = "apply" },
+  { control = "btn_defaults", command = "defaults_page" },
+  { control = "page_help/btn_open_logs", command = "open_logs" },
+  { control = "page_help/btn_open_screenshots", command = "open_screenshots" },
+  { control = "page_help/btn_write_diagnostics", command = "write_diagnostics" },
+]

@@ -1,0 +1,1463 @@
+format = 1
+design_size = [1024, 768]
+
+[root]
+kind = "window"
+id = "setup"
+rect = [0, 0, 680, 508]
+
+[[root.children]]
+kind = "text"
+id = "title"
+rect = [18, 13, 658, 37]
+font = { role = "ui", size = 15 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.title"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_setup"
+rect = [18, 49, 122, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_setup"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_setup"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_display"
+rect = [126, 49, 230, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_display"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_display"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_audio"
+rect = [234, 49, 338, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_audio"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_audio"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_controls"
+rect = [342, 49, 446, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_controls"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_controls"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_interface"
+rect = [450, 49, 554, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_interface"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_interface"
+
+[[root.children]]
+kind = "button"
+id = "btn_page_help"
+rect = [558, 49, 662, 75]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_page_help"
+rect = [0, 0, 104, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_page_help"
+
+[[root.children]]
+kind = "button"
+id = "btn_ok"
+rect = [488, 466, 570, 496]
+mode = "push"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_ok"
+rect = [0, 0, 82, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_ok"
+
+[[root.children]]
+kind = "button"
+id = "btn_cancel"
+rect = [574, 466, 662, 496]
+mode = "push"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_cancel"
+rect = [0, 0, 88, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_cancel"
+
+[[root.children]]
+kind = "button"
+id = "btn_save_start"
+rect = [18, 466, 230, 496]
+mode = "push"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_save_start"
+rect = [0, 0, 212, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_save_start"
+
+[[root.children]]
+kind = "button"
+id = "btn_apply"
+rect = [392, 466, 482, 496]
+mode = "push"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_apply"
+rect = [0, 0, 90, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_apply"
+
+[[root.children]]
+kind = "button"
+id = "btn_defaults"
+rect = [246, 466, 382, 496]
+mode = "push"
+
+[[root.children.children]]
+kind = "text"
+id = "btn_defaults"
+rect = [0, 0, 136, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_defaults"
+
+[[root.children]]
+kind = "window"
+id = "page_setup"
+rect = [18, 79, 668, 459]
+
+[[root.children.children]]
+kind = "text"
+id = "label_tex_chr"
+rect = [12, 45, 108, 69]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_tex_chr"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_chr_high"
+rect = [110, 45, 172, 67]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_chr_high"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_chr_high"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_chr_low"
+rect = [180, 45, 242, 67]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_chr_low"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_chr_low"
+
+[[root.children.children]]
+kind = "text"
+id = "label_tex_obj"
+rect = [12, 74, 108, 98]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_tex_obj"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_obj_high"
+rect = [110, 74, 172, 96]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_obj_high"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_obj_high"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_obj_low"
+rect = [180, 74, 242, 96]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_obj_low"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_obj_low"
+
+[[root.children.children]]
+kind = "text"
+id = "label_tex_ter"
+rect = [12, 103, 108, 127]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_tex_ter"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_ter_high"
+rect = [110, 103, 172, 125]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_ter_high"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_ter_high"
+
+[[root.children.children]]
+kind = "button"
+id = "rad_tex_ter_low"
+rect = [180, 103, 242, 125]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "text"
+id = "rad_tex_ter_low"
+rect = [0, 0, 62, 22]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.rad_tex_ter_low"
+
+[[root.children.children]]
+kind = "text"
+id = "textures"
+rect = [12, 8, 252, 32]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.textures"
+
+[[root.children.children]]
+kind = "text"
+id = "display"
+rect = [305, 8, 545, 32]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.display"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_shadow"
+rect = [305, 37, 329, 60]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_shadow"
+rect = [337, 37, 517, 60]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_shadow"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_window_cursor"
+rect = [305, 65, 329, 88]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_window_cursor"
+rect = [337, 65, 517, 88]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_window_cursor"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_window_mode"
+rect = [305, 93, 329, 116]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_window_mode"
+rect = [337, 93, 517, 116]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_window_mode"
+
+[[root.children.children]]
+kind = "text"
+id = "label_resolution"
+rect = [305, 121, 460, 146]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_resolution"
+
+[[root.children.children]]
+kind = "list"
+id = "lst_resolution"
+rect = [470, 120, 628, 212]
+font = { role = "ui", size = 11 }
+
+[[root.children.children]]
+kind = "text"
+id = "label_view"
+rect = [12, 143, 252, 167]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_view"
+
+[[root.children.children]]
+kind = "slider"
+id = "sld_view"
+rect = [12, 170, 178, 188]
+
+[[root.children.children]]
+kind = "text"
+id = "txt_view"
+rect = [184, 168, 268, 190]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children]]
+kind = "text"
+id = "sound"
+rect = [12, 216, 282, 240]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.sound"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_bgm"
+rect = [12, 246, 36, 269]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_bgm"
+rect = [44, 246, 224, 269]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_bgm"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_effect_sound"
+rect = [12, 274, 36, 297]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_effect_sound"
+rect = [44, 274, 224, 297]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_effect_sound"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_duplicate"
+rect = [12, 302, 36, 325]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_duplicate"
+rect = [44, 302, 224, 325]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_duplicate"
+
+[[root.children.children]]
+kind = "text"
+id = "label_sound_distance"
+rect = [12, 334, 252, 358]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_sound_distance"
+
+[[root.children.children]]
+kind = "slider"
+id = "sld_sound_distance"
+rect = [12, 359, 178, 377]
+
+[[root.children.children]]
+kind = "text"
+id = "txt_sound_distance"
+rect = [184, 357, 268, 379]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children]]
+kind = "text"
+id = "effects"
+rect = [305, 216, 555, 240]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.effects"
+
+[[root.children.children]]
+kind = "button"
+id = "chk_weapon_effect"
+rect = [305, 246, 329, 269]
+mode = "toggle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_chk_weapon_effect"
+rect = [337, 246, 517, 269]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_chk_weapon_effect"
+
+[[root.children.children]]
+kind = "text"
+id = "label_effect_count"
+rect = [305, 280, 565, 304]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_effect_count"
+
+[[root.children.children]]
+kind = "slider"
+id = "sld_effect_count"
+rect = [305, 307, 471, 325]
+
+[[root.children.children]]
+kind = "text"
+id = "txt_effect_count"
+rect = [477, 305, 592, 327]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children]]
+kind = "window"
+id = "page_display"
+rect = [24, 91, 662, 431]
+hidden = true
+
+[[root.children.children]]
+kind = "window"
+id = "area"
+rect = [6, 5, 612, 335]
+
+[[root.children.children]]
+kind = "scrollbar"
+id = "scroll"
+rect = [616, 5, 634, 335]
+vertical = true
+
+[[root.children.children]]
+kind = "window"
+id = "template"
+rect = [0, 0, 620, 30]
+hidden = true
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_toggle"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "toggle"
+rect = [305, 4, 329, 27]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_stepper"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "prev"
+rect = [302, 3, 326, 27]
+mode = "push"
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [330, 0, 546, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "next"
+rect = [550, 3, 574, 27]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_slider"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "slider"
+id = "slider"
+rect = [302, 6, 468, 24]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [480, 0, 572, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_binding"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_0"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_1"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_2"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_3"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_header"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children]]
+kind = "window"
+id = "page_audio"
+rect = [24, 91, 662, 431]
+hidden = true
+
+[[root.children.children]]
+kind = "window"
+id = "area"
+rect = [6, 5, 612, 335]
+
+[[root.children.children]]
+kind = "scrollbar"
+id = "scroll"
+rect = [616, 5, 634, 335]
+vertical = true
+
+[[root.children.children]]
+kind = "window"
+id = "template"
+rect = [0, 0, 620, 30]
+hidden = true
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_toggle"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "toggle"
+rect = [305, 4, 329, 27]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_stepper"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "prev"
+rect = [302, 3, 326, 27]
+mode = "push"
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [330, 0, 546, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "next"
+rect = [550, 3, 574, 27]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_slider"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "slider"
+id = "slider"
+rect = [302, 6, 468, 24]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [480, 0, 572, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_binding"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_0"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_1"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_2"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_3"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_header"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children]]
+kind = "window"
+id = "page_controls"
+rect = [24, 91, 662, 431]
+hidden = true
+
+[[root.children.children]]
+kind = "window"
+id = "area"
+rect = [6, 5, 612, 275]
+
+[[root.children.children]]
+kind = "scrollbar"
+id = "scroll"
+rect = [616, 5, 634, 275]
+vertical = true
+
+[[root.children.children]]
+kind = "window"
+id = "template"
+rect = [0, 0, 620, 30]
+hidden = true
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_toggle"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "toggle"
+rect = [305, 4, 329, 27]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_stepper"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "prev"
+rect = [302, 3, 326, 27]
+mode = "push"
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [330, 0, 546, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "next"
+rect = [550, 3, 574, 27]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_slider"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "slider"
+id = "slider"
+rect = [302, 6, 468, 24]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [480, 0, 572, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_binding"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_0"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_1"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_2"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_3"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_header"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_stats_overlay"
+rect = [6, 280, 276, 306]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_stats_overlay"
+
+[[root.children.children]]
+kind = "button"
+id = "bind_stats_overlay_0"
+rect = [306, 280, 446, 306]
+
+[[root.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children]]
+kind = "button"
+id = "bind_stats_overlay_1"
+rect = [451, 280, 591, 306]
+
+[[root.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children]]
+kind = "text"
+id = "label_stats_page"
+rect = [6, 309, 276, 335]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+text = "ko.setup.label_stats_page"
+
+[[root.children.children]]
+kind = "button"
+id = "bind_stats_page_0"
+rect = [306, 309, 446, 335]
+
+[[root.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children]]
+kind = "button"
+id = "bind_stats_page_1"
+rect = [451, 309, 591, 335]
+
+[[root.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children]]
+kind = "window"
+id = "page_interface"
+rect = [24, 91, 662, 431]
+hidden = true
+
+[[root.children.children]]
+kind = "window"
+id = "area"
+rect = [6, 5, 612, 335]
+
+[[root.children.children]]
+kind = "scrollbar"
+id = "scroll"
+rect = [616, 5, 634, 335]
+vertical = true
+
+[[root.children.children]]
+kind = "window"
+id = "template"
+rect = [0, 0, 620, 30]
+hidden = true
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_toggle"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "toggle"
+rect = [305, 4, 329, 27]
+mode = "toggle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_stepper"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "prev"
+rect = [302, 3, 326, 27]
+mode = "push"
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [330, 0, 546, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "next"
+rect = [550, 3, 574, 27]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_slider"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "slider"
+id = "slider"
+rect = [302, 6, 468, 24]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [480, 0, 572, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_binding"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_0"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_1"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_2"
+rect = [300, 2, 440, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children.children]]
+kind = "button"
+id = "binding_3"
+rect = [445, 2, 585, 28]
+
+[[root.children.children.children.children.children]]
+kind = "text"
+id = "value"
+rect = [2, 0, 138, 26]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+
+[[root.children.children.children]]
+kind = "window"
+id = "row_header"
+rect = [0, 0, 620, 30]
+
+[[root.children.children.children.children]]
+kind = "text"
+id = "label"
+rect = [0, 0, 280, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"
+
+[[root.children]]
+kind = "window"
+id = "page_help"
+rect = [24, 94, 662, 434]
+hidden = true
+
+[[root.children.children]]
+kind = "button"
+id = "btn_open_logs"
+rect = [12, 20, 222, 50]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "text"
+id = "btn_open_logs"
+rect = [0, 0, 210, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_open_logs"
+
+[[root.children.children]]
+kind = "button"
+id = "btn_open_screenshots"
+rect = [12, 64, 222, 94]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "text"
+id = "btn_open_screenshots"
+rect = [0, 0, 210, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_open_screenshots"
+
+[[root.children.children]]
+kind = "button"
+id = "btn_write_diagnostics"
+rect = [12, 108, 222, 138]
+mode = "push"
+
+[[root.children.children.children]]
+kind = "text"
+id = "btn_write_diagnostics"
+rect = [0, 0, 210, 30]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "centre"
+valign = "middle"
+text = "ko.setup.btn_write_diagnostics"
+
+[[root.children.children]]
+kind = "text"
+id = "txt_stats"
+rect = [12, 172, 592, 200]
+font = { role = "ui", size = 11 }
+single_line = true
+align = "left"
+valign = "middle"

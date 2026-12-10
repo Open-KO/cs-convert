@@ -1,0 +1,30 @@
+# KOP-076 common select-scene presentation.
+terrain_fixed_detail = 10
+texture_filter = "linear"
+camera = { fov = 0.96, near = 0.1, far = 500.0 }
+# MAP-192 (Q-1305): the stock scene fogs in white from 0.1 × far to far, whatever the environment fog.
+fog = { colour = 0xffffffff, start = 50.0, end = 500.0 }
+camera_before_opening = "end"
+slot_order = [1, 0, 2]
+first_slot = 0
+create_order = [0, 1, 2]
+environment_lights = false
+spot = { colour = 0xffffffff, range = 6, attenuation = [0.1, 0, 0], falloff = 20, outer = 1.5, inner_max = 0.5, open_rate = 0.02, open_per = "frame" }
+clips = { waiting = "clip_0", in_view = "clip_1", chosen = "clip_2" }
+chosen_blend = 0.6
+plug_joints = { right = 12, left = 7, shield = 5 }
+shadow = { texture_size = 32, lod_offset = 2, quad_size = 4.6, alpha = 0.7333 }
+fade_per_second = 0.258824
+start_region = [0.36, 0.44, 0.64, 0.86]
+
+[[lights]]
+kind = "directional"
+direction = [0, -1, 0]
+diffuse = [0.8, 0.8, 0.8, 1.0]
+ambient = [0.56, 0.56, 0.56, 1.0]
+
+[[lights]]
+kind = "directional"
+direction = [0, 1, 0]
+diffuse = [0.5, 0.5, 0.5, 1.0]
+ambient = [0.35, 0.35, 0.35, 1.0]

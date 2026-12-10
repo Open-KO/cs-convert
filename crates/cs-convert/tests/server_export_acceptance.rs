@@ -1,0 +1,2501 @@
+mod pack_support;
+#[path = "common/program.rs"]
+mod program;
+mod zone_fixture;
+
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use ko_formats::zones::{Layout, PETAL_TEXTURES, SNOW_TEXTURE};
+use serde_json::{Value, json};
+use toml::Table;
+
+const CONVERT: &str = env!("CARGO_BIN_EXE_cs-convert");
+
+type Csv = (&'static str, &'static str, &'static [&'static str]);
+const EXPORT: &[Csv] = &[
+    (
+        "K_MONSTER",
+        "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,byAttackRange,bySearchRange,byTracingRange,byDirectAttack,strName,sMpPoint,iMagic1,iWeapon1",
+        &[
+            "9,6200,125,3,4,3,6,12,123,100,-2,28,29,30,1250,0,5,3200,13,14,15,16,120,3,4,5,2,한글,-5,1123,12345",
+            "10,7,100,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,표본,10,0,0",
+        ],
+    ),
+    (
+        "K_NPC",
+        "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,byAttackRange,bySearchRange,byTracingRange,byDirectAttack",
+        &[
+            "9,7,100,3,4,11,0,1,0,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,1",
+            "11,7,100,3,4,10,0,1,0,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,1",
+        ],
+    ),
+    (
+        "K_NPCPOS",
+        "ZoneID,NpcID,ActType,RegenType,DungeonFamily,LeftX,TopZ,RightX,BottomZ,LimitMinZ,LimitMinX,LimitMaxX,LimitMaxZ,NumNPC,RegTime,DotCnt,path",
+        &["1,9,1,0,0,8,8,12,12,0,0,0,0,1,15,0,"],
+    ),
+    (
+        "ZONE_INFO",
+        "ZoneNo,strZoneName,InitX,InitZ",
+        &[
+            "1,SaMpLe.SmD   ,750,850",
+            "2,sample.smd,400,500",
+            "30,sample.smd,400,500",
+            "11,sample.smd,400,500",
+            "12,sample.smd,400,500",
+            "102,sample.smd,400,500",
+            "62,sample.smd,100,200", // Ordinary mapping collides with war zone 102.
+        ],
+    ),
+    (
+        "START_POSITION",
+        "ZoneID,sKarusX,sKarusZ,sElmoradX,sElmoradZ,bRangeX,bRangeZ,sKarusGateX,sKarusGateZ,sElmoGateX,sElmoGateZ",
+        &[
+            "11,50,60,70,80,3,4,ignored,ignored,ignored,ignored",
+            "30,5,6,7,8,3,4,,,,",
+        ],
+    ),
+    (
+        "HOME",
+        "Nation,ElmoZoneX,ElmoZoneZ,ElmoZoneLX,ElmoZoneLZ,KarusZoneX,KarusZoneZ,KarusZoneLX,KarusZoneLZ,FreeZoneX,FreeZoneZ,FreeZoneLX,FreeZoneLZ,BattleZoneX,BattleZoneZ,BattleZoneLX,BattleZoneLZ",
+        &[
+            "1,10,11,2,3,12,13,4,5,14,15,6,7,16,17,8,9",
+            "2,20,21,2,3,22,23,4,5,24,25,6,7,26,27,8,9",
+        ],
+    ),
+    ("EVENT", "ZoneNum,EventNum,Type,Exec1,Exec2,Exec3", &[]),
+    ("LEVEL_UP", "level,Exp", &["1,123", "2,321"]),
+    (
+        "COEFFICIENT",
+        "sClass,ShortSword,Sword,Axe,Club,Spear,Staff,Bow,Hp,Mp,Sp,Ac,Hitrate,Evasionrate",
+        &["101,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.1,1.2,1.3"],
+    ),
+    (
+        "ITEM",
+        "Num,Kind,Slot,Damage,Delay,Range,Duration,Ac,Hitrate,Evasionrate,FireDamage,IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,MaxMpB",
+        &["12345,11,5,8,2,3,4,9,10,15,1,2,3,4,5,6,7,8,11,12,13,14,19,20"],
+    ),
+    (
+        "K_MONSTER_ITEM",
+        "sIndex,iItem01,iItem02,iItem03,iItem04,iItem05,sPersent01,sPersent02,sPersent03,sPersent04,sPersent05",
+        &["1,12345,0,0,0,0,10000,0,0,0,0"],
+    ),
+];
+
+const C5_EXPORT: &[Csv] = &[
+    (
+        "MAKE_ITEM_GRADECODE",
+        "byItemIndex,byGrade_1,byGrade_2,byGrade_3,byGrade_4,byGrade_5,byGrade_6,byGrade_7,byGrade_8,byGrade_9",
+        &["2,-1,2,3,4,5,6,7,8,9"],
+    ),
+    (
+        "MAKE_WEAPON",
+        "byLevel,sClass_1,sClass_2,sClass_3,sClass_4,sClass_5,sClass_6,sClass_7,sClass_8,sClass_9,sClass_10,sClass_11,sClass_12",
+        &["3,-1,2,3,4,5,6,7,8,9,10,11,12"],
+    ),
+    (
+        "MAKE_DEFENSIVE",
+        "byLevel,sClass_1,sClass_2,sClass_3,sClass_4,sClass_5,sClass_6,sClass_7",
+        &["4,-1,2,3,4,5,6,7"],
+    ),
+    (
+        "MAKE_ITEM_LARECODE",
+        "byLevelGrade,sLareItem,sMagicItem,sGereralItem,sUpgradeItem",
+        &["5,-1,2,3,ignored"],
+    ),
+    (
+        "MAGIC",
+        "MagicNum,EnName,KrName,Description,BeforeAction,TargetAction,SelfEffect,FlyingEffect,TargetEffect,Moral,SkillLevel,Skill,Msp,HP,ItemGroup,UseItem,CastTime,ReCastTime,SuccessRate,Type1,Type2,Range,Etc",
+        &["101,Sample,Local,Detail,-5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"],
+    ),
+    (
+        "MAGIC_TYPE1",
+        "iNum,Name,Description,Type,HitRate,Hit,AddDamage,Delay,ComboType,ComboCount,ComboDamage,Range",
+        &["101,Sample,Detail,4,5,6,-7,8,9,10,11,12"],
+    ),
+    (
+        "MAGIC_TYPE2",
+        "iNum,Name,Description,HitType,HitRate,AddDamage,AddRange,NeedArrow",
+        &["101,Sample,Detail,4,5,-6,7,8"],
+    ),
+    (
+        "MAGIC_TYPE3",
+        "iNum,Radius,Angle,DirectType,FirstDamage,EndDamage,TimeDamage,Duration,Attribute",
+        &["101,2,33,4,-5,66,-7,8,9"],
+    ),
+    (
+        "MAGIC_TYPE4",
+        "iNum,BuffType,Radius,Duration,AttackSpeed,Speed,AC,Attack,MaxHP,HitRate,AvoidRate,Str,Sta,Dex,Intel,Cha,FireR,ColdR,LightningR,MagicR,DiseaseR,PoisonR",
+        &["101,2,3,4,5,6,-7,8,9,10,11,-12,13,14,15,16,17,18,19,20,21,22"],
+    ),
+    (
+        "MAGIC_TYPE5",
+        "iNum,Name,Description,Type,ExpRecover,NeedStone",
+        &["101,Sample,Detail,4,5,6"],
+    ),
+    (
+        "MAGIC_TYPE8",
+        "iNum,Name,Description,Target,Radius,WarpType,ExpRecover",
+        &["101,Sample,Detail,4,5,6,7"],
+    ),
+];
+
+const C5_UNREAD: &[&str] = &[
+    "MAKE_ITEM",
+    "MAKE_ITEM_GROUP",
+    "ITEM_GROUP",
+    "K_NPC_ITEM",
+    "MAGIC_TYPE6",
+    "MAGIC_TYPE7",
+    "MAGIC_TYPE9",
+];
+
+fn fixture() -> tempfile::TempDir {
+    let base = env::temp_dir();
+    tempfile::tempdir_in(base).unwrap()
+}
+
+fn write(path: &Path, bytes: impl AsRef<[u8]>) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn names(id: i32, name: &[u8], extra_columns: usize) -> Vec<u8> {
+    let mut bytes: Vec<_> = [2 + extra_columns as i32, 6, 7]
+        .into_iter()
+        .chain(std::iter::repeat_n(6, extra_columns))
+        .chain([1, id, name.len() as i32])
+        .flat_map(i32::to_le_bytes)
+        .chain(name.iter().copied())
+        .chain(std::iter::repeat_n(0, extra_columns * 4))
+        .collect();
+    encipher(&mut bytes);
+    bytes
+}
+
+fn encipher(bytes: &mut [u8]) {
+    let mut key = 0x0816_u16;
+    for byte in bytes {
+        *byte ^= (key >> 8) as u8;
+        key = key
+            .wrapping_add(u16::from(*byte))
+            .wrapping_mul(0x6081)
+            .wrapping_add(0x1608);
+    }
+}
+
+fn client(root: &Path) {
+    let zones = zone_fixture::conversion_table_with_ids(20, (300, 0), 620);
+    let placement = zone_fixture::placement_with_event_kind(Layout::Current, 5);
+    let objects = ko_formats::zones::ObjectPlacement::from_slice(&placement).unwrap();
+    let shape = placement[objects.objects[0].shape_bytes.clone()].to_vec();
+    for (file, bytes) in [
+        ("data/Zones.tbl", zones),
+        // 51g §1: `_us` tables are Windows-1252; 0xF1 is "ñ".
+        ("data/Mob_us.tbl", names(9, b"Se\xf1or", 2)),
+        ("data/NPC_us.tbl", names(9, b"Guard", 5)),
+        ("data/Sound.tbl", zone_fixture::sound_table(&[5, 6, 8, 9])),
+        ("fixture/sample.gtd", zone_fixture::conversion_terrain()),
+        ("fixture/sample.opd", placement),
+        ("fixture/sample.opdext", zone_fixture::conversion_extra()),
+        ("fixture/sample.opdsub", zone_fixture::effects(Layout::Current)),
+        ("fixture/flame.fxb", zone_fixture::empty_bundle()),
+        ("fixture/sample.n3sky", zone_fixture::sky()),
+        ("fixture/sample.glo", zone_fixture::lights()),
+        ("fixture/sample.n3shape", shape),
+        ("fixture/minimap.dxt", zone_fixture::dxt()),
+    ] {
+        write(&root.join(file), bytes);
+    }
+    for path in [SNOW_TEXTURE].into_iter().chain(PETAL_TEXTURES) {
+        write(&root.join(path), zone_fixture::dxt());
+    }
+    for i in 0..10 {
+        write(
+            &root.join(format!("fixture/texture-{i}.tga")),
+            zone_fixture::tga(),
+        );
+    }
+    program::write_program(root);
+}
+
+fn export(root: &Path, cp949: bool, quote: bool, reverse: bool, shuffle: bool, extra: &[Csv]) {
+    let encoding = if cp949 { "cp949" } else { "utf-8" };
+    write(
+        &root.join("export.toml"),
+        format!("format = 1\nencoding = '{encoding}'\nexported = 'synthetic tool'\n"),
+    );
+    let mut map = Vec::new();
+    map.extend(33_i32.to_le_bytes());
+    map.extend(4_f32.to_le_bytes());
+    map.resize(8 + 33 * 33 * 4, 0);
+    map.extend(128_f32.to_le_bytes());
+    map.extend(128_f32.to_le_bytes());
+    // No faces, 8 × 8 absent collision cells, and one warp point (group 11). Its index is 15, the event id of the
+    // client placement's kind-5 object: MAP-553 pairs them by id (Q-1574).
+    map.resize(map.len() + (1 + 8 * 8) * 4, 0);
+    map.extend(1_i32.to_le_bytes());
+    map.extend(0_i32.to_le_bytes());
+    for value in [15_i16, 5, 11, 0] {
+        map.extend(value.to_le_bytes());
+    }
+    for value in [1_f32, 2.0, 3.0] {
+        map.extend(value.to_le_bytes());
+    }
+    for index in 0..33 * 33 {
+        let value: i16 = if index == 2 * 33 + 3 { 40 } else { 1 };
+        map.extend(value.to_le_bytes());
+    }
+    // No respawn areas. One warp from group 11 to stock zone 102.
+    map.extend(0_i32.to_le_bytes());
+    map.extend(1_i32.to_le_bytes());
+    map.extend(111_i16.to_le_bytes());
+    for (text, size) in [(b"War gate".as_slice(), 32), (b"Entering {war}".as_slice(), 256)] {
+        map.extend(text);
+        map.resize(map.len() + size - text.len(), 0);
+    }
+    map.extend(0_u16.to_le_bytes()); // Padding
+    map.extend(0_u32.to_le_bytes()); // Price
+    map.extend(102_i16.to_le_bytes());
+    map.extend(0_u16.to_le_bytes()); // Padding
+    for value in [8_f32, 0.0, 8.0, 1.0] {
+        map.extend(value.to_le_bytes());
+    }
+    map.extend([0; 4]); // Nation and padding
+    write(&root.join("maps/sample.smd"), map);
+    write(&root.join("K_WARPINFO.csv"), [0xff]);
+    for &(name, header, rows) in EXPORT.iter().chain(extra) {
+        let coefficients: Vec<_>;
+        let mut rows = if name == "COEFFICIENT" {
+            // KOP-062 requires one coefficient row for every emitted class.
+            let factors = rows[0].split_once(',').unwrap().1;
+            coefficients = (101..=112)
+                .chain(201..=212)
+                .map(|class| format!("{class},{factors}"))
+                .collect();
+            coefficients.iter().map(String::as_str).collect()
+        } else {
+            rows.to_vec()
+        };
+        if shuffle {
+            rows.reverse();
+        }
+        rows.insert(0, header);
+        let mut csv = String::new();
+        for row in rows {
+            let mut cells: Vec<_> = row
+                .split(',')
+                .map(|cell| {
+                    if quote {
+                        format!("\"{cell}\"")
+                    } else {
+                        cell.to_owned()
+                    }
+                })
+                .collect();
+            if reverse {
+                cells.reverse();
+            }
+            csv.push_str(&cells.join(","));
+            csv.push_str(if quote { "\r\n" } else { "\n" });
+        }
+        let bytes = if cp949 {
+            csv.replace("한글", "\u{c7}\u{d1}\u{b1}\u{db}")
+                .replace("표본", "\u{c7}\u{a5}\u{ba}\u{bb}")
+                .chars()
+                .map(|ch| u8::try_from(u32::from(ch)).unwrap())
+                .collect()
+        } else {
+            csv.into_bytes()
+        };
+        write(&root.join(format!("{name}.csv")), bytes);
+    }
+}
+
+fn convert(client: &Path, server: Option<&Path>, out: &Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new(CONVERT);
+    cmd.arg("convert")
+        .arg("--client")
+        .arg(client)
+        .arg("--out")
+        .arg(out);
+    if let Some(server) = server {
+        cmd.arg("--server").arg(server);
+    }
+    let mut result = cmd.args(args).output().unwrap();
+    if !result.status.success()
+        && result.stderr.is_empty()
+        && !args.contains(&"--strict")
+        && let Ok(bytes) = fs::read(out.join("report.json"))
+    {
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        result.stderr = report["errors"].to_string().into_bytes();
+    }
+    result
+}
+
+fn check(output: Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn output_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for child in fs::read_dir(path).unwrap() {
+            let path = child.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, files);
+            } else {
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(path, path, &mut files);
+    files
+}
+
+fn report(out: &Path) -> Value {
+    serde_json::from_slice(&fs::read(out.join("report.json")).unwrap()).unwrap()
+}
+
+fn rows(out: &Path, name: &str) -> Vec<Table> {
+    let table: Table =
+        toml::from_str(&fs::read_to_string(out.join(format!("ko1534.base/tables/{name}.toml"))).unwrap())
+            .unwrap();
+    table["row"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_table().unwrap().clone())
+        .collect()
+}
+
+#[test]
+fn map_740_map_760_companions_follow_server_inputs_and_switches() {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let server = root.path().join("server");
+    client(&client_root);
+    export(&server, false, false, false, false, C5_EXPORT);
+    for (label, args, enabled) in [
+        ("enabled", &[][..], true),
+        ("disabled", &["--ko-familiars-enabled", "false"][..], false),
+    ] {
+        let out = root.path().join(label);
+        check(convert(&client_root, Some(&server), &out, args), 0);
+        assert!(rows(&out, "companion_kinds").is_empty());
+        assert_eq!(report(&out)["server"]["c7_rows"]["familiar_kinds"], 0);
+        let package = out.join("ko1534.base");
+        let shared: Table =
+            toml::from_str(&fs::read_to_string(package.join("profile/companions.toml")).unwrap()).unwrap();
+        let world: Table =
+            toml::from_str(&fs::read_to_string(package.join("profile/world/companions.toml")).unwrap())
+                .unwrap();
+        let mut shared_familiar: Table = toml::from_str(r#"loot_supply = "kind = 170""#).unwrap();
+        if enabled {
+            shared_familiar.insert("slot".into(), 13.into());
+        }
+        assert_eq!(
+            shared,
+            Table::from_iter([("familiars".into(), shared_familiar.into())])
+        );
+        let expected_world: Table = toml::from_str(
+            r#"
+            [familiars]
+            satiety_start = 10000
+            satiety_decay = 50
+            hungry_refuses = true
+            experience_percent = 10
+            death_loss = 5
+            revive_hp = 10
+            revive_delay = 30.0
+            dismiss_on_owner_death = true
+            follow_zone = true
+            summon_at_login = false
+            zones = []
+            loot_range = 50.0
+            owner_range = 100.0
+            loot_interval = 1.0
+            loot_consumes = 0
+            loot_fallback = "protect"
+            name_max = 16
+            name_chars = "ascii"
+            unique_names = true
+            max_per_character = 5
+
+            [guards]
+            max = 1
+            dismiss_on_owner_death = false
+
+            [companions]
+            command_range = 100.0
+            leash = 40.0
+            speech_interval = 5.0
+            monsters_search = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(world, expected_world);
+        let manifest: Table =
+            toml::from_str(&fs::read_to_string(package.join("profile/profile.toml")).unwrap()).unwrap();
+        let groups = manifest["parts"]["values"].as_array().unwrap();
+        for group in ["companions", "companions_world"] {
+            assert!(groups.iter().any(|value| value.as_str() == Some(group)));
+        }
+        assert_eq!(
+            rows(&out, "item_services")
+                .iter()
+                .any(|row| row["key"].as_str() == Some("familiar")),
+            enabled
+        );
+    }
+}
+
+#[test]
+fn t_svd_06_byte_identical_exports_and_client_only_regression() {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let server = root.path().join("server");
+    client(&client_root);
+    let mut baseline = None;
+    for (i, (cp949, quote, reverse, shuffle)) in [
+        // Repeat the same export at jobs 8 before varying the input representation.
+        (false, false, false, false),
+        (false, false, false, false),
+        (false, true, true, false),
+        (true, false, true, false),
+        (true, true, false, false),
+        (false, false, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        export(&server, cp949, quote, reverse, shuffle, C5_EXPORT);
+        let out = root.path().join(format!("out{i}"));
+        check(
+            convert(
+                &client_root,
+                Some(&server),
+                &out,
+                &["--jobs", if i == 0 { "1" } else { "8" }],
+            ),
+            0,
+        );
+        let mut files = output_files(&out);
+        // Shuffling rows moves source-line findings. Compare every package byte.
+        let report = files.remove(Path::new("report.json")).unwrap();
+        let (expected, expected_report) = baseline.get_or_insert_with(|| (files.clone(), report.clone()));
+        assert_eq!(
+            files.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
+        for (name, bytes) in files {
+            assert!(bytes == expected[&name], "{}", name.display());
+        }
+        if !shuffle {
+            assert_eq!(report, *expected_report);
+        }
+    }
+    let home = rows(&root.path().join("out0"), "ko/skill_home");
+    assert_eq!(home.len(), 2);
+    for (row, expected) in home.iter().zip([[1, 16, 17, 14, 15], [2, 26, 27, 24, 25]]) {
+        for (column, value) in ["nation", "battle_x", "battle_z", "free_x", "free_z"]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_eq!(row[column].as_integer(), Some(value));
+        }
+    }
+
+    let out = root.path().join("client-only");
+    check(convert(&client_root, None, &out, &[]), 0);
+    assert!(report(&out).get("server").is_none());
+    for table in [
+        "npc_templates",
+        "npc_combat",
+        "levels",
+        "respawn_points",
+        "ko/item_combat",
+        "ko/skill_home",
+    ] {
+        assert!(!out.join(format!("ko1534.base/tables/{table}.toml")).exists());
+    }
+    let path = server.join("COEFFICIENT.csv");
+    let csv = fs::read_to_string(&path).unwrap();
+    let without_promotion = csv
+        .lines()
+        .filter(|line| !line.starts_with("112,"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    write(&path, without_promotion);
+    let invalid = convert(
+        &client_root,
+        Some(&server),
+        &root.path().join("missing-coefficient"),
+        &[],
+    );
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("ko/coefficient lacks rows for classes [112]"));
+
+    let options = root.path().join("client-only-literal");
+    check(
+        convert(&client_root, None, &options, &["--npc-hostility", "literal"]),
+        0,
+    );
+    assert_eq!(output_files(&out), output_files(&options));
+    if let Some(previous) = env::var_os("CS_C4_PREVIOUS_CONVERTER") {
+        let baseline = root.path().join("client-only-baseline");
+        check(
+            Command::new(previous)
+                .arg("convert")
+                .arg("--client")
+                .arg(&client_root)
+                .arg("--out")
+                .arg(&baseline)
+                .output()
+                .unwrap(),
+            0,
+        );
+        assert_eq!(output_files(&out), output_files(&baseline));
+    }
+}
+
+fn inverse_combat(
+    row: &Table,
+    source: &ko_formats::server_export::Table,
+    stock: &ko_formats::server_export::Row,
+) {
+    use ko_formats::server_export::Cell;
+    for (column, field) in [
+        ("hp_max", "iHpPoint"),
+        ("mp_max", "sMpPoint"),
+        ("attack", "sDamage"),
+        ("defence", "sAc"),
+        ("accuracy", "sHitRate"),
+        ("evasion", "sEvadeRate"),
+        ("attack_interval", "sAttackDelay"),
+        ("idle_time", "sStandtime"),
+        ("attack_range", "byAttackRange"),
+        ("search_range", "bySearchRange"),
+        ("chase_range", "byTracingRange"),
+        ("experience", "iExp"),
+        ("family", "byFamily"),
+        ("ko_act_type", "byActType"),
+        ("res_fire", "sFireR"),
+        ("res_cold", "sColdR"),
+        ("res_lightning", "sLightningR"),
+        ("res_magic", "sMagicR"),
+        ("res_curse", "sDiseaseR"),
+        ("res_poison", "sPoisonR"),
+        ("res_light", "sLightR"),
+        ("special_attack", "byMagicAttack"),
+        ("spell1", "iMagic1"),
+        ("spell2", "iMagic2"),
+        ("spell3", "iMagic3"),
+        ("drop_row", "sItem"),
+        ("money", "iMoney"),
+        ("loyalty", "iLoyalty"),
+        ("rank", "byRank"),
+        ("ko_title", "byTitle"),
+        ("shop_group", "iSellingGroup"),
+    ] {
+        let Some(Cell::Integer(raw)) = source.cell(stock, field) else {
+            panic!("{field}");
+        };
+        let expected = match field {
+            "sMpPoint" => (*raw).max(0),
+            // MAP-266 (Q-1332): experience follows MAP-252's own rule, the smallest `iExp` of the template's rows.
+            "iExp" => {
+                let sid = source.cell(stock, "sSid");
+                source
+                    .rows
+                    .iter()
+                    .chain(&source.dropped_rows)
+                    .filter(|other| source.cell(other, "sSid") == sid)
+                    .map(|other| match source.cell(other, field) {
+                        Some(Cell::Integer(value)) => *value,
+                        other => panic!("{field} {other:?}"),
+                    })
+                    .min()
+                    .unwrap()
+            }
+            _ => *raw,
+        };
+        let actual = row[column].as_integer().unwrap_or_else(|| {
+            let value = row[column].as_float().unwrap() as f32;
+            if matches!(column, "attack_interval" | "idle_time") {
+                (value * 1000.0).round() as i64
+            } else {
+                value as i64
+            }
+        });
+        assert_eq!(actual, i64::from(expected), "{column}");
+    }
+}
+
+fn numeric_tbl(types: &[u32], rows: &[Vec<i32>]) -> Vec<u8> {
+    let mut bytes = (types.len() as u32).to_le_bytes().to_vec();
+    for ty in types {
+        bytes.extend(ty.to_le_bytes());
+    }
+    bytes.extend((rows.len() as u32).to_le_bytes());
+    for row in rows {
+        assert_eq!(types.len(), row.len());
+        for (&ty, &value) in types.iter().zip(row) {
+            match ty {
+                1 | 2 => bytes.push(value as u8),
+                3 | 4 => bytes.extend((value as i16).to_le_bytes()),
+                5..=7 => bytes.extend(value.to_le_bytes()),
+                _ => unreachable!(),
+            }
+        }
+    }
+    encrypt_tbl(bytes)
+}
+
+fn encrypt_tbl(mut bytes: Vec<u8>) -> Vec<u8> {
+    let mut key = 0x0816_u16;
+    for byte in &mut bytes {
+        *byte ^= (key >> 8) as u8;
+        key = key
+            .wrapping_add(u16::from(*byte))
+            .wrapping_mul(0x6081)
+            .wrapping_add(0x1608);
+    }
+    bytes
+}
+
+/// A stock-layout `npc_looks.tbl` (51g §2.10: key, 16 strings, 18 i32, 3 u8) whose rows name only a joint file
+/// (column 3).
+fn joint_looks_table(rows: &[(u32, &str)]) -> Vec<u8> {
+    let mut bytes = 38_u32.to_le_bytes().to_vec();
+    for code in [6_u32].into_iter().chain([7; 16]).chain([5; 18]).chain([2; 3]) {
+        bytes.extend(code.to_le_bytes());
+    }
+    bytes.extend((rows.len() as u32).to_le_bytes());
+    for &(id, joint) in rows {
+        bytes.extend(id.to_le_bytes());
+        for column in 2..=17 {
+            let text = if column == 3 { joint } else { "" };
+            bytes.extend((text.len() as u32).to_le_bytes());
+            bytes.extend(text.as_bytes());
+        }
+        bytes.extend([0_u8; 18 * 4]);
+        bytes.extend([0, 100, 100]);
+    }
+    encrypt_tbl(bytes)
+}
+
+/// A current-layout `.n3joint` chain: each joint the only child of the previous one, without keys.
+fn joint_chain(positions: &[[f32; 3]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for (i, position) in positions.iter().enumerate() {
+        let name = format!("joint{i}");
+        bytes.extend((name.len() as i32).to_le_bytes());
+        bytes.extend(name.as_bytes());
+        for value in position.iter().chain(&[0.0, 0.0, 0.0, 1.0]).chain(&[1.0; 3]) {
+            bytes.extend(value.to_le_bytes());
+        }
+        // Position, rotation, scale and orientation tracks: no keys.
+        bytes.extend([0_u8; 16]);
+        bytes.extend(i32::from(i + 1 < positions.len()).to_le_bytes());
+    }
+    bytes
+}
+
+/// MAP-251 (Q-1561): `reach_radius` is the stock model radius of the template's own looks row × `sSize` / 100, 1 m
+/// without a model, clamped to 4G's 0–100 m and counted; the written table reads back through the pinned loader.
+#[test]
+fn map_251_q_1561_reach_radius_reads_back_through_the_pinned_loader() {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    write(
+        &client_root.join("data/npc_looks.tbl"),
+        joint_looks_table(&[(7, "Chr\\Rig.N3Joint"), (8, "Chr\\Tall.N3Joint")]),
+    );
+    // Box x [0, 0.1] → [−0.25, 0.35], y [0, 1.8], z → [−0.25, 0.25] (51b §2).
+    write(
+        &client_root.join("chr/rig.n3joint"),
+        joint_chain(&[[0.0, 0.0, 0.0], [0.1, 1.0, 0.0], [0.0, 0.8, 0.0]]),
+    );
+    // Box 0.5 × 10 × 0.5.
+    write(
+        &client_root.join("chr/tall.n3joint"),
+        joint_chain(&[[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]]),
+    );
+    const MONSTERS: &[Csv] = &[(
+        "K_MONSTER",
+        "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,byAttackRange,bySearchRange,byTracingRange,byDirectAttack",
+        &[
+            // Looks 7 at 150 %.
+            "9,7,150,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0",
+            // Looks 8 at 5000 %: 10.025 / 2 × 50 = 250.6 m, clamped to 100 m.
+            "10,8,5000,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0",
+            // Looks 999 is absent: the template is drawn with the first look (7), but the stock client has no
+            // model for it, so 1 m.
+            "12,999,300,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0",
+        ],
+    )];
+    export(&server, false, false, false, false, MONSTERS);
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+
+    let source = fs::read(out.join("ko1534.base/tables/npc_templates.toml")).unwrap();
+    let engine = cs_profile::engine::engine_tables().unwrap();
+    let schema = engine.get("npc_templates").unwrap();
+    let compiled = cs_formats::table::compile_with_schema(
+        schema,
+        "tables/npc_templates.toml",
+        &source,
+        &cs_formats::table::NoResolver,
+        &cs_formats::table::SourceOptions::default(),
+    )
+    .unwrap();
+    let table = cs_formats::table::Table::from_bytes_expecting(&compiled.bytes, schema).unwrap();
+    let reach = |id: u32| match table.get(id).unwrap().get("reach_radius") {
+        Some(cs_formats::table::Value::F32(value)) => value,
+        other => panic!("template {id}: reach_radius is {other:?}"),
+    };
+    let stock = ((0.6_f32).powi(2) + 1.8_f32.powi(2) + 0.5_f32.powi(2)).sqrt() / 2.0;
+    assert!((reach(9) - stock * 1.5).abs() < 1e-4, "{}", reach(9));
+    assert_eq!(reach(10), 100.0);
+    assert_eq!(reach(12), 1.0);
+    assert_eq!(
+        table.get(12_u32).unwrap().get("look"),
+        Some(cs_formats::table::Value::UInt(7))
+    );
+    // The NPC templates use looks 7 at 100 %.
+    for id in [100_009, 100_011] {
+        assert!((reach(id) - stock).abs() < 1e-4, "{id}: {}", reach(id));
+    }
+
+    let server_log = &report(&out)["server"];
+    assert_eq!(server_log["clamped_reach_templates"], json!([10]));
+    let findings = server_log["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|finding| finding["column"] == "sSize"
+            && finding["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("template 10: reach_radius")
+                    && reason.contains("clamped to 100"))),
+        "{findings:?}"
+    );
+}
+
+fn disguise_fixture() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for value in [7_u32, 6, 7, 5, 6, 6, 2, 7, 4] {
+        bytes.extend(value.to_le_bytes());
+    }
+    for (id, item, skill, note) in [
+        (9_u32, 999_001_000_u32, 101_u32, "Extra"),
+        (10, 379_093_000, 101, ""),
+        (11, 999_000_000, 101, ""),
+        (12, 381_001_000, 999, ""),
+    ] {
+        bytes.extend(id.to_le_bytes());
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend(b"Form");
+        bytes.extend(20_i32.to_le_bytes());
+        bytes.extend(skill.to_le_bytes());
+        bytes.extend(item.to_le_bytes());
+        bytes.push(3);
+        bytes.extend((note.len() as u32).to_le_bytes());
+        bytes.extend(note.as_bytes());
+    }
+    encrypt_tbl(bytes)
+}
+
+fn item_fixture(client: &Path, server: &Path) {
+    let base_types = [
+        6, 2, 7, 7, 6, 2, 6, 6, 6, 6, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 5, 5, 3, 2, 6, 6, 1, 1, 2, 2, 2, 2, 2, 2,
+        2, 2, 2, 5, 3,
+    ];
+    let base = |id, group, slot, price, kind, filter, set| {
+        let mut row = vec![0; 39];
+        for (column, value) in [
+            (1, id),
+            (25, if id == 100_100_000 { 101 } else { 0 }),
+            (26, if id == 100_100_000 { 253 } else { 0 }),
+            (2, set),
+            (6, filter),
+            (11, kind),
+            (13, 25),
+            (20, 100),
+            (21, 500),
+            (36, group),
+            (38, price),
+            (39, slot),
+        ] {
+            row[column - 1] = value;
+        }
+        row
+    };
+    write(
+        &client.join("data/item_org_us.tbl"),
+        numeric_tbl(
+            &base_types,
+            &[
+                base(100_100_000, 249, 101, 100, 11, 0, 0),
+                base(100_101_000, 249, 101, 200, 21, 6, 0),
+                base(100_102_000, 249, 102, -50, 1, 0, 0),
+                base(100_103_000, 249, 125, 200, 1, 0, 0),
+                base(100_104_000, 249, 103, 200, 1, 1, 0),
+                base(100_105_000, 249, 104, 200, 1, 0, 43),
+                base(100_106_000, 101, 101, 200, 1, 0, 0),
+                base(391_010_000, 101, 1224, 0, 1, 0, 0),
+                base(200_100_000, 249, 0, 0, 210, 0, 0),
+            ],
+        ),
+    );
+    let extension_types = [
+        6, 7, 6, 7, 6, 6, 6, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3,
+        3, 3, 3, 3, 3, 3, 3, 3, 3, 6, 6, 3, 3, 3, 3, 3, 3, 3, 3,
+    ];
+    let mut extension = vec![0; 53];
+    extension[9] = 100;
+    extension[13] = 2;
+    write(
+        &client.join("data/item_ext_0_us.tbl"),
+        numeric_tbl(
+            &extension_types,
+            &[extension.clone(), {
+                extension[0] = 1;
+                extension
+            }],
+        ),
+    );
+    write(
+        &client.join("data/piece_exchange_us.tbl"),
+        numeric_tbl(
+            &[6, 6],
+            &[
+                vec![0, 1],
+                vec![1, 100_100_000],
+                vec![101, 3],
+                vec![10001, 100_101_000],
+                vec![10003, 999_999_000],
+            ],
+        ),
+    );
+    write(&client.join("data/disguisering_us.tbl"), disguise_fixture());
+    let magic = server.join("MAGIC.csv");
+    let source = fs::read_to_string(&magic).unwrap();
+    let (header, row) = source.split_once('\n').unwrap();
+    let mut fields: Vec<_> = row.trim_end().split(',').collect();
+    fields[19] = "5";
+    write(&magic, format!("{header}\n{}\n", fields.join(",")));
+    let path = server.join("K_NPC.csv");
+    let source = fs::read_to_string(&path).unwrap();
+    let mut lines = source.lines();
+    let header = lines.next().unwrap();
+    let mut npcs = format!("{header},iSellingGroup,sItem,iMoney\n");
+    for (index, line) in lines.enumerate() {
+        let mut fields: Vec<_> = line.split(',').collect();
+        fields[5] = if index == 0 { "21" } else { "162" };
+        let (shop, drop, money) = if index == 0 {
+            (101000, 1, 25)
+        } else {
+            (101001, 9, 40)
+        };
+        npcs.push_str(&format!("{},{shop},{drop},{money}\n", fields.join(",")));
+        if index == 1 {
+            for (sid, kind, shop, money) in [
+                ("12", "22", 0, 0),
+                ("13", "31", 0, 0),
+                ("14", "24", 0, 0),
+                ("15", "21", 0, -1),
+                ("16", "21", -1, 0),
+            ] {
+                fields[0] = sid;
+                fields[5] = kind;
+                npcs.push_str(&format!("{},{shop},0,{money}\n", fields.join(",")));
+            }
+        }
+    }
+    write(&path, npcs);
+    write(
+        &server.join("K_MONSTER_ITEM.csv"),
+        concat!(
+            "sIndex,iItem01,iItem02,iItem03,iItem04,iItem05,sPersent01,sPersent02,sPersent03,sPersent04,sPersent05\n",
+            "1,6,0,391010000,100101000,999999000,10001,500,-2,175,1\n",
+            "2,70000,0,0,0,-1,5,0,0,0,1\n",
+            "-1,0,0,0,0,0,0,0,0,0,0\n",
+        ),
+    );
+    write(
+        &server.join("ITEM_UPGRADE.csv"),
+        concat!(
+            "nIndex,nOriginType,nOriginItem,nReqItem1,nReqItem2,nReqItem3,nReqItem4,nReqItem5,nReqItem6,nReqItem7,nReqItem8,nReqNoah,nGenRate,nGiveItem\n",
+            "100000,0,0,100101000,0,0,0,0,0,0,0,10,75,1\n",
+            "100001,0,0,999999000,0,0,0,0,0,0,0,10,75,1\n",
+            "100002,99,0,0,0,0,0,0,0,0,0,10,75,1\n",
+            "100003,0,0,0,0,0,0,0,0,0,0,-10,75,1\n",
+            "100004,0,0,0,0,0,0,0,0,0,0,10,10001,1\n",
+            "300000,21,3,100100000,0,0,0,0,0,0,0,25,80,2\n",
+        ),
+    );
+}
+
+fn check_item_tables(out: &Path) {
+    use cs_formats::table::{Table as CompiledTable, Value as Cell};
+    let items = fs::read(out.join("ko1534.base/tables/items.cstbl")).unwrap();
+    let items = CompiledTable::from_bytes(&items).unwrap();
+    let bag = items.get(100_100_000u32).unwrap();
+    assert_eq!(bag.get("capacity"), Some(Cell::UInt(12)));
+    assert_eq!(bag.get("durability_max"), Some(Cell::UInt(100)));
+    assert_eq!(bag.get("use_skill"), Some(Cell::UInt(101)));
+    assert_eq!(bag.get("use_dead"), Some(Cell::Bool(true)));
+    assert!(matches!(bag.get("wear"), Some(Cell::Enum { name: "none", .. })));
+    let shops = rows(out, "shops");
+    let shop = |id| {
+        shops
+            .iter()
+            .find(|row| row["id"].as_integer() == Some(id))
+            .unwrap()
+    };
+    assert_eq!(shop(249000)["currency"].as_integer(), Some(1));
+    assert_eq!(shop(249000)["buys"].as_bool(), Some(true));
+    assert_eq!(shop(249000)["pages"].as_integer(), Some(12));
+    assert_eq!(shop(249000)["page_size"].as_integer(), Some(24));
+    assert_eq!(shop(900001)["grant_lifetime"].as_integer(), Some(86_400));
+    assert_eq!(shop(900001)["grant_state"].as_integer(), Some(2));
+    assert_eq!(shop(900001)["buys"].as_bool(), Some(false));
+    let entries = rows(out, "shop_items");
+    let coordinates =
+        |row: &Table| ["shop", "page", "place", "item"].map(|key| row[key].as_integer().unwrap());
+    assert_eq!(
+        entries.iter().map(coordinates).collect::<Vec<_>>(),
+        [
+            [101000, 0, 0, 100_106_000],
+            [101000, 11, 23, 391_010_000],
+            [101001, 0, 0, 100_106_001],
+            [101001, 11, 23, 391_010_001],
+            [249000, 0, 0, 100_101_000],
+            [900001, 0, 0, 100_101_000],
+            [900002, 0, 0, 200_100_000],
+            [900003, 0, 0, 100_100_000],
+        ]
+    );
+    assert_eq!(entries[4]["price"].as_integer(), Some(400));
+    assert!(!entries[0].contains_key("price"));
+    let combat = rows(out, "npc_combat");
+    assert_eq!(combat[2]["shop"].as_integer(), Some(101000));
+    assert_eq!(combat[2]["menu"].as_integer(), Some(1));
+    assert_eq!(combat[2]["drop_table"].as_integer(), Some(1));
+    assert_eq!(combat[2]["repair_percent"].as_integer(), Some(100));
+    assert_eq!(combat[2]["money_min"].as_integer(), Some(25));
+    assert_eq!(combat[2]["money_max"].as_integer(), Some(25));
+    assert_eq!(combat[3]["service"].as_integer(), Some(4));
+    assert!(!combat[3].contains_key("drop_table"));
+    assert_eq!(combat[3]["money_max"].as_integer(), Some(40));
+    assert_eq!(combat.len(), 7);
+    for (row, menu) in combat[4..].iter().zip(2..=4) {
+        assert_eq!(row["menu"].as_integer(), Some(menu));
+        assert!(!row.contains_key("shop"));
+    }
+    let drops = rows(out, "drop_tables");
+    assert_eq!(drops[0]["mode"].as_str(), Some("each"));
+    assert_eq!(drops[0]["rolls"].as_integer(), Some(1));
+    assert_eq!(drops[2]["mode"].as_str(), Some("one_of"));
+    let entries = rows(out, "drop_entries");
+    let details = |row: &Table| {
+        ["table", "index", "value", "count_min", "count_max", "chance"]
+            .map(|key| row[key].as_integer().unwrap())
+    };
+    assert_eq!(
+        entries.iter().map(details).collect::<Vec<_>>(),
+        [
+            [1, 0, 6, 1, 1, 1_000_000],
+            [1, 1, 391_010_000, 20, 20, 0],
+            [1, 2, 100_101_000, 1, 1, 17_500],
+            [0x8000_0001, 0, 100_101_000, 1, 1, 1],
+        ]
+    );
+    assert_eq!(entries[0]["kind"].as_str(), Some("produce"));
+    assert_eq!(entries[1]["kind"].as_str(), Some("item"));
+    assert_eq!(entries[3]["tier"].as_integer(), Some(1));
+    let inspected = Command::new(CONVERT)
+        .arg("inspect")
+        .arg(out.join("ko1534.base/tables/drop_entries.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let inspected: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(inspected["row_count"], 4);
+    assert_eq!(inspected["rows"][1]["count_max"], 20);
+    assert_recipe_branches(&out.join("ko1534.base"));
+    let recipes = rows(out, "service_recipes");
+    let recipe_keys = |row: &Table| {
+        [
+            row["service"].as_integer().unwrap(),
+            row["id"].as_integer().unwrap(),
+        ]
+    };
+    assert_eq!(
+        recipes.iter().map(recipe_keys).collect::<Vec<_>>(),
+        [[1, 100000], [1, 100001], [2, 300000], [3, 1], [3, 2], [4, 1]]
+    );
+    assert_eq!(
+        recipes[0]["match"][0]["condition"].as_str(),
+        Some("variant = 0 & ko_family = 1 & kind = 11")
+    );
+    assert_eq!(recipes[0]["materials"][0]["item"].as_integer(), Some(100_101_000));
+    assert_eq!(recipes[0]["chance"].as_integer(), Some(7500));
+    assert_eq!(recipes[0]["success"]["change_delta"].as_integer(), Some(1));
+    assert_eq!(recipes[0]["failure"]["target"].as_str(), Some("remove"));
+    assert_eq!(recipes[1]["materials"][0]["item"].as_integer(), Some(999_999_000));
+    assert_eq!(
+        recipes[2]["match"][0]["condition"].as_str(),
+        Some("variant = 3 & kind = 94")
+    );
+    assert_eq!(
+        recipes[2]["success"]["consume"].as_array().unwrap(),
+        &[toml::Value::Integer(1), toml::Value::Integer(2)]
+    );
+    assert_eq!(recipes[3]["cost"].as_integer(), Some(1_000_000));
+    assert_eq!(recipes[4]["success"]["set_state"].as_integer(), Some(0));
+    assert_eq!(
+        recipes[5]["success"]["grant_table"].as_integer(),
+        Some(0x8000_0001)
+    );
+
+    let menus = rows(out, "npc_menus");
+    let menu = |id: i64| {
+        menus
+            .iter()
+            .find(|row| row["id"].as_integer() == Some(id))
+            .unwrap_or_else(|| panic!("npc_menus row {id}"))
+    };
+    // MAP-755 (Q-960): NPC 113016 has no menu.
+    assert!(menus.iter().all(|row| row["id"].as_integer() != Some(6)));
+    assert_eq!(menu(1)["title"].as_str(), Some("ko.text.3302"));
+    assert_eq!(
+        menu(1)["choices"][1]["label_control"].as_str(),
+        Some("Text_Repair")
+    );
+    assert_eq!(menu(1)["choices"][1]["shown"].as_bool(), Some(false));
+    assert_eq!(menu(3)["choices"][1]["arg"].as_integer(), Some(3));
+    let mall = menu(3)["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["control"].as_str() == Some("btn_sale"))
+        .unwrap();
+    assert_eq!(mall["action"].as_str(), Some("mall"));
+    assert!(mall.get("shown").is_none());
+    assert_eq!(menu(5)["choices"][0]["action"].as_str(), Some("stat_reset"));
+    assert_eq!(menu(7)["choices"][1]["arg"].as_integer(), Some(8));
+    assert_eq!(menu(12)["choices"][1]["arg"].as_integer(), Some(900008));
+
+    let services = rows(out, "item_services");
+    assert_eq!(services[0]["inputs"][1]["slots"].as_integer(), Some(9));
+    assert_eq!(services[1]["inputs"][2]["required"].as_integer(), Some(2));
+    assert_eq!(services[2]["unseal_state"].as_integer(), Some(4));
+    assert_eq!(services[4]["key"].as_str(), Some("familiar"));
+
+    let areas = rows(out, "inventory_areas");
+    assert_eq!(areas[4]["enabled_by"]["index"].as_integer(), Some(1));
+    assert_eq!(areas[5]["size"].as_integer(), Some(192));
+    assert_eq!(areas[6]["place_accept"][2].as_str(), Some("ko_wear = 23"));
+    assert_eq!(areas[6]["distinct"].as_str(), Some("kind"));
+    let forms = rows(out, "form_choices");
+    let form_keys =
+        |row: &Table| ["id", "list", "group", "skill", "tag"].map(|key| row[key].as_integer().unwrap());
+    assert_eq!(
+        forms.iter().map(form_keys).collect::<Vec<_>>(),
+        [[9, 5, 20, 101, 3], [10, 2, 20, 101, 3], [11, 4, 20, 101, 3]]
+    );
+    assert_eq!(forms[0]["note"].as_str(), Some("ko.form_choice.9.note"));
+    assert!(!forms[1].contains_key("note"));
+
+    let log = report(out);
+    assert_eq!(log["server"]["tables_waiting"]["shops.key"], "MAP-413");
+    for name in [
+        "npc_menus",
+        "npc_menus.key",
+        "item_services",
+        "service_recipes",
+        "iwn.services.familiar",
+    ] {
+        assert!(log["server"]["tables_waiting"].get(name).is_none(), "{name}");
+    }
+    let findings = log["server"]["findings"].as_array().unwrap();
+    for (file, key, reason) in [
+        ("K_NPC.csv", "key 15", "mapped value"),
+        ("K_NPC.csv", "key 16", "mapped value"),
+        ("K_MONSTER_ITEM.csv", "key -1", "negative"),
+        ("K_MONSTER_ITEM.csv", "key 2", "outside u16"),
+        (
+            "K_MONSTER_ITEM.csv",
+            "key 1",
+            "does not resolve under the item profile",
+        ),
+        ("data/item_org_us.tbl", "key 100102000", "price is negative"),
+        ("ITEM_UPGRADE.csv", "key 100001", "missing material"),
+        ("ITEM_UPGRADE.csv", "key 100002", "unsupported nOriginType"),
+        ("ITEM_UPGRADE.csv", "key 100003", "cost is negative"),
+        ("ITEM_UPGRADE.csv", "key 100004", "after scaling"),
+        ("data/piece_exchange_us.tbl", "key 10003", "missing item"),
+    ] {
+        assert!(
+            findings.iter().any(|finding| {
+                finding["file"] == file
+                    && finding["reason"]
+                        .as_str()
+                        .is_some_and(|message| message.contains(key) && message.contains(reason))
+            }),
+            "{file} {key} {reason}: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn map_266_numeric_equivalence_and_pinned_package_build_and_release() {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    export(&server, false, false, false, false, C5_EXPORT);
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+    let opened = ko_formats::server_export::ServerExport::open(&server, None).unwrap();
+    let combat = rows(&out, "npc_combat");
+    let templates = rows(&out, "npc_templates");
+    assert_eq!(combat.len(), 4);
+    for (i, row) in combat.iter().enumerate() {
+        let table = &opened.tables[if i < 2 { "K_MONSTER" } else { "K_NPC" }];
+        inverse_combat(row, table, &table.rows[i % 2]);
+    }
+    assert_eq!(combat[0]["aggression"].as_str(), Some("passive_family"));
+    assert_eq!(
+        combat[0]["flags"].as_array().unwrap(),
+        &[
+            "boss".into(),
+            "fight_in_range".into(),
+            "ranged_in_outer_range".into()
+        ]
+    );
+    assert_eq!(templates[0]["name"].as_str(), Some("ko.mob.9"));
+    assert_eq!(templates[0]["marker_class"].as_integer(), Some(1));
+    // MAP-251 (Q-1561): this client has no looks table, so no template has a stock model: 1 m whatever the size.
+    for template in &templates {
+        assert_eq!(template["reach_radius"].as_float(), Some(1.0), "{template:?}");
+    }
+    assert_eq!(templates[0]["weapon_right"].as_integer(), Some(12345));
+    assert_eq!(templates[2]["name"].as_str(), Some("ko.npc.9"));
+    assert_eq!(combat[2]["aggression"].as_str(), Some("aggressive"));
+    assert!(
+        combat[2]["flags"]
+            .as_array()
+            .unwrap()
+            .contains(&"ignore_players".into())
+    );
+    assert_eq!(templates[2]["attackable"].as_bool(), Some(false));
+    assert_eq!(combat[3]["aggression"].as_str(), Some("peaceful"));
+    let strings = fs::read_to_string(out.join("ko1534.base/strings/en/ko.toml")).unwrap();
+    let strings: Table = toml::from_str(&strings).unwrap();
+    assert_eq!(strings["ko.mob.9"].as_str(), Some("Señor"));
+    assert_eq!(strings["ko.npc.9"].as_str(), Some("Guard"));
+    assert_eq!(strings["ko.warp.10.111.name"].as_str(), Some("War gate"));
+    assert_eq!(
+        strings["ko.warp.10.111.notice"].as_str(),
+        Some("Entering {{war}}")
+    );
+    let server_log = &report(&out)["server"];
+    assert_eq!(server_log["overlapping_ids"], json!([9]));
+    assert_eq!(server_log["immobile_templates"], json!([9]));
+    assert_eq!(server_log["unused_templates"], json!([10, 100009, 100011]));
+    assert_eq!(server_log["exported"], "synthetic tool");
+    assert_eq!(server_log["accepted_not_read"]["K_WARPINFO"], "K_WARPINFO.csv");
+    assert!(server_log["missing_profile_keys"]["level.max"].is_null());
+    let level: Table =
+        toml::from_str(&fs::read_to_string(out.join("ko1534.base/profile/level.toml")).unwrap()).unwrap();
+    assert_eq!(level["max"].as_integer(), Some(80));
+    assert_respawn_rows(
+        &out,
+        [
+            (101, [12.0, -13.0, 16.0, -18.0]),
+            (102, [22.0, -23.0, 26.0, -28.0]),
+            (201, [10.0, -11.0, 12.0, -14.0]),
+            (202, [20.0, -21.0, 22.0, -24.0]),
+            (1101, [50.0, -60.0, 53.0, -64.0]),
+            (1102, [70.0, -80.0, 73.0, -84.0]),
+            (6201, [14.0, -15.0, 20.0, -22.0]),
+            (6202, [24.0, -25.0, 30.0, -32.0]),
+        ],
+    );
+    let zones = rows(&out, "ko/server_zone");
+    assert_eq!(
+        zones
+            .iter()
+            .map(|row| row["zone"].as_integer().unwrap())
+            .collect::<Vec<_>>(),
+        [10, 20, 110, 300, 620]
+    );
+    assert_eq!(zones[4]["server_zone"].as_integer(), Some(102));
+    assert_eq!(
+        zones[0]["entry"].as_array().unwrap(),
+        &[7.5.into(), (-8.5).into()]
+    );
+    let tiles = rows(&out, "ko/double_point_tiles");
+    assert_eq!(tiles.len(), zones.len());
+    for (tile, zone) in tiles.iter().zip(&zones) {
+        assert_eq!(tile["zone"], zone["zone"]);
+        assert_eq!(tile["tx"].as_integer(), Some(2));
+        assert_eq!(tile["tz"].as_integer(), Some(3));
+    }
+    let package = out.join("ko1534.base");
+    let zone_ids: Vec<_> = zones
+        .iter()
+        .map(|row| row["zone"].as_integer().unwrap())
+        .collect();
+    let mut server_ids = Vec::new();
+    for row in rows(&out, "zones") {
+        let id = row["id"].as_integer().unwrap();
+        if let Some(path) = row.get("server").and_then(toml::Value::as_str) {
+            assert_eq!(path, format!("zones/{id}.cszsrv"));
+            let server =
+                cs_formats::zone_server::ZoneServer::from_slice(&fs::read(package.join(path)).unwrap())
+                    .unwrap();
+            assert_eq!(server.walk_grid.as_deref(), Some("zones/sample.cswalk"));
+            if id == 10 {
+                assert_eq!(server.spawns.len(), 1);
+                assert_eq!(server.spawns[0].template, 9);
+                assert_eq!(server.warps[0].to_zone, 620);
+            }
+            server_ids.push(id);
+        }
+    }
+    assert_eq!(server_ids, zone_ids);
+    assert_eq!(
+        server_log["zones"]["respawn_fallback_zones"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(server_log["zones"]["respawn_fallback_zones"][0]["stock_zone"], 30);
+    assert_eq!(server_log["zones"]["smd_parsed"], 1);
+    assert_eq!(server_log["zones"]["spawns_emitted"], 1);
+    // MAP-553 (Q-1623): object-NPC spawns are written to the report, counted apart from the K_NPCPOS ones.
+    assert_eq!(server_log["zones"]["object_npc_spawns"], 0);
+    let profile: Table =
+        toml::from_str(&fs::read_to_string(package.join("profile/profile.toml")).unwrap()).unwrap();
+    assert_eq!(
+        profile["profile_api"].as_str(),
+        Some(cs_convert::PROFILE_API_TARGET.to_string().as_str())
+    );
+    let time: Table =
+        toml::from_str(&fs::read_to_string(package.join("profile/time.toml")).unwrap()).unwrap();
+    for (field, value) in [("year", 1), ("month", 1), ("day", 1), ("hour", 0)] {
+        assert_eq!(time["start"][field].as_integer(), Some(value));
+    }
+
+    fs::remove_file(server.join("START_POSITION.csv")).unwrap();
+    let literal = root.path().join("literal");
+    check(
+        convert(
+            &client_root,
+            Some(&server),
+            &literal,
+            &["--npc-hostility", "literal"],
+        ),
+        0,
+    );
+    assert_eq!(
+        rows(&literal, "npc_templates")[2]["attackable"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        rows(&literal, "npc_combat")[2]["aggression"].as_str(),
+        Some("passive_family")
+    );
+
+    assert_respawn_rows(
+        &literal,
+        [
+            (101, [12.0, -13.0, 16.0, -18.0]),
+            (102, [22.0, -23.0, 26.0, -28.0]),
+            (201, [10.0, -11.0, 12.0, -14.0]),
+            (202, [20.0, -21.0, 22.0, -24.0]),
+            (1101, [527.0, -543.0, 537.0, -553.0]),
+            (1102, [527.0, -543.0, 537.0, -553.0]),
+            (6201, [14.0, -15.0, 20.0, -22.0]),
+            (6202, [24.0, -25.0, 30.0, -32.0]),
+        ],
+    );
+
+    build_and_release(root.path(), &out);
+}
+
+#[test]
+fn c5_item_tables_build_and_release() {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    export(&server, false, false, false, false, C5_EXPORT);
+    item_fixture(&client_root, &server);
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+    check_item_tables(&out);
+    let authored = out.join("ko1534.base");
+    let source = cs_convert::verify::authoring_source(&authored).expect("authoring source");
+    let items = cs_convert::verify::load_authoring_item_profile(&source, &out.join("../out/ko1534.base"))
+        .expect("authoring profile loads through a noncanonical package path");
+    assert_eq!(
+        items.profile().rule_bindings()["auto_equip_slot"],
+        "profile/rules/auto_equip_slot.luau"
+    );
+    build_and_release(root.path(), &out);
+}
+
+fn build_and_release(root: &Path, out: &Path) {
+    let pack = env::var_os("CS_C1_PACK_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            pack_support::pinned_pack(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .canonicalize()
+                    .unwrap(),
+            )
+        });
+    let store = root.join("packed");
+    let packed = Command::new(&pack)
+        .arg("build")
+        .arg(out.join("ko1534.base"))
+        .arg("--out")
+        .arg(&store)
+        .output()
+        .unwrap();
+    check(packed, 0);
+    check(
+        Command::new(pack)
+            .args([
+                "release",
+                "--realm",
+                "server-test",
+                "--channel",
+                "server-test",
+                "--number",
+                "1",
+                "--created",
+                "2000-01-01T00:00:00Z",
+                "--package",
+                concat!("ko1534.base@", env!("CARGO_PKG_VERSION")),
+                "--out",
+            ])
+            .arg(&store)
+            .output()
+            .unwrap(),
+        0,
+    );
+}
+
+fn assert_respawn_rows(out: &Path, expected: [(i64, [f64; 4]); 8]) {
+    let actual = rows(out, "respawn_points");
+    assert_eq!(actual.len(), expected.len());
+    for (row, (id, area)) in actual.iter().zip(expected) {
+        assert_eq!(row["id"].as_integer(), Some(id));
+        assert_eq!(row["zone"].as_integer(), Some(id / 10));
+        assert_eq!(row["nation"].as_integer(), Some(id % 10));
+        assert_eq!(row["area"].as_array().unwrap(), &area.map(toml::Value::Float));
+        assert_eq!(row["whole_metres"].as_bool(), Some(true));
+        assert!(!row.contains_key("heading"));
+        assert!(!row.contains_key("to_zone"));
+    }
+}
+
+#[test]
+fn svd_116_corrupt_map_is_reported_and_produces_no_server_zone_data() {
+    let root = fixture();
+    let [client_root, server, out, strict] =
+        ["client", "server", "out", "strict"].map(|name| root.path().join(name));
+    client(&client_root);
+    export(&server, false, false, false, false, &[]);
+    write(&server.join("maps/sample.smd"), [0; 4]);
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+    let log = report(&out);
+    assert_eq!(log["server"]["zones"]["smd_failed"], 1);
+    assert_eq!(
+        log["server"]["zones"]["failed_maps"][0]["file"],
+        "maps/sample.smd"
+    );
+    assert_eq!(log["server"]["zones"]["spawns_emitted"], 0);
+    assert!(rows(&out, "respawn_points").is_empty());
+    assert!(rows(&out, "ko/server_zone").is_empty());
+    assert!(rows(&out, "zones").iter().all(|row| !row.contains_key("server")));
+    check(convert(&client_root, Some(&server), &strict, &["--strict"]), 1);
+    assert!(!strict.join("ko1534.base").exists());
+}
+
+#[test]
+fn t_svd_07_row_errors_and_structural_refusals() {
+    let root = fixture();
+    let [client, server, out, strict] =
+        ["client", "server", "out", "strict"].map(|name| root.path().join(name));
+    program::write_program(&client);
+    export(&server, false, false, false, false, &[]);
+    write(
+        &server.join("LEVEL_UP.csv"),
+        "level,Exp\n1,100\n2,no\n3,300\n4,0\n0,50\n",
+    );
+    let append = |file: &str, rows: &str| {
+        let path = server.join(format!("{file}.csv"));
+        let mut csv = fs::read_to_string(&path).unwrap();
+        csv.push_str(rows);
+        write(&path, csv);
+    };
+    append("ZONE_INFO", "91,absent.smd,0,0\n65536,sample.smd,0,0\n");
+    append(
+        "K_NPCPOS",
+        "1,9,2,0,0,1,1,2,2,0,0,0,0,1,15,0,\n99,99,100,0,0,1,1,2,2,0,0,0,0,1,15,0,\n1,9,104,3,0,1,1,2,2,0,0,0,0,0,-1,0,\n1,9,0,0,0,1,1,2,2,0,0,0,0,1,15,0,invalid\n",
+    );
+    append(
+        "COEFFICIENT",
+        "301,0,0,0,0,0,0,0,-1,1,0,0,0,0\n302,0,0,0,0,0,0,0,1,NaN,0,0,0,0\n",
+    );
+    append(
+        "ITEM",
+        "0,11,5,8,2,3,4,9,10,15,1,2,3,4,5,6,7,8,11,12,13,14,19,20\n",
+    );
+    let home = server.join("HOME.csv");
+    let csv = fs::read_to_string(&home).unwrap();
+    write(&home, csv.lines().take(2).collect::<Vec<_>>().join("\n"));
+    append(
+        "K_MONSTER",
+        concat!(
+            "0,7,0,3,0,0,0,1,5,0,1,4,4,4,0,2,5,0,0,0,0,0,0,2,3,4,0,invalid,10,0,0\n",
+            "15,7,100,3,0,0,0,1,5,20,1,4,4,4,1000,256,5,1000,0,0,0,0,100,2,3,4,0,invalid,10,0,0\n",
+            "16,,100,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,invalid,10,0,0\n",
+            "17,32768,100,3,0,0,0,1,2147483648,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,invalid,10,0,0\n",
+            "18,7,100,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,invalid,10,0,99999\n",
+            "19,7,100,3,9,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,unknown,10,0,0\n",
+            "truncated,row\n",
+        ),
+    );
+    append(
+        "K_MONSTER",
+        &format!(
+            "20,7,100,3,0,0,0,1,5,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,0,{},10,0,0\n",
+            "x".repeat(4097)
+        ),
+    );
+    let monsters = server.join("K_MONSTER.csv");
+    let csv = fs::read_to_string(&monsters).unwrap();
+    let mut with_drops = String::new();
+    for (i, row) in csv.lines().enumerate() {
+        with_drops.push_str(row);
+        with_drops.push_str(match i {
+            0 => ",sItem\n",
+            8 => ",99\n",
+            _ => ",0\n",
+        });
+    }
+    write(&monsters, with_drops);
+    write(
+        &server.join("EVENT.csv"),
+        "ZoneNum,EventNum,Type,Exec1,Exec2,Exec3\n1,1,1,11,hi,0\n1,2,2,11,0,0\n1,3,1,7,0,0\n7,4,1,11,0,0\n1,5,1,invalid,0,invalid\n",
+    );
+    check(convert(&client, Some(&server), &out, &[]), 0);
+    assert_eq!(rows(&out, "levels").len(), 1);
+    let findings = report(&out)["server"]["findings"].as_array().unwrap().clone();
+    for (file, line, column, severity, reason) in [
+        ("EVENT.csv", 2, "Exec2", "error", "must be a decimal integer"),
+        (
+            "EVENT.csv",
+            3,
+            "Type",
+            "warning",
+            "unsupported event type; row skipped",
+        ),
+        (
+            "EVENT.csv",
+            4,
+            "Exec1",
+            "warning",
+            "destination is absent from ZONE_INFO; row skipped",
+        ),
+        (
+            "K_MONSTER.csv",
+            2,
+            "iWeapon1",
+            "warning",
+            "weapon 12345 is absent from client item tables; output keeps its id, with client item fallback",
+        ),
+        ("LEVEL_UP.csv", 3, "Exp", "error", "invalid Int32 value"),
+        ("LEVEL_UP.csv", 4, "level", "error", "missing preceding level 2"),
+        (
+            "ZONE_INFO.csv",
+            7,
+            "ZoneNo",
+            "warning",
+            "client zone 620 was not converted; server zone, spawns, events and respawns are skipped",
+        ),
+    ] {
+        assert!(
+            findings.contains(
+                &json!({"file":file, "line":line, "column":column, "severity":severity, "reason":reason})
+            ),
+            "{findings:?}"
+        );
+    }
+    // The converter publishes every reader finding with its original coordinates.
+    let export = ko_formats::server_export::ServerExport::open(&server, None).unwrap();
+    // Missing names and looks, two weapons, seven zones and three NPC spells, including the outer-range cast. Line 8's
+    // template is kept although its weapon is absent from ITEM (SVD-113, Q-896), so it adds a name, a look and a
+    // client-weapon warning.
+    assert!(findings.contains(
+        &json!({"file":"K_MONSTER.csv", "line":8, "column":"iWeapon1", "severity":"warning",
+        "reason":"weapon is absent from ITEM; template and weapon number kept"})
+    ));
+    let c6_missing_assets = findings
+        .iter()
+        .filter(|finding| {
+            (finding["file"] == "npc images" && finding["reason"] == "missing picture")
+                || (finding["file"] == "Quest_Talk"
+                    && finding["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.starts_with("MAP-499A ")))
+        })
+        .count();
+    assert_eq!(c6_missing_assets, 20);
+    let c7_missing_npcs = findings
+        .iter()
+        .filter(|finding| {
+            finding["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("MAP-840: NPC template"))
+        })
+        .count();
+    assert_eq!(c7_missing_npcs, 1);
+    // KOP-183 (Q-1504): the fixture has no quest menu table, so the two choice labels are reported absent.
+    let quest_labels = findings
+        .iter()
+        .filter(|finding| {
+            finding["file"] == "data/Quest_Menu_us.tbl"
+                && finding["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.starts_with("MAP-499A missing text ko.quest_menu."))
+        })
+        .count();
+    assert_eq!(quest_labels, 2);
+    // MAP-846: the fixture converts no sound table, so `ixc.seal.sound` is reported as not written.
+    let seal_sound = findings
+        .iter()
+        .filter(|finding| {
+            finding["file"] == "data/sound.tbl"
+                && finding["reason"] == "MAP-846: ixc.seal.sound is not written: no sound table was converted"
+        })
+        .count();
+    assert_eq!(seal_sound, 1);
+    // MAP-422 (Q-1615): the fixture converts no effects table, so `ko_upgrade`'s two `npc_effect`s are reported
+    // omitted.
+    let anvil_effects: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding["file"] == "data/fx.tbl")
+        .map(|finding| finding["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        anvil_effects,
+        [
+            "MAP-422: ko_upgrade outcome 1 npc_effect 10101 is not a converted effect; omitted",
+            "MAP-422: ko_upgrade outcome 2 npc_effect 10100 is not a converted effect; omitted",
+        ]
+    );
+    assert_eq!(
+        findings.len(),
+        export.findings.len()
+            + 12
+            + 2
+            + 7
+            + 3
+            + c6_missing_assets
+            + c7_missing_npcs
+            + quest_labels
+            + seal_sound
+            + anvil_effects.len(),
+        "{findings:?}"
+    );
+    for entry in export.findings {
+        let severity = match entry.severity {
+            ko_formats::server_export::Severity::Error => "error",
+            ko_formats::server_export::Severity::Warning => "warning",
+        };
+        assert!(findings.contains(&json!({
+            "file": entry.file, "line": entry.line, "column": entry.column,
+            "severity": severity, "reason": entry.reason,
+        })));
+    }
+    let expected_counts = [
+        // Lines 2, 3 and 9, and line 8 with its weapon absent from ITEM (Q-896).
+        ("K_MONSTER", 4),
+        ("K_NPCPOS", 2),
+        ("HOME", 1),
+        ("ZONE_INFO", 7),
+        ("COEFFICIENT", 24),
+        ("ITEM", 1),
+    ];
+    let conversion_report = report(&out);
+    for (table, count) in expected_counts {
+        assert_eq!(conversion_report["server"]["counts"][table]["kept_rows"], count);
+    }
+    check(convert(&client, Some(&server), &strict, &["--strict"]), 1);
+    assert_eq!(report(&strict)["server"]["findings"], Value::Array(findings));
+    assert!(!strict.join("ko1534.base").exists());
+    let bad = root.path().join("bad");
+    for bytes in [
+        b"level,level,Exp\n".as_slice(),
+        b"level,Exp\n1,\xff\n",
+        b"level\n1\n",
+        b"level,Exp,strAccountID\n",
+    ] {
+        write(&server.join("LEVEL_UP.csv"), bytes);
+        check(convert(&client, Some(&server), &bad, &[]), 2);
+        assert!(!bad.exists());
+    }
+    write(&server.join("LEVEL_UP.csv"), "level,Exp\n1,100\n");
+    for missing in ["export.toml", "ITEM.csv"] {
+        let path = server.join(missing);
+        let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        check(convert(&client, Some(&server), &bad, &[]), 2);
+        assert!(!bad.exists());
+        write(&path, original);
+    }
+    write(&server.join("export.toml"), "format = 2\n");
+    check(convert(&client, Some(&server), &bad, &[]), 2);
+    assert!(!bad.exists());
+    write(&server.join("export.toml"), "format = 1\n");
+    write(&server.join("unknown.csv"), b"unread");
+    check(convert(&client, Some(&server), &bad, &[]), 2);
+    assert!(!bad.exists());
+}
+
+#[test]
+fn t_svd_08_duplicate_report_and_choices() {
+    let root = fixture();
+    let [client, server, out, alternative] =
+        ["client", "server", "out", "alternative"].map(|name| root.path().join(name));
+    program::write_program(&client);
+    export(&server, false, false, false, false, &[]);
+    let path = server.join("K_MONSTER.csv");
+    let mut csv = fs::read_to_string(&path).unwrap();
+    let first = csv.lines().nth(1).unwrap().to_owned();
+    csv.push_str(&format!(
+        "{first}\n{}\n",
+        first.replacen(",123,100,", ",123,200,", 1)
+    ));
+    write(&path, csv);
+    check(convert(&client, Some(&server), &out, &[]), 0);
+    let report = report(&out);
+    assert_eq!(report["server"]["counts"]["K_MONSTER"]["identical_duplicates"], 1);
+    let findings = report["server"]["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|finding| finding["reason"]
+        == "duplicate key [9]: kept line 2, dropped line 5; differing columns: iHpPoint"));
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["reason"] == "duplicate key [9]: choice may differ from the stock server")
+    );
+    assert_eq!(rows(&out, "npc_combat")[0]["hp_max"].as_integer(), Some(100));
+
+    let choices = root.path().join("duplicates.toml");
+    write(&choices, "[[choices]]\ntable = 'K_MONSTER'\nkey = 9\nline = 5\n");
+    check(
+        convert(
+            &client,
+            Some(&server),
+            &alternative,
+            &["--server-choices", choices.to_str().unwrap()],
+        ),
+        0,
+    );
+    assert_eq!(
+        rows(&alternative, "npc_combat")[0]["hp_max"].as_integer(),
+        Some(200)
+    );
+}
+
+/// T-SVD-08 (SVD-117, MAP-252, Q-1332): two rows of one id with `iExp` 2900 and 29000, in either order, give
+/// `experience` 2900 and one warning naming the factor 10; a rates file setting that id to 725 gives 725; an entry
+/// naming an absent id, or the same id twice, is an error.
+#[test]
+fn t_svd_08_map_252_smallest_experience_and_svd_117_rates() {
+    let root = fixture();
+    let [client, server] = ["client", "server"].map(|name| root.path().join(name));
+    program::write_program(&client);
+    let path = server.join("K_MONSTER.csv");
+    let experience = |out: &Path| {
+        rows(out, "npc_combat")
+            .iter()
+            .find(|row| row["id"].as_integer() == Some(10))
+            .unwrap()["experience"]
+            .as_integer()
+    };
+    let warnings = |out: &Path| -> Vec<String> {
+        report(out)["server"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["reason"].as_str())
+            .filter(|reason| reason.starts_with("MAP-252"))
+            .map(str::to_owned)
+            .collect()
+    };
+    for (order, values) in [
+        ("larger first", ["29000", "2900"]),
+        ("smaller first", ["2900", "29000"]),
+    ] {
+        export(&server, false, false, false, false, &[]);
+        let csv = fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<String> = csv.lines().map(str::to_owned).collect();
+        let index = lines.iter().position(|line| line.starts_with("10,")).unwrap();
+        let template = lines.remove(index);
+        for value in values {
+            lines.push(template.replacen(",1,5,20,", &format!(",1,{value},20,"), 1));
+        }
+        write(&path, lines.join("\n") + "\n");
+        let out = root.path().join(format!("out-{order}"));
+        check(convert(&client, Some(&server), &out, &[]), 0);
+        assert_eq!(experience(&out), Some(2900), "{order}");
+        assert_eq!(
+            warnings(&out),
+            // Findings are sorted by line: the summary (line 1) precedes the template's warning.
+            [
+                "MAP-252: the export's experience was edited: 1 K_MONSTER template(s) have rows that differ in iExp; \
+                 each takes the smallest (51k §1.2, Q-1332)"
+                    .to_owned(),
+                format!(
+                    "MAP-252 template 10: its rows differ in iExp ({}, {}; factor 10); experience 2900 (Q-1332)",
+                    values[0], values[1]
+                ),
+            ],
+            "{order}"
+        );
+        // SVD-117: without the option no rates file is read and the report names none.
+        assert!(report(&out)["server"].get("rates_templates").is_none());
+    }
+
+    let rates = root.path().join("rates.toml");
+    write(
+        &rates,
+        "format = 1\nexperience = [\n  { table = 'K_MONSTER', key = 10, value = 725 },\n  { table = 'K_NPC', key = 9, value = 3 },\n]\n",
+    );
+    let out = root.path().join("out-rates");
+    check(
+        convert(
+            &client,
+            Some(&server),
+            &out,
+            &["--server-rates", rates.to_str().unwrap()],
+        ),
+        0,
+    );
+    assert_eq!(experience(&out), Some(725));
+    let npc = rows(&out, "npc_combat")
+        .into_iter()
+        .find(|row| row["id"].as_integer() == Some(100_009))
+        .unwrap();
+    assert_eq!(npc["experience"].as_integer(), Some(3));
+    assert_eq!(report(&out)["server"]["rates_templates"], 2);
+
+    let refused = root.path().join("refused");
+    for entries in [
+        "{ table = 'K_MONSTER', key = 12, value = 1 }",
+        "{ table = 'K_NPC', key = 10, value = 1 }",
+        "{ table = 'K_MONSTER', key = 10, value = 1 }, { table = 'K_MONSTER', key = 10, value = 2 }",
+        "{ table = 'K_MONSTER', key = 10, value = 2147483648 }",
+    ] {
+        write(&rates, format!("format = 1\nexperience = [{entries}]\n"));
+        let output = convert(
+            &client,
+            Some(&server),
+            &refused,
+            &["--server-rates", rates.to_str().unwrap()],
+        );
+        check(output, 2);
+        assert!(!refused.exists(), "{entries}");
+    }
+    write(&rates, "format = 1\nexperience = []\nunknown = 1\n");
+    check(
+        convert(
+            &client,
+            Some(&server),
+            &refused,
+            &["--server-rates", rates.to_str().unwrap()],
+        ),
+        2,
+    );
+    // The option requires `--server`.
+    check(
+        convert(
+            &client,
+            None,
+            &refused,
+            &["--server-rates", rates.to_str().unwrap()],
+        ),
+        2,
+    );
+}
+
+/// KOP-104 and CHA-002 (Q-1334): no starting money, experience, free points or national points are carried from
+/// the export into the profile; `characters.start_money` keeps its default 0.
+fn assert_no_start_values(package: &Path) {
+    fn visit(path: &Path, found: &mut Vec<String>) {
+        for child in fs::read_dir(path).unwrap() {
+            let path = child.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "toml") {
+                let table: Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                keys(&path.display().to_string(), &table, found);
+            }
+        }
+    }
+    fn keys(prefix: &str, table: &Table, found: &mut Vec<String>) {
+        for (key, value) in table {
+            let path = format!("{prefix}:{key}");
+            if let Some(table) = value.as_table() {
+                keys(&path, table, found);
+            }
+            found.push(path);
+        }
+    }
+    let mut found = Vec::new();
+    visit(&package.join("profile"), &mut found);
+    let start_values: Vec<_> = found
+        .iter()
+        .filter(|key| {
+            let key = key.to_ascii_lowercase();
+            let leaf = key.rsplit(':').next().unwrap();
+            // `characters.*` beyond the creation keys, or any starting money, experience, points or level.
+            (key.contains(":characters:") && !["delete", "start", "start_equipment"].contains(&leaf))
+                || (leaf.contains("start")
+                    && ["money", "exp", "points", "national", "loyalty", "level"]
+                        .iter()
+                        .any(|word| leaf.contains(word)))
+        })
+        .collect();
+    assert!(
+        start_values.is_empty(),
+        "starting values carried: {start_values:?}"
+    );
+    let characters = package.join("profile/characters.toml");
+    if characters.exists() {
+        let table: Table = toml::from_str(&fs::read_to_string(characters).unwrap()).unwrap();
+        for key in table.keys() {
+            assert!(
+                ["delete", "start", "start_equipment"].contains(&key.as_str()),
+                "characters.{key}"
+            );
+        }
+    }
+}
+
+/// MAP-259 (Q-1331): `levels` takes column 2 of the client's experience table where it holds a level and
+/// `LEVEL_UP` elsewhere; the report lists each differing level with both values, and SVD-112's warning names the
+/// levels the client table supplies. Without the client table every level is the export's.
+#[test]
+fn map_259_level_curve_from_the_client_table_and_kop_104_start_values() {
+    let root = fixture();
+    let [client, server, out, export_only] =
+        ["client", "server", "out", "export-only"].map(|name| root.path().join(name));
+    program::write_program(&client);
+    export(&server, false, false, false, false, &[]);
+    write(&server.join("LEVEL_UP.csv"), "level,Exp\n1,1\n2,1\n3,1\n4,500\n");
+    check(convert(&client, Some(&server), &export_only, &[]), 0);
+    let curve = |out: &Path| -> Vec<(i64, i64)> {
+        rows(out, "levels")
+            .iter()
+            .map(|row| {
+                (
+                    row["level"].as_integer().unwrap(),
+                    row["experience"].as_integer().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(curve(&export_only), [(1, 1), (2, 1), (3, 1), (4, 500)]);
+    let log = report(&export_only);
+    assert_eq!(
+        log["server"]["level_curve"],
+        json!({
+            "client_table": false,
+            "client_levels": 0,
+            "export_levels": 4,
+            "from_export": [1, 2, 3, 4],
+            "differing": [],
+        })
+    );
+    let edited = |log: &Value| -> Vec<String> {
+        log["server"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["reason"].as_str())
+            .filter(|reason| reason.contains("level row(s)"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        edited(&log),
+        [
+            "3 level row(s) ask 1 experience or no more than the level before (levels 1, 2, 3); the table may be edited"
+        ]
+    );
+
+    // Column 1 the level, column 2 (u32) the experience; level 5 is the client's alone.
+    write(
+        &client.join("Data/Player_experience.tbl"),
+        numeric_tbl(&[6, 6], &[vec![1, 50], vec![2, 100], vec![3, 190], vec![5, 700]]),
+    );
+    check(convert(&client, Some(&server), &out, &[]), 0);
+    assert_eq!(curve(&out), [(1, 50), (2, 100), (3, 190), (4, 500), (5, 700)]);
+    let log = report(&out);
+    assert_eq!(
+        log["server"]["level_curve"],
+        json!({
+            "client_table": true,
+            "client_levels": 4,
+            "export_levels": 4,
+            "from_export": [4],
+            "differing": [
+                { "level": 1, "client": 50, "export": 1 },
+                { "level": 2, "client": 100, "export": 1 },
+                { "level": 3, "client": 190, "export": 1 },
+            ],
+        })
+    );
+    assert_eq!(
+        edited(&log),
+        [
+            "3 level row(s) ask 1 experience or no more than the level before (levels 1, 2, 3); the table may be \
+             edited; MAP-259 takes the client's experience table for levels 1–3 (Q-1331)"
+        ]
+    );
+
+    // A gap in the merged curve stops it there, as before.
+    write(
+        &client.join("Data/Player_experience.tbl"),
+        numeric_tbl(&[6, 6], &[vec![1, 50], vec![6, 900]]),
+    );
+    let gap = root.path().join("gap");
+    check(convert(&client, Some(&server), &gap, &[]), 0);
+    assert_eq!(curve(&gap), [(1, 50), (2, 1), (3, 1), (4, 500)]);
+    assert!(
+        report(&gap)["server"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["file"] == "data/player_experience.tbl"
+                    && finding["severity"] == "error"
+                    && finding["reason"] == "missing preceding level 5"
+            })
+    );
+
+    for package in [&out, &export_only] {
+        assert_no_start_values(&package.join("ko1534.base"));
+    }
+}
+
+#[test]
+fn c5_server_profile_tables() {
+    let root = fixture();
+    let [client_root, server, real, shifted, absent] =
+        ["client", "server", "real", "shifted", "absent"].map(|name| root.path().join(name));
+    client(&client_root);
+    export(&server, false, false, false, false, C5_EXPORT);
+    for name in C5_UNREAD {
+        write(&server.join(format!("{name}.csv")), [0xff]);
+    }
+    // In reversed column order the two rows still share the named production key.
+    write(
+        &server.join("MAKE_ITEM_LARECODE.csv"),
+        "sGereralItem,sMagicItem,sLareItem,byLevelGrade\n3,2,-1,5\n30,20,-10,5\n",
+    );
+    check(convert(&client_root, Some(&server), &real, &[]), 0);
+
+    let package = real.join("ko1534.base");
+    let descriptor: Table =
+        toml::from_str(&fs::read_to_string(package.join("package.toml")).unwrap()).unwrap();
+    let engine_rules = cs_pack_core::FolderRules::default();
+    for &(stock, header, fixture_rows) in C5_EXPORT {
+        let name = format!(
+            "ko/{}",
+            match stock {
+                "MAKE_ITEM_GRADECODE" => "make_grade".into(),
+                "MAKE_ITEM_LARECODE" => "make_code".into(),
+                _ => stock.to_ascii_lowercase(),
+            }
+        );
+        let id = format!("tables/{name}.toml");
+        let role = descriptor
+            .get("roles")
+            .and_then(|roles| roles.as_table())
+            .and_then(|roles| {
+                roles.iter().find(|(_, paths)| {
+                    paths
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|path| path.as_str() == Some(&id))
+                })
+            })
+            .map(|(role, _)| role.as_str());
+        assert_eq!(
+            role.unwrap_or_else(|| engine_rules.role_for(&id.parse().unwrap()).as_str()),
+            "server",
+            "{id}"
+        );
+
+        let fields: Vec<String> = match stock {
+            "MAKE_ITEM_GRADECODE" => std::iter::once("code".into())
+                .chain((1..=9).map(|i| format!("grade_{i}")))
+                .collect(),
+            "MAKE_WEAPON" | "MAKE_DEFENSIVE" => std::iter::once("band".into())
+                .chain((1..=12).map(|i| format!("class_{i}")))
+                .collect(),
+            "MAKE_ITEM_LARECODE" => ["band", "rare", "magic", "general"].map(String::from).to_vec(),
+            _ => header.split(',').map(str::to_ascii_lowercase).collect(),
+        };
+        let mut cells = fixture_rows[0].split(',').chain(std::iter::repeat("0"));
+        let expected: Table = fields
+            .iter()
+            .map(|field| {
+                let raw = cells.next().unwrap();
+                let value = match field.as_str() {
+                    "angle" | "enddamage" => 0.into(),
+                    "name" | "enname" | "krname" | "description" => raw.into(),
+                    _ => raw.parse::<i64>().unwrap().into(),
+                };
+                (field.clone(), value)
+            })
+            .collect();
+        assert_eq!(rows(&real, &name), std::slice::from_ref(&expected), "{name}");
+        let schema: Table =
+            toml::from_str(&fs::read_to_string(package.join(cs_profile::schema_file_id(&name))).unwrap())
+                .unwrap();
+        let columns = schema["column"].as_array().unwrap();
+        assert_eq!(columns.len(), fields.len());
+        for (i, (column, field)) in columns.iter().zip(fields).enumerate() {
+            assert_eq!(column["name"].as_str(), Some(field.as_str()));
+            assert_eq!(
+                column.get("key").and_then(toml::Value::as_bool),
+                (i == 0).then_some(true)
+            );
+            let ty = if i == 0 && stock.starts_with("MAKE_") {
+                assert_eq!(column["min"].as_integer(), Some(0));
+                assert_eq!(column["max"].as_integer(), Some(255));
+                "u32"
+            } else if expected[&field].is_str() {
+                "string"
+            } else {
+                "i32"
+            };
+            assert_eq!(column["type"].as_str(), Some(ty), "{name}.{field}");
+        }
+    }
+
+    let report_real = report(&real);
+    let findings = report_real["server"]["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| {
+        f["reason"]
+            .as_str()
+            .unwrap()
+            .contains("real reading; 1 of 1 valid rows")
+    }));
+    assert!(findings.iter().any(|f| {
+        f["file"] == "MAKE_ITEM_LARECODE.csv"
+            && f["reason"]
+                .as_str()
+                .unwrap()
+                .contains("kept line 2, dropped line 3")
+    }));
+    for name in C5_UNREAD {
+        assert_eq!(
+            report_real["server"]["accepted_not_read"][name],
+            format!("{name}.csv")
+        );
+    }
+    let not_converted = report_real["server"]["not_converted"].as_object().unwrap();
+    assert!(!not_converted.contains_key("production tables"));
+    assert!(!not_converted.contains_key("MAGIC and MAGIC_TYPE1–8"));
+
+    write(
+        &server.join("MAGIC_TYPE3.csv"),
+        "iNum,Radius,Angle,DirectType,FirstDamage,EndDamage,TimeDamage,Duration,Attribute\n101,2,4,-5,-7,8,9,0,0\n",
+    );
+    check(convert(&client_root, Some(&server), &shifted, &[]), 0);
+    assert_eq!(output_files(&package), output_files(&shifted.join("ko1534.base")));
+    let report_shifted = report(&shifted);
+    assert!(
+        report_shifted["server"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| {
+                f["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("shifted reading; 0 of 1 valid rows")
+            })
+    );
+
+    for &(stock, _, _) in C5_EXPORT
+        .iter()
+        .filter(|(stock, _, _)| stock.starts_with("MAGIC"))
+    {
+        fs::remove_file(server.join(format!("{stock}.csv"))).unwrap();
+    }
+    check(convert(&client_root, Some(&server), &absent, &[]), 0);
+    let report_absent = report(&absent);
+    for (stock, evidence) in [
+        ("MAGIC", "Type1=27, Type2=28"),
+        ("MAGIC_TYPE1", "HitRate=3, Hit=4"),
+        ("MAGIC_TYPE2", "AddRange=5, NeedArrow=6"),
+        ("MAGIC_TYPE3", "Duration=6, Attribute=7"),
+        ("MAGIC_TYPE4", "DiseaseR=24, PoisonR=25"),
+        ("MAGIC_TYPE5", "no client detail table"),
+        ("MAGIC_TYPE8", "no client detail table"),
+    ] {
+        let file = json!(format!("{stock}.csv"));
+        assert!(
+            report_absent["server"]["absent_optional_tables"]
+                .as_array()
+                .unwrap()
+                .contains(&file)
+        );
+        assert!(
+            report_absent["server"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| { f["file"] == file && f["reason"].as_str().unwrap().contains(evidence) })
+        );
+        assert!(
+            !absent
+                .join(format!(
+                    "ko1534.base/tables/ko/{}.toml",
+                    stock.to_ascii_lowercase()
+                ))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn map_586_map_632_map_635_map_722_map_883_map_884_c6_package() {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    write(
+        &client_root.join("data/Zones.tbl"),
+        zone_fixture::conversion_table_with_ids(20, (210, 0), 550),
+    );
+    let mut cloak = Vec::new();
+    for word in [7_i32, 6, 7, 6, 6, 6, 6, 6, 2] {
+        cloak.extend(word.to_le_bytes());
+    }
+    for (id, name, price, grade, points, tier) in [
+        (0_i32, "fixture A", 500_i32, 2_i32, 600_i32, 8_i32),
+        (101, "fixture B", 0, 3, 700, 2),
+    ] {
+        cloak.extend(id.to_le_bytes());
+        cloak.extend((name.len() as i32).to_le_bytes());
+        cloak.extend(name.as_bytes());
+        for number in [price, 0, grade, points, tier] {
+            cloak.extend(number.to_le_bytes());
+        }
+    }
+    write(&client_root.join("data/Cloak.tbl"), encrypt_tbl(cloak));
+    // MAP-585, KOP-216 (Q-1162): the king's symbol.
+    write(&client_root.join("Symbol_US/S_0_4_0.DXT"), zone_fixture::dxt());
+
+    export(
+        &server,
+        false,
+        false,
+        false,
+        false,
+        &[
+            (
+                "MONSTER_CHALLENGE",
+                "sIndex,bLevelMin,bLevelMax",
+                &["1,20,39", "2,40,80"],
+            ),
+            (
+                "MONSTER_CHALLENGE_SUMMON_LIST",
+                "sIndex,bLevel,bStage,bStageLevel,sTime,sSid,sCount,sPosX,sPosZ,bRange",
+                &[
+                    "13,2,1,,310,9,8,81,93,20",
+                    "14,3,2,,31,9,3,73,88,4",
+                    "15,1,1,,99,9,2,42,47,2",
+                ],
+            ),
+        ],
+    );
+    let path = server.join("ZONE_INFO.csv");
+    let mut zones = fs::read_to_string(&path).unwrap();
+    zones.push_str("21,sample.smd,400,500\n55,sample.smd,400,500\n");
+    write(&path, zones);
+
+    check(
+        convert(&client_root, Some(&server), &out, &["--ko-neutral-town"]),
+        0,
+    );
+    assert_eq!(rows(&out, "clan_duties").len(), 11);
+    assert_eq!(rows(&out, "clan_tiers").len(), 12);
+    assert_eq!(rows(&out, "rankings").len(), 5);
+    let homes = rows(&out, "nation_homes");
+    assert_eq!(
+        homes[0]["area"].as_array().unwrap(),
+        &[12.0, -18.0, 16.0, -13.0].map(toml::Value::Float)
+    );
+    assert_eq!(
+        homes[1]["area"].as_array().unwrap(),
+        &[20.0, -24.0, 22.0, -21.0].map(toml::Value::Float)
+    );
+    let zones = rows(&out, "zones");
+    let town = zones
+        .iter()
+        .find(|row| row["id"].as_integer() == Some(210))
+        .unwrap();
+    assert_eq!(town["hostility"].as_integer(), Some(0));
+    assert_eq!(town["trade_other_nations"].as_bool(), Some(true));
+    let profile_dir = out.join("ko1534.base/profile");
+    let profile: Table =
+        toml::from_str(&fs::read_to_string(profile_dir.join("profile.toml")).unwrap()).unwrap();
+    assert!(
+        profile["parts"]["values"]
+            .as_array()
+            .unwrap()
+            .contains(&"helper_world".into())
+    );
+    let helper: Table =
+        toml::from_str(&fs::read_to_string(profile_dir.join("world/helper.toml")).unwrap()).unwrap();
+    let expected: Table = toml::from_str(
+        r#"
+[town]
+enabled = true
+cooldown = 0
+server_checks = true
+refuse_zones = [840]
+min_hp_percent = 50
+hp_exempt_zones = [550]
+sources = ["table", "start"]
+points = [{ zone = 550, nation = 0, to_zone = 210, area = [306, -352, 306, -352], whole_metres = true }]
+[recommend]
+cooldown = 10
+"#,
+    )
+    .unwrap();
+    assert_eq!(helper, expected);
+    let report = report(&out);
+    for key in [
+        "town.points / town.sources",
+        "town.enabled / town.cooldown / town.server_checks",
+        "town.refuse_zones / town.min_hp_percent / town.hp_exempt_zones",
+        "recommend.cooldown",
+    ] {
+        assert!(
+            report["server"]["tables_waiting"]
+                .as_object()
+                .unwrap()
+                .get(key)
+                .is_none()
+        );
+    }
+
+    let social: Table =
+        toml::from_str(&fs::read_to_string(profile_dir.join("social.toml")).unwrap()).unwrap();
+    let expected: Table =
+        toml::from_str(r#"title_symbols = [{ title = 1, texture = "ko/symbol/title_1.ktx2" }]"#).unwrap();
+    assert_eq!(social["clans"]["title_symbols"], expected["title_symbols"]);
+
+    let designs = rows(&out, "clan_cloaks");
+    assert_eq!(designs[0]["id"].as_integer(), Some(10_000));
+    let prices = rows(&out, "clan_cloak_prices");
+    assert_eq!(prices[0]["listed"].as_bool(), Some(false));
+    assert_eq!(prices[1]["clan_points"].as_integer(), Some(700));
+    let waves = rows(&out, "war_waves");
+    assert_eq!(waves.len(), 2);
+    assert_eq!(waves[0]["war"].as_integer(), Some(5));
+    assert_eq!(waves[1]["war"].as_integer(), Some(6));
+    assert_eq!(waves[1]["at"].as_integer(), Some(31));
+    assert_eq!(waves[1]["z"].as_float(), Some(-88.0));
+    assert_pkg_034_world_files(&out.join("ko1534.base"));
+    build_and_release(root.path(), &out);
+}
+
+/// TST-044 (Q-1532, PKG-034, BLS-050, Q-1530): every `profile/world/` file is role server, the sale board's server
+/// keys and KOP-192's world weather are there, and no server-marked board or war wave key is in a `both` file.
+fn assert_pkg_034_world_files(package: &Path) {
+    let descriptor: Table =
+        toml::from_str(&fs::read_to_string(package.join("package.toml")).unwrap()).unwrap();
+    let rules = cs_pack_core::FolderRules::default();
+    let mut world = Vec::new();
+    let profile = package.join("profile/world");
+    for entry in fs::read_dir(&profile).unwrap() {
+        let id = format!("profile/world/{}", entry.unwrap().file_name().to_str().unwrap());
+        let declared = descriptor
+            .get("roles")
+            .and_then(toml::Value::as_table)
+            .and_then(|roles| {
+                roles.iter().find(|(_, paths)| {
+                    paths
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|path| path.as_str() == Some(&id))
+                })
+            })
+            .map(|(role, _)| role.clone());
+        let role = declared.unwrap_or_else(|| rules.role_for(&id.parse().unwrap()).as_str().to_owned());
+        assert_eq!(role, "server", "{id}");
+        world.push(id);
+    }
+    for id in ["profile/world/boards.toml", "profile/world/weather.toml"] {
+        assert!(world.iter().any(|file| file == id), "{id} missing: {world:?}");
+    }
+    let read =
+        |id: &str| -> Table { toml::from_str(&fs::read_to_string(package.join(id)).unwrap()).unwrap() };
+    let boards = read("profile/boards.toml");
+    let world_boards = read("profile/world/boards.toml");
+    for key in ["anywhere", "posts", "per_character", "lifetime", "sweep"] {
+        assert!(boards["sale_board"].get(key).is_none(), "sale_board.{key}");
+        assert!(world_boards["sale_board"].get(key).is_some(), "sale_board.{key}");
+    }
+    let war = read("profile/war.toml");
+    for key in ["waves_alive_max", "waves_per_tick"] {
+        assert!(war.get(key).is_none(), "war.{key}");
+    }
+    let weather = read("profile/world/weather.toml");
+    assert!(weather["weather"].get("interval").is_none());
+    assert_eq!(weather["weather"]["presets"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn t_map_552_nqs_020_kop_184_events_and_coupon_pack() {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    export(
+        &server,
+        false,
+        false,
+        false,
+        false,
+        &[(
+            "COUPON_SERIAL_LIST",
+            "strSerialNum",
+            &["Example", "example", "Example", "123456789012345678901"],
+        )],
+    );
+    write(
+        &server.join("maps/1.evt"),
+        b"EVENT 1100\nA CHECK_EDITBOX\nE RETURN",
+    );
+    write(&server.join("maps/2.evt"), b"EVENT 1\nEVENT 2\n");
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+    let package = out.join("ko1534.base");
+    let load = |name| fs::read(package.join(name)).unwrap();
+    let zone = cs_formats::zone_server::ZoneServer::from_slice(&load("zones/10.cszsrv")).unwrap();
+    assert_eq!(zone.events.as_deref(), Some("events/10.csevt"));
+    let global = cs_formats::events::EventSet::from_slice(&load("events/global.csevt")).unwrap();
+    assert!(global.events.is_empty());
+    let rejected = cs_formats::events::EventSet::from_slice(&load("events/20.csevt")).unwrap();
+    assert!(rejected.events.is_empty());
+    let set = cs_formats::events::EventSet::from_slice(&load("events/10.csevt")).unwrap();
+    assert_eq!(set.events[0].id, 1100);
+    assert_eq!(
+        set.events[0].conditions[0]["name"].as_str(),
+        Some("ko_coupon_unlisted")
+    );
+    let coupons: Table = toml::from_slice(&load("tables/ko/coupon_serials.toml")).unwrap();
+    let serials: Vec<_> = coupons["row"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["serial"].as_str().unwrap())
+        .collect();
+    assert_eq!(serials, ["Example", "example"]);
+    build_and_release(root.path(), &out);
+}
+
+/// ISV-082: every recipe branch names one of its service's outcomes (never 0), sets only a defined state, consumes
+/// only the service's roles and grants only a drop table, as the server checks at start-up.
+fn assert_recipe_branches(pack: &std::path::Path) {
+    let table = |name: &str| -> Vec<toml::Table> {
+        let data: toml::Table =
+            toml::from_str(&fs::read_to_string(pack.join(format!("tables/{name}.toml"))).unwrap()).unwrap();
+        data["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_table().unwrap().clone())
+            .collect()
+    };
+    let ids = |rows: &[toml::Table]| -> std::collections::BTreeSet<i64> {
+        rows.iter().map(|row| row["id"].as_integer().unwrap()).collect()
+    };
+    let services = table("item_services");
+    let states = if pack.join("tables/item_states.toml").is_file() {
+        ids(&table("item_states"))
+    } else {
+        Default::default()
+    };
+    let drops = ids(&table("drop_tables"));
+    for recipe in table("service_recipes") {
+        let service = services
+            .iter()
+            .find(|row| row["id"] == recipe["service"])
+            .expect("recipe service");
+        let field = |row: &toml::Table, key: &str| -> std::collections::BTreeSet<i64> {
+            row.get(key)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|entry| {
+                    entry[if key == "outcomes" { "id" } else { "role" }]
+                        .as_integer()
+                        .unwrap()
+                })
+                .collect()
+        };
+        let (outcomes, roles) = (field(service, "outcomes"), field(service, "inputs"));
+        for name in ["success", "failure"] {
+            let branch = recipe[name].as_table().unwrap();
+            let at = format!("recipe ({}, {}) {name}", recipe["service"], recipe["id"]);
+            assert!(
+                outcomes.contains(&branch["outcome"].as_integer().unwrap()),
+                "{at}: outcome"
+            );
+            if let Some(state) = branch.get("set_state").and_then(toml::Value::as_integer) {
+                assert!(state == 0 || states.contains(&state), "{at}: set_state");
+            }
+            for role in branch["consume"].as_array().unwrap() {
+                assert!(roles.contains(&role.as_integer().unwrap()), "{at}: consume");
+            }
+            if let Some(grant) = branch.get("grant_table").and_then(toml::Value::as_integer) {
+                assert!(drops.contains(&grant), "{at}: grant_table");
+            }
+        }
+    }
+}

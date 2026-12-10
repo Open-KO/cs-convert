@@ -1,0 +1,72 @@
+# KOP-180–191
+[quests]
+reset_hour = 0
+reset_weekday = 1
+npc_first = "pending"
+npc_more = true
+# KOP-183 (Q-1142): the stock client never lists a complete quest at its NPC.
+npc_list_done = false
+complete_needs_npc = true
+max_active = 50
+kill_credit = "party"
+offer_below = 5
+offer_on_experience = true
+# KOP-183 (Q-1140): no automatic offer before quest 500 is complete.
+offer_requires = { quest = 500, status = "done" }
+# KOP-183 (Q-1504): the viewer's accept and close labels; completion (text 4230) from the quest menu texts.
+label_accept = "ko.ui.quest_viewer.btn_accept"
+label_complete = "ko.quest_menu.4230"
+label_decline = "ko.ui.quest_viewer.btn_close"
+
+[events]
+max_depth = 16
+max_steps = 1024
+on_login = 0
+on_level = 0
+
+[dialogue]
+max_runs = 10
+
+[party]
+same_zone = true
+cross_nation = true
+share_range = 50
+max_size = 8
+members_invite = false
+anyone_disbands = false
+# NQS-061, KOP-186 (Q-1441): the stock server reserves no party place for a pending invitation.
+reserve_invites = false
+invite_timeout = 60
+invite_interval = 1
+leader_leaves = "promote"
+zone_change = "leave"
+disconnect_grace = 0
+vitals_interval = 0.2
+positions_interval = 0
+chat_scope = "world"
+loot_modes = []
+
+[board]
+scope = "nation"
+message_max = 30
+class_lines = [[101, 201], [102, 202], [103, 203], [104, 204]]
+level_bands = [[1, 10], [11, 20], [21, 30], [31, 40], [41, 50], [51, 60], [61, 70], [71, 80]]
+page_size = 12
+entry_lifetime = 0
+join_timeout = 60
+advert_interval = 0
+
+[object]
+# KOP-191 (Q-1574): the stock server checks 10 m horizontally from the record and answers nothing beyond.
+range = 10
+
+[warp]
+always_list = true
+list_all = true
+price_mode = "required"
+
+[ko.party]
+server_band = true
+
+[ko.scripts]
+councillor_entry = false

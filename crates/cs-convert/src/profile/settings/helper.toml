@@ -1,0 +1,49 @@
+name = "helper"
+root = "group_option"
+tab = "btn_option"
+open_on = []
+on_close = "apply"
+on_page_change = "keep"
+reopen = "first"
+on_close_by = { toggle = "discard" }
+stats_line = { control = "txt_frame_ver", text = "ko.text.7441", interval = 1 }
+
+pages = [
+  { id = "game", group = "group_option_game", title = "ko.text.7351", selector = { template = "group_help_menu/btn_help_menu_default", entry = 0, mark = "chosen" } },
+  { id = "graphic", group = "group_option_grapic", title = "ko.text.7352", selector = { template = "group_help_menu/btn_help_menu_default", entry = 1, mark = "chosen" } },
+  { id = "sound", group = "group_option_sound", title = "ko.text.7353", selector = { template = "group_help_menu/btn_help_menu_default", entry = 2, mark = "chosen" } },
+  { id = "pet", group = "group_option_pet", title = "ko.text.7354", selector = { template = "group_help_menu/btn_help_menu_default", entry = 3, mark = "chosen" } },
+]
+
+controls = [
+  { kind = "toggle", control = "group_option_game/btn_state_seed", setting = "helper.mute_messages" },
+  { kind = "toggle", control = "group_option_game/btn_state_quest", setting = "helper.mute_quest_talks" },
+  { kind = "toggle", control = "group_option_game/btn_state_trade", setting = "social.refuse_trade" },
+  { kind = "toggle", control = "group_option_game/btn_state_party", setting = "social.refuse_party" },
+  { kind = "toggle", control = "group_option_game/btn_state_whisper", setting = "social.block_whispers" },
+  { kind = "toggle", control = "group_option_game/btn_state_chat", setting = "interface.chat_enabled", on = false, off = true },
+  { kind = "toggle", control = "group_option_game/btn_state_infomation", setting = "interface.info_enabled", on = false, off = true },
+  { kind = "toggle", control = "group_option_game/btn_state_minimenu", setting = "interface.mini_menu", on = false, off = true },
+  { kind = "toggle", control = "group_option_game/btn_state_input", setting = "custom.buff_line_unlocked", immediate = true, click_sets = [{ setting = "interface.buffs_per_row", value = 20 }] },
+  { kind = "slider", control = "group_option_game/scroll_buff_line", setting = "interface.buffs_per_row", immediate = true, positions = [0, 20], enable_if = { setting = "custom.buff_line_unlocked", equals = true } },
+  { kind = "value", control = "group_option_game/txt_BuffLine", setting = "interface.buffs_per_row", format = "ko.settings.number" },
+  { kind = "toggle", control = "group_option_grapic/btn_state_weaponeffect", setting = "effects.weapon_effects" },
+  { kind = "toggle", control = "group_option_grapic/btn_state_shadow", setting = "video.shadows" },
+  { kind = "toggle", control = "group_option_grapic/btn_state_movie", setting = "custom.play_movies" },
+  { kind = "slider", control = "group_option_grapic/scroll_sight", setting = "video.view_distance", positions = [0, 384], offset = 128, scale = 1 },
+  { kind = "toggle", control = "group_option_grapic/btn_state_windowmode", setting = "video.window_mode", on = "windowed", off = "fullscreen" },
+  { kind = "stepper", setting = "video.resolution", prev = "group_option_grapic/btn_left_resolution", next = "group_option_grapic/btn_right_resolution", label = "group_option_grapic/img_back_resolution/str_output_resolution", format = "ko.settings.resolution", wrap = false },
+  { kind = "toggle", control = "group_option_sound/btn_state_bgm", setting = "audio.music" },
+  { kind = "toggle", control = "group_option_sound/btn_state_effectsound", setting = "audio.effects" },
+  { kind = "toggle", control = "group_option_sound/btn_state_duplication", setting = "custom.sound_duplicate" },
+  { kind = "toggle", control = "group_option_pet/btn_pet_balloon", setting = "familiar.hide_balloons" },
+  { kind = "toggle", control = "group_option_pet/btn_pet_count_loot", setting = "familiar.loot_stackable" },
+  { kind = "number", control = "group_option_pet/edit_pet_loot_money", setting = "familiar.loot_min_value", commit = "group_option_pet/btn_pet_loot_money" },
+  { kind = "slider", control = "group_option_pet/scroll_pet_alpha", setting = "custom.pet_alpha", positions = [0, 10], offset = 0, scale = 1 },
+]
+
+commands = [
+  { control = "btn_save", command = "apply" },
+  { control = "btn_close", command = "close" },
+  { control = "group_option_grapic/btn_font_clean", command = "clear_glyphs" },
+]

@@ -1,0 +1,16 @@
+local function repair_price(character, item, instance, price_percent)
+    -- KOP-123, KOP-130: refuse irreparable items with either pricing formula.
+    local maximum = item.durability_max or 0
+    if maximum <= 1 or item.kind == 255 or (item.ko_stack or 0) ~= 0 or item.ko_sale == 2 then return 0 end
+    local price = item.price or 0
+    -- KOP-129: server mode uses the server price with the same formula.
+    if REPAIR_RULE == 1 then
+        price = server_price(item)
+    end
+    -- KOP-123: evaluate in f64 in this order. The profile's repair percent is 100.
+    local base = (price - 10) / 10000 + price^0.82
+    local missing = (maximum - instance.durability) / maximum
+    return bounded_money(base * missing * (if PREMIUM == 1 then 0.5 else 1))
+end
+
+return {repair_price = repair_price}

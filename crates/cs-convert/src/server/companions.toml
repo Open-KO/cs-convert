@@ -1,0 +1,33 @@
+# FMS-150 server values from KOP-040 §5 and KOP-265 (Q-978).
+[familiars]
+satiety_start = 10000
+satiety_decay = 50
+hungry_refuses = true
+experience_percent = 10
+death_loss = 5
+revive_hp = 10
+revive_delay = 30.0
+dismiss_on_owner_death = true
+follow_zone = true
+summon_at_login = false
+zones = []
+loot_range = 50.0
+owner_range = 100.0
+loot_interval = 1.0
+loot_consumes = 0
+loot_fallback = "protect"
+name_max = 16
+name_chars = "ascii"
+unique_names = true
+max_per_character = 5
+
+# KOP-040 §5.
+[guards]
+max = 1
+dismiss_on_owner_death = false
+
+[companions]
+command_range = 100.0
+leash = 40.0
+speech_interval = 5.0
+monsters_search = false

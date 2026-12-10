@@ -1,0 +1,67 @@
+# MAP-400 and KOP-124.
+[[row]]
+id = 0
+key = "worn"
+kind = "worn"
+
+[[row]]
+id = 1
+key = "bag"
+kind = "bag"
+size = 28
+
+[[row]]
+id = 2
+key = "bag_holders"
+kind = "extra"
+size = 2
+accept = "ko_wear = 25"
+locked_out = true
+destroy = false
+trade = false
+sell = false
+repair = false
+use = false
+
+[[row]]
+id = 3
+key = "magic_bag_1"
+kind = "extra"
+size = 12
+enabled_by = { area = 2, index = 0 }
+destroy = false
+repair = false
+
+[[row]]
+id = 4
+key = "magic_bag_2"
+kind = "extra"
+size = 12
+enabled_by = { area = 2, index = 1 }
+destroy = false
+repair = false
+
+[[row]]
+id = 5
+key = "storage"
+kind = "storage"
+size = 192
+pages = 8
+weight = false
+
+# MAP-746
+[[row]]
+id = 6
+key = "familiar"
+kind = "companion"
+size = 7
+pages = 1
+weight = false
+trade = false
+sell = false
+destroy = false
+distinct = "kind"
+place_accept = [
+    "ko_wear = 21", "ko_wear = 22", "ko_wear = 23",
+    "ko_wear = 26", "ko_wear = 26", "ko_wear = 26", "ko_wear = 26",
+]

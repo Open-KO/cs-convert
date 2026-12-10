@@ -1,0 +1,182 @@
+# MAP-837, MAP-841, MAP-846
+[ixc.preview]
+tabs = [
+  { tab = 0, kind = "item", sub_tabs = [{ sub_tab = 0, label = "ko.text.15118" }, { sub_tab = 1, label = "ko.text.15119" }] },
+  { tab = 1, kind = "form", sub_tabs = [{ sub_tab = 0, label = "ko.text.15121" }] },
+]
+tab_marker = "img_temp"
+subtab_label_controls = ["img_0/string", "img_1/string", "img_2/string", "img_3/string"]
+# Q-1190: the stock 40 degrees, mirrored as IWN-023's `turn` (MAP-010).
+start_angle = -40
+turn_speed = 40
+height = 2.1
+light = { position = [0, 2, 10], colour = 0xffdcffdc, attenuation = 0.5, range = 100 }
+page_format = "ko.preview.page"
+store_action = { action = "server", arg = "mall", confirm = "ko.mall.confirm_open" }
+
+[ixc.showcase]
+name_controls = ["str_text_background", "str_text"]
+fade_in = 0.8
+hold = 3.04
+fade_out = 0.64
+
+[ixc.form]
+group_text = "ko.text.10350"
+in_form_text = "ko.text.10353"
+level_text = "ko.text.10351"
+confirm = "ko.text.10352"
+group_colour = 0xff8080ff
+group_colour_low = 0xffff00ff
+row_colour = 0xefffffff
+focus_colour = 0xffffff00
+focus_margin = 2
+empty_groups = true
+
+[ixc.seal]
+intro = "ko.text.14030"
+confirm_seal = "ko.text.14035"
+confirm_unseal = "ko.text.14036"
+slot_format = "ko.seal.slot"
+slot_empty = "ko.seal.empty"
+money_format = "ko.seal.money"
+code_missing = "ko.text.1511"
+no_slot = "ko.text.1513"
+sealed = "ko.text.14031"
+seal_failed = "ko.text.14032"
+released = "ko.text.14033"
+release_failed = "ko.text.14034"
+info_failed = "ko.text.7045"
+ok_colour = 0xff0000ff
+error_colour = 0xffff0000
+info_interval = 3
+progress_format = "{value:.0}"
+refused_states = [{ state = 3, text = "ko.text.10760", colour = 0xff9b9bff }]
+code_cancellable = false
+
+[ixc.fortune]
+greeting = "ko.fortune.greeting"
+cycle = 10
+fade_strings = { pick = ["str_1_1", "str_1_2"], card = ["str_2_1", "str_2_2"], result = ["str_3_1", "str_3_2", "str_3_3"] }
+rate = 1.8
+pick_offset = 20
+light = { base = 0.05, amplitude = 0.05, speed = 0.1667 }
+final_hold = 0.4
+escape = false
+
+[ixc.windows.showcase]
+
+[ixc.windows.form_choice.ids]
+list_form = "list_monster"
+[ixc.windows.preview.ids]
+btn_subtab_0 = "btn_subtab0"
+btn_subtab_1 = "btn_subtab1"
+btn_subtab_2 = "btn_subtab2"
+btn_subtab_3 = "btn_subtab3"
+btn_subtab_4 = "btn_subtab4"
+btn_subtab_5 = "btn_subtab5"
+btn_subtab_6 = "btn_subtab6"
+btn_subtab_7 = "btn_subtab7"
+area_model = "area_chr"
+[ixc.windows.preview_tabs.ids]
+btn_tab_0 = "btn_tab0"
+btn_tab_1 = "btn_tab1"
+btn_tab_2 = "btn_tab2"
+btn_tab_3 = "btn_tab3"
+btn_tab_4 = "btn_tab4"
+btn_tab_5 = "btn_tab5"
+[ixc.windows.char_seal.ids]
+# MAP-832 (Q-1276): canonical keys, unqualified; HUD-008 applies them inside both `base_pick` and `base_release`.
+base_start = "base_sealing"
+text_intro = "base_sealing/str_text"
+btn_seal = "base_sealing/btn_ok"
+btn_unseal = "base_sealing/btn_cancle"
+base_pick = "base_chr_select"
+base_code = "base_input_id"
+edit_code = "edit_id"
+btn_confirm = "base_input_id/btn_ok"
+btn_slot_0 = "btn_1"
+btn_slot_1 = "btn_2"
+btn_slot_2 = "btn_3"
+btn_cancel = "btn_cancle"
+
+[ixc.windows.char_seal_items.ids]
+area_input = "area_upgrade"
+text_money = "text_gold"
+
+[ixc.windows.fortune.ids]
+base_pick = "base_1"
+base_card = "base_2"
+base_result = "base_3"
+img_light = "img_cardback_light"
+img_card_flying = "img_card2"
+img_card = "img_card3"
+img_card_frame = "img_card_name"
+str_title = "str_card_name"
+str_greeting = "str_2_1"
+str_hint = "str_1_2"
+btn_card_0 = "btn_card1"
+btn_card_1 = "btn_card2"
+btn_card_2 = "btn_card3"
+btn_card_3 = "btn_card4"
+btn_card_4 = "btn_card5"
+btn_card_5 = "btn_card6"
+btn_card_6 = "btn_card7"
+btn_card_7 = "btn_card8"
+btn_card_8 = "btn_card9"
+btn_card_9 = "btn_card10"
+btn_card_10 = "btn_card11"
+btn_card_11 = "btn_card12"
+btn_card_12 = "btn_card13"
+btn_card_13 = "btn_card14"
+str_line_0 = "str_3_1"
+str_line_1 = "str_3_2"
+str_line_2 = "str_3_3"
+img_star_0 = "img_star1"
+img_star_1 = "img_star2"
+img_star_2 = "img_star3"
+img_star_3 = "img_star4"
+img_star_4 = "img_star5"
+
+[ixc.cells.preview]
+entries = ["0", "1", "2", "3", "4", "5"]
+entry_names = ["text_0", "text_1", "text_2", "text_3", "text_4", "text_5"]
+entry_texts = ["text_0_contents", "text_1_contents", "text_2_contents", "text_3_contents", "text_4_contents", "text_5_contents"]
+
+[ixc.cells.char_seal_items]
+copy = ["a_slot_0", "a_slot_1", "a_slot_2", "a_slot_3", "a_slot_4", "a_slot_5", "a_slot_6", "a_slot_7", "a_slot_8", "a_slot_9", "a_slot_10", "a_slot_11", "a_slot_12", "a_slot_13", "a_slot_14", "a_slot_15", "a_slot_16", "a_slot_17", "a_slot_18", "a_slot_19", "a_slot_20", "a_slot_21", "a_slot_22", "a_slot_23", "a_slot_24", "a_slot_25", "a_slot_26", "a_slot_27"]
+copy_counts = ["s_count_0", "s_count_1", "s_count_2", "s_count_3", "s_count_4", "s_count_5", "s_count_6", "s_count_7", "s_count_8", "s_count_9", "s_count_10", "s_count_11", "s_count_12", "s_count_13", "s_count_14", "s_count_15", "s_count_16", "s_count_17", "s_count_18", "s_count_19", "s_count_20", "s_count_21", "s_count_22", "s_count_23", "s_count_24", "s_count_25", "s_count_26", "s_count_27"]
+
+[ixc.seal.tooltip]
+replace = true
+rows = [
+  { text = "ko.seal.tooltip.4586", align = "left" },
+  { text = "ko.seal.tooltip.4587", align = "left" },
+  { text = "ko.seal.tooltip.4588", align = "left" },
+  { text = "ko.seal.tooltip.14028", align = "left" },
+  { text = "ko.seal.tooltip.14029", align = "left" },
+]
+
+[ixc.seal.info]
+strings = [
+  { control = "str_1", text = { literal = "{level}" } },
+  { control = "str_2", text = { literal = "{name}" } },
+  { control = "str_3", text = { literal = "{race}" } },
+  { control = "str_4", text = { literal = "{class}" } },
+  { control = "str_5", text = { literal = "{stat:str}" } },
+  { control = "str_6", text = { literal = "{stat:dex}" } },
+  { control = "str_7", text = { literal = "{stat:sta}" } },
+  { control = "str_8", text = { literal = "{stat:int}" } },
+  { control = "str_9", text = { literal = "{stat:cha}" } },
+  { control = "str_10", text = { literal = "{free_skill_points}" } },
+  { control = "str_11", text = { literal = "{page:5}" } },
+  { control = "str_12", text = { literal = "{page:6}" } },
+  { control = "str_13", text = { literal = "{page:7}" } },
+  { control = "str_14", text = { literal = "{page:8}" } },
+  { control = "text_gold", text = { literal = "{money}" } },
+]
+page_labels = [
+  { classes = [105, 106, 205, 206], controls = ["str_skill_1_1", "str_skill_2_1", "str_skill_3_1"] },
+  { classes = [107, 108, 207, 208], controls = ["str_skill_1_2", "str_skill_2_2", "str_skill_3_2"] },
+  { classes = [109, 110, 209, 210], controls = ["str_skill_1_3", "str_skill_2_3", "str_skill_3_3"] },
+  { classes = [111, 112, 211, 212], controls = ["str_skill_1_4", "str_skill_2_4", "str_skill_3_4"] },
+]

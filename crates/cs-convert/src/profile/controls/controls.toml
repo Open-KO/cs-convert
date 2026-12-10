@@ -1,0 +1,38 @@
+[controls]
+gm_level = 2
+turn_factor_always = true
+# KOP-040 (INP-111, Q-1317): the stock drag reads cursor positions.
+drag_motion = "cursor"
+# KOP-040 (INP-112, Q-1319): the stock screen edges turn a dead or stunned player.
+edge_turn_alive = false
+# KOP-040 (INP-085, Q-1541): the stock chase waits for the attack interval since the last swing.
+chase_after_swing = true
+# KOP-040 (INP-063, Q-1290): the stock swing test, about 45.6° either side of the facing.
+attack_facing_dot = 0.7
+# KOP-040 (HUD-050, Q-1606): the stock client stops attacking when the target leaves its character lists (3003).
+attack_stop_on_loss = true
+blocking_windows = ["trade"]
+hide_all_blocked_by = ["world_map"]
+
+[hotkeys]
+blocking_windows = ["room"]
+# KOP-040 (INP-035, Q-1111): the stock bar keeps the grab point.
+drag_keep_offset = true
+
+[screenshot]
+blocked_windows = ["item_seal"]
+
+[targeting]
+miss_clears = ["target_nearest_party", "target_nearest_npc", "target_next_party"]
+nearest_npc_exclude = [14, 15]
+
+[interact]
+confirm = [{ types = [53], text = "ko.text.10431" }]
+
+[move]
+auto_run_stays_after_block = true
+npc_always_collide = [30088, 30089, 30090, 30094, 30200]
+npc_never_collide = [30091, 30092]
+
+[camera.orbit]
+start_yaw = 3.141592653589793

@@ -1,0 +1,804 @@
+//! Stock profile tables (51g §2, KOP-010 and KOP-012).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, ErrorKind},
+};
+
+use cs_formats::table::{
+    ColumnDef, ColumnType, InputValue, NoResolver, ScalarType, Schema, SourceOptions, compile,
+};
+use cs_pack_core::{AssetKind, Role};
+use ko_formats::{
+    tbl::{Cell, Column, Table},
+    text::decode_cp949,
+};
+use serde::Serialize;
+
+use crate::{
+    asset::ValidatedAsset,
+    index::ClientIndex,
+    plugin::FormatResult,
+    report::{ErrorStage, FileError, Report},
+    writer::Package,
+};
+
+mod columns;
+
+pub(crate) const BASE: &str = "item_org";
+pub(crate) const EXTENSIONS: &str = "item_ext";
+pub(crate) const CREATION: &str = "newchrvalue";
+pub(crate) const SET_PIECES: &str = "ko/set_pieces";
+pub(crate) const SET_BONUSES: &str = "ko/set_bonuses";
+
+/// MAP-410: the string id of a set's name.
+pub(crate) fn set_name_id(id: u32) -> String {
+    format!("ko.set.{id}.name")
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct Counts {
+    pub(crate) files: usize,
+    pub(crate) rows: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unused_columns: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unused_table: bool,
+    duplicate_rows: usize,
+    trailing_bytes: usize,
+    pub(crate) unresolved: BTreeMap<String, Vec<Unresolved>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    replacement_text: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Unresolved {
+    row: u64,
+    value: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct Sources {
+    tables: BTreeMap<&'static str, Vec<(u8, Table)>>,
+}
+
+impl Sources {
+    pub(crate) fn load(index: &ClientIndex, report: &mut Report) -> Self {
+        let mut sources = Self::default();
+        for spec in columns::TABLES {
+            let count = if spec.name == EXTENSIONS {
+                ko_formats::tables::items::EXTENSION_TABLES
+            } else {
+                1
+            };
+            for ext in 0..count {
+                let file = spec.path(ext);
+                let loaded = index.open(&file).and_then(Table::read).and_then(|table| {
+                    if table.columns.len() != spec.column_count() {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            format!(
+                                "KOP-010: expected {} columns for {}, found {}",
+                                spec.column_count(),
+                                spec.name,
+                                table.columns.len(),
+                            ),
+                        ));
+                    }
+                    if sources
+                        .table(spec.name)
+                        .is_some_and(|first| first.columns != table.columns)
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "KOP-010: inconsistent extension column types",
+                        ));
+                    }
+                    Ok(table)
+                });
+                match loaded {
+                    Ok(table) => sources.tables.entry(spec.name).or_default().push((ext, table)),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => {
+                        report.errors.insert(FileError {
+                            file,
+                            stage: ErrorStage::Read,
+                            reason: error.to_string(),
+                        });
+                        if report.options.strict {
+                            report.stopped_early = true;
+                            return sources;
+                        }
+                    }
+                }
+            }
+        }
+        sources
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_fixture(&mut self, name: &'static str, table: Table) {
+        self.tables.entry(name).or_default().push((0, table));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_fixture_row(&mut self, name: &str, id: u32, row: Vec<Cell>) {
+        self.tables.get_mut(name).unwrap()[0].1.rows.insert(id, row);
+    }
+
+    pub(crate) fn table(&self, name: &str) -> Option<&Table> {
+        Some(&self.tables.get(name)?.first()?.1)
+    }
+
+    pub(crate) fn extensions(&self) -> &[(u8, Table)] {
+        self.tables.get(EXTENSIONS).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn write(&self, report: &mut Report, package: &mut Package) -> FormatResult<()> {
+        for spec in columns::TABLES {
+            let Some(tables) = self.tables.get(spec.name) else {
+                continue;
+            };
+            let name = format!("ko/{}", spec.name);
+            let (assets, counts) = self.convert(spec, &name, tables)?;
+            package.add(assets)?;
+            for (ext, _) in tables {
+                report.unused_files.remove(&spec.path(*ext));
+            }
+            report.raw_tables.insert(name, counts);
+        }
+        self.write_set_pieces(package)?;
+        self.write_set_bonuses(package)?;
+        Ok(())
+    }
+
+    /// KOP-127: index the first base piece at each wear position in stock key order. Rows carry the piece's base
+    /// key, whose `items.name` is the line's string id (MAP-410), and whether that name takes `selfname`.
+    fn write_set_pieces(&self, package: &mut Package) -> FormatResult<()> {
+        let Some(items) = self.table(BASE) else {
+            return Ok(());
+        };
+        let mut seen = BTreeSet::new();
+        let mut set_sizes = BTreeMap::<u8, u32>::new();
+        let mut rows = Vec::new();
+        for (&base, fields) in &items.rows {
+            let [_, _, Cell::String(name), ..] = fields.as_slice() else {
+                continue;
+            };
+            let (Some(Cell::U8(wear)), Some(Cell::U8(set))) = (fields.get(12), fields.get(13)) else {
+                continue;
+            };
+            if *set <= 100 || !seen.insert((*set, wear % 100)) {
+                continue;
+            }
+            // The pin supports one key. A set has at most 100 distinct wear positions.
+            let ordinal = set_sizes.entry(*set).or_default();
+            let id = u32::from(*set) * 100 + *ordinal;
+            *ordinal += 1;
+            let selfname = name
+                .windows(b"<selfname>".len())
+                .any(|part| part == b"<selfname>");
+            rows.push(toml::Value::Table(toml::Table::from_iter([
+                ("id".to_owned(), i64::from(id).into()),
+                ("wear".to_owned(), i64::from(wear % 100).into()),
+                ("base".to_owned(), i64::from(base).into()),
+                ("selfname".to_owned(), selfname.into()),
+            ])));
+        }
+        self.write_client_table(
+            package,
+            SET_PIECES,
+            vec![
+                Definition::scalar("id", "u32", true),
+                Definition::scalar("wear", "u8", false),
+                Definition::scalar("base", "u32", false),
+                Definition::scalar("selfname", "bool", false),
+            ],
+            rows,
+        )
+    }
+
+    /// MAP-410: `ko/set_bonuses` (client) from the set table: `id` = column 1, `name` = `ko.set.<id>.name`, and
+    /// `bonuses` = columns 3 to 16 in source column order.
+    fn write_set_bonuses(&self, package: &mut Package) -> FormatResult<()> {
+        let Some(sets) = self.table("set_item") else {
+            return Ok(());
+        };
+        let mut rows = Vec::new();
+        for (&id, fields) in &sets.rows {
+            let bonuses: Vec<toml::Value> = (2..16)
+                .map(|column| {
+                    let value = match fields.get(column) {
+                        Some(Cell::I8(v)) => i64::from(*v),
+                        Some(Cell::U8(v)) => i64::from(*v),
+                        Some(Cell::I16(v)) => i64::from(*v),
+                        Some(Cell::U16(v)) => i64::from(*v),
+                        Some(Cell::I32(v)) => i64::from(*v),
+                        Some(Cell::U32(v)) => i64::from(*v),
+                        _ => 0,
+                    };
+                    value.clamp(i64::from(i16::MIN), i64::from(i16::MAX)).into()
+                })
+                .collect();
+            rows.push(toml::Value::Table(toml::Table::from_iter([
+                ("id".to_owned(), i64::from(id).into()),
+                ("name".to_owned(), set_name_id(id).into()),
+                ("bonuses".to_owned(), toml::Value::Array(bonuses)),
+            ])));
+        }
+        self.write_client_table(
+            package,
+            SET_BONUSES,
+            vec![
+                Definition::scalar("id", "u32", true),
+                Definition::scalar("name", "text", false),
+                Definition::scalar("bonuses", "array<i16, 14>", false),
+            ],
+            rows,
+        )
+    }
+
+    fn write_client_table(
+        &self,
+        package: &mut Package,
+        name: &str,
+        columns: Vec<Definition>,
+        rows: Vec<toml::Value>,
+    ) -> FormatResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let schema = ValidatedAsset::toml(
+            &cs_profile::schema_file_id(name),
+            AssetKind::Profile,
+            Role::Client,
+            &Definitions { column: columns },
+        )?;
+        let source = ValidatedAsset::toml(
+            &format!("tables/{name}.toml"),
+            AssetKind::Table,
+            Role::Client,
+            &toml::Table::from_iter([("row".to_owned(), toml::Value::Array(rows))]),
+        )?;
+        compile(
+            schema.asset().id.as_str(),
+            &schema.asset().bytes,
+            source.asset().id.as_str(),
+            &source.asset().bytes,
+            &NoResolver,
+            &SourceOptions::default(),
+        )
+        .map_err(|errors| format!("{name}: {errors:?}"))?;
+        package.add(vec![schema, source])
+    }
+
+    fn convert(
+        &self,
+        spec: &columns::Spec,
+        name: &str,
+        tables: &[(u8, Table)],
+    ) -> FormatResult<(Vec<ValidatedAsset>, Counts)> {
+        let Some((_, first)) = tables.first() else {
+            return Err(format!("{name}: no source tables").into());
+        };
+        let columns = spec.columns()?;
+        let combined = spec.name == EXTENSIONS;
+        let mut definitions = Vec::new();
+        if combined {
+            definitions.push(Definition::scalar("id", "u64", true));
+            definitions.push(Definition::scalar("ext_table", "u8", false));
+        }
+        let mut counts = Counts {
+            files: tables.len(),
+            unused_table: spec.unused,
+            ..Counts::default()
+        };
+        for (offset, (col, ty)) in columns.iter().zip(&first.columns).enumerate() {
+            definitions.push(Definition::scalar(
+                &col.name,
+                type_name(*ty),
+                offset == 0 && !combined,
+            ));
+            if let Some(reference) = col.reference {
+                definitions.push(Definition {
+                    name: format!("{}_ref", col.name),
+                    ty: "ref",
+                    key: false,
+                    nullable: true,
+                    max_len: None,
+                    table: Some(format!("ko/{reference}")),
+                    key_type: Some("u32"),
+                });
+            }
+            if spec.unused || col.unused {
+                counts.unused_columns.push(col.name.clone());
+            }
+        }
+
+        let schema_asset = ValidatedAsset::toml(
+            &cs_profile::schema_file_id(name),
+            AssetKind::Profile,
+            Role::Client,
+            &Definitions { column: definitions },
+        )?;
+        let mut rows = Vec::new();
+        for (ext, table) in tables {
+            counts.duplicate_rows += table.duplicate_rows;
+            counts.trailing_bytes += table.trailing_bytes;
+            counts.rows += table.rows.len();
+            for (&key, fields) in &table.rows {
+                // Preserve the entire (extension set, key) pair, even for out-of-range engine keys.
+                let id = u64::from(*ext) << 32 | u64::from(key);
+                let mut row = toml::Table::new();
+                if combined {
+                    row.insert("id".into(), i64::try_from(id)?.into());
+                    row.insert("ext_table".into(), i64::from(*ext).into());
+                }
+                for (col, cell) in columns.iter().zip(fields) {
+                    let value = match cell {
+                        Cell::I8(n) => i64::from(*n).into(),
+                        Cell::U8(n) => i64::from(*n).into(),
+                        Cell::I16(n) => i64::from(*n).into(),
+                        Cell::U16(n) => i64::from(*n).into(),
+                        Cell::I32(n) => i64::from(*n).into(),
+                        Cell::U32(n) => i64::from(*n).into(),
+                        Cell::F32(n) => f64::from(*n).into(),
+                        Cell::F64(n) => (*n).into(),
+                        Cell::String(bytes) => decode_text(bytes, &col.name, &mut counts).into(),
+                    };
+                    row.insert(col.name.clone(), value);
+                    if let Some(target) = col.reference
+                        && let Some(raw) = reference_id(cell)
+                    {
+                        // Full item numbers name a base row and a variant. The raw field keeps the full
+                        // number even when only the base row resolves.
+                        let key = if col.item {
+                            raw - raw % ko_formats::tables::items::VARIANT_DIVISOR
+                        } else {
+                            raw
+                        };
+                        if self
+                            .table(target)
+                            .is_some_and(|table| table.rows.contains_key(&key))
+                        {
+                            row.insert(format!("{}_ref", col.name), i64::from(key).into());
+                        } else {
+                            counts
+                                .unresolved
+                                .entry(col.name.clone())
+                                .or_default()
+                                .push(Unresolved { row: id, value: raw });
+                        }
+                    }
+                }
+                rows.push(toml::Value::Table(row));
+            }
+        }
+        let document = toml::Table::from_iter([("row".to_owned(), toml::Value::Array(rows))]);
+        let table_asset = ValidatedAsset::toml(
+            &format!("tables/{name}.toml"),
+            AssetKind::Table,
+            Role::Client,
+            &document,
+        )?;
+        let schema = schema_asset.asset();
+        let source = table_asset.asset();
+        compile(
+            schema.id.as_str(),
+            &schema.bytes,
+            source.id.as_str(),
+            &source.bytes,
+            &NoResolver,
+            &SourceOptions::default(),
+        )
+        .map_err(|errors| format!("{name}: {errors:?}"))?;
+        Ok((vec![schema_asset, table_asset], counts))
+    }
+}
+
+fn reference_id(cell: &Cell) -> Option<u32> {
+    match cell {
+        Cell::U32(n) => Some(*n),
+        Cell::I32(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }
+    .filter(|n| *n != 0)
+}
+
+fn decode_text(bytes: &[u8], column: &str, counts: &mut Counts) -> String {
+    match decode_cp949(bytes) {
+        Ok(text) => text.into_owned(),
+        Err(_) => {
+            *counts.replacement_text.entry(column.to_owned()).or_default() += 1;
+            // KOP-010 uses CP949 for the raw tables. Preserve valid portions when a stock
+            // English cell has isolated Windows-1252 bytes.
+            ko_formats::text::decode_cp949_lossy(bytes).into_owned()
+        }
+    }
+}
+
+fn type_name(ty: Column) -> &'static str {
+    match ty {
+        Column::I8 => "i8",
+        Column::U8 => "u8",
+        Column::I16 => "i16",
+        Column::U16 => "u16",
+        Column::I32 => "i32",
+        Column::U32 => "u32",
+        Column::F32 => "f32",
+        Column::F64 => "f64",
+        Column::String => "string",
+    }
+}
+
+#[derive(Serialize)]
+struct Definitions {
+    column: Vec<Definition>,
+}
+
+#[derive(Serialize)]
+struct Definition {
+    name: String,
+    #[serde(rename = "type")]
+    ty: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    key: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    nullable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_len: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_type: Option<&'static str>,
+}
+
+impl Definition {
+    fn scalar(name: &str, ty: &'static str, key: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            ty,
+            key,
+            nullable: false,
+            max_len: (ty == "string").then_some(16 * 1024 * 1024),
+            table: None,
+            key_type: None,
+        }
+    }
+}
+
+/// Serialize pinned engine column definitions when adjoining profile columns (TBL-011).
+pub(crate) fn extended_schema(
+    name: &str,
+    engine: &Schema,
+    extra: impl IntoIterator<Item = ColumnDef>,
+) -> FormatResult<ValidatedAsset> {
+    use toml::Value;
+    let columns = engine
+        .columns()
+        .iter()
+        .cloned()
+        .chain(extra)
+        .map(column_value)
+        .collect::<FormatResult<_>>()?;
+    let mut document = toml::Table::from_iter([("column".to_owned(), Value::Array(columns))]);
+    if engine.key_indices().len() > 1 {
+        document.insert(
+            "key".into(),
+            Value::Array(
+                engine
+                    .key_indices()
+                    .iter()
+                    .map(|&index| engine.columns()[index].name.clone().into())
+                    .collect(),
+            ),
+        );
+    }
+    if !engine.unique_sets().is_empty() {
+        document.insert(
+            "unique".into(),
+            Value::Array(engine.unique_sets().iter().map(|set| names(set)).collect()),
+        );
+    }
+    ValidatedAsset::toml(
+        &cs_profile::schema_file_id(name),
+        AssetKind::Profile,
+        Role::Both,
+        &document,
+    )
+}
+
+fn column_value(def: ColumnDef) -> FormatResult<toml::Value> {
+    use toml::Value;
+    let mut column = toml::Table::new();
+    column.insert("name".into(), def.name.into());
+    column.insert("type".into(), def.ty.to_string().into());
+    if def.key {
+        column.insert("key".into(), true.into());
+    }
+    if def.nullable {
+        column.insert("nullable".into(), true.into());
+    }
+    if let Some(value) = def.default {
+        column.insert("default".into(), default_value(value)?);
+    }
+    if let ColumnType::List { max_items, .. } = def.ty {
+        column.insert("max_items".into(), i64::from(max_items).into());
+    }
+    match def.ty.item() {
+        ScalarType::Int { min, max, .. } => {
+            for (name, value) in [("min", min), ("max", max)] {
+                if let Some(value) = value {
+                    column.insert(name.into(), Value::Integer((*value).try_into()?));
+                }
+            }
+        }
+        ScalarType::Float { min, max, .. } => {
+            for (name, value) in [("min", min), ("max", max)] {
+                if let Some(value) = value {
+                    column.insert(name.into(), Value::Float(*value));
+                }
+            }
+        }
+        ScalarType::Asset { kinds } => {
+            column.insert("kinds".into(), names(kinds));
+        }
+        ScalarType::Enum { values } | ScalarType::Flags { values } => {
+            column.insert("values".into(), names(values));
+        }
+        ScalarType::Ref { table, key_type } => {
+            column.insert("table".into(), table.clone().into());
+            column.insert("key_type".into(), key_type.name().into());
+        }
+        ScalarType::String { max_len } => {
+            column.insert("max_len".into(), i64::from(*max_len).into());
+        }
+        ScalarType::Record(fields) => {
+            column.insert(
+                "fields".into(),
+                Value::Array(
+                    fields
+                        .iter()
+                        .cloned()
+                        .map(column_value)
+                        .collect::<FormatResult<_>>()?,
+                ),
+            );
+        }
+        ScalarType::Bool | ScalarType::Text => {}
+    };
+    Ok(Value::Table(column))
+}
+
+fn names(values: &[String]) -> toml::Value {
+    toml::Value::Array(values.iter().cloned().map(toml::Value::String).collect())
+}
+
+fn default_value(value: InputValue) -> FormatResult<toml::Value> {
+    use toml::Value;
+    Ok(match value {
+        InputValue::Bool(value) => Value::Boolean(value),
+        InputValue::Int(value) => Value::Integer(value.try_into()?),
+        InputValue::Float(value) => Value::Float(value),
+        InputValue::Str(value) => Value::String(value),
+        InputValue::List(values) => Value::Array(
+            values
+                .into_iter()
+                .map(default_value)
+                .collect::<FormatResult<_>>()?,
+        ),
+        InputValue::Null => return Err("schema TOML has no null defaults".into()),
+    })
+}
+
+pub(crate) fn source_value(value: toml::Value) -> FormatResult<InputValue> {
+    use toml::Value;
+    Ok(match value {
+        Value::Boolean(value) => value.into(),
+        Value::Integer(value) => value.into(),
+        Value::Float(value) => value.into(),
+        Value::String(value) => value.into(),
+        Value::Array(values) => InputValue::List(
+            values
+                .into_iter()
+                .map(source_value)
+                .collect::<FormatResult<_>>()?,
+        ),
+        Value::Datetime(_) | Value::Table(_) => return Err("unsupported table cell value".into()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stock table file (51g §1): the obfuscated header of column type codes and row count, then the rows.
+    fn tbl(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(u32::try_from(columns.len()).unwrap().to_le_bytes());
+        for column in columns {
+            bytes.extend((*column as u32).to_le_bytes());
+        }
+        bytes.extend(u32::try_from(rows.len()).unwrap().to_le_bytes());
+        for row in rows {
+            for cell in row {
+                match cell {
+                    Cell::U32(n) => bytes.extend(n.to_le_bytes()),
+                    Cell::I32(n) => bytes.extend(n.to_le_bytes()),
+                    Cell::String(text) => {
+                        bytes.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
+                        bytes.extend(text);
+                    }
+                    other => panic!("unsupported fixture cell {other:?}"),
+                }
+            }
+        }
+        let mut key = 0x0816_u16;
+        for byte in &mut bytes {
+            *byte ^= (key >> 8) as u8;
+            key = key
+                .wrapping_add(u16::from(*byte))
+                .wrapping_mul(0x6081)
+                .wrapping_add(0x1608);
+        }
+        bytes
+    }
+
+    fn rows(package: &Package, name: &str) -> Vec<toml::Table> {
+        let asset = package
+            .asset(&format!("tables/{name}.toml").parse().unwrap())
+            .unwrap();
+        let table: toml::Table = toml::from_slice(&asset.bytes).unwrap();
+        table["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_table().unwrap().clone())
+            .collect()
+    }
+
+    fn columns(package: &Package, name: &str) -> Vec<(String, String)> {
+        let asset = package
+            .asset(&cs_profile::schema_file_id(name).parse().unwrap())
+            .unwrap();
+        let schema: toml::Table = toml::from_slice(&asset.bytes).unwrap();
+        schema["column"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| {
+                (
+                    column["name"].as_str().unwrap().to_owned(),
+                    column["type"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// KOP-010 and KOP-012: synthetic stock tables through the stock reader become `ko/<name>` profile tables, one
+    /// row per stock row, with 51g's column names, types from the stock type codes, cp949 text as UTF-8 and a `ref`
+    /// column where 51g documents a reference; the item extension tables combine into `ko/item_ext` keyed by the
+    /// extension set and stock key, with an `ext_table` column. Columns 51g marks unread are still converted and the
+    /// report lists them.
+    #[test]
+    fn kop_010_kop_012_stock_tables_become_ko_profile_tables() {
+        let client = tempfile::tempdir().unwrap();
+        let data = client.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let sound = [Column::U32, Column::String, Column::I32, Column::I32];
+        std::fs::write(
+            data.join("sound.tbl"),
+            tbl(
+                &sound,
+                &[vec![
+                    Cell::U32(7),
+                    Cell::String(b"Snd\\a.wav".to_vec()),
+                    Cell::I32(1),
+                    Cell::I32(2),
+                ]],
+            ),
+        )
+        .unwrap();
+        let fx = [
+            Column::U32,
+            Column::String,
+            Column::String,
+            Column::U32,
+            Column::I32,
+        ];
+        // "가" in cp949 is B0 A1.
+        let fx_rows = [
+            vec![
+                Cell::U32(10),
+                Cell::String(vec![0xB0, 0xA1]),
+                Cell::String(b"fx/a.fxb".to_vec()),
+                Cell::U32(7),
+                Cell::I32(3),
+            ],
+            vec![
+                Cell::U32(11),
+                Cell::String(b"plain".to_vec()),
+                Cell::String(b"fx/b.fxb".to_vec()),
+                Cell::U32(99),
+                Cell::I32(0),
+            ],
+        ];
+        std::fs::write(data.join("fx.tbl"), tbl(&fx, &fx_rows)).unwrap();
+        let extension = columns::TABLES
+            .iter()
+            .find(|spec| spec.name == EXTENSIONS)
+            .unwrap();
+        let ext_columns: Vec<_> = std::iter::once(Column::U32)
+            .chain(std::iter::repeat_n(Column::I32, extension.column_count() - 1))
+            .collect();
+        for (ext, key) in [(0, 5), (3, 5)] {
+            let row: Vec<_> = std::iter::once(Cell::U32(key))
+                .chain((1..extension.column_count()).map(|n| Cell::I32(i32::try_from(n).unwrap() + ext)))
+                .collect();
+            std::fs::write(
+                data.join(format!("item_ext_{ext}_us.tbl")),
+                tbl(&ext_columns, &[row]),
+            )
+            .unwrap();
+        }
+
+        let index = ClientIndex::build(client.path()).unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let sources = Sources::load(&index, &mut report);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let mut package = Package::default();
+        sources.write(&mut report, &mut package).unwrap();
+
+        assert_eq!(
+            columns(&package, "ko/fx"),
+            [
+                ("effect_id", "u32"),
+                ("description", "string"),
+                ("bundle", "string"),
+                ("sound", "u32"),
+                ("sound_ref", "ref"),
+                ("area_effect", "i32"),
+            ]
+            .map(|(name, ty)| (name.to_owned(), ty.to_owned()))
+        );
+        let fx_rows = rows(&package, "ko/fx");
+        assert_eq!(fx_rows.len(), 2);
+        assert_eq!(fx_rows[0]["description"].as_str(), Some("가"));
+        assert_eq!(fx_rows[0]["sound_ref"].as_integer(), Some(7));
+        assert_eq!(fx_rows[0]["area_effect"].as_integer(), Some(3));
+        // A reference the target table lacks keeps the raw value and has no `ref`.
+        assert_eq!(fx_rows[1]["sound"].as_integer(), Some(99));
+        assert!(fx_rows[1].get("sound_ref").is_none());
+        assert_eq!(rows(&package, "ko/sound")[0]["file"].as_str(), Some("Snd\\a.wav"));
+
+        // KOP-012: the unread columns are converted above and listed in the report.
+        assert_eq!(
+            report.raw_tables["ko/fx"].unused_columns,
+            ["description", "area_effect"]
+        );
+        assert_eq!(
+            report.raw_tables["ko/sound"].unused_columns,
+            ["kind", "instance_count"]
+        );
+        assert_eq!(report.raw_tables["ko/fx"].unresolved["sound"].len(), 1);
+
+        let ext_schema = columns(&package, "ko/item_ext");
+        assert_eq!(ext_schema[0], ("id".to_owned(), "u64".to_owned()));
+        assert_eq!(ext_schema[1], ("ext_table".to_owned(), "u8".to_owned()));
+        assert_eq!(ext_schema[2].0, "extension_id");
+        let ext_rows = rows(&package, "ko/item_ext");
+        assert_eq!(
+            ext_rows
+                .iter()
+                .map(|row| (
+                    row["id"].as_integer().unwrap(),
+                    row["ext_table"].as_integer().unwrap(),
+                    row["extension_id"].as_integer().unwrap(),
+                    row["damage"].as_integer().unwrap(),
+                ))
+                .collect::<Vec<_>>(),
+            [(5, 0, 5, 8), ((3 << 32) | 5, 3, 5, 11)]
+        );
+        assert_eq!(report.raw_tables["ko/item_ext"].files, 2);
+    }
+}

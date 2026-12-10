@@ -1,0 +1,83 @@
+[hlp.help]
+line_gap = 3
+colour = 0xffffffff
+page_step = 5
+
+[hlp.cmd]
+row_gap = 2
+selection_colour = 0xff00ff00
+focus_colour = 0xffffff00
+
+[hlp.subbar]
+collapse = { hide = ["img_powerup_back"], shift = ["base_head"], measure = "img_powerup_back" }
+buttons = [
+  { control = "btn_seed_karu", action = "window_keep", arg = "helper", show_when = ["helper_ready", "nation:1"] },
+  { control = "btn_seed_elmo", action = "window_keep", arg = "helper", show_when = ["helper_ready", "nation:2"] },
+  { control = "btn_powerup", action = "server", arg = "mall", confirm = "ko.mall.confirm_open" },
+  { control = "btn_mail", action = "window_open", arg = "mail" },
+  { control = "btn_chat_creat", action = "social", arg = "room_create" },
+  { control = "btn_inven", action = "window", arg = "inventory" },
+  { control = "btn_userinfo", action = "window_open", arg = "status" },
+  { control = "btn_skill", action = "window", arg = "skills" },
+  { control = "btn_globalmap", action = "window_open", arg = "world_map" },
+  { control = "btn_minimap", action = "window", arg = "minimap" },
+  { control = "btn_hotkey", action = "window", arg = "command_list" },
+  { control = "btn_clan", action = "window", arg = "clan" },
+  { control = "btn_trade", action = "server", arg = "trade" },
+  { control = "btn_merchant", action = "server", arg = "stall" },
+  { control = "btn_partywanted", action = "server", arg = "board", off_zones = [810, 820, 830, 840, 870] },
+  # MAP-704 (Q-1442): as the main task bar's btn_02 (KOP-085).
+  { control = "btn_party", action = "server", arg = "party_invite_quiet" },
+  { control = "btn_minihome", action = "none", show_when = ["never"] },
+  { control = "btn_movie_record", action = "none" },
+  { control = "btn_exit", action = "exit" },
+]
+
+[hlp.world_map]
+arrow_colour = 0xff00ff00
+arrow_divisor = 60
+npc_colour = 0xff8080ff
+find_colours = { npc = 0xffffffff, monster = 0xffff00ff, chosen = 0xffffff00 }
+note_bytes = 40
+max_notes = 256
+editor_gap = 16
+gm_level = 1
+gm_move = "goto {zone} {x} {z}"
+
+# MAP-713 (Q-1349): the stock minimap puts its note tip 32 px right of and below the mark's top-left.
+[hlp.minimap]
+note_tip_offset = [32, 32]
+
+[hlp.town]
+refuse_zones = [840]
+hp_exempt_zones = [550]
+min_hp_percent = 50
+colour = 0xffff00ff
+only_levels = []
+
+[hlp.events]
+zones = [
+  { zones = [610, 620, 630], nations = [], event = "war_zone_enter", clear = true },
+  { zones = [20, 40], nations = [1], event = "enemy_home_enter" },
+  { zones = [10, 30], nations = [2], event = "enemy_home_enter" },
+]
+items = [
+  { reasons = ["pick_up"], rarities = [4, 6], event = "rare_item" },
+  { reasons = ["script", "quest"], rarities = [4, 6, 12], event = "rare_item" },
+]
+experience_bonus = [
+  { times = 100, event = "experience_event", key = 1 },
+  { times = 50, event = "experience_event", key = 2 },
+]
+money_bonus = [
+  { times = 1000, event = "gold_event", key = 1 },
+  { times = 500, event = "gold_event", key = 2 },
+]
+
+[hlp.money_bonus]
+colour = 0xffffff00
+effects = [
+  { times = 1000, effect = 30900 }, { times = 500, effect = 30901 },
+  { times = 100, effect = 30902 }, { times = 50, effect = 30903 },
+  { times = 10, effect = 30904 }, { times = 2, effect = 30905 },
+]

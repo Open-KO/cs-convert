@@ -1,0 +1,411 @@
+//! MAP-066 rigid attachments and MAP-067 cloak grids.
+
+use std::fs::File;
+
+use cs_formats::{
+    character::{
+        cloak::Cloak,
+        plug::{self, JointRef, Plug, Trail},
+    },
+    mesh::Material,
+};
+use cs_pack_core::{AssetId, AssetKind, Role};
+use ko_formats::{
+    characters::n3cplug::Plug as StockPlug,
+    coordinates,
+    meshes::{n3mesh::PlainMesh, n3pmesh::ProgressiveMesh},
+};
+use serde_json::{Value, json};
+
+use crate::{
+    asset::{Asset, Target},
+    index::ClientIndex,
+    mesh::write_progressive,
+    part::{character_material, inspect_material},
+    plugin::{ConversionContext, Converted, Format, FormatResult, Parsed},
+};
+
+pub struct PlugFormat;
+
+impl Format for PlugFormat {
+    type Data = StockPlug;
+    const KIND: &'static str = "n3cplug";
+    const EXTENSIONS: &'static [&'static str] = &["n3cplug"];
+
+    fn roots(&self, _: &ClientIndex) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn read(&self, file: File) -> FormatResult<Parsed<StockPlug>> {
+        let data = StockPlug::read(file)?;
+        let references = [&data.mesh, &data.texture]
+            .into_iter()
+            .filter(|path| !path.is_empty())
+            .cloned()
+            .collect();
+        let mut known_defects = Vec::new();
+        if let Some(mesh) = &data.effect_mesh
+            && mesh.negative_positions_starts != 0
+        {
+            known_defects.push(format!(
+                "{} negative embedded progressive positions_start fields set to zero as on stock load",
+                mesh.negative_positions_starts,
+            ));
+        }
+        Ok(Parsed {
+            data,
+            references,
+            known_defects,
+        })
+    }
+
+    fn convert(
+        &self,
+        source: &str,
+        data: &StockPlug,
+        context: &ConversionContext<'_>,
+    ) -> FormatResult<Converted> {
+        let Some(mesh) = mesh_source(data, context) else {
+            return Ok(Converted::default());
+        };
+        let mut plug = Plug::new(
+            Target::Mesh.asset_id(mesh)?.to_string(),
+            JointRef::Index(u32::from(u16::try_from(data.joint)?)),
+        );
+        plug.offset = coordinates::model_point(data.offset);
+        plug.rotation = rotation(data.orientation)?;
+        plug.scale = data.scale;
+        plug.material = character_material(&data.material, &data.texture, context)?;
+        if let (Some(steps), Some(trail)) = (data.trail_steps, &data.trail) {
+            let [a, r, g, b] = trail.argb.to_be_bytes();
+            plug.trail = Some(Trail {
+                steps: u32::try_from(steps)?,
+                point_a: trail.point_a,
+                point_b: trail.point_b,
+                colour: [r, g, b, a],
+            });
+        }
+
+        let mut converted = Converted::default();
+        let plug_id = Target::Plug.asset_id(source)?;
+        if let Some(grid) = context.reference::<PlainMesh>(mesh) {
+            if !valid_cloak_grid(grid) {
+                return Ok(converted);
+            }
+            plug.mesh = None;
+            plug.cloak = Some(cloak(&Target::Mesh.asset_id(mesh)?, uses_cloth(&plug_id))?);
+        }
+
+        if let Some(mesh) = &data.effect_mesh {
+            let id: AssetId =
+                format!("{}.effect.glb", plug_id.as_str().trim_end_matches(".csplug")).parse()?;
+            plug.effect_mesh = Some(id.to_string());
+            converted.assets.push(Asset {
+                id,
+                kind: AssetKind::Mesh,
+                role: Role::Client,
+                bytes: write_progressive(mesh, &Material::default())?,
+            });
+        }
+        converted.assets.push(Asset {
+            id: plug_id,
+            kind: AssetKind::Plug,
+            role: Role::Client,
+            bytes: plug.to_toml().into_bytes(),
+        });
+        Ok(converted)
+    }
+
+    fn conversion_warnings(&self, _: &str, data: &StockPlug, context: &ConversionContext<'_>) -> Vec<String> {
+        if context
+            .reference::<PlainMesh>(&data.mesh)
+            .is_some_and(|grid| !valid_cloak_grid(grid))
+        {
+            return vec![
+                "cloak grid does not have the stock 45 vertices and 192 indices and will not draw".into(),
+            ];
+        }
+        Vec::new()
+    }
+
+    fn inspect(&self, data: &StockPlug) -> FormatResult<Value> {
+        Ok(json!({
+            "name": data.name,
+            "kind": data.kind,
+            "joint": data.joint,
+            "offset": data.offset,
+            "orientation": data.orientation,
+            "scale": data.scale,
+            "material": inspect_material(&data.material),
+            "mesh": data.mesh,
+            "texture": data.texture,
+            "trail_steps": data.trail_steps,
+            "trail": data.trail.as_ref().map(|trail| json!({"argb": trail.argb, "point_a": trail.point_a, "point_b": trail.point_b})),
+            "effect_mesh": data.effect_mesh.as_ref().map(inspect_effect_mesh),
+        }))
+    }
+}
+
+pub(super) fn mesh_source<'a>(plug: &StockPlug, context: &'a ConversionContext<'_>) -> Option<&'a str> {
+    let source = context.resolve(&plug.mesh)?;
+    (context.reference::<ProgressiveMesh>(source).is_some()
+        || context.reference::<PlainMesh>(source).is_some())
+    .then_some(source)
+}
+
+const CLOAK_COLUMNS: u32 = 5;
+const CLOAK_ROWS: u32 = 9;
+
+fn valid_cloak_grid(grid: &PlainMesh) -> bool {
+    grid.vertices.len() == (CLOAK_COLUMNS * CLOAK_ROWS) as usize
+        && grid.indices.len() == ((CLOAK_COLUMNS - 1) * (CLOAK_ROWS - 1) * 6) as usize
+}
+
+fn uses_cloth(plug: &AssetId) -> bool {
+    // MAP-067 and 51g §2.9 use the long cloak plug for classes 8 to 12.
+    plug.as_str()
+        .strip_prefix("item/cloak_1")
+        .and_then(|race| race.strip_suffix(".csplug"))
+        .is_some_and(|race| race.len() == 2 && race.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn cloak(grid: &AssetId, cloth: bool) -> FormatResult<Cloak> {
+    // The pin exposes the cloak only through the descriptor reader. The
+    // rows address the bottom-first mesh and must appear in increasing order.
+    let model = if cloth { "cloth" } else { "simple" };
+    let no_z_limit = f32::MAX;
+    // Wind speed and z limits are expressed as acceleration, incorporating the 35×
+    // wind multiplier. Z offsets and clamps are reflected to match the converted mesh.
+    // Locked vertices are indexed in bottom-first mesh order.
+    let cloth_params = if cloth {
+        format!(
+            r#"
+[cloak.cloth]
+cloth_lods = [0, 1]
+max_dt = 0.01
+damping_base = 0.5
+link_k = 1050.0
+gravity = [0.0, -70.0, 0.0]
+locked_x = [25, 29, 30, 34, 35, 39]
+stand = {{ interval = 2.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 7.0, z_clamp = [-{no_z_limit:e}, {no_z_limit:e}], move_rate = 0.2 }}
+walk = {{ interval = 3.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 35.0, z_clamp = [-{no_z_limit:e}, {no_z_limit:e}], move_rate = 0.1 }}
+run = {{ interval = 1.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 70.0, z_clamp = [3.5, 70.0], move_rate = 0.2 }}
+back = {{ interval = 3.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 1.75, z_clamp = [-{no_z_limit:e}, {no_z_limit:e}], move_rate = 0.1 }}
+"#
+        )
+    } else {
+        String::new()
+    };
+    let descriptor = format!(
+        r#"
+joint = 0
+
+[cloak]
+grid = "{grid}"
+columns = {CLOAK_COLUMNS}
+rows = {CLOAK_ROWS}
+lod_grids = [
+  {{ columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] }},
+  {{ columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] }},
+  {{ columns = [0, 2, 4], rows = [0, 1, 2, 5, 8] }},
+  "none"
+]
+fixed_rows = 2
+anchor_row = 2
+model = "{model}"
+emblem_cells = [[1, 2], [2, 2], [1, 3], [2, 3]]
+
+[cloak.simple]
+mass = 0.5
+damping = 0.97
+spring_k = 0.4
+angle_base = 0.7
+angle_step = 0.03
+stand = {{ gravity = [0.0, -0.0015, 0.0], force = 0.0, angle_scale = 0.0 }}
+# Negate the angle and the magnitude to reflect the force's Z component.
+walk = {{ gravity = [0.0, -0.0015, 0.0], force = 0.0003, angle_scale = -0.31416 }}
+run = {{ gravity = [0.0, -0.0005, 0.0], force = 0.001, angle_scale = -1.0472 }}
+back = {{ gravity = [0.0, -0.0015, 0.0], force = 0.0, angle_scale = 0.0 }}
+{cloth_params}
+
+[cloak.render]
+lights = [
+  {{ direction = [0.0, 0.0, 1.0], colour = [1.0, 1.0, 1.0, 1.0] }},
+  {{ direction = [0.0, -0.7071, -0.7071], colour = [1.0, 1.0, 1.0, 1.0] }}
+]
+"#
+    );
+    plug::parse(descriptor.as_bytes())?
+        .cloak
+        .ok_or_else(|| "cloak template has no cloak".into())
+}
+
+fn rotation(stock: [[f32; 4]; 4]) -> FormatResult<[f32; 4]> {
+    let [a, b, c, d] = coordinates::model_matrix(stock).map(|column| column.map(f64::from));
+    let tolerance = 0.0005;
+    let dot = |u: [f64; 4], v: [f64; 4]| (0..3).map(|i| u[i] * v[i]).sum::<f64>();
+    let cross = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+        0.0,
+    ];
+    if [
+        a[3],
+        b[3],
+        c[3],
+        d[3] - 1.0,
+        dot(a, a) - 1.0,
+        dot(b, b) - 1.0,
+        dot(c, c) - 1.0,
+        dot(a, b),
+        dot(a, c),
+        dot(b, c),
+        dot(cross, c) - 1.0,
+    ]
+    .into_iter()
+    .any(|error| error.abs() > tolerance)
+    {
+        return Err("plug orientation is not a representable rotation".into());
+    }
+    // Use the largest quaternion component to stay stable near half turns.
+    let trace = a[0] + b[1] + c[2];
+    let q = if trace > 0.0 {
+        [b[2] - c[1], c[0] - a[2], a[1] - b[0], 1.0 + trace]
+    } else if a[0] > b[1] && a[0] > c[2] {
+        [1.0 + a[0] - b[1] - c[2], a[1] + b[0], c[0] + a[2], b[2] - c[1]]
+    } else if b[1] > c[2] {
+        [a[1] + b[0], 1.0 + b[1] - a[0] - c[2], b[2] + c[1], c[0] - a[2]]
+    } else {
+        [c[0] + a[2], b[2] + c[1], 1.0 + c[2] - a[0] - b[1], a[1] - b[0]]
+    };
+    let length = q.into_iter().map(|value| value * value).sum::<f64>().sqrt();
+    Ok(q.map(|value| (value / length) as f32))
+}
+
+fn inspect_effect_mesh(data: &ProgressiveMesh) -> Value {
+    json!({
+        "name": data.name,
+        "vertices": data.vertices.iter().map(|v| json!({"position": v.position, "normal": v.normal, "uv": v.uv})).collect::<Vec<_>>(),
+        "indices": data.indices,
+        "min_vertices": data.min_vertices,
+        "min_indices": data.min_indices,
+        "records": data.records.iter().map(|record| json!({
+            "indices_delta": record.indices_delta,
+            "positions_count": record.positions_count,
+            "vertices_delta": record.vertices_delta,
+            "positions_start": record.positions_start,
+            "collapse_target": record.collapse_target,
+            "must_continue": record.must_continue,
+        })).collect::<Vec<_>>(),
+        "index_positions": data.index_positions,
+        "lod_table": data.lod.iter().map(|entry| json!({"distance_value": entry.distance_value, "vertex_count": entry.vertex_count})).collect::<Vec<_>>(),
+        "negative_positions_starts": data.negative_positions_starts,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_formats::character::{
+        cloak::CloakModel,
+        plug::{self, JointRef},
+    };
+    use cs_formats::mesh::MeshAsset;
+
+    use crate::test_support::{Client, all, character_fixture as fixture, convert_with};
+
+    /// MAP-066: a `.n3cplug` → `.csplug` with the joint, the mirrored offset, the rotation part of the orientation
+    /// (its translation discarded), the scale, mesh, trail (ARGB → RGBA8) and the effect mesh as its own asset.
+    /// MAP-067 (Q-1057): cloak plugs with the 5 × 9 grid, LOD grids, fixed rows, the simple model's stock values per
+    /// state, `cloth` for cloak classes 8 to 12 and `simple` otherwise, and CHR-043's default lights.
+    #[test]
+    fn map_066_067_plugs_and_cloaks() {
+        let client = Client::new();
+        client
+            .file("Demo/Grip.N3CPlug", fixture::plug("Demo\\Held.N3PMesh", true))
+            .file("Demo/Held.N3PMesh", fixture::progressive())
+            .file("Demo/Base.DXT", fixture::dxt())
+            .file("Demo/Cape.N3CPlug", fixture::plug("Demo\\Grid.N3Mesh", false))
+            .file(
+                "ItEm/ClOaK_142.N3CPlug",
+                fixture::plug("Demo\\Grid.N3Mesh", false),
+            )
+            .file("Demo/Grid.N3Mesh", fixture::grid());
+        let (package, report) = convert_with(&client, all());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let bytes = |id: &str| {
+            package
+                .asset(&id.parse().unwrap())
+                .unwrap_or_else(|| panic!("{id}"))
+                .bytes
+                .clone()
+        };
+
+        let grip = plug::parse(&bytes("demo/grip.csplug")).unwrap();
+        assert_eq!(grip.joint, JointRef::Index(2));
+        assert_eq!(grip.offset, [-1.0, -2.0, 3.0]);
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            grip.rotation
+                .iter()
+                .zip([0.0, -s, 0.0, s])
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "{:?}",
+            grip.rotation
+        );
+        assert_eq!(grip.scale, fixture::SCALE);
+        // The plug transform moves by the scaled offset only; the orientation's translation (17, 18, 19) is dropped.
+        assert_eq!(grip.matrix()[12..15], [-2.0, -6.0, 12.0]);
+        assert_eq!(grip.mesh.as_deref(), Some("demo/held.glb"));
+        let trail = grip.trail.unwrap();
+        assert_eq!(
+            (trail.steps, trail.point_a, trail.point_b, trail.colour),
+            (3, 1.25, 0.25, [0x12, 0x34, 0x56, 0xAB])
+        );
+        assert_eq!(grip.effect_mesh.as_deref(), Some("demo/grip.effect.glb"));
+        MeshAsset::from_slice(&bytes("demo/grip.effect.glb")).unwrap();
+
+        for (id, uses_cloth) in [("demo/cape.csplug", false), ("item/cloak_142.csplug", true)] {
+            let plug = plug::parse(&bytes(id)).unwrap();
+            assert!(plug.mesh.is_none());
+            let cloak = plug.cloak.unwrap();
+            assert_eq!(cloak.grid, "demo/grid.glb");
+            MeshAsset::from_slice(&bytes(&cloak.grid)).unwrap();
+            assert_eq!(
+                (cloak.columns, cloak.rows, cloak.fixed_rows, cloak.anchor_row),
+                (5, 9, 2, 2)
+            );
+            assert_eq!(cloak.lod_grids[0], cloak.lod_grids[1]);
+            assert_eq!(cloak.lod_grids[2].as_ref().unwrap().rows, [0, 1, 2, 5, 8]);
+            assert_eq!(cloak.lod_grids[2].as_ref().unwrap().columns, [0, 2, 4]);
+            assert!(cloak.lod_grids[3].is_none());
+            let lights = cloak.render.lights.unwrap();
+            assert_eq!(lights[0].direction, [0.0, 0.0, 1.0]);
+            #[allow(clippy::approx_constant, reason = "51b §9 states the rounded value")]
+            let down_back = [0.0, -0.7071, -0.7071];
+            assert_eq!(lights[1].direction, down_back);
+            assert!(lights.iter().all(|light| light.colour == [1.0; 4]));
+
+            let simple = cloak.simple;
+            assert_eq!((simple.mass, simple.damping, simple.spring_k), (0.5, 0.97, 0.4));
+            let states = simple.states;
+            assert_eq!(states.stand.gravity, states.walk.gravity);
+            assert_eq!(states.stand.gravity, [0.0, -0.0015, 0.0]);
+            assert_eq!(states.back.force, 0.0);
+            assert_eq!((states.walk.force, states.run.force), (0.0003, 0.001));
+            match (uses_cloth, cloak.model) {
+                (false, CloakModel::Simple) => {}
+                (true, CloakModel::Cloth(cloth)) => {
+                    assert_eq!(cloth.cloth_lods, [0, 1]);
+                    assert_eq!(
+                        (cloth.max_dt, cloth.damping_base, cloth.link_k),
+                        (0.01, 0.5, 1050.0)
+                    );
+                    assert_eq!(cloth.gravity, [0.0, -70.0, 0.0]);
+                    assert_eq!(cloth.states.run.z_clamp, [3.5, 70.0]);
+                }
+                (_, model) => panic!("unexpected cloak model {model:?} for {id}"),
+            }
+        }
+    }
+}

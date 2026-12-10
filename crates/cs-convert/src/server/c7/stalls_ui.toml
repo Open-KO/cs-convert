@@ -1,0 +1,73 @@
+# MAP-785, MAP-787, MAP-788, MAP-791; KOP-286
+[mch]
+notice_colour = 0xffff3b3b
+
+[mch.stall]
+board_range = 10
+board_raise = 0.1
+board_when = "!gm"
+# MAP-785 (Q-1194): the stock sphere of 3 x radius + 2 m around the feet and 1.8 m above them.
+view_height = 1.8
+view_radius = 3.0
+view_margin = 2.0
+notice_colour = 0xffff6600
+price_digits = 9
+advert_interval = 180
+browse_idle = 60
+plate = { show = false }
+refusals = [{ when = "ko_race = 20", text = "" }]
+add_failures = [
+  { code = "not_allowed", when = "state = 4", text = "items.stall.sealed", colour = 0xff9b9bff },
+  { code = "not_allowed", text = "items.stall.cannot", box = true },
+  { text = "" },
+]
+# MAP-787 (Q-1620): `text = ""` is a silent failure, as in `refusals` and `add_failures`.
+browse_failures = [{ code = "busy", text = "items.stall.busy_browse", box = true }, { text = "" }]
+silent_codes = ["requirements", "not_allowed", "unavailable"]
+blocked_by = [{ window = "room", text = "ko.stall.room", colour = 0xffffff00 }]
+refused_windows = [{ window = "room_create", text = "ko.stall.room", colour = 0xffffff00 }, { window = "mail", text = "" }]
+
+[mch.mall]
+deliver_bag = true
+blocked_by = [
+  { window = "shop", text = "ko.mall.in_shop" },
+  { window = "storage", text = "ko.mall.in_trade" },
+  { window = "trade", text = "ko.mall.in_trade" },
+  { window = "stall_buy", text = "ko.mall.in_shop" },
+]
+box_codes = { unavailable = "ko.mall.unavailable", no_space = "ko.mall.no_space" }
+
+[mch.windows.stall_setup.ids]
+edit_title = "edit_message"
+[mch.windows.stall_price.ids]
+edit_price = "edit_money"
+text_prompt = ""
+[mch.windows.stall_count.ids]
+text_prompt = ""
+[mch.windows.stall_confirm.ids]
+text_message = "Text_Message"
+[mch.windows.stall_advert.ids]
+edit_advert = "edit_message"
+[mch.windows.stall_buy.ids]
+text_title = ""
+btn_close = ""
+[mch.windows.mall.ids]
+text_balance = ""
+
+[mch.cells.stall_setup]
+stall = ["at0", "at1", "at2", "at3", "at4", "at5", "at6", "at7", "at8", "at9", "at10", "at11"]
+stall_counts = ["st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st10", "st11"]
+copy = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17", "a18", "a19", "a20", "a21", "a22", "a23", "a24", "a25", "a26", "a27"]
+copy_counts = ["200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227"]
+
+[mch.cells.stall_buy]
+stall = ["at0", "at1", "at2", "at3", "at4", "at5", "at6", "at7", "at8", "at9", "at10", "at11"]
+stall_counts = ["st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st10", "st11"]
+copy = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17", "a18", "a19", "a20", "a21", "a22", "a23", "a24", "a25", "a26", "a27"]
+copy_counts = ["200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227"]
+
+[mch.cells.stall_board]
+board = ["0", "1", "2", "3"]
+
+[mch.cells.stall_board_wide]
+board = ["0", "1", "2", "3", "4", "5", "6", "7"]

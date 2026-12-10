@@ -1,0 +1,309 @@
+[[bind]]
+action = "move_forward"
+keys = ["KeyW", "ArrowUp"]
+
+[[bind]]
+action = "move_back"
+keys = ["KeyS", "ArrowDown"]
+
+[[bind]]
+action = "turn_left"
+keys = ["KeyA", "ArrowLeft"]
+
+[[bind]]
+action = "turn_right"
+keys = ["KeyD", "ArrowRight"]
+
+[[bind]]
+action = "auto_run"
+keys = ["KeyE"]
+
+[[bind]]
+action = "toggle_run"
+keys = ["KeyT"]
+
+[[bind]]
+action = "sit"
+keys = ["KeyC"]
+
+[[bind]]
+action = "auto_attack"
+keys = ["KeyR"]
+
+[[bind]]
+action = "target_nearest_enemy"
+keys = ["KeyZ"]
+
+[[bind]]
+action = "target_nearest_party"
+keys = ["KeyX"]
+
+[[bind]]
+action = "target_nearest_npc"
+keys = ["KeyB"]
+
+[[bind]]
+action = "target_next_party"
+keys = ["Tab"]
+
+[[bind]]
+action = "hotkey:1"
+keys = ["Digit1"]
+
+[[bind]]
+action = "hotkey:2"
+keys = ["Digit2"]
+
+[[bind]]
+action = "hotkey:3"
+keys = ["Digit3"]
+
+[[bind]]
+action = "hotkey:4"
+keys = ["Digit4"]
+
+[[bind]]
+action = "hotkey:5"
+keys = ["Digit5"]
+
+[[bind]]
+action = "hotkey:6"
+keys = ["Digit6"]
+
+[[bind]]
+action = "hotkey:7"
+keys = ["Digit7"]
+
+[[bind]]
+action = "hotkey:8"
+keys = ["Digit8"]
+
+[[bind]]
+action = "hotkey_page:1"
+keys = ["F1"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:2"
+keys = ["F2"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:3"
+keys = ["F3"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:4"
+keys = ["F4"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:5"
+keys = ["F5"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:6"
+keys = ["F6"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:7"
+keys = ["F7"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page:8"
+keys = ["F8"]
+unless = ["Alt"]
+
+[[bind]]
+action = "hotkey_page_prev"
+keys = ["PageUp"]
+
+[[bind]]
+action = "hotkey_page_next"
+keys = ["PageDown"]
+
+[[bind]]
+action = "next_view"
+keys = ["F9"]
+
+[[bind]]
+action = "pitch_down"
+keys = ["Home"]
+
+[[bind]]
+action = "pitch_up"
+keys = ["End"]
+
+[[bind]]
+action = "hide_all"
+keys = ["ShiftLeft+KeyC"]
+
+[[bind]]
+action = "chat_insert_target"
+keys = ["F11"]
+
+[[bind]]
+action = "screenshot"
+keys = ["NumpadSubtract"]
+
+[[bind]]
+action = "escape"
+keys = ["Escape"]
+
+[[bind]]
+action = "gm_turbo"
+keys = ["KeyQ"]
+
+[[bind]]
+action = "gm_cursor"
+keys = ["ShiftLeft+KeyG"]
+
+[[bind]]
+action = "free_move_down"
+keys = ["Numpad7"]
+
+[[bind]]
+action = "free_move_up"
+keys = ["Numpad9"]
+
+[[bind]]
+action = "free_move_reset"
+keys = ["Numpad8"]
+
+[[bind]]
+action = "free_turn_down"
+keys = ["Numpad4"]
+
+[[bind]]
+action = "free_turn_up"
+keys = ["Numpad6"]
+
+[[bind]]
+action = "free_turn_reset"
+keys = ["Numpad5"]
+
+[[bind]]
+action = "free_zoom_down"
+keys = ["Numpad1"]
+
+[[bind]]
+action = "free_zoom_up"
+keys = ["Numpad3"]
+
+[[bind]]
+action = "free_zoom_reset"
+keys = ["Numpad2"]
+
+[[bind]]
+action = "free_zoom_out"
+keys = ["Numpad0"]
+
+[[bind]]
+action = "free_zoom_in"
+keys = ["NumpadDecimal"]
+
+[[bind]]
+action = "hud.chat_focus"
+keys = ["Enter", "NumpadEnter"]
+
+[[bind]]
+action = "hud.chat_view"
+keys = ["Digit9"]
+unless = ["AltLeft"]
+
+[[bind]]
+action = "hud.info_view"
+keys = ["Digit0"]
+unless = ["AltLeft"]
+
+[[bind]]
+action = "hud.minimap"
+keys = ["KeyN"]
+
+[[bind]]
+action = "hud.names"
+keys = ["KeyO"]
+
+[[bind]]
+action = "hud.world_map"
+keys = ["KeyM"]
+
+[[bind]]
+action = "window:inventory"
+keys = ["KeyI"]
+
+[[bind]]
+action = "window:status"
+keys = ["KeyU"]
+
+[[bind]]
+action = "window:skills"
+keys = ["KeyK"]
+
+[[bind]]
+action = "window:command_list"
+keys = ["KeyH"]
+
+[[bind]]
+action = "window:mail"
+keys = ["KeyL"]
+
+[[bind]]
+action = "window:helper"
+keys = ["F10"]
+
+[[bind]]
+action = "window:familiar"
+keys = ["KeyP"]
+
+[[bind]]
+action = "wkc.war_map"
+keys = ["Comma"]
+
+[[bind]]
+action = "familiar_bar:1"
+keys = ["AltLeft+Digit1"]
+
+[[bind]]
+action = "familiar_bar:2"
+keys = ["AltLeft+Digit2"]
+
+[[bind]]
+action = "familiar_bar:3"
+keys = ["AltLeft+Digit3"]
+
+[[bind]]
+action = "familiar_bar:4"
+keys = ["AltLeft+Digit4"]
+
+[[bind]]
+action = "familiar_bar:5"
+keys = ["AltLeft+Digit5"]
+
+[[bind]]
+action = "familiar_bar:6"
+keys = ["AltLeft+Digit6"]
+
+[[bind]]
+action = "familiar_bar:7"
+keys = ["AltLeft+Digit7"]
+
+[[bind]]
+action = "familiar_bar:8"
+keys = ["AltLeft+Digit8"]
+
+[[bind]]
+action = "familiar_bar:9"
+keys = ["AltLeft+Digit9"]
+
+[[bind]]
+action = "familiar_bar:10"
+keys = ["AltLeft+Digit0"]
+
+[[bind]]
+action = "ranking.ladder"
+keys = ["AltLeft"]

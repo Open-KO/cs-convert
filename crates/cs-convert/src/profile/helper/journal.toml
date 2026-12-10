@@ -1,0 +1,15 @@
+[nqp.helper]
+requires = { quest = 500, status = "done" }
+# `always` (KOP-187, Q-1152: none) is written with the other helper queue lists in npc_values.toml.
+page_view = [
+  { from = "help", group = "group_help_content", replaces = ["group_help_sub_menu"], back = "group_help_content/txt_back", tree = "group_help_content/tree_help_menu", line = "group_help_content/txt_default", picture = "group_help_content/img_default", scroll = "group_help_content/scroll", title_colour = 0xff7777ff, line_gap = 0, min_pitch = 23, scroll_step = 15 },
+  { from = "faq", group = "group_faq/group_faq_text", replaces = ["group_faq/group_faq_menu"], back = "group_faq/group_faq_text/txt_back", tree = "group_faq/group_faq_text/tree_faq_text", line = "group_faq/group_faq_text/txt_default", picture = "group_faq/group_faq_text/img_default", scroll = "group_faq/group_faq_text/scroll", title_colour = 0xff7777ff, line_gap = 0, min_pitch = 23, scroll_step = 15 },
+]
+faq_view = { group = "group_faq", replaces = ["group_help_sub_menu"], title = "group_faq/txt_title", find = "group_faq/btn_find", results = "group_faq/group_faq_menu", tree = "group_faq/group_faq_menu/tree_faq_menu", line = "group_faq/group_faq_menu/txt_default", scroll = "group_faq/group_faq_menu/scroll", line_gap = 3, min_pitch = 23, scroll_step = 15 }
+
+[nqp.helper.reopen]
+close = "first"
+escape = "first_keep_talk"
+toggle = "first"
+toggle_keep = "keep"
+other = "keep"

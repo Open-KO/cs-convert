@@ -1,0 +1,19 @@
+[package]
+name = "ko-formats"
+description = "Readers for Knight Online 1534 client and server data formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+encoding_rs = "=0.8.35"
+toml = "1.2.3"
+object = { version = "0.40.0", default-features = false, features = ["pe", "read_core", "std"] }
+symphonia-bundle-mp3 = { version = "=0.6.1", default-features = false, features = ["mp3"] }
+symphonia-core = "=0.6.1"

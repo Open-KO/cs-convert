@@ -1,0 +1,1727 @@
+//! MAP-540 and MAP-545–549 quest journal sources.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cs_pack_core::Role;
+use ko_formats::{
+    server_export::Severity,
+    tbl::{Cell, Table},
+};
+use toml::{Table as Fields, Value};
+
+use super::{ServerReport, events, tables};
+use crate::{index::ClientIndex, plugin::FormatResult, writer::Package};
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RandomRewards {
+    Pick,
+    None,
+}
+
+pub(crate) const HEADINGS: &[i64] = &[
+    1, 2, 3, 4, 11, 12, 21, 30, 31, 32, 33, 34, 48, 51, 52, 53, 54, 55, 61, 62, 63, 64, 71, 72, 85, 86,
+];
+
+pub(crate) fn read(index: &ClientIndex, name: &str) -> FormatResult<BTreeMap<u32, Vec<Cell>>> {
+    let path = format!("data/{name}_us.tbl");
+    match index.open(&path) {
+        Ok(input) => Ok(Table::read(input)?.rows),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn number(row: &[Cell], column: usize) -> i64 {
+    match row.get(column - 1) {
+        Some(Cell::U8(value)) => (*value).into(),
+        Some(Cell::I16(value)) => (*value).into(),
+        Some(Cell::I32(value)) => (*value).into(),
+        Some(Cell::U32(value)) => (*value).into(),
+        _ => 0,
+    }
+}
+
+pub(crate) fn stock_text(row: &[Cell], column: usize) -> String {
+    row.get(column - 1)
+        .and_then(Cell::string_bytes)
+        .map(ko_formats::text::decode_windows1252)
+        .map_or_else(String::new, |text| events::rewrite(&text))
+}
+
+pub(crate) fn fields<const N: usize>(pairs: [(&str, Value); N]) -> Fields {
+    Fields::from_iter(pairs.map(|(key, value)| (key.into(), value)))
+}
+
+fn classes(group: i64) -> Vec<i64> {
+    if (1..=4).contains(&group) {
+        vec![100 + group, 200 + group]
+    } else {
+        vec![]
+    }
+}
+
+fn nations(nation: i64) -> Vec<i64> {
+    if (1..=2).contains(&nation) {
+        vec![nation]
+    } else {
+        vec![]
+    }
+}
+
+fn union(a: &[i64], b: &[i64]) -> Vec<i64> {
+    if a.is_empty() || b.is_empty() {
+        return vec![];
+    }
+    a.iter()
+        .chain(b)
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn key(id: i64) -> Option<u32> {
+    u32::try_from(id).ok().filter(|&value| value > 0)
+}
+
+fn talk(id: i64, strings: &mut BTreeMap<String, String>, warn: &mut impl FnMut(String)) -> Option<Value> {
+    key(id)?;
+    let id = format!("ko.quest_talk.{id}");
+    strings.entry(id.clone()).or_insert_with(|| {
+        warn(format!("MAP-499A missing text {id}"));
+        String::new()
+    });
+    Some(id.into())
+}
+
+type Rows = BTreeMap<u32, Vec<Cell>>;
+
+struct Sources {
+    random_rewards: RandomRewards,
+    exchanges: Rows,
+    kills: Rows,
+    guides: Rows,
+    locations: Rows,
+    item_sources: Rows,
+}
+
+/// Writes the quest tables and returns the authored events their scripts name (KOP-183, MAP-547), which the caller
+/// adds to the global event set once the zones have added it.
+pub(super) fn write(
+    index: &ClientIndex,
+    data: &super::ServerData,
+    dialogue: &events::Dialogue,
+    strings: &mut BTreeMap<String, String>,
+    package: &mut Package,
+    report: &mut ServerReport,
+) -> FormatResult<Vec<cs_formats::events::Event>> {
+    let helper = read(index, "Quest_Helper")?;
+    let sources = Sources {
+        random_rewards: data.quest_random_rewards,
+        exchanges: read(index, "Item_Exchange")?,
+        kills: read(index, "Quest_Monster_Exchange")?,
+        guides: read(index, "Quest_Guide")?,
+        locations: read(index, "Quest_Npc_Desc")?,
+        item_sources: read(index, "Quest_Item_Desc")?,
+    };
+    let mut grouped: BTreeMap<u32, Vec<&[Cell]>> = BTreeMap::new();
+    let path = std::path::Path::new("data/Quest_Helper_us.tbl");
+    for row in helper.values() {
+        if let Some(id) = key(number(row, 10)).filter(|_| matches!(number(row, 11), 0..=4 | 255)) {
+            grouped.entry(id).or_default().push(row);
+        } else {
+            report.find(
+                Severity::Warning,
+                path,
+                0,
+                None,
+                format!("MAP-545 helper {} has invalid quest or state", number(row, 1)),
+            );
+        }
+    }
+    let mut quests = Vec::new();
+    let mut steps = Vec::new();
+    let mut job_change = Vec::new();
+    let mut converted = BTreeMap::new();
+    for (id, rows) in grouped {
+        if id == JOB_CHANGE_COPY {
+            report.find(
+                Severity::Warning,
+                path,
+                0,
+                None,
+                format!(
+                    "MAP-547 (Q-1509): quest {id} reuses quest 406's job-change exchange and is not converted"
+                ),
+            );
+            continue;
+        }
+        let mut warnings = Vec::new();
+        let mut warn = |reason| warnings.push(reason);
+        if let Some((quest, variants)) =
+            sources.convert(id, &rows, &data.template_keys, dialogue, strings, &mut warn)
+        {
+            report
+                .quest_helper_rows
+                .insert(id, rows.iter().map(|row| number(row, 1)).collect());
+            report.quest_variants.insert(id, variants.len());
+            if sources.changes_job(&rows) {
+                job_change.push(id);
+            }
+            quests.push(quest);
+            steps.extend(variants);
+            converted.insert(id, rows.clone());
+        }
+        for warning in warnings {
+            report.find(Severity::Warning, path, 0, None, format!("quest {id}: {warning}"));
+        }
+    }
+    report
+        .not_convertible
+        .extend(sources.not_convertible(&helper, &converted));
+    let mut scripts = intro_script(&quests);
+    let mut events = Vec::new();
+    if !scripts.is_empty() {
+        events.push(intro_event());
+    }
+    if !job_change.is_empty() {
+        scripts.extend(job_change.iter().map(|&quest| {
+            fields([
+                ("quest", quest.into()),
+                ("complete_event", JOB_CHANGE_EVENT.into()),
+            ])
+        }));
+        events.extend(job_change_events());
+    }
+    scripts.sort_by_key(|row| row.get("quest").and_then(Value::as_integer));
+    for (name, role, rows) in [
+        ("quests", Role::Both, quests),
+        ("quest_steps", Role::Both, steps),
+        ("quest_scripts", Role::Server, scripts),
+        ("schedules", Role::Server, vec![]),
+    ] {
+        tables::write_source(name, role, rows, package, report)?;
+    }
+    Ok(events)
+}
+
+/// The introduction quest of KOP-183.
+const INTRO_QUEST: u32 = 500;
+/// KOP-183's authored start event, after MAP-840's 4,000,000,000 (authored events count up from there).
+pub(crate) const INTRO_START_EVENT: u32 = 4_000_000_001;
+
+/// KOP-183 (Q-1140): quest 500's only step has no needs, kills or NPC, so its `start_event` sets it `done` in the
+/// run that starts it (the stock completion lived in an unshipped server script; assumed).
+fn intro_script(quests: &[Fields]) -> Vec<Fields> {
+    if !quests
+        .iter()
+        .any(|quest| quest.get("id").and_then(Value::as_integer) == Some(INTRO_QUEST.into()))
+    {
+        return vec![];
+    }
+    vec![fields([
+        ("quest", INTRO_QUEST.into()),
+        ("start_event", INTRO_START_EVENT.into()),
+    ])]
+}
+
+fn intro_event() -> cs_formats::events::Event {
+    cs_formats::events::Event {
+        id: INTRO_START_EVENT,
+        conditions: vec![],
+        actions: vec![fields([
+            ("op", "quest_set".into()),
+            ("quest", INTRO_QUEST.into()),
+            ("status", "done".into()),
+            ("step", 1.into()),
+        ])],
+        otherwise: None,
+    }
+}
+
+/// MAP-547 (Q-1509): quest 407 reuses quest 406's job-change exchange; under Q-1498 it would take money for nothing.
+const JOB_CHANGE_COPY: u32 = 407;
+/// MAP-547 (Q-1498): the job-change display item; its pair is no reward, the quest's completion changes the class.
+const JOB_CHANGE_ITEM: i64 = 900_006_000;
+/// MAP-547 (Q-1498): the display-only items of kind 22 other than national points (ladder point, job change, skill,
+/// transport, level up), whose reward pairs are dropped.
+const DISPLAY_ONLY_REWARDS: [i64; 5] = [
+    900_003_000,
+    JOB_CHANGE_ITEM,
+    900_007_000,
+    900_009_000,
+    900_010_000,
+];
+/// The first of the job-change events, after KOP-183's intro event.
+pub(crate) const JOB_CHANGE_EVENT: u32 = INTRO_START_EVENT + 1;
+/// SKS-024, KOP-172: the base classes, whose job change opens the class window (the first specialty).
+const BASE_CLASSES: [u16; 8] = [101, 102, 103, 104, 201, 202, 203, 204];
+/// Q-671: the first specialties s, whose job change gives the master class s + 1.
+const FIRST_SPECIALTIES: [u16; 8] = [105, 107, 109, 111, 205, 207, 209, 211];
+
+/// MAP-547 (Q-1498): one event per class with a `class` condition, chained by `else`: a base class opens the class
+/// window, a first specialty becomes its master class; any other class changes nothing.
+fn job_change_events() -> Vec<cs_formats::events::Event> {
+    let classes: Vec<_> = BASE_CLASSES.iter().chain(&FIRST_SPECIALTIES).copied().collect();
+    let last = classes.len() - 1;
+    classes
+        .into_iter()
+        .enumerate()
+        .map(|(index, class)| {
+            let action = if BASE_CLASSES.contains(&class) {
+                fields([
+                    ("op", "open".into()),
+                    ("window", "class_change".into()),
+                    ("arg", 0.into()),
+                ])
+            } else {
+                fields([("op", "class_change".into()), ("to", i64::from(class + 1).into())])
+            };
+            let id = JOB_CHANGE_EVENT + u32::try_from(index).expect("16 classes");
+            cs_formats::events::Event {
+                id,
+                conditions: vec![fields([
+                    ("op", "class".into()),
+                    ("in", vec![i64::from(class)].into()),
+                ])],
+                actions: vec![action],
+                otherwise: (index < last).then_some(id + 1),
+            }
+        })
+        .collect()
+}
+
+/// Adds the authored events to the global event set (NQS-020). It runs after the zone conversion has added that
+/// set, as the other global events do; a second run keeps one copy of each.
+pub(super) fn add_events(
+    package: &mut Package,
+    authored: Vec<cs_formats::events::Event>,
+) -> FormatResult<()> {
+    if authored.is_empty() {
+        return Ok(());
+    }
+    let global = cs_formats::events::GLOBAL_ID;
+    let id = global.parse()?;
+    let mut events = match package.asset(&id) {
+        Some(source) => cs_formats::events::EventSet::from_slice(&source.bytes)?.events,
+        None => vec![],
+    };
+    events.retain(|existing| !authored.iter().any(|event| event.id == existing.id));
+    events.extend(authored);
+    let asset = crate::asset::ValidatedAsset::new(events::asset(global, events)?)?;
+    if package.asset(&id).is_some() {
+        package.replace(asset)?;
+    } else {
+        package.add(vec![asset])?;
+    }
+    Ok(())
+}
+
+/// 51o §3.1: the skill quests, whose state 2 unlocks skill-tree entries in the stock client (warrior, rogue, mage,
+/// priest).
+const SKILL_QUESTS: [u32; 18] = [
+    51, 510, 511, 52, 512, 513, 514, 53, 515, 516, 517, 54, 518, 519, 520, 521, 522, 523,
+];
+/// MAP-547: the experience display item, taken as experience (an assumption MAP-579 lists).
+const EXPERIENCE_ITEM: i64 = 900_001_000;
+
+impl Sources {
+    /// MAP-579: the quest data that is not convertible, by count. `helper` is every `Quest_Helper` row; `converted`
+    /// holds the rows of each converted quest, whose exchanges (column 14) are counted once each.
+    /// - Exchange types 30 and 32's premium rewards: the non-zero rewards 4 and 5, which the stock viewer shows again
+    ///   as premium rewards (51g §2.21, 51o §3.10).
+    /// - Reward item 900001000 written as experience: the pairs whose item decides the kind (count above 0; −1 and
+    ///   −2 are formula codes) and that are written (not the fifth pair, not a random reward left out by
+    ///   `--ko-quest-random-rewards none`).
+    /// - `Quest_Helper` columns 12 and 13 (server indexes) and 16 (server script names): the rows that fill them.
+    /// - The skill quests' tree unlocks: the converted quests of 51o §3.1's list (specs/47's `skills.quest` carries
+    ///   the unlock when filled).
+    fn not_convertible(
+        &self,
+        helper: &Rows,
+        converted: &BTreeMap<u32, Vec<&[Cell]>>,
+    ) -> [(&'static str, usize); 6] {
+        let exchanges: BTreeSet<u32> = converted
+            .values()
+            .flatten()
+            .filter_map(|row| key(number(row, 14)))
+            .collect();
+        let exchanges: Vec<&Vec<Cell>> = exchanges.iter().filter_map(|id| self.exchanges.get(id)).collect();
+        let premium = exchanges
+            .iter()
+            .filter(|row| matches!(number(row, 2), 30 | 32))
+            .map(|row| [19, 21].iter().filter(|&&col| number(row, col) != 0).count())
+            .sum();
+        let experience = exchanges
+            .iter()
+            .filter(|row| {
+                !(matches!(number(row, 2), 1..=5 | 11 | 101)
+                    && matches!(self.random_rewards, RandomRewards::None))
+            })
+            .map(|row| {
+                [13, 15, 17, 19]
+                    .iter()
+                    .filter(|&&col| number(row, col) == EXPERIENCE_ITEM && number(row, col + 1) > 0)
+                    .count()
+            })
+            .sum();
+        let filled = |column| {
+            helper
+                .values()
+                .filter(|row| {
+                    if column == 16 {
+                        !stock_text(row, column).is_empty()
+                    } else {
+                        number(row, column) != 0
+                    }
+                })
+                .count()
+        };
+        let skill_quests = SKILL_QUESTS
+            .iter()
+            .filter(|id| converted.contains_key(id))
+            .count();
+        [
+            ("exchange types 30 and 32 premium rewards", premium),
+            ("reward item 900001000 written as experience", experience),
+            ("Quest_Helper column 12 values", filled(12)),
+            ("Quest_Helper column 13 values", filled(13)),
+            ("Quest_Helper column 16 script names", filled(16)),
+            ("skill quest tree unlocks", skill_quests),
+        ]
+    }
+
+    /// MAP-547 (Q-1498): a quest with a state-1 or state-255 row whose step (from its state-1 rows, else its
+    /// state-4 rows, as `convert` builds the steps) rewards the job-change item.
+    fn changes_job(&self, rows: &[&[Cell]]) -> bool {
+        let has = |state: i64| rows.iter().any(|row| number(row, 11) == state);
+        if !has(1) && !has(255) {
+            return false;
+        }
+        let step_state = if has(1) { 1 } else { 4 };
+        rows.iter()
+            .filter(|row| number(row, 11) == step_state)
+            .filter_map(|row| key(number(row, 14)).and_then(|id| self.exchanges.get(&id)))
+            .any(|exchange| {
+                [13, 15, 17, 19, 21]
+                    .iter()
+                    .any(|&col| number(exchange, col) == JOB_CHANGE_ITEM)
+            })
+    }
+
+    fn location(&self, id: i64) -> Option<Value> {
+        key(id)
+            .filter(|id| self.locations.contains_key(id))
+            .map(Value::from)
+    }
+
+    fn convert(
+        &self,
+        id: u32,
+        rows: &[&[Cell]],
+        templates: &BTreeSet<u32>,
+        dialogue: &events::Dialogue,
+        strings: &mut BTreeMap<String, String>,
+        warn: &mut impl FnMut(String),
+    ) -> Option<(Fields, Vec<Fields>)> {
+        let first = |state| rows.iter().copied().find(|row| number(row, 11) == state);
+        let (offered, active, automatic) = (first(4), first(1), first(255));
+        let Some(base) = offered.or(active) else {
+            warn("MAP-545 no state 1 or 4".into());
+            return None;
+        };
+        let read = |col| number(base, col);
+        let minimum = |col| {
+            number(
+                if offered.is_none() {
+                    automatic.unwrap_or(base)
+                } else {
+                    base
+                },
+                col,
+            )
+        };
+        if automatic.is_some_and(|row| (number(row, 3), number(row, 4)) != (read(3), read(4))) {
+            warn("MAP-545 automatic offer has different level or experience".into());
+        }
+        let filter = |column, expand: fn(i64) -> Vec<i64>| {
+            rows.iter()
+                .map(|row| expand(number(row, column)))
+                .reduce(|a, b| union(&a, &b))
+                .unwrap_or_default()
+        };
+        let list = match (read(7), read(3)) {
+            (2, 100) => "hidden",
+            (2, _) => "no_journal",
+            (3, _) | (_, 100) => "no_guide",
+            _ => "shown",
+        };
+        let npc = |row: &[Cell]| {
+            key(number(row, 9))
+                .and_then(|id| id.checked_add(100_000))
+                .filter(|id| templates.contains(id))
+        };
+        // MAP-545 (Q-1142): one giver per state-4 row in key order, filtered by that row's class group and nation;
+        // rows naming the same template merge with the union of their filters.
+        let mut givers: Vec<(u32, Vec<i64>, Vec<i64>)> = Vec::new();
+        for row in rows.iter().filter(|row| number(row, 11) == 4) {
+            let Some(template) = npc(row) else {
+                continue;
+            };
+            let (row_classes, row_nations) = (classes(number(row, 5)), nations(number(row, 6)));
+            if let Some(giver) = givers.iter_mut().find(|giver| giver.0 == template) {
+                giver.1 = union(&giver.1, &row_classes);
+                giver.2 = union(&giver.2, &row_nations);
+            } else {
+                givers.push((template, row_classes, row_nations));
+            }
+        }
+        let givers: Vec<Value> = givers
+            .into_iter()
+            .take(8)
+            .map(|(template, classes, nations)| {
+                Value::Table(fields([
+                    ("template", template.into()),
+                    ("classes", classes.into()),
+                    ("nations", nations.into()),
+                ]))
+            })
+            .collect();
+        let mut quest = fields([
+            ("id", id.into()),
+            ("list", list.into()),
+            ("level_min", minimum(3).into()),
+            ("experience_min", minimum(4).max(0).into()),
+            ("classes", filter(5, classes).into()),
+            ("nations", filter(6, nations).into()),
+            ("giver", givers.into()),
+            (
+                "start_anywhere",
+                (automatic.is_some() || offered.is_none()).into(),
+            ),
+            (
+                "repeat",
+                if active.is_none() && automatic.is_none() {
+                    "unlimited"
+                } else {
+                    "once"
+                }
+                .into(),
+            ),
+            ("notice", rows.iter().any(|row| number(row, 2) == 1).into()),
+        ]);
+        // MAP-545 (Q-1142): the stock NPC quest list follows the helper rows' key order.
+        if let Some(order) = rows
+            .iter()
+            .filter(|row| number(row, 11) == 4)
+            .map(|row| number(row, 1))
+            .min()
+        {
+            quest.insert("list_order".into(), order.into());
+        }
+        if HEADINGS.contains(&read(8)) {
+            quest.insert("heading".into(), read(8).into());
+        }
+        if let Some(location) = offered.and_then(|row| self.location(number(row, 18))) {
+            quest.insert("location".into(), location);
+        }
+        if let Some(guide) = key(read(17)).and_then(|id| self.guides.get(&id).map(|row| (id, row))) {
+            for (field, suffix, column) in [
+                ("title", "title", 4),
+                ("summary", "summary", 5),
+                ("description", "text", 6),
+            ] {
+                let name = format!("ko.quest_guide.{}.{suffix}", guide.0);
+                strings.insert(name.clone(), stock_text(guide.1, column));
+                quest.insert(field.into(), name.into());
+            }
+            quest.insert("guide_min".into(), number(guide.1, 2).into());
+            quest.insert("guide_max".into(), number(guide.1, 3).into());
+        } else {
+            warn(format!("MAP-545 missing guide {}", read(17)));
+            strings.entry("ko.quest.untitled".into()).or_default();
+            quest.insert("title".into(), "ko.quest.untitled".into());
+        }
+        if let Some(offer) = automatic {
+            let message_type = number(offer, 2);
+            if matches!(number(offer, 5), 1..=5) && matches!(number(offer, 6), 1..=3) {
+                quest.insert("auto_offer".into(), "popup".into());
+            }
+            quest.insert("offer_priority".into(), message_type.into());
+            quest.insert("offer_order".into(), number(offer, 1).into());
+            quest.insert(
+                "offer_close".into(),
+                if message_type == 2 { 15 } else { 0 }.into(),
+            );
+            if let Some(text) = talk(number(offer, 15), strings, warn) {
+                quest.insert("offer_text".into(), text);
+                // MAP-545 (Q-1154): the stock pop-up plays the talk row's sound when it opens.
+                quest.insert("offer_sound".into(), dialogue.sound(number(offer, 15)).into());
+            }
+        }
+        if id == 500 {
+            quest.insert("auto_offer".into(), "start".into());
+            quest.insert("offer_priority".into(), 255.into());
+        }
+        if let Some(portrait) = offered.and_then(|row| dialogue.portrait(number(row, 15))) {
+            quest.insert("portrait".into(), portrait.into());
+        }
+        let mut variants: Vec<Fields> = Vec::new();
+        let mut filters = BTreeSet::new();
+        let mut previous = None;
+        for &row in rows
+            .iter()
+            .filter(|row| number(row, 11) == if active.is_some() { 1 } else { 4 })
+        {
+            let group = number(row, 5);
+            let nation = number(row, 6);
+            if !filters.insert((group, nation)) {
+                warn(format!("MAP-546 duplicate variant helper {}", number(row, 1)));
+                continue;
+            }
+            let exchange = key(number(row, 14)).and_then(|id| self.exchanges.get(&id));
+            if exchange.is_none() && number(row, 14) != 0 {
+                warn(format!("MAP-547 missing exchange {}", number(row, 14)));
+            }
+            let split = nation == 3
+                && exchange.is_some_and(|row| {
+                    (23..=26).any(|column| {
+                        self.item_source(number(row, column), 1) != self.item_source(number(row, column), 2)
+                    })
+                });
+            let variant_nations: &[i64] = if split {
+                &[1, 2]
+            } else {
+                std::slice::from_ref(&nation)
+            };
+            let merge_key = (number(row, 14), number(row, 15));
+            if !split
+                && previous == Some(merge_key)
+                && let Some(last) = variants.last_mut()
+            {
+                for (name, filter) in [("classes", classes(group)), ("nations", nations(nation))] {
+                    let values: Vec<_> = last[name]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_integer)
+                        .collect();
+                    last.insert(name.into(), union(&values, &filter).into());
+                }
+                continue;
+            }
+            previous = (!split).then_some(merge_key);
+            for &variant_nation in variant_nations {
+                let matching = |state| {
+                    rows.iter().copied().find(|r| {
+                        number(r, 11) == state
+                            && (number(r, 5) == 5 || number(r, 5) == group)
+                            && (number(r, 6) == 3 || number(r, 6) == variant_nation)
+                    })
+                };
+                if variants.len() >= 16 {
+                    warn(format!("MAP-546 variant limit dropped helper {}", number(row, 1)));
+                    break;
+                }
+                let mut variant = fields([
+                    ("quest", id.into()),
+                    ("step", 1.into()),
+                    (
+                        "variant",
+                        Value::Integer(i64::try_from(variants.len()).expect("variant <= 15")),
+                    ),
+                    ("classes", classes(group).into()),
+                    ("nations", nations(variant_nation).into()),
+                ]);
+                if let Some(npc) = npc(row) {
+                    variant.insert("npc".into(), npc.into());
+                } else if number(row, 9) != 0 {
+                    warn(format!("MAP-546 missing NPC {}", number(row, 9)));
+                }
+                if let Some(location) = self.location(number(row, 18)) {
+                    variant.insert("location".into(), location);
+                }
+                for (name, source) in [
+                    ("text_active", Some(row)),
+                    (
+                        "text_offer",
+                        if active.is_none() {
+                            Some(row)
+                        } else {
+                            matching(4).or_else(|| matching(0))
+                        },
+                    ),
+                    (
+                        "text_ready",
+                        if active.is_none() { Some(row) } else { matching(3) },
+                    ),
+                    ("text_done", matching(2)),
+                ] {
+                    if let Some(value) = source.and_then(|r| talk(number(r, 15), strings, warn)) {
+                        variant.insert(name.into(), value);
+                    }
+                }
+                if let Some(exchange) = exchange {
+                    self.exchange(&mut variant, exchange, variant_nation, templates, warn);
+                }
+                variants.push(variant);
+            }
+        }
+        Some((quest, variants))
+    }
+
+    fn item_source(&self, id: i64, nation: i64) -> Option<Value> {
+        let row = self.item_sources.get(&key(id)?)?;
+        self.location(number(row, if nation == 2 { 4 } else { 3 }))
+    }
+
+    fn exchange(
+        &self,
+        step: &mut Fields,
+        row: &[Cell],
+        nation: i64,
+        templates: &BTreeSet<u32>,
+        warn: &mut impl FnMut(String),
+    ) {
+        let kind = number(row, 2);
+        let mut needs = Vec::new();
+        let mut kills = Vec::new();
+        let mut rewards = Vec::new();
+        if matches!(kind, 10 | 12 | 30 | 32) {
+            if let Some(group) = key(number(row, 4)).and_then(|id| self.kills.get(&id)) {
+                // MAP-548 (Q-1146): the stock viewer draws the item of the pair whose count names the group first on
+                // each kill row.
+                let item = (0..5)
+                    .map(|pair| 3 + pair * 2)
+                    .find(|&column| number(row, column + 1) == number(row, 4))
+                    .map(|column| number(row, column))
+                    .unwrap_or_default();
+                for col in [2, 7, 12, 17] {
+                    let first = number(group, col);
+                    let count = number(group, col + 4);
+                    if first == 0 || count <= 0 {
+                        continue;
+                    }
+                    let ids: Vec<_> = (col..col + 4)
+                        .filter_map(|c| key(number(group, c)))
+                        .filter(|id| templates.contains(id))
+                        .collect();
+                    if ids.is_empty() {
+                        warn(format!("MAP-548 no templates in kill group {}", number(group, 1)));
+                        continue;
+                    }
+                    let mut kill = fields([("templates", ids.into()), ("count", count.into())]);
+                    if item != 0 {
+                        kill.insert("item".into(), item.into());
+                    }
+                    if let Some((&label, _)) = self.locations.iter().find(|(_, row)| number(row, 2) == first)
+                    {
+                        kill.insert("label".into(), label.into());
+                    }
+                    kills.push(Value::Table(kill));
+                }
+            } else {
+                warn(format!("MAP-547 missing kill group {}", number(row, 4)));
+            }
+        } else if number(row, 3) != 900_005_000 {
+            for pair in 0..5 {
+                let column = 3 + pair * 2;
+                let item = number(row, column);
+                if item == 0 {
+                    continue;
+                }
+                let count = number(row, column + 1);
+                if count <= 0 {
+                    warn(format!(
+                        "MAP-547 exchange {} need {} count raised to 1",
+                        number(row, 1),
+                        pair + 1
+                    ));
+                }
+                let mut need = fields([
+                    ("kind", if item == 900_000_000 { "money" } else { "item" }.into()),
+                    ("count", count.max(1).into()),
+                ]);
+                if item != 900_000_000 {
+                    need.insert("item".into(), item.into());
+                }
+                if pair < 4
+                    && let Some(source) = self.item_source(number(row, 23 + pair), nation)
+                {
+                    need.insert("source".into(), source);
+                }
+                needs.push(Value::Table(need));
+            }
+        }
+        // MAP-571 (Q-1499): type 11 is drawn at random like types 1 – 5.
+        let random = matches!(kind, 1..=5 | 11 | 101);
+        if random {
+            warn(format!(
+                "MAP-571 exchange {} random rewards mapped using {:?}",
+                number(row, 1),
+                self.random_rewards
+            ));
+        }
+        let omit_random = random && matches!(self.random_rewards, RandomRewards::None);
+        for col in [13, 15, 17, 19, 21] {
+            let item = number(row, col);
+            if item == 0 {
+                continue;
+            }
+            let count = number(row, col + 1);
+            if kind == 101 {
+                warn(format!(
+                    "MAP-571 exchange {} reward column {col} has chance {count}",
+                    number(row, 1)
+                ));
+            }
+            if omit_random {
+                continue;
+            }
+            if DISPLAY_ONLY_REWARDS.contains(&item) {
+                warn(format!(
+                    "MAP-547 exchange {} reward column {col} item {item} is no reward and is dropped",
+                    number(row, 1)
+                ));
+                continue;
+            }
+            if col == 21 || count < -2 || count == 0 {
+                warn(format!(
+                    "MAP-547 exchange {} reward column {col} dropped",
+                    number(row, 1)
+                ));
+                continue;
+            }
+            let kind = match (count, item) {
+                (-1, _) | (_, EXPERIENCE_ITEM) => "experience",
+                (-2, _) | (_, 900_000_000) => "money",
+                // MAP-547 (Q-1498): item 900002000 is a national-points reward (WAR-042).
+                (_, 900_002_000) => "national_points",
+                _ => "item",
+            };
+            let mut reward = fields([
+                ("kind", kind.into()),
+                ("count", if number(row, 2) == 101 { 1 } else { count }.into()),
+                ("pick", i32::from(random).into()),
+            ]);
+            if kind == "item" {
+                reward.insert("item".into(), item.into());
+            }
+            rewards.push(Value::Table(reward));
+        }
+        for (name, entries) in [("needs", needs), ("kills", kills), ("rewards", rewards)] {
+            step.insert(name.into(), entries.into());
+        }
+    }
+}
+
+pub(super) fn bind_npcs(
+    data: &super::ServerData,
+    index: &ClientIndex,
+    zones: &super::zones::ZonesOutput,
+    strings: &mut BTreeMap<String, String>,
+    package: &mut Package,
+) -> FormatResult<()> {
+    use crate::asset::ValidatedAsset;
+    use cs_pack_core::AssetKind;
+
+    let load = |name| crate::profile::skill_tables::package_rows(package, name);
+    let quests = load("quests")?;
+    let steps = load("quest_steps")?;
+    let quest_npcs: BTreeSet<_> = quests
+        .iter()
+        .filter_map(|row| row.get("giver")?.as_array())
+        .flatten()
+        .filter_map(|giver| giver.get("template")?.as_integer())
+        .chain(steps.iter().filter_map(|row| row.get("npc")?.as_integer()))
+        .collect();
+    let mut titles = BTreeMap::new();
+    for (id, row) in read(index, "Quest_Npc_Desc")? {
+        titles.insert(number(&row, 2) + 100_000, id);
+    }
+    let event_ids: BTreeMap<_, BTreeSet<_>> = zones
+        .assets
+        .iter()
+        .filter(|asset| asset.kind == AssetKind::Events)
+        .map(|asset| {
+            Ok((
+                asset.id.as_str(),
+                cs_formats::events::EventSet::from_slice(&asset.bytes)?
+                    .events
+                    .into_iter()
+                    .map(|event| event.id)
+                    .collect(),
+            ))
+        })
+        .collect::<FormatResult<_>>()?;
+    let mut npc_events: BTreeMap<i64, BTreeSet<u32>> = BTreeMap::new();
+    let mut councillors = BTreeSet::new();
+    for (&zone_id, zone) in &zones.zone_servers {
+        if let Some(ids) = zone.events.as_deref().and_then(|id| event_ids.get(id)) {
+            for spawn in &zone.spawns {
+                if data.councillor_entry && matches!(zone_id, 610 | 620 | 630) && ids.contains(&1100) {
+                    councillors.insert(i64::from(spawn.template));
+                }
+                npc_events
+                    .entry(i64::from(spawn.template))
+                    .or_default()
+                    .extend(ids.iter().copied());
+            }
+        }
+    }
+    let stock = &data.export.tables["K_NPC"];
+    let types: BTreeMap<_, _> = stock
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                i64::from(super::integer(stock, row, "sSid")) + 100_000,
+                super::integer(stock, row, "byType"),
+            )
+        })
+        .collect();
+    let mut rows = load("npc_combat")?;
+    for row in &mut rows {
+        let Some(id) = row.get("id").and_then(Value::as_integer) else {
+            continue;
+        };
+        let Some(&kind) = types.get(&id) else { continue };
+        let entry = (kind == 37 && councillors.contains(&id))
+            .then_some(1100)
+            .or_else(|| {
+                entry_event(kind).filter(|entry| npc_events.get(&id).is_some_and(|ids| ids.contains(entry)))
+            });
+        let guide = match id - 100_000 {
+            16085 => Some(4131),
+            16047 => Some(4031),
+            14301 => Some(242),
+            13013 => Some(167),
+            16079 => Some(193),
+            _ => None,
+        };
+        let quest_talk = guide.is_some() || quest_npcs.contains(&id);
+        let mode = talk_mode(id, kind, entry, quest_talk, data.familiars_enabled);
+        if mode == "event"
+            && let Some(event) = entry
+        {
+            row.insert("talk_arg".into(), event.into());
+        }
+        row.insert("talk".into(), mode.into());
+        if let Some(guide) = guide {
+            let text = format!("ko.quest_talk.{guide}");
+            strings.entry(text.clone()).or_default();
+            row.insert("quest_text".into(), text.into());
+        }
+        if let Some(id) = titles.get(&id) {
+            row.insert(
+                "dialogue_title".into(),
+                format!("ko.quest_place.{id}.name").into(),
+            );
+        }
+    }
+    package.replace(ValidatedAsset::toml(
+        "tables/npc_combat.toml",
+        AssetKind::Table,
+        Role::Server,
+        &fields([(
+            "row",
+            rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
+        )]),
+    )?)?;
+    Ok(())
+}
+
+/// The NPC's talk mode (NQS-002). MAP-755: NPC 113016 opens its familiar service directly, so
+/// it talks `auto` whenever that service is converted (MAP-760), even though it also has quests.
+fn talk_mode(id: i64, kind: i32, entry: Option<u32>, quest_talk: bool, familiars: bool) -> &'static str {
+    match (kind, entry) {
+        (_, Some(_)) => "event",
+        _ if id == 113_016 && familiars => "auto",
+        // MAP-643 (Q-1030): a template given a feature and no menu opens it on talk.
+        _ if super::templates::npc_feature(kind).is_some() => "auto",
+        (21 | 22 | 24 | 31 | 34 | 53 | 162, _) => "auto",
+        (15 | 36 | 41 | 78, _) => "none",
+        _ if quest_talk => "quests",
+        _ => "none",
+    }
+}
+
+fn entry_event(kind: i32) -> Option<u32> {
+    Some(match kind {
+        23 => 30001,
+        24 => 8030,
+        26 => 31001,
+        29 => 35201,
+        33 => 35001,
+        34 | 105 => 21001,
+        35 => 15001,
+        36 | 71 => 1001,
+        37 | 134 | 163 => 1,
+        38 | 49 => 20501,
+        39 | 137 => 22001,
+        43 => 15951,
+        45 | 102 => 20701,
+        46 | 104 => 20901,
+        47 | 103 => 20801,
+        48 | 101 => 20601,
+        72 => 2001,
+        73..=76 => [11001, 12001, 13001, 14001][usize::try_from(kind - 73).ok()?],
+        77 => 7001,
+        100 => 4001,
+        106 | 109 => 31101,
+        107 => 31131,
+        108 => 31161,
+        110 => 31171,
+        111..=117 => 15801 + u32::try_from(kind - 111).ok()? * 20,
+        118 => 35480,
+        123 => 35541,
+        124 => 35560,
+        125 => 35553,
+        126 => 35563,
+        127 => 35594,
+        128 => 35615,
+        129 => 20,
+        130 => 50,
+        131 => 36,
+        132 => 35550,
+        133 => 35624,
+        135 => 32000,
+        136 => 35640,
+        138 => 35650,
+        140 => 35662,
+        141 => 1100,
+        142 => 17000,
+        143 => 17550,
+        144 => 17590,
+        145 => 17600,
+        146 => 17630,
+        147 => 17100,
+        148 => 17570,
+        149 => 17520,
+        150 => 17681,
+        151 => 15310,
+        152 => 2901,
+        153 => 35212,
+        155 => 14000,
+        156 => 14130,
+        157 => 14064,
+        158 => 14070,
+        159 => 14200,
+        160 => 14220,
+        161 => 14240,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(size: usize, cells: &[(usize, i32)]) -> Vec<Cell> {
+        let mut row: Vec<_> = (0..size).map(|_| Cell::I32(0)).collect();
+        for &(column, value) in cells {
+            row[column - 1] = Cell::I32(value);
+        }
+        row
+    }
+
+    /// MAP-540: every dropped `Quest_Helper` row is reported with its reason (an invalid state; quest 407, which
+    /// reuses quest 406's job-change exchange), and the report counts the converted quests, their steps
+    /// (variants) and the helper rows each came from. The run order (after MAP-250 and MAP-136, before cs-pack's
+    /// reference check) is the pipeline's. A synthetic `Quest_Helper` table through the stock reader and the quest
+    /// writer.
+    #[test]
+    fn map_540_dropped_rows_reported_and_quests_counted() {
+        use crate::test_support::{Client, tbl};
+
+        // Helper rows (51o §2, 18 columns): 1 helper id, 10 quest, 11 state.
+        let helper = |id: u32, quest: i32, state: i32| {
+            let mut row = row(18, &[(10, quest), (11, state)]);
+            row[0] = Cell::U32(id);
+            row
+        };
+        let columns: Vec<_> = std::iter::once(ko_formats::tbl::Column::U32)
+            .chain([ko_formats::tbl::Column::I32; 17])
+            .collect();
+        let client = Client::new();
+        client.file(
+            "data/Quest_Helper_us.tbl",
+            tbl(
+                &columns,
+                &[
+                    helper(30, 300, 4),
+                    helper(31, 300, 1),
+                    helper(32, 301, 7),
+                    helper(33, 407, 4),
+                ],
+            ),
+        );
+        let data = super::super::ServerData::new(
+            Default::default(),
+            ko_formats::server_export::ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                accepted_not_read: Default::default(),
+                findings: Vec::new(),
+            },
+            super::super::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        let mut package = Package::default();
+        write(
+            &client.index(),
+            &data,
+            &events::Dialogue::default(),
+            &mut BTreeMap::new(),
+            &mut package,
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.quest_helper_rows, BTreeMap::from([(300, vec![30, 31])]));
+        assert_eq!(report.quest_variants.keys().copied().collect::<Vec<_>>(), [300]);
+        let quests = crate::profile::skill_tables::package_rows(&package, "quests").unwrap();
+        assert_eq!(quests.len(), 1);
+        assert_eq!(
+            crate::profile::skill_tables::package_rows(&package, "quest_steps")
+                .unwrap()
+                .len(),
+            report.quest_variants[&300]
+        );
+        let reasons: Vec<_> = serde_json::to_value(&report).unwrap()["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["reason"].as_str().unwrap().to_owned())
+            .collect();
+        for reason in [
+            "MAP-545 helper 32 has invalid quest or state",
+            "MAP-547 (Q-1509): quest 407 reuses quest 406's job-change exchange and is not converted",
+        ] {
+            assert!(
+                reasons.iter().any(|found| found == reason),
+                "{reason}: {reasons:?}"
+            );
+        }
+    }
+
+    fn sources() -> Sources {
+        Sources {
+            random_rewards: RandomRewards::Pick,
+            exchanges: Rows::new(),
+            kills: Rows::new(),
+            guides: Rows::new(),
+            locations: Rows::new(),
+            item_sources: Rows::new(),
+        }
+    }
+
+    /// KOP-183 and MAP-551 (Q-1549): each of the five templates with a talk text gets it as its `quest_text`
+    /// (NQS-005); another quest NPC lists its quests with no `quest_text`, so the engine falls back to
+    /// `quests.npc_text`, which the converter leaves at the built-in default.
+    #[test]
+    fn kop_183_map_551_talk_text_is_the_templates_quest_text_q_1549() {
+        use crate::asset::ValidatedAsset;
+        use cs_pack_core::AssetKind;
+        use ko_formats::server_export::{self, Column, ServerExport, Storage};
+
+        let talks = [
+            (16085, 4131),
+            (16047, 4031),
+            (14301, 242),
+            (13013, 167),
+            (16079, 193),
+        ];
+        let stock: Vec<i32> = talks.iter().map(|&(id, _)| id).chain([42, 43]).collect();
+        let column = |name: &'static str| Column {
+            name: name.into(),
+            storage: Storage::Int32,
+            default: None,
+        };
+        let npcs = server_export::Table {
+            file: "K_NPC.csv".into(),
+            columns: vec![column("sSid"), column("byType")],
+            rows: stock
+                .iter()
+                .enumerate()
+                .map(|(index, &id)| server_export::Row {
+                    line: index + 2,
+                    cells: vec![server_export::Cell::Integer(id), server_export::Cell::Integer(0)],
+                })
+                .collect(),
+            input_rows: stock.len(),
+            identical_duplicates: 0,
+            distinct_keys: stock.len(),
+            magic_type3_shifted: false,
+            dropped_rows: Vec::new(),
+        };
+        let data = super::super::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::from([("K_NPC", npcs)]),
+                maps: Vec::new(),
+                accepted_not_read: Default::default(),
+                findings: Vec::new(),
+            },
+            super::super::NpcHostility::Literal,
+        );
+        let zones = super::super::zones::ZonesOutput {
+            assets: Vec::new(),
+            strings: BTreeMap::new(),
+            zone_servers: BTreeMap::new(),
+            frontier_zone: None,
+            home_areas: BTreeMap::new(),
+            keeper_objectives: Vec::new(),
+            double_point_tiles: Vec::new(),
+            object_npc_templates: Default::default(),
+            report: Default::default(),
+        };
+        let table = |name: &str, rows: Vec<Fields>| {
+            ValidatedAsset::toml(
+                &format!("tables/{name}.toml"),
+                AssetKind::Table,
+                Role::Server,
+                &fields([(
+                    "row",
+                    rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
+                )]),
+            )
+            .unwrap()
+        };
+        let mut package = Package::default();
+        package
+            .add(vec![
+                table(
+                    "npc_combat",
+                    stock
+                        .iter()
+                        .map(|&id| fields([("id", (i64::from(id) + 100_000).into())]))
+                        .collect(),
+                ),
+                table(
+                    "quests",
+                    vec![fields([
+                        ("id", 7.into()),
+                        (
+                            "giver",
+                            vec![Value::Table(fields([("template", 100_042.into())]))].into(),
+                        ),
+                    ])],
+                ),
+            ])
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let mut strings = BTreeMap::new();
+        bind_npcs(&data, &index, &zones, &mut strings, &mut package).unwrap();
+
+        let rows = crate::profile::skill_tables::package_rows(&package, "npc_combat").unwrap();
+        let row = |id: i64| {
+            rows.iter()
+                .find(|row| row["id"].as_integer() == Some(id + 100_000))
+                .unwrap()
+        };
+        for (id, talk) in talks {
+            let text = format!("ko.quest_talk.{talk}");
+            assert_eq!(row(id.into())["talk"].as_str(), Some("quests"), "{id}");
+            assert_eq!(row(id.into())["quest_text"].as_str(), Some(text.as_str()), "{id}");
+            assert!(strings.contains_key(&text), "{text}");
+        }
+        assert_eq!(row(42)["talk"].as_str(), Some("quests"));
+        assert!(row(42).get("quest_text").is_none());
+        assert_eq!(row(43)["talk"].as_str(), Some("none"));
+        assert!(row(43).get("quest_text").is_none());
+        assert_eq!(strings.len(), talks.len());
+        // `quests.npc_text` stays the built-in default: the profile does not write it.
+        let values: Fields = toml::from_str(include_str!("quests_party.toml")).unwrap();
+        assert!(values["quests"].get("npc_text").is_none());
+    }
+
+    // TST-044 (Q-1140): KOP-183's quest 500 is set `done` by its start event in the global event set.
+    #[test]
+    fn kop_183_intro_quest_completes_at_its_start() {
+        let mut package = Package::default();
+        assert!(intro_script(&[fields([("id", 7.into())])]).is_empty());
+        let scripts = intro_script(&[fields([("id", 500.into())])]);
+        add_events(&mut package, vec![intro_event()]).unwrap();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0]["quest"].as_integer(), Some(500));
+        assert_eq!(scripts[0]["start_event"].as_integer(), Some(4_000_000_001));
+        let global = package
+            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+            .unwrap();
+        let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
+        let event = set
+            .events
+            .iter()
+            .find(|event| event.id == INTRO_START_EVENT)
+            .unwrap();
+        assert_eq!(event.actions[0]["op"].as_str(), Some("quest_set"));
+        assert_eq!(event.actions[0]["status"].as_str(), Some("done"));
+        assert_eq!(event.actions[0]["step"].as_integer(), Some(1));
+        // A second run keeps one copy of the event.
+        add_events(&mut package, vec![intro_event()]).unwrap();
+        let global = package
+            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+            .unwrap();
+        let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
+        assert_eq!(set.events.len(), 1);
+    }
+
+    // TST-044 (Q-1498): MAP-547's job change: one event per class chained by `else`, base classes opening the class
+    // window and first specialties becoming their master class; the events pass the event-set validation.
+    #[test]
+    fn map_547_job_change_events_q_1498() {
+        let events = job_change_events();
+        assert_eq!(events.len(), 16);
+        assert_eq!(events[0].id, JOB_CHANGE_EVENT);
+        assert_eq!(events[0].conditions[0]["op"].as_str(), Some("class"));
+        assert_eq!(events[0].conditions[0]["in"], vec![101].into());
+        assert_eq!(events[0].actions[0]["op"].as_str(), Some("open"));
+        assert_eq!(events[0].actions[0]["window"].as_str(), Some("class_change"));
+        assert_eq!(events[0].otherwise, Some(JOB_CHANGE_EVENT + 1));
+        let specialty = events
+            .iter()
+            .find(|event| event.conditions[0]["in"] == vec![209].into())
+            .unwrap();
+        assert_eq!(specialty.actions[0]["op"].as_str(), Some("class_change"));
+        assert_eq!(specialty.actions[0]["to"].as_integer(), Some(210));
+        assert_eq!(events.last().unwrap().otherwise, None);
+        for pair in events.windows(2) {
+            assert_eq!(pair[0].otherwise, Some(pair[1].id));
+        }
+        let mut package = Package::default();
+        add_events(&mut package, events).unwrap();
+        let global = package
+            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+            .unwrap();
+        assert_eq!(
+            cs_formats::events::EventSet::from_slice(&global.bytes)
+                .unwrap()
+                .events
+                .len(),
+            16
+        );
+    }
+
+    // TST-044 (Q-1498, Q-1499): MAP-547 drops the display-only reward items and finds the job-change quests; MAP-571
+    // offers exchange type 11's rewards as a choice.
+    #[test]
+    fn map_547_571_display_rewards_and_type_11_q_1498_q_1499() {
+        let mut source = sources();
+        let exchange = row(
+            26,
+            &[
+                (1, 5),
+                (2, 11),
+                (13, 900_006_000),
+                (14, 1),
+                (15, 900_003_000),
+                (16, 1),
+                (17, 120_050_000),
+                (18, 1),
+                (19, 120_060_000),
+                (20, 1),
+            ],
+        );
+        let mut result = Fields::new();
+        let mut warnings = Vec::new();
+        source.exchange(&mut result, &exchange, 1, &BTreeSet::new(), &mut |warning| {
+            warnings.push(warning)
+        });
+        let rewards = result["rewards"].as_array().unwrap();
+        assert_eq!(rewards.len(), 2);
+        assert!(
+            rewards
+                .iter()
+                .all(|reward| reward["pick"].as_integer() == Some(1))
+        );
+        assert_eq!(rewards[0]["item"].as_integer(), Some(120_050_000));
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning.contains("is no reward"))
+                .count(),
+            2
+        );
+        source.exchanges.insert(5, exchange);
+        let active = row(18, &[(11, 1), (14, 5)]);
+        let offered = row(18, &[(11, 4), (14, 5)]);
+        assert!(source.changes_job(&[&offered, &active]));
+        assert!(!source.changes_job(&[&offered]));
+        // A quest offered automatically (state 255) whose state-4 step rewards the job change.
+        assert!(source.changes_job(&[&offered, &row(18, &[(11, 255)])]));
+        let plain = row(26, &[(1, 6), (2, 1), (13, 120_050_000), (14, 1)]);
+        source.exchanges.insert(6, plain);
+        assert!(!source.changes_job(&[&row(18, &[(11, 255), (14, 6)])]));
+    }
+
+    #[test]
+    fn map_755_familiar_tamer_talks_auto_while_its_service_is_converted() {
+        assert_eq!(talk_mode(113_016, 0, None, true, true), "auto");
+        assert_eq!(talk_mode(113_016, 0, None, true, false), "quests");
+        assert_eq!(talk_mode(113_016, 0, Some(7), true, true), "event");
+        assert_eq!(talk_mode(113_017, 0, None, true, true), "quests");
+        assert_eq!(talk_mode(113_017, 22, None, true, true), "auto");
+        assert_eq!(talk_mode(113_017, 15, None, true, true), "none");
+        assert_eq!(talk_mode(113_017, 0, None, false, true), "none");
+        // MAP-643 (Q-1030): feature types talk `auto`, over the quest and default mappings.
+        for kind in [25, 27, 42, 44, 79, 80, 167] {
+            assert_eq!(talk_mode(113_017, kind, None, false, true), "auto", "type {kind}");
+            assert_eq!(talk_mode(113_017, kind, None, true, true), "auto", "type {kind}");
+        }
+    }
+
+    #[test]
+    fn t_map_545_546_547_549_journal_and_national_sources() {
+        let mut source = sources();
+        source.locations.insert(10, vec![]);
+        source.locations.insert(11, vec![]);
+        source.item_sources.insert(6, row(4, &[(3, 10), (4, 11)]));
+        source.exchanges.insert(
+            2,
+            row(
+                26,
+                &[
+                    (1, 2),
+                    (2, 101),
+                    (3, 50),
+                    (4, -9),
+                    (13, 51),
+                    (14, 8000),
+                    (15, 52),
+                    (16, 2000),
+                    (23, 6),
+                ],
+            ),
+        );
+        let offer = row(
+            18,
+            &[
+                (1, 10),
+                (3, 20),
+                (5, 5),
+                (6, 3),
+                (7, 1),
+                (8, 21),
+                (9, 15),
+                (11, 4),
+                (15, 123),
+                (18, 10),
+            ],
+        );
+        let active = row(
+            18,
+            &[
+                (1, 11),
+                (3, 20),
+                (5, 1),
+                (6, 3),
+                (9, 15),
+                (11, 1),
+                (14, 2),
+                (15, 124),
+            ],
+        );
+        let mut text = BTreeMap::new();
+        let mut warnings = Vec::new();
+        let (quest, steps) = source
+            .convert(
+                100,
+                &[&offer, &active],
+                &BTreeSet::from([100_015]),
+                &events::Dialogue::default(),
+                &mut text,
+                &mut |warning| warnings.push(warning),
+            )
+            .unwrap();
+        assert_eq!(
+            quest["giver"],
+            Value::Array(vec![Value::Table(fields([
+                ("template", 100_015.into()),
+                ("classes", Vec::<i64>::new().into()),
+                ("nations", Vec::<i64>::new().into()),
+            ]))])
+        );
+        // MAP-545 (Q-1142): state-4 rows naming one template merge their filters; another template keeps its own.
+        let giver_row =
+            |key, group, nation, npc| row(18, &[(1, key), (5, group), (6, nation), (9, npc), (11, 4)]);
+        let (karus, elmorad, other) = (
+            giver_row(12, 1, 1, 15),
+            giver_row(13, 1, 2, 15),
+            giver_row(14, 2, 1, 16),
+        );
+        let (split, _) = source
+            .convert(
+                101,
+                &[&karus, &elmorad, &other],
+                &BTreeSet::from([100_015, 100_016]),
+                &events::Dialogue::default(),
+                &mut text,
+                &mut |warning| warnings.push(warning),
+            )
+            .unwrap();
+        let giver = |template: i64, classes: Vec<i64>, nations: Vec<i64>| {
+            Value::Table(fields([
+                ("template", template.into()),
+                ("classes", classes.into()),
+                ("nations", nations.into()),
+            ]))
+        };
+        assert_eq!(
+            split["giver"],
+            Value::Array(vec![
+                giver(100_015, vec![101, 201], vec![1, 2]),
+                giver(100_016, vec![102, 202], vec![1]),
+            ])
+        );
+        assert_eq!(quest["heading"].as_integer(), Some(21));
+        assert_eq!(quest["repeat"].as_str(), Some("once"));
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["text_offer"].as_str(), Some("ko.quest_talk.123"));
+        assert_eq!(steps[1]["classes"], vec![101, 201].into());
+        let need = |index: usize| &steps[index]["needs"].as_array().unwrap()[0];
+        assert_eq!(need(0)["count"].as_integer(), Some(1));
+        assert_eq!(need(0)["source"].as_integer(), Some(10));
+        assert_eq!(need(1)["source"].as_integer(), Some(11));
+        let reward = &steps[0]["rewards"].as_array().unwrap()[0];
+        assert_eq!(reward["count"].as_integer(), Some(1));
+        assert_eq!(reward["pick"].as_integer(), Some(1));
+        assert!(warnings.iter().any(|warn| warn.contains("MAP-571")));
+    }
+
+    #[test]
+    fn t_map_551_560_571_entry_defaults_and_random_omission() {
+        assert_eq!(entry_event(141), Some(1100));
+        assert_eq!(entry_event(37), Some(1));
+        assert_eq!(entry_event(15), None);
+        let mut source = sources();
+        source.random_rewards = RandomRewards::None;
+        let exchange = row(26, &[(1, 3), (2, 101), (13, 51), (14, 10_000)]);
+        let mut result = Fields::new();
+        let mut warnings = Vec::new();
+        source.exchange(&mut result, &exchange, 1, &BTreeSet::new(), &mut |warning| {
+            warnings.push(warning)
+        });
+        assert_eq!(result["rewards"], Value::Array(vec![]));
+        assert!(warnings.iter().any(|warning| warning.contains("chance 10000")));
+    }
+
+    #[test]
+    fn t_map_548_kill_groups_and_formula_rewards() {
+        let mut source = sources();
+        source.locations.insert(100, row(2, &[(2, 44)]));
+        source.kills.insert(9, row(21, &[(2, 44), (3, 45), (6, 13)]));
+        let exchange = row(
+            26,
+            &[
+                (2, 10),
+                (3, 900_005_000),
+                (4, 9),
+                (13, 51),
+                (14, -1),
+                (15, 52),
+                (16, -2),
+            ],
+        );
+        let mut result = Fields::new();
+        source.exchange(
+            &mut result,
+            &exchange,
+            1,
+            &BTreeSet::from([44, 45]),
+            &mut |warning| panic!("{warning}"),
+        );
+        assert_eq!(result["needs"], Value::Array(vec![]));
+        let kill = &result["kills"].as_array().unwrap()[0];
+        assert_eq!(kill["count"].as_integer(), Some(13));
+        assert_eq!(kill["templates"], vec![44, 45].into());
+        assert_eq!(kill["label"].as_integer(), Some(100));
+        // TST-044 (Q-1146): the item of the pair whose count names the group.
+        assert_eq!(kill["item"].as_integer(), Some(900_005_000));
+        let rewards = result["rewards"].as_array().unwrap();
+        assert_eq!(rewards[0]["kind"].as_str(), Some("experience"));
+        assert_eq!(rewards[1]["kind"].as_str(), Some("money"));
+    }
+
+    // TST-044 (Q-1498): MAP-547 converts the pseudo-item 900002000 into a `national_points` reward with the
+    // stored count; the −1 and −2 formula codes keep their kinds.
+    #[test]
+    fn map_547_national_points_reward_q_1498() {
+        let source = sources();
+        let exchange = row(
+            26,
+            &[
+                (1, 4),
+                (2, 0),
+                (13, 900_002_000),
+                (14, 300),
+                (15, 900_002_000),
+                (16, -1),
+            ],
+        );
+        let mut result = Fields::new();
+        source.exchange(&mut result, &exchange, 1, &BTreeSet::new(), &mut |warning| {
+            panic!("{warning}")
+        });
+        let rewards = result["rewards"].as_array().unwrap();
+        assert_eq!(rewards[0]["kind"].as_str(), Some("national_points"));
+        assert_eq!(rewards[0]["count"].as_integer(), Some(300));
+        assert!(rewards[0].get("item").is_none());
+        assert_eq!(rewards[1]["kind"].as_str(), Some("experience"));
+    }
+
+    // TST-044 (Q-1142, Q-1154): MAP-545's `list_order` is the key of the first state-4 row; `offer_sound` is column 4
+    // of the offer's talk row, 0 without a sound.
+    #[test]
+    fn map_545_list_order_and_offer_sound() {
+        let source = sources();
+        let rows = [
+            row(18, &[(1, 31), (11, 4)]),
+            row(18, &[(1, 30), (11, 4)]),
+            row(18, &[(1, 40), (2, 2), (11, 255), (15, 77)]),
+        ];
+        let rows: Vec<&[Cell]> = rows.iter().map(Vec::as_slice).collect();
+        let mut dialogue = events::Dialogue::default();
+        dialogue.set_sound(77, 5100);
+        let mut text = BTreeMap::new();
+        let (quest, _) = source
+            .convert(300, &rows, &BTreeSet::new(), &dialogue, &mut text, &mut |_| {})
+            .unwrap();
+        assert_eq!(quest["list_order"].as_integer(), Some(30));
+        assert_eq!(quest["offer_sound"].as_integer(), Some(5100));
+        let (quest, _) = source
+            .convert(
+                301,
+                &rows,
+                &BTreeSet::new(),
+                &events::Dialogue::default(),
+                &mut text,
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(quest["offer_sound"].as_integer(), Some(0));
+        let active = row(18, &[(1, 50), (11, 1)]);
+        let (quest, _) = source
+            .convert(
+                302,
+                &[&active],
+                &BTreeSet::new(),
+                &dialogue,
+                &mut text,
+                &mut |_| {},
+            )
+            .unwrap();
+        assert!(quest.get("list_order").is_none());
+    }
+
+    // MAP-579: the quest data that is not convertible, by count: the premium rewards (rewards 4 and 5) of the type-30
+    // and type-32 exchanges the converted quests name, each exchange once; the 900001000 rewards written as
+    // experience; the `Quest_Helper` rows that fill columns 12, 13 and 16; the converted skill quests (51o §3.1).
+    #[test]
+    fn map_579_quest_data_not_convertible_by_count() {
+        let mut source = sources();
+        source.exchanges = Rows::from([
+            // Type 30: rewards 4 and 5 are premium; reward 1 is experience by its item.
+            (
+                10,
+                row(
+                    26,
+                    &[
+                        (1, 10),
+                        (2, 30),
+                        (13, 900_001_000),
+                        (14, 500),
+                        (19, 1),
+                        (20, 1),
+                        (21, 2),
+                        (22, 1),
+                    ],
+                ),
+            ),
+            // Type 32 with reward 4 only; its −1 code and its −2 code are not the item's doing.
+            (
+                11,
+                row(
+                    26,
+                    &[
+                        (1, 11),
+                        (2, 32),
+                        (13, 900_001_000),
+                        (14, -1),
+                        (15, 900_001_000),
+                        (16, -2),
+                        (19, 3),
+                        (20, 1),
+                    ],
+                ),
+            ),
+            // Type 10 has no premium rewards; its fifth pair is dropped.
+            (
+                12,
+                row(
+                    26,
+                    &[
+                        (1, 12),
+                        (2, 10),
+                        (19, 900_001_000),
+                        (20, 7),
+                        (21, 900_001_000),
+                        (22, 9),
+                    ],
+                ),
+            ),
+            // Not named by a converted quest.
+            (
+                13,
+                row(
+                    26,
+                    &[(1, 13), (2, 30), (13, 900_001_000), (14, 1), (19, 4), (21, 5)],
+                ),
+            ),
+        ]);
+        let mut helper = Rows::new();
+        for (key, quest, exchange, server_event, completion, script) in [
+            (1, 51, 10, 9547, 0, "11001_sample.lua"),
+            (2, 51, 10, 0, 3, ""),
+            (3, 600, 11, 12, 0, ""),
+            (4, 601, 12, 0, 0, ""),
+            (5, 602, 13, 0, 0, "x.lua"),
+        ] {
+            let mut cells = row(
+                18,
+                &[
+                    (1, key),
+                    (10, quest),
+                    (11, 1),
+                    (12, server_event),
+                    (13, completion),
+                    (14, exchange),
+                ],
+            );
+            cells[15] = Cell::String(script.as_bytes().to_vec());
+            helper.insert(key as u32, cells);
+        }
+        let converted: BTreeMap<u32, Vec<&[Cell]>> = [(51, [1, 2]), (600, [3, 3]), (601, [4, 4])]
+            .into_iter()
+            .map(|(quest, keys)| (quest, keys.iter().map(|key| helper[key].as_slice()).collect()))
+            .collect();
+        assert_eq!(
+            source.not_convertible(&helper, &converted),
+            [
+                ("exchange types 30 and 32 premium rewards", 3),
+                ("reward item 900001000 written as experience", 2),
+                ("Quest_Helper column 12 values", 2),
+                ("Quest_Helper column 13 values", 1),
+                ("Quest_Helper column 16 script names", 2),
+                ("skill quest tree unlocks", 1),
+            ]
+        );
+        // `--ko-quest-random-rewards none` leaves out a random exchange's rewards, so none is counted.
+        source.random_rewards = RandomRewards::None;
+        source.exchanges.get_mut(&12).unwrap()[1] = Cell::I32(3);
+        assert_eq!(source.not_convertible(&helper, &converted)[1].1, 1);
+    }
+}

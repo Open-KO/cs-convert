@@ -1,0 +1,246 @@
+//! MAP-129 and KOP-345 cursor textures and profile.
+
+use std::collections::BTreeMap;
+
+use cs_formats::texture::{
+    self, AlphaHint, ColorSpace, Metadata, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape,
+    WriteTexture,
+};
+use cs_pack_core::{AssetKind, Role};
+use cs_profile::engine::ui::CURSORS_FILE;
+use ko_formats::cursors::{Image, SIDE};
+use serde::Serialize;
+
+use crate::{
+    asset::{Asset, ValidatedAsset},
+    index::{CURSOR_PROGRAM, ClientIndex},
+    plugin::FormatResult,
+    report::{ErrorStage, Report},
+    writer::Package,
+};
+
+const KIND: &str = "cursor_resources";
+pub(crate) const MISSING_PROGRAM: &str = "MAP-129: stock cursor program missing";
+
+#[derive(Serialize)]
+struct CursorMap {
+    shared: BTreeMap<&'static str, Entry>,
+    nations: BTreeMap<&'static str, BTreeMap<&'static str, Entry>>,
+}
+
+#[derive(Serialize)]
+struct Entry {
+    shape: &'static str,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    image: Option<CursorImage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    frames: Vec<Frame>,
+}
+
+#[derive(Clone, Serialize)]
+struct CursorImage {
+    image: String,
+    hotspot: [u16; 2],
+}
+
+#[derive(Serialize)]
+struct Frame {
+    #[serde(flatten)]
+    image: CursorImage,
+    time: f64,
+}
+
+pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Package) -> FormatResult<()> {
+    report.kinds.entry(KIND).or_default().found += 1;
+    let mut images = BTreeMap::new();
+    let mut assets = Vec::new();
+    let failure = match index.read_program_cursors() {
+        Ok(groups) => {
+            let mut failures = Vec::new();
+            for (group, image) in groups {
+                match image {
+                    Ok(image) => {
+                        let id = format!("program/cursors/{group}.ktx2");
+                        assets.push(texture_asset(&id, &image)?);
+                        images.insert(
+                            group,
+                            CursorImage {
+                                image: id,
+                                hotspot: image.hotspot,
+                            },
+                        );
+                    }
+                    Err(error) => failures.push(format!("group {group}: {error}")),
+                }
+            }
+            (!failures.is_empty()).then(|| format!("MAP-129: {}", failures.join(", ")))
+        }
+        Err(_) if index.lookup(CURSOR_PROGRAM).is_none() => Some(MISSING_PROGRAM.into()),
+        Err(error) => Some(format!("MAP-129: {error}")),
+    };
+    if let Some(failure) = failure {
+        report.fail(KIND, CURSOR_PROGRAM, ErrorStage::Read, failure);
+        if report.options.strict {
+            report.stopped_early = true;
+            return Ok(());
+        }
+    } else {
+        report.kinds.entry(KIND).or_default().converted += 1;
+    }
+    assets.push(ValidatedAsset::toml(
+        CURSORS_FILE,
+        AssetKind::Profile,
+        Role::Client,
+        &cursor_map(&images),
+    )?);
+    package.add(assets)
+}
+
+pub(crate) fn verify_missing_program(package: &std::path::Path, bytes: &[u8]) -> FormatResult<usize> {
+    let actual: toml::Value = toml::from_slice(bytes)?;
+    let expected = toml::Value::try_from(cursor_map(&BTreeMap::new()))?;
+    if actual != expected || package.join("program/cursors").try_exists()? {
+        return Err("cursor map or textures differ from the MAP-129 missing-program fallback".into());
+    }
+    Ok(1)
+}
+
+fn cursor_map(images: &BTreeMap<u16, CursorImage>) -> CursorMap {
+    let entries = |pairs: &[(&'static str, u16)]| -> BTreeMap<_, _> {
+        pairs
+            .iter()
+            .map(|&(state, group)| {
+                (
+                    state,
+                    Entry {
+                        shape: "default",
+                        image: images.get(&group).cloned(),
+                        frames: Vec::new(),
+                    },
+                )
+            })
+            .collect()
+    };
+    let mut shared = entries(&[
+        ("normal", 4),
+        ("click", 2),
+        ("attack", 1),
+        ("repair", 7),
+        ("repairing", 6),
+        ("skill_target", 122),
+    ]);
+    let frames = [(123, 0.05), (124, 0.05), (122, 0.033)].map(|(group, time)| {
+        Some(Frame {
+            image: images.get(&group)?.clone(),
+            time,
+        })
+    });
+    if let [Some(first), Some(second), Some(last)] = frames {
+        shared.insert(
+            "skill_picked",
+            Entry {
+                shape: "default",
+                image: None,
+                frames: vec![first, second, last],
+            },
+        );
+    }
+    CursorMap {
+        shared,
+        nations: BTreeMap::from([("2", entries(&[("normal", 5), ("click", 3)]))]),
+    }
+}
+
+fn texture_asset(id: &str, image: &Image) -> FormatResult<ValidatedAsset> {
+    let bytes = texture::write(&WriteTexture {
+        info: TextureInfo {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            shape: TextureShape::D2,
+            payload: Payload::Native(PixelFormat::Rgba8),
+            color_space: ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Metadata {
+                alpha: Some(AlphaHint::Mask),
+                orientation: Some("rd"),
+                ..Metadata::default()
+            },
+        },
+        supercompression: Supercompression::None,
+        levels: &[&image.rgba],
+        global_data: &[],
+    })?;
+    ValidatedAsset::new(Asset {
+        id: id.parse()?,
+        kind: AssetKind::Texture,
+        role: Role::Client,
+        bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cs_formats::cursor::CursorState;
+    use cs_profile::engine::cursors::{CursorEntry, CursorMap as EngineCursorMap};
+
+    #[test]
+    fn t_kop_100_cursor_profile_and_partial_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join(CURSOR_PROGRAM);
+        let fixture =
+            include_bytes!("../../../ko-formats/fuzz/seed_corpus/cursor_resources_read/synthetic.pe");
+        let mut partial = fixture.to_vec();
+        // The last resource in the fixture is the final animation group's entry.
+        let image_id = partial.last_chunk_mut::<2>().unwrap();
+        assert_eq!(*image_id, 12u16.to_le_bytes());
+        *image_id = [0; 2];
+        for (bytes, textures, referenced) in [
+            (fixture.as_slice(), 10, 10),
+            (partial.as_slice(), 9, 8),
+            (&fixture[..100], 0, 0),
+        ] {
+            let animated = textures == 10;
+            std::fs::write(&program, bytes).unwrap();
+            let index = ClientIndex::build(root.path()).unwrap();
+            let mut report = Report::new(Default::default(), index.counts(), Default::default());
+            let mut package = Package::default();
+            write(&index, &mut report, &mut package).unwrap();
+
+            assert_eq!(report.errors.len(), usize::from(!animated));
+            let source = package.asset(&CURSORS_FILE.parse().unwrap()).unwrap();
+            let doc = toml::from_slice(&source.bytes).unwrap();
+            let map = EngineCursorMap::from_document(&doc).unwrap();
+            let entries = map.entries();
+            assert_eq!(entries.len(), 8 + usize::from(animated));
+            assert_eq!(entries.contains_key(&(None, CursorState::SkillPicked)), animated);
+            assert_eq!(
+                entries
+                    .get(&(Some(2), CursorState::Normal))
+                    .map(|entry| matches!(entry, CursorEntry::Image { .. })),
+                Some(textures > 0),
+            );
+            let mut checked = std::collections::BTreeSet::new();
+            map.validate_images(|image| {
+                let asset = package.asset(&image.asset).unwrap();
+                let parsed = texture::read(&asset.bytes).unwrap();
+                assert_eq!(parsed.info().metadata.alpha, Some(AlphaHint::Mask));
+                assert_eq!(image.hotspot, [11, 19]);
+                checked.insert(image.asset.clone());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(checked.len(), referenced);
+            let emitted = [1, 2, 3, 4, 5, 6, 7, 122, 123, 124]
+                .into_iter()
+                .filter(|group| {
+                    package
+                        .asset(&format!("program/cursors/{group}.ktx2").parse().unwrap())
+                        .is_some()
+                })
+                .count();
+            assert_eq!(emitted, textures);
+        }
+    }
+}

@@ -1,0 +1,119 @@
+# MAP-412, Q-594
+[[row]]
+id = 1
+title = "ko.text.3302"
+choices = [
+    { control = "Btn_Sale", label_control = "Text_Trade", action = "shop" },
+    { control = "Btn_Repair", label_control = "Text_Repair", action = "repair", shown = false },
+    { control = "Btn_change", label_control = "Text_change", action = "none", enabled = false },
+    { control = "btn_close", action = "close" },
+]
+
+[[row]]
+id = 2
+title = "ko.text.3301"
+choices = [
+    { control = "Btn_Sale", label_control = "Text_Trade", action = "shop" },
+    { control = "Btn_Repair", label_control = "Text_Repair", action = "repair" },
+    { control = "Btn_change", label_control = "Text_change", action = "none", enabled = false },
+    { control = "btn_close", action = "close" },
+]
+
+[[row]]
+id = 3
+window = "npc_menu_inn"
+choices = [
+    # MAP-412 (Q-1638): each button names its label control, so a hidden button hides its text.
+    { control = "btn_warehouse", label_control = "Text_Trade", action = "storage" },
+    { control = "btn_seal", label_control = "Text_seal", action = "service", arg = 3 },
+    { control = "btn_makeclan", label_control = "Text_MakeClan", action = "clan_create" },
+    { control = "btn_sale", label_control = "Text_sale", action = "mall" },
+]
+
+[[row]]
+id = 4
+window = "npc_menu_anvil"
+choices = [
+    { control = "upgrade_1", action = "service", arg = 1 },
+    { control = "upgrade_2", action = "service", arg = 2 },
+    { control = "btn_close", action = "close" },
+]
+
+# MAP-551
+[[row]]
+id = 5
+window = "npc_menu_change"
+choices = [
+    { control = "Btn_repoint0", action = "stat_reset" },
+    { control = "Btn_repoint1", action = "skill_reset" },
+    { control = "Btn_change", action = "none", shown = false },
+    { control = "btn_close", action = "close" },
+]
+
+# MAP-793
+
+[[row]]
+id = 7
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10601", action = "none", shown = false },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10602", action = "menu", arg = 8 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10603", action = "close" },
+    { control = "btn_03", label_control = "text_03", action = "none", shown = false },
+    { control = "btn_04", label_control = "text_04", action = "none", shown = false },
+]
+
+[[row]]
+id = 8
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10607", action = "menu", arg = 9 },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10608", action = "menu", arg = 10 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10609", action = "menu", arg = 11 },
+    { control = "btn_03", label_control = "text_03", label = "ko.text.10610", action = "menu", arg = 12 },
+    { control = "btn_04", label_control = "text_04", label = "ko.text.10613", action = "menu", arg = 7 },
+]
+
+[[row]]
+id = 9
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10611", action = "shop", arg = 900001 },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10612", action = "shop", arg = 900002 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10613", action = "menu", arg = 8 },
+    { control = "btn_03", label_control = "text_03", action = "none", shown = false },
+    { control = "btn_04", label_control = "text_04", action = "none", shown = false },
+]
+
+[[row]]
+id = 10
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10611", action = "shop", arg = 900003 },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10612", action = "shop", arg = 900004 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10613", action = "menu", arg = 8 },
+    { control = "btn_03", label_control = "text_03", action = "none", shown = false },
+    { control = "btn_04", label_control = "text_04", action = "none", shown = false },
+]
+
+[[row]]
+id = 11
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10611", action = "shop", arg = 900005 },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10612", action = "shop", arg = 900006 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10613", action = "menu", arg = 8 },
+    { control = "btn_03", label_control = "text_03", action = "none", shown = false },
+    { control = "btn_04", label_control = "text_04", action = "none", shown = false },
+]
+
+[[row]]
+id = 12
+window = "npc_menu_rental"
+choices = [
+    { control = "btn_00", label_control = "text_00", label = "ko.text.10611", action = "shop", arg = 900007 },
+    { control = "btn_01", label_control = "text_01", label = "ko.text.10612", action = "shop", arg = 900008 },
+    { control = "btn_02", label_control = "text_02", label = "ko.text.10613", action = "menu", arg = 8 },
+    { control = "btn_03", label_control = "text_03", action = "none", shown = false },
+    { control = "btn_04", label_control = "text_04", action = "none", shown = false },
+]

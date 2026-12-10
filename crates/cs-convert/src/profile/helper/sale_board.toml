@@ -1,0 +1,15 @@
+# KOP-330, BLS-050.
+[sale_board]
+enabled = false
+anywhere = false
+posts = 500
+page_rows = 23
+title_max = 20
+memo_max = 40
+price_max = 99999999
+fees = { buy = 500, sell = 1000 }
+trade_fee = 5000
+per_character = 0
+gm_level = 2
+lifetime = 36000
+sweep = 300

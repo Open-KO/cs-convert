@@ -1,0 +1,637 @@
+# cs-convert
+
+`cs-convert` turns your own installed Knight Online client (version 1534) into a content package for the
+[Crescent Siege engine](https://github.com/crescentsiege/crescentsiege). It can also read your own server data
+export, so that the package holds the monsters, NPCs, items, quests and zones a realm needs.
+
+- **It needs:** a Knight Online 1534 client folder that you own. Optionally, a server data export folder and a
+  folder with your server programs, both your own.
+- **It makes:** a package folder, `ko1534.base`, and a run report, `report.json`, side by side in the output folder
+  you choose. The engine's `cs-pack` tool packs that folder into a signed release, and `cs-server` serves it to the
+  Crescent Siege client.
+- **It ships no game data.** This repository and its downloads hold only the converter. You must own the client
+  you convert, and the output is for your own use. Don't share or publish the converted package.
+
+`cs-convert` only reads the client, the export and the server programs. It never changes them, and it never runs a
+program: it reads program files as data, to find the game's own wording (see
+[The game's own wording](#the-games-own-wording)).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Install](#install)
+- [Convert on Linux](#convert-on-linux)
+- [Convert on Windows (PowerShell)](#convert-on-windows-powershell)
+- [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
+- [Options](#options)
+- [Troubleshooting](#troubleshooting)
+- [Licence](#licence)
+
+## Quick start
+
+The whole path from your client to a game you can log in to, on your own computer. The details are in the sections
+below.
+
+1. Get `cs-convert`: download a release or build it ([Install](#install)), and put its folder on your `PATH`.
+2. Get the engine tools `cs-pack` and `cs-server`, built from the engine source and on your `PATH`
+   ([Build the engine tools](#build-the-engine-tools)).
+3. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
+   client folder, the one that holds `KnightOnLine.exe`.
+
+On Linux:
+
+```sh
+cs-convert convert --client ~/KnightOnline --out ~/cs-converted
+cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
+cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
+  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+cd ~/crescentsiege
+cargo run --release -p cs-playtest -- --package-store ~/cs-release
+```
+
+On Windows, in PowerShell:
+
+```powershell
+cs-convert convert --client C:\KnightOnline --out C:\cs-converted
+cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
+$created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.0
+cd C:\crescentsiege
+cargo run --release -p cs-playtest -- --package-store C:\cs-release
+```
+
+When the realm is ready, the game client starts. Log in as `Playtester`, create a character and enter the world.
+Press Ctrl-C in the terminal to stop the realm.
+
+Details below:
+
+- the client folder, the server data export and the report: [Convert on Linux](#convert-on-linux) and
+  [Convert on Windows](#convert-on-windows-powershell);
+- the release and the playtest realm: [Quick path](#quick-path-a-local-playtest-realm);
+- running your own realm: [Full path](#full-path-your-own-realm).
+
+## Install
+
+### Download a release
+
+Download two files from this repository's [Releases](https://github.com/Open-KO/cs-convert/releases) page: the
+archive for your system and `SHA256SUMS`.
+
+- **Linux:** `cs-convert-<version>-linux-x86-64.tar.gz`
+- **Windows:** `cs-convert-<version>-windows-x86-64.zip`
+
+Each archive holds one folder with the executable, this README and the licence files. Check the archive against
+`SHA256SUMS` before you unpack it.
+
+On Linux, in the folder with both downloads:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf cs-convert-*-linux-x86-64.tar.gz
+```
+
+`sha256sum` prints `OK` after the archive's name. The executable is `cs-convert` in the unpacked
+`cs-convert-<version>-linux-x86-64` folder.
+
+On Windows, in PowerShell, in the folder with both downloads:
+
+```powershell
+$zip = Get-Item cs-convert-*-windows-x86-64.zip
+$expected = ((Select-String -Path SHA256SUMS -SimpleMatch $zip.Name).Line -split ' ')[0]
+(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $expected
+Expand-Archive $zip -DestinationPath .
+```
+
+The check prints `True`. The executable is `cs-convert.exe` in the unpacked
+`cs-convert-<version>-windows-x86-64` folder.
+
+The examples below call the program `cs-convert`. Run it from its folder (`./cs-convert` on Linux,
+`.\cs-convert.exe` on Windows), or add the folder to your `PATH`.
+
+### Build from source
+
+Install Rust with [rustup](https://rustup.rs). The `rust-toolchain.toml` file in this repository picks the Rust
+version, and rustup installs it on the first build.
+
+- **Linux:** a C and C++ compiler is needed too. On Debian or Ubuntu, `sudo apt-get install build-essential`. On
+  Fedora, `sudo dnf install gcc gcc-c++`.
+- **Windows:** install the Visual Studio C++ Build Tools ("Desktop development with C++"), for example with
+  `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`.
+
+Then, in a terminal:
+
+```sh
+git clone https://github.com/Open-KO/cs-convert.git
+cd cs-convert
+cargo build --locked --release -p cs-convert
+```
+
+The build downloads the engine crates it uses from GitHub. The program is `target/release/cs-convert`
+(`target\release\cs-convert.exe` on Windows).
+
+## Convert on Linux
+
+The examples use these folders. Replace them with your own:
+
+| Folder | Example |
+| --- | --- |
+| Your Knight Online client | `~/KnightOnline` |
+| Your server data export (optional) | `~/KnightOnline-server` |
+| The output | `~/cs-converted` |
+
+Keep the output folder outside the client and export folders. `cs-convert` refuses an output folder inside them.
+
+The client folder is the folder that holds `KnightOnLine.exe` and the game's data folders. `--client` takes that
+folder only, not an installer or an archive file:
+
+- **An installer:** install the game first, then point `--client` at the install folder. The installer is a Windows
+  program; on Linux, run it with Wine, or install on Windows and copy the install folder.
+- **An archive** (for example a `.zip`, `.rar` or `.7z` file): extract it first, for example with 7-Zip
+  (`7z x KnightOnline.7z -o"$HOME/KnightOnline"`), then point `--client` at the extracted folder.
+
+`cs-convert` refuses a file, or a folder without `KnightOnLine.exe`, with exit code 2. When the program is one folder
+down, for example in `~/KnightOnline/Knight Online`, the message names that folder: give it instead.
+
+1. Convert the client:
+
+   ```sh
+   cs-convert convert --client ~/KnightOnline --out ~/cs-converted
+   ```
+
+   Optional and advanced: to include your own server data, add `--server` with your server data export folder:
+
+   ```sh
+   cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
+   ```
+
+   You make the export yourself from your own server's database. [Server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md)
+   describes the folder.
+
+   Optional: to take the server's messages in the game's own wording, add `--server-programs` with a folder that
+   holds copies of your server programs (see [The game's own wording](#the-games-own-wording)):
+
+   ```sh
+   cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server \
+     --server-programs ~/KnightOnline-server-programs --out ~/cs-converted
+   ```
+
+2. Wait for it to finish. It prints nothing while it works. A full conversion with server data took under a minute
+   on a desktop PC with 6 worker threads, and the output folder took 1.4 GB. Keep twice that free when you convert
+   again into the same folder: the new package is written next to the old one before it replaces it.
+
+3. Check the exit code and the report:
+
+   ```sh
+   echo $?
+   python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["input"]); print(len(r["errors"]), "errors,", len(r["warnings"]), "warnings")' ~/cs-converted/report.json
+   ```
+
+   See [Read the report](#read-the-report) for what the numbers mean.
+
+4. Verify the converted models and terrain against the client:
+
+   ```sh
+   cs-convert verify --client ~/KnightOnline --out ~/cs-converted
+   ```
+
+   It prints a JSON summary and exits with 0 when every check passes.
+
+### What the output folder holds
+
+```text
+~/cs-converted/
+  ko1534.base/     the package folder: package.toml and the converted assets
+  report.json      the run report
+```
+
+`ko1534.base/package.toml` names the package and its version, which is the version of `cs-convert`. The package
+folder holds `profile/`, `strings/`, `tables/` and one folder per asset kind (models, textures, sounds, terrain
+and so on). With `--server`, the server data is in the same package, marked server-only.
+
+A new run into the same output folder replaces the package only when the run finishes, so an interrupted run leaves
+the previous package in place.
+
+### Read the report
+
+`report.json` is a JSON file. The parts to check first:
+
+- `input`: how many files the converter found in the client folder (`indexed`) and how many of them it reads
+  (`data`). If `indexed` is very small, `--client` points at the wrong folder.
+- `kinds`: for each asset kind, how many files it `found`, `converted`, `skipped` and `failed`.
+- `errors`: each file that failed, with the `stage` (`read`, `convert`, `validate` or `output`) and the `reason`.
+- `warnings`: known defects in the client files, and inputs that were absent and were given their documented
+  default.
+- `missing_references`: files that other files name but that the client lacks or that could not be converted.
+- `server` (with `--server`): the server data findings (`findings`, each with a `severity` of `error` or
+  `warning`), the row counts per table and what was not converted.
+- `program_text`: where the game's own wording came from. For each source (`client`, `setup`, `server`):
+  `files_scanned` (the program files read), `files_skipped` (too large or unreadable), `found` (the string IDs taken
+  from those programs) and `fallback` (the string IDs that kept the plain text). When the source's programs were
+  read, each fallback is also a warning naming the string ID and source. The report never holds the text itself.
+- `stopped_early`: `true` when `--strict` stopped the run before it wrote a package.
+
+### Exit codes
+
+| Code | `convert` | `verify` |
+| --- | --- | --- |
+| 0 | Success, including runs with warnings. | Every check passed. |
+| 1 | At least one file failed (listed under `errors`); the package still holds everything else. Or the run could not finish, for example on a full disk; then the previous package is kept. With `--strict`, also when the server data has an error finding. | A check failed, or the package could not be read. |
+| 2 | Invalid arguments, an unreadable client, export or server programs folder, a `--client` that is a file or a folder without `KnightOnLine.exe`, or an output folder inside an input. Nothing is written. | Invalid arguments, an unreadable folder, or a `--client` that is a file or a folder without `KnightOnLine.exe`. |
+
+### The game's own wording
+
+This repository holds none of the game's own text. Most of it is in your client's data files, which the converter
+converts. Some messages exist only inside the game's programs. For those the converter ships plain replacement text
+and, at conversion time, looks for the original wording in your own program files. It recognises each original by a
+fingerprint, so it needs no copy of the text. Each one it finds replaces the plain text in your package.
+
+- **From your client:** the converter reads the client folder's programs (`.exe` files) for the front-end messages
+  and version line, the loading-screen lines, the character-creation stat names, the object-use refusal, the quest
+  progress and quest guide lines, the sealed-item slot line and the skill-state and familiar messages. It reads the
+  settings tool's program (`Option.exe`) in the client folder for the settings window's labels.
+- **From your server programs:** with `--server-programs <folder>`, it reads every file directly in that folder
+  for the war and temple announcements, the notice frame around them, the war clock and the clan window's alliance
+  total, notice title and unknown-rank labels (all of them in the package only with `--server`), and for the
+  blocked words for character names.
+
+When a program is missing or doesn't hold an original (for example in another game version), that text stays plain:
+without the client's programs, the front-end messages, loading lines, stat names, quest lines and the other client
+messages above; without `Option.exe`, the settings window labels; without `--server-programs`, the war, temple and
+clan messages, and no character name is blocked unless you give `--name-filter`. The report's `program_text` lists
+what was found and what fell back.
+
+The converter only reads the program files, as bytes. It never runs or loads them, and it skips files over 256 MiB.
+
+## Convert on Windows (PowerShell)
+
+The examples use `C:\KnightOnline` for the client, `C:\KnightOnline-server` for the server data export and
+`C:\cs-converted` for the output. Replace them with your own.
+
+The client folder is the folder that holds `KnightOnLine.exe` and the game's data folders. `--client` takes that
+folder only, not an installer or an archive file:
+
+- **An installer:** install the game first, then point `--client` at the install folder, for example
+  `C:\KnightOnline`.
+- **An archive** (for example a `.zip`, `.rar` or `.7z` file): extract it first, for example with 7-Zip (right-click
+  the file, then **7-Zip** > **Extract to**), then point `--client` at the extracted folder.
+
+`cs-convert` refuses a file, or a folder without `KnightOnLine.exe`, with exit code 2. When the program is one folder
+down, for example in `C:\KnightOnline\Knight Online`, the message names that folder: give it instead.
+
+1. Convert the client:
+
+   ```powershell
+   .\cs-convert.exe convert --client C:\KnightOnline --out C:\cs-converted
+   ```
+
+   Optional and advanced, with your own server data export (see
+   [Server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md)):
+
+   ```powershell
+   .\cs-convert.exe convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
+   ```
+
+2. Wait. Expect a time and disk use similar to the Linux numbers above.
+
+3. Check the exit code and the report:
+
+   ```powershell
+   $LASTEXITCODE
+   $report = Get-Content C:\cs-converted\report.json -Raw | ConvertFrom-Json
+   $report.input
+   "$($report.errors.Count) errors, $($report.warnings.Count) warnings"
+   ```
+
+4. Verify:
+
+   ```powershell
+   .\cs-convert.exe verify --client C:\KnightOnline --out C:\cs-converted
+   $LASTEXITCODE
+   ```
+
+The output folder, report and exit codes are the same as on Linux.
+
+## Run the result on the Crescent Siege engine
+
+The converted package runs on the Crescent Siege engine at version `v0.1.1`, the version this `cs-convert` is built
+against. You need two engine tools: `cs-pack`, which packs the package folder into a release, and `cs-server`, the
+game server. The engine's [v0.1.1 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.1)
+offers only the launcher as a download, so build the tools from the engine source. (Later engine releases also
+attach `cs-pack` and `cs-server` archives, but this `cs-convert` is built for `v0.1.1`.)
+
+### Build the engine tools
+
+Install the engine's [requirements](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/README.md#requirements)
+first: Rust through rustup, a C and C++ compiler, CMake, and on Linux the development packages it lists. Then:
+
+```sh
+git clone --branch v0.1.1 https://github.com/crescentsiege/crescentsiege.git ~/crescentsiege
+cd ~/crescentsiege
+rustup toolchain install
+cargo build --locked --release -p cs-pack -p cs-server
+export PATH="$HOME/crescentsiege/target/release:$PATH"
+```
+
+In PowerShell on Windows:
+
+```powershell
+git clone --branch v0.1.1 https://github.com/crescentsiege/crescentsiege.git C:\crescentsiege
+cd C:\crescentsiege
+rustup toolchain install
+cargo build --locked --release -p cs-pack -p cs-server
+$env:PATH = "C:\crescentsiege\target\release;$env:PATH"
+```
+
+The first build takes several minutes. The `export` and `$env:PATH` lines last for that terminal only; repeat them
+in a new terminal.
+
+### Quick path: a local playtest realm
+
+`cs-playtest` starts a private realm on your own computer, with a fresh database and two test accounts, and starts
+the game client against it. It works on Linux and Windows. See the engine's
+[local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/playtest.md) for what it
+needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU driver).
+
+1. Pack the converted package into a release. The package version, `0.1.0` here, is the `version` in
+   `ko1534.base/package.toml`, the same as `cs-convert --version`.
+
+   ```sh
+   cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
+   cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+   ```
+
+   In PowerShell:
+
+   ```powershell
+   cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
+   $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.0
+   ```
+
+   `cs-pack build` took about two minutes, and the release folder took 360 MB. It prints warnings about strings
+   and table rows the package lacks; they don't stop the release.
+
+2. Start the realm, from the engine folder:
+
+   ```sh
+   cd ~/crescentsiege
+   cargo run --release -p cs-playtest -- --package-store ~/cs-release
+   ```
+
+   In PowerShell, `cd C:\crescentsiege`, then
+   `cargo run --release -p cs-playtest -- --package-store C:\cs-release`.
+
+   The first start builds the client, which takes several minutes. When the realm is ready, the tool prints the
+   realm's port, the passwords of the test accounts `Playtester` and `PlaytestGM`, and the client command, then
+   starts the client. Log in as `Playtester`, create a character and enter the world. Any new account name and
+   password also logs in: the playtest realm creates the account.
+
+3. To stop the realm, press Ctrl-C in the tool's terminal, or run
+   `cargo run --release -p cs-playtest -- --stop` from another terminal in the engine folder.
+
+A playtest realm serves your release as it is, so it plays through the direct client, not the launcher. Each start
+makes a new database.
+
+### Full path: your own realm
+
+These steps run a realm on one Linux computer that the launcher can add. On Windows, use the quick path above;
+the hosting guide's [Windows](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#windows)
+section covers `cs-server` there. The engine's
+[hosting guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md) explains each part in
+detail, including hostnames, trusted TLS certificates, an HTTPS content host, a systemd service and backups. The
+commands below need `openssl` and `python3`, and the engine tools on your `PATH`.
+
+1. **Make a content signing key.** Keep it private, outside the realm folder.
+
+   ```sh
+   mkdir -p ~/.config/crescent
+   cs-pack keygen --out ~/.config/crescent/realm-signing.pem
+   ```
+
+   It prints the key ID, then a line like `{ id = "…", key = "…" }`. Keep that line for the realm file.
+
+2. **Pack, compose and sign the release.**
+
+   ```sh
+   mkdir -p ~/cs-realm && cd ~/cs-realm
+   cs-pack build ~/cs-converted/ko1534.base --out ./release-1
+   cs-pack release --out ./release-1 --realm ko1534 --channel live --number 1 \
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.0
+   cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
+   ```
+
+   With `--server`, your server data is in the release as server-only assets. `cs-pack release` lists their blobs
+   in `release-1/server-only.txt`, and only the game server reads them.
+
+3. **Make a TLS certificate** for the game server, and print its pin:
+
+   ```sh
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+     -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout server.key -out server.crt
+   openssl x509 -in server.crt -pubkey -noout | openssl pkey -pubin -outform DER \
+     | openssl dgst -sha256 -binary | base64
+   ```
+
+4. **Write the realm file**, `~/cs-realm/ko1534.csrealm`. Paste the key line from step 1 into `content_keys` and the
+   pin from step 3 into `tls_pins`:
+
+   ```toml
+   id = "ko1534"
+   name = "My Knight Online realm"
+   channel = "live"
+   content_url = "http://127.0.0.1:8080"
+   content_keys = [{ id = "<content key ID>", key = "<content public key>" }]
+   tls_pins = ["<pin>"]
+
+   [login]
+   host = "127.0.0.1"
+   port = 15100
+   ```
+
+   Then check the signed release against it:
+
+   ```sh
+   cs-pack verify ./release-1 --realm-file ./ko1534.csrealm
+   ```
+
+   It prints `verified <count> assets`.
+
+5. **Configure the game server.** Save this as `~/cs-realm/server.toml`. Paths in it are relative to its folder.
+
+   ```toml
+   [login]
+   address = "127.0.0.1"
+   port = 15100
+
+   [world]
+   address = "127.0.0.1"
+   port = 15101
+
+   [tls]
+   cert = "server.crt"
+   key_file = "server.key"
+
+   [content]
+   release_dir = "release-1"
+   realm_file = "ko1534.csrealm"
+
+   [storage]
+   path = "realm.sqlite"
+   ```
+
+6. **Check the content, create the database and an account, and start the server.**
+
+   ```sh
+   cs-server check-content --config server.toml
+   cs-server migrate --config server.toml
+   cs-server account create Player1 --config server.toml --generate-password
+   cs-server run --config server.toml
+   ```
+
+   `check-content` ends with a line like `release ko1534/live #1: checked … server-side asset(s), … hosted
+   zone(s), 0 problem(s)`, and its warnings don't stop the server. `account create` prints the account's password
+   once; copy it. The server logs `cs-server ready` when players can connect. Leave it running, and stop it with
+   Ctrl-C.
+
+7. **Serve the content to the launcher.** The launcher downloads the release from `content_url`. In a second
+   terminal, publish everything except the server-only blobs, and serve it on your own computer only:
+
+   ```sh
+   cd ~/cs-realm
+   rm -rf public && mkdir public
+   cp -rl release-1/blobs release-1/channels public/
+   while read -r hash; do rm -f "public/blobs/${hash:0:2}/$hash"; done < release-1/server-only.txt
+   cp ko1534.csrealm public/
+   python3 -m http.server 8080 --bind 127.0.0.1 --directory public
+   ```
+
+   `cp -rl` links the files instead of copying them, so `public` takes no extra space.
+
+8. **Connect with the launcher.** Download the launcher from the engine's
+   [v0.1.1 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.1) and open the realm file
+   with it: start the launcher with the file's path, for example
+   `./CrescentSiege-0.1.1-linux-x86-64.AppImage ~/cs-realm/public/ko1534.csrealm`. Accept the realm, press
+   **Install**, then **Play**, and log in as `Player1` with the printed password.
+
+To run the realm on another computer of yours, follow the hosting guide's
+[game content](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#game-content),
+[realm file](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#realm-file-and-news) and
+[ports and TLS](https://github.com/crescentsiege/crescentsiege/blob/v0.1.1/docs/hosting.md#ports-and-tls)
+sections. The converted content is for your own use: don't publish it.
+
+## Options
+
+`cs-convert --help` and `cs-convert <command> --help` list every option.
+
+### `convert`
+
+```text
+cs-convert convert --client <folder> --out <folder> [options]
+```
+
+| Option | What it does |
+| --- | --- |
+| `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
+| `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
+| `--server <folder>` | Optional and advanced: your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). Adds the server data to the package. |
+| `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
+| `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |
+| `--npc-hostility peaceful\|literal` | With `--server`: `peaceful` (the default) makes NPCs from the NPC table unattackable and ignore players. `literal` keeps the export's own settings. |
+| `--quest-random-rewards pick\|none` | With `--server`: `pick` (the default) turns a quest's random reward into a reward the player chooses. `none` leaves random rewards out. |
+| `--councillor-entry` | With `--server`: use entry 1100 for the councillors spawned in the three war zones. |
+| `--jobs <N>` | Use N worker threads. The default is one per CPU thread. |
+| `--only <kind,...>` | Convert only these asset kinds (the names under `kinds` in the report), plus the files they depend on. |
+| `--all` | Also convert files of the selected kinds that nothing in the client refers to. |
+| `--strict` | Stop at the first file that fails. The run then writes only the report, keeps the previous package and exits with 1. |
+| `--name-filter <file>` | Your realm's blocked words for character names (see below). Without it, the words found in your server programs are blocked, or none. |
+| `--server-programs <folder>` | A folder with copies of your server programs. The converter reads every file directly in it (not in subfolders) for the server's messages in the game's own wording ([details](#the-games-own-wording)). An unreadable folder, or a folder that holds the output folder, stops the run with exit code 2. |
+
+The `--ko-…` options choose between the original game's behaviour and the default conversion. All of them except
+the last three need `--server`.
+
+| Option | What it does |
+| --- | --- |
+| `--ko-neutral-town` | Forbid fighting between players in the neutral town. |
+| `--ko-familiars-enabled true\|false` | Turn familiars and guards on (the default, `true`) or off. |
+| `--ko-familiars-stock-command-window` | Use the original guard-command window where the engine supports it. |
+| `--ko-preview-npcs <id,...>` | NPC IDs that open the preview window. |
+| `--ko-fortune-npcs [<id,...>]` | NPC IDs that open the fortune draw. The default is `19005`. Give the option with no IDs to turn it off. |
+| `--ko-disguise-consume-opener` | Use up the disguise item before showing its form choices. |
+| `--ko-rental-beginner-hours <hours>` | How long a rented item from the category shop lasts, from 1 to 8760 hours. The default is 24. |
+| `--ko-scroll-resurrection stock` | Give the resurrection scrolls no effect, as the original server does. |
+| `--ko-continuance stock` | Convert the continuance skills without their extension, as the original server does. |
+| `--ko-pvp-everywhere` | Recorded in the report only. It changes nothing yet. |
+
+#### Blocked character names
+
+Without `--name-filter`, the package blocks the words found in your server programs when you give
+`--server-programs`, and no names otherwise. To block your own words instead, write a TOML file with one `[[row]]`
+table per word, each holding `word = "<word>"` (1 to 64 bytes), and pass it with `--name-filter`; its words replace
+the ones found. A new or renamed character is refused when its name, spaces removed, contains one of the words with
+the same letter case. A key other than `row` or `word`, a missing word, or a word that is not a string or is too
+long stops the run with exit code 2.
+
+```toml
+[[row]]
+word = "admin"
+
+[[row]]
+word = "moderator"
+```
+
+### `verify`
+
+```text
+cs-convert verify --client <folder> --out <folder>
+```
+
+Converts the models, skeletons, characters, skins and terrain of the client again in memory and checks that the
+package in `--out` holds the same numbers. Give it the same `--client` and `--out` as the conversion. It prints a
+JSON object with `counts` (values checked) and `failures` (checks that failed; empty when all pass). Exit code 0
+means every check passed, 1 that a check failed, 2 an invalid argument, an unreadable folder, or a `--client` that
+is a file or a folder without `KnightOnLine.exe`.
+
+### `inspect`
+
+```text
+cs-convert inspect <file>
+```
+
+Prints what the converter reads from one client file, as JSON. Use it to look into a file that the report lists
+under `errors`. Exit code 1 means the file could not be read or its type is not known.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `cs-convert: No such file or directory (os error 2)` (or `--client <folder>: No such file or directory`), exit code 2 | The `--client` or `--server` folder does not exist. Check the path. |
+| `--client <file>: this is a file, not a folder`, exit code 2 | `--client` names an installer or an archive. Install the game first and give the install folder, or extract the archive (for example with 7-Zip) and give the extracted folder. |
+| `--client <folder>: this folder has no KnightOnLine.exe`, exit code 2 | `--client` points at the wrong folder, or the game is not installed or extracted yet. Give the folder that holds `KnightOnLine.exe` and the game's data folders. When the program is one folder down, the message ends with `It is in <folder>: give that folder.` |
+| Exit code 0, but `input.indexed` in the report is tiny and `kinds` shows almost nothing | The client folder holds `KnightOnLine.exe` but few of the game's files. Give the folder that holds the program and the game's data folders, from a complete install or extract. |
+| Many `errors` with a `read` stage | The client is probably not version 1534. `cs-convert` reads only that version. It doesn't refuse others, but their files may not read or may convert wrongly. |
+| `output overlaps the read-only client tree` (or `server tree`), exit code 2 | Choose an output folder outside the client and export folders. |
+| `export.toml: missing manifest`, `missing required table`, `unrecognized export files: …` or `forbidden column …`, exit code 2 | The `--server` folder doesn't match the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); its [messages](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#checks-messages-and-exit-codes) section explains each one. `--server` is optional: leave it out to convert the client alone. |
+| `the following required arguments were not provided: --server` | `--server-choices`, `--server-rates`, `--councillor-entry` and most `--ko-…` options need `--server`. |
+| `unknown stock format kind "…"`, exit code 2 | Use a kind name from the report's `kinds` with `--only`. |
+| `File exists (os error 17)`, exit code 1 | An earlier run was stopped and left `.cs-convert.lock` in the output folder. If no other run uses the folder, delete that file and run again. |
+| `No space left on device (os error 28)`, exit code 1 | Free disk space (see [Convert on Linux](#convert-on-linux) for the sizes) and run again. The previous package is kept. |
+| `missing_references` in the report | Files the client names but lacks. A complete 1534 client still has some; the converter writes the rest without them. |
+| `cs-pack build` warns about missing strings or unknown item numbers | These come from gaps in the original data. They don't stop the release. |
+| `cs-playtest` stops with `server failed`, and its `server.log` says the status socket path is over the limit of 107 bytes | The playtest folder's path is too long for a Unix socket on Linux. Set `XDG_STATE_HOME` to a shorter folder, for example `export XDG_STATE_HOME="$HOME/.st"`, and start again. |
+| `cs-server check-content` prints many `WARNING` lines | They don't stop the server. Only lines starting with `ERROR` and a non-zero exit code do. |
+
+Exit codes are listed under [Exit codes](#exit-codes).
+
+## Licence
+
+The `cs-convert` code is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT),
+at your option.
+
+Two fonts are bundled with `cs-convert` and copied into every converted package: Liberation Sans and Nanum Gothic,
+both under the [SIL Open Font License 1.1](https://openfontlicense.org). Their licence files ship with them, in
+`crates/cs-convert/profile-source/fonts/` in this repository and in `fonts/` inside the package, and the package's
+`package.toml` lists them.
+
+`cs-convert` contains no Knight Online data. You must own the Knight Online client you convert, and any server
+data you use. The converted output is for your own use only.

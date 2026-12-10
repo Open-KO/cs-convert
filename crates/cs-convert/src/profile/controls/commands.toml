@@ -1,0 +1,26 @@
+# KOP-097 rows for hud.cmd.list, to install with KOP-084's HUD profile.
+list = [
+    { word = "ko.cmd.moviemode", action = "free_camera", gm_level = 2, listed = false },
+    { word = "ko.cmd.m", action = "free_factor", arg = "move", gm_level = 2, listed = false },
+    { word = "ko.cmd.r", action = "free_factor", arg = "turn", gm_level = 2, listed = false },
+    { word = "ko.cmd.z", action = "free_factor", arg = "zoom", gm_level = 2, listed = false },
+]
+
+# Replace the action and argument of these KOP-084 rows by word.
+gm_templates = [
+    { word = "ko.text.9000", arg = "invisible off" },
+    { word = "ko.text.9001", arg = "invisible on" },
+    # VIEW and UNVIEW (Q-1585): the stock client draws a game master only after VIEW.
+    { word = "ko.text.9014", arg = "invisible off" },
+    { word = "ko.text.9015", arg = "invisible on" },
+    { word = "ko.text.9002", arg = "weather clear {1}" },
+    { word = "ko.text.9003", arg = "weather rain {1}" },
+    { word = "ko.text.9004", arg = "weather snow {1}" },
+    { word = "ko.text.9005", arg = "time {1}" },
+    { word = "ko.text.9007", arg = "notice {rest}" },
+    { word = "ko.text.9012", arg = "notice {rest}" },
+    { word = "ko.text.9013", arg = "kick {1}" },
+    { word = "ko.text.9017", arg = "summon {1}" },
+    { word = "ko.text.9008", arg = "goto {1}" },
+    { word = "ko.cmd.goto", arg = "goto {zone} {x} {z}", gm_level = 0 },
+]

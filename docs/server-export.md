@@ -1,0 +1,977 @@
+# Server data export format
+
+`cs-convert convert --server <folder>` reads a server data export: a folder of plain files that holds your realm's
+monsters, NPCs, spawns, zones, items, skills and related tables. This page describes that folder as the converter
+reads it.
+
+`--server` is optional and advanced. Without it, `cs-convert` converts the client alone.
+
+**Where the export comes from.** You make the export yourself, from your own server's database, with your own
+tools: export each table listed below to a CSV file, copy your server's map files into `maps/`, and write
+`export.toml`. This project ships no export tool and no game data, and the examples on this page are invented.
+
+## Contents
+
+- [The folder](#the-folder)
+- [`export.toml`](#exporttoml)
+- [CSV files](#csv-files)
+- [Duplicate rows and `--server-choices`](#duplicate-rows-and---server-choices)
+- [The `maps` folder](#the-maps-folder)
+- [Refused data](#refused-data)
+- [Tables](#tables)
+- [The rates file (`--server-rates`)](#the-rates-file---server-rates)
+- [Checks, messages and exit codes](#checks-messages-and-exit-codes)
+
+## The folder
+
+```text
+my-export/
+  export.toml           the manifest
+  K_MONSTER.csv         one CSV file per table
+  K_NPC.csv
+  ...
+  maps/
+    <map>.smd           the server's map files
+    <zone>.evt          the server's zone event scripts
+```
+
+- `export.toml` is required.
+- Each table is a file named after its table with the extension `.csv`, directly in the folder: `K_MONSTER.csv`
+  for `K_MONSTER`. Letter case doesn't matter in file names, but two names that differ only in letter case are
+  refused.
+- The folder may hold only `export.toml`, the CSV files of the tables in [Tables](#tables) and of the tables in
+  [Tables that are accepted but not read](#tables-that-are-accepted-but-not-read), and `.smd` and `.evt` files
+  directly in `maps/`. Any other file, including a file in a subfolder of `maps/`, is refused.
+- Every file must be a regular file of at most 1 GiB. Symbolic links are refused.
+- `cs-convert` only reads the folder. Keep the output folder, the choices file and the rates file outside it.
+
+## `export.toml`
+
+A [TOML](https://toml.io) file in UTF-8. Unknown keys are refused.
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `format` | integer | yes | The format version. Must be `1`. |
+| `encoding` | string | no | The text encoding of every CSV file: `"utf-8"` (the default), `"cp949"` or `"windows-1252"`. |
+| `null` | string | no | The cell text that stands for a null value. The default is the empty string, so an empty cell is null. |
+| `row_order` | string | no | `"database"` if each CSV lists its rows in the order the database returns them, `"unknown"` (the default) otherwise. See [Duplicate rows](#duplicate-rows-and---server-choices). |
+| `exported` | string | no | Free text, for example when the export was made. Copied to the report as `server.exported`. |
+| `timer` | table | no | The game clock's starting time, copied from your server's settings. Without it the clock starts at year 1, month 1, day 1, hour 0. |
+
+`timer` needs all five of its keys and no others:
+
+| Key | Type | Range | Meaning |
+| --- | --- | --- | --- |
+| `year` | integer | 0–4294967295 | Year. |
+| `month` | integer | 0–12 | Month. |
+| `date` | integer | 0–30 | Day of the month. |
+| `hour` | integer | 0–23 | Hour. |
+| `weather` | integer | 32-bit signed | Checked, not used. |
+
+An example:
+
+```toml
+format = 1
+encoding = "cp949"
+null = "NULL"
+row_order = "database"
+exported = "2026-01-01, test realm"
+
+[timer]
+year = 1
+month = 3
+date = 12
+hour = 8
+weather = 1
+```
+
+## CSV files
+
+- **Header.** The first line names the columns. Columns are matched by name, without letter case, in any order.
+  Each name may appear once; an empty name is refused. A column the table needs and that has no default (marked
+  "required" in [Tables](#tables)) must be present. An optional column that is absent takes its default, with one
+  warning per file. A column the table doesn't use is ignored, with a warning.
+- **Rows.** Every following line is one row, with as many cells as the header has names. Don't leave blank lines:
+  a blank line is a row with the wrong number of cells. A line break after the last row is fine.
+- **Separator and line ends.** Cells are separated by commas. Lines end with LF or CR LF.
+- **Quoting.** A cell may be quoted with `"`. A quoted cell may hold commas and line breaks; a `"` inside it is
+  written `""`. An unquoted cell can't hold `"`, CR or LF. Spaces are part of the cell: they are not trimmed.
+- **Encoding.** All CSV files use the manifest's `encoding`. A UTF-8 byte order mark at the start of a file is
+  allowed only with `utf-8`. With `windows-1252`, the bytes 0x81, 0x8D, 0x8F, 0x90 and 0x9D are refused.
+- **Null.** A cell whose text equals the manifest's `null` is null. A null cell takes the column's default; a null
+  text cell without a default is empty; a null number cell without a default is an error.
+- **Sizes.** A row may take at most 64 KiB, and a text cell at most 4096 bytes once decoded to UTF-8.
+
+The column types:
+
+| Type | Format |
+| --- | --- |
+| `u8` | A whole number from 0 to 255. |
+| `i16` | A whole number from -32768 to 32767. |
+| `i32` | A whole number from -2147483648 to 2147483647. |
+| `f64` | A decimal number with `.` as the decimal point, for example `1.25` or `0.5`. An exponent (`1e3`) is allowed; infinity and NaN are not. |
+| `text` | Any text in the file's encoding, at most 4096 bytes in UTF-8. |
+
+Whole numbers are written in decimal with an optional `+` or `-` sign: no spaces, no decimal point and no
+thousands separators. A cell that doesn't fit its column's type is an error, and the row is skipped.
+
+An invented example, part of a `LEVEL_UP.csv`:
+
+```text
+level,Exp
+1,100
+2,250
+3,600
+```
+
+## Duplicate rows and `--server-choices`
+
+Most tables have a key: one or two columns that name a row (see each table's **Key**). When several rows have the
+same key, the converter keeps one and drops the others:
+
+- Rows that are identical in every column the converter reads are counted, without a warning.
+- Otherwise it keeps the first of them in the file, and warns for each dropped row with the line numbers and the
+  columns that differ: `duplicate key [7]: kept line 12, dropped line 40; differing columns: sLevel`.
+- With `row_order = "unknown"`, a second warning says the choice may differ from your server's
+  (`duplicate key [7]: choice may differ from the stock server`).
+
+Only rows whose values pass the checks take part: a row with an error is skipped before duplicates are compared.
+
+To keep another row, give `--server-choices <file>`: a TOML file, outside the export folder, with a `choices`
+array. Each entry names a table, a key and the line on which the row to keep starts (2 or more, as in the
+warnings):
+
+```toml
+choices = [
+  { table = "K_MONSTER", key = 7, line = 40 },
+  { table = "EVENT", key = [901, 5], line = 9 },
+]
+```
+
+- `table` is the table name, in any letter case. `key` is an integer, or a pair of integers for a table with a
+  two-column key.
+- A table and key may be named once.
+- Each entry must name one of the duplicate rows of that key. An entry that names no duplicate stops the run
+  (`<file>: K_MONSTER key [7] line 40 names no duplicate`).
+
+## The `maps` folder
+
+`maps/` holds your server's own map files, unchanged. Only files directly in `maps/` with the extension `.smd` or
+`.evt` (in any letter case) are accepted.
+
+- **`.smd` files** are the server's zone maps. Each `ZONE_INFO` row names its map in `strZoneName`; the name is
+  compared without letter case and without trailing spaces. A map that no zone names is still checked, and listed
+  in the report as unused. The converter takes the map's tiles (for warp areas), objects, home respawn areas and
+  warp lists from it; for ground height and collision it uses the client's terrain.
+- **`.evt` files** are the server's zone event scripts, named after the zone number: `901.evt` for zone 901. They
+  become the zone's events. A script whose name is not a zone number in `ZONE_INFO` is listed in the report as
+  unused.
+
+The checks, at the level the converter reads these files:
+
+| File | Checks |
+| --- | --- |
+| `.smd` | At most 64 MiB. The grid size is at least 1 and the grid unit is a positive number; the map's width and length equal (grid size − 1) × grid unit. Counts fit the remaining bytes, numbers are finite, collision faces point at existing vertices, warp names and texts end with a NUL byte, and no bytes follow the warp list. Text is CP949. |
+| `.evt` | At most 16 MiB, CP949 text, lines of at most 4096 bytes. Lines starting with `;` or `/` are comments. Each `EVENT <number>` starts an event that `END` closes, with `A` (condition) and `E` (action) lines between them. An `EVENT` inside an open event, a repeated event number, or an `A`, `E` or `END` line outside an event fails the file. |
+
+A map file that fails is listed in the report under `server.zones.failed_maps` with its reason, for example
+`SMD check failed: 12 trailing bytes at offset 4096` or `EVT check failed: line 7: duplicate EVENT number 3`.
+The zones that use a failed `.smd` are not converted, and their spawns and events are skipped. A failed `.evt`
+gives its zone no events. The run goes on in both cases.
+
+## Refused data
+
+The export holds game data only. The converter never reads account, user, character, password or clan data, and
+refuses an export that offers it:
+
+- A CSV file whose name is not one of the tables below is refused (`unrecognized export files: [...]`). Tables of
+  accounts, characters, clans and the like have no place in the export.
+- A column whose name contains `account`, `user`, `char`, `passwd`, `password`, `knights` or `clan`, in any letter
+  case, is refused in every table the converter reads (`forbidden column <name>`). The one exception is
+  `strName`. No column that the converter reads matches these words.
+
+Either refusal stops the run before anything is converted or written.
+
+## Tables
+
+Each section names the table, the table in your server's database it comes from, whether it is required, its key,
+and every column the converter reads. In the column lists:
+
+- **Type** is a column type from [CSV files](#csv-files).
+- **Default** is the value used when the column is absent from the header or the cell is null. "required" means
+  the column must be in the header; "empty" means an empty text.
+- A required table that is missing stops the run (`<TABLE>.csv: missing required table`). A missing optional
+  table gives a warning (`optional table absent`), and the converter does without it.
+
+### `K_MONSTER`
+
+**Required.** Source table: `K_MONSTER`. Key: `sSid`.
+
+Monster templates: what each monster is and how it fights. Each row becomes an NPC template of the package, with
+its combat values.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
+| `strName` | text | empty | Read, not converted. Names come from the client. |
+| `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
+| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
+| `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |
+| `iWeapon2` | i32 | `0` | Left-hand weapon, as `iWeapon1`. |
+| `byGroup` | u8 | required | Nation. |
+| `byActType` | u8 | required | Behaviour: 1 or 2 passive; 3 or 4 passive, but joins fights of its family; any other value aggressive. A value above 7 gives a warning. |
+| `byType` | u8 | required | Template type. Selects bosses (3), guards (11–13), healers (40), objects (50–52, 55, 60, 61, 99), shop and service menus and other NPC functions. |
+| `byFamily` | u8 | required | Family: templates of one family fight together. |
+| `byRank` | u8 | `0` | Rank, copied as stored. |
+| `byTitle` | u8 | `0` | Title, copied as stored. |
+| `iSellingGroup` | i32 | `0` | Shop the NPC opens; 0 for none. |
+| `sLevel` | i16 | required | Level. |
+| `iExp` | i32 | required | Experience for a kill. When rows with the same `sSid` differ, the smallest value is used, with a warning. A `--server-rates` entry replaces it. |
+| `iLoyalty` | i32 | `0` | National points for a kill. |
+| `iHpPoint` | i32 | required | Hit points. At least 1. |
+| `sMpPoint` | i16 | `0` | Mana points. A negative value becomes 0. |
+| `sAtk` | i16 | `0` | Read, not converted. |
+| `sAc` | i16 | required | Defence. |
+| `sHitRate` | i16 | required | Accuracy. |
+| `sEvadeRate` | i16 | required | Evasion. |
+| `sDamage` | i16 | required | Attack. |
+| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1. |
+| `bySpeed1` | u8 | required | Walking speed. 0 with a moving spawn is listed in the report. |
+| `bySpeed2` | u8 | required | Running speed, as `bySpeed1`. |
+| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1. |
+| `sItem` | i16 | `0` | Drop row, a `K_MONSTER_ITEM.sIndex`; 0 for none. A number missing from `K_MONSTER_ITEM` gives a warning. |
+| `iMagic1` | i32 | `0` | Skill cast by ranged attackers (`byDirectAttack` 1 or 2), and the special attack when `byMagicAttack` is 2. Where it is needed, 0 or a skill without a usable effect is left out with a warning. |
+| `iMagic2` | i32 | `0` | Special attack skill when `byMagicAttack` is 4 or 5. |
+| `iMagic3` | i32 | `0` | Healing skill of a healer (`byType` 40). |
+| `sFireR` | i16 | required | Fire resistance. |
+| `sColdR` | i16 | required | Cold resistance. |
+| `sLightningR` | i16 | required | Lightning resistance. |
+| `sMagicR` | i16 | `0` | Magic resistance. |
+| `sDiseaseR` | i16 | `0` | Curse resistance. |
+| `sPoisonR` | i16 | required | Poison resistance. |
+| `sLightR` | i16 | `0` | Light resistance. |
+| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1. |
+| `byAttackRange` | u8 | required | Attack range, in metres. |
+| `bySearchRange` | u8 | required | Range at which it notices players, in metres. A healer needs this or `byAttackRange` above 0. |
+| `byTracingRange` | u8 | required | Chase range, in metres. |
+| `iMoney` | i32 | `0` | Coins dropped. |
+| `byDirectAttack` | u8 | required | Attack style: 0 melee; 1 ranged, casting `iMagic1`; 2 melee up close and `iMagic1` further out. |
+| `byMagicAttack` | u8 | `0` | Special attack, except for ranged attackers (`byDirectAttack` 1): 2 casts `iMagic1` on its target; 4 or 5 cast `iMagic2` as an area attack; other values none. |
+| `byMoneyType` | u8 | `0` | Read, not converted. |
+
+### `K_NPC`
+
+**Required.** Source table: `K_NPC`. Key: `sSid`.
+
+NPC templates, with the same columns as `K_MONSTER`. Spawns refer to them with `ActType` 100 and up. By default
+(`--npc-hostility peaceful`) NPCs can't be attacked and ignore players; `literal` keeps the table's own behaviour.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
+| `strName` | text | empty | Read, not converted. Names come from the client. |
+| `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
+| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
+| `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |
+| `iWeapon2` | i32 | `0` | Left-hand weapon, as `iWeapon1`. |
+| `byGroup` | u8 | required | Nation. |
+| `byActType` | u8 | required | Behaviour: 1 or 2 passive; 3 or 4 passive, but joins fights of its family; any other value aggressive. A value above 7 gives a warning. |
+| `byType` | u8 | required | Template type. Selects bosses (3), guards (11–13), healers (40), objects (50–52, 55, 60, 61, 99), shop and service menus and other NPC functions. |
+| `byFamily` | u8 | required | Family: templates of one family fight together. |
+| `byRank` | u8 | `0` | Rank, copied as stored. |
+| `byTitle` | u8 | `0` | Title, copied as stored. |
+| `iSellingGroup` | i32 | `0` | Shop the NPC opens; 0 for none. |
+| `sLevel` | i16 | required | Level. |
+| `iExp` | i32 | required | Experience for a kill. When rows with the same `sSid` differ, the smallest value is used, with a warning. A `--server-rates` entry replaces it. |
+| `iLoyalty` | i32 | `0` | National points for a kill. |
+| `iHpPoint` | i32 | required | Hit points. At least 1. |
+| `sMpPoint` | i16 | `0` | Mana points. A negative value becomes 0. |
+| `sAtk` | i16 | `0` | Read, not converted. |
+| `sAc` | i16 | required | Defence. |
+| `sHitRate` | i16 | required | Accuracy. |
+| `sEvadeRate` | i16 | required | Evasion. |
+| `sDamage` | i16 | required | Attack. |
+| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1. |
+| `bySpeed1` | u8 | required | Walking speed. 0 with a moving spawn is listed in the report. |
+| `bySpeed2` | u8 | required | Running speed, as `bySpeed1`. |
+| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1. |
+| `iMagic1` | i32 | `0` | Skill cast by ranged attackers (`byDirectAttack` 1 or 2), and the special attack when `byMagicAttack` is 2. Where it is needed, 0 or a skill without a usable effect is left out with a warning. |
+| `iMagic2` | i32 | `0` | Special attack skill when `byMagicAttack` is 4 or 5. |
+| `iMagic3` | i32 | `0` | Healing skill of a healer (`byType` 40). |
+| `sFireR` | i16 | required | Fire resistance. |
+| `sColdR` | i16 | required | Cold resistance. |
+| `sLightningR` | i16 | required | Lightning resistance. |
+| `sMagicR` | i16 | `0` | Magic resistance. |
+| `sDiseaseR` | i16 | `0` | Curse resistance. |
+| `sPoisonR` | i16 | required | Poison resistance. |
+| `sLightR` | i16 | `0` | Light resistance. |
+| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1. |
+| `byAttackRange` | u8 | required | Attack range, in metres. |
+| `bySearchRange` | u8 | required | Range at which it notices players, in metres. A healer needs this or `byAttackRange` above 0. |
+| `byTracingRange` | u8 | required | Chase range, in metres. |
+| `iMoney` | i32 | `0` | Coins dropped. |
+| `sItem` | i16 | `0` | Drop row, a `K_MONSTER_ITEM.sIndex`; 0 for none. A number missing from `K_MONSTER_ITEM` gives a warning. |
+| `byDirectAttack` | u8 | required | Attack style: 0 melee; 1 ranged, casting `iMagic1`; 2 melee up close and `iMagic1` further out. |
+| `byMagicAttack` | u8 | `0` | Special attack, except for ranged attackers (`byDirectAttack` 1): 2 casts `iMagic1` on its target; 4 or 5 cast `iMagic2` as an area attack; other values none. |
+| `byMoneyType` | u8 | `0` | Read, not converted. |
+
+### `K_NPCPOS`
+
+**Required.** Source table: `K_NPCPOS`. Key: none.
+
+Spawns: where templates appear in each zone, how many, and how they move and respawn. Rows have no key, so every
+valid row is a spawn.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `ZoneID` | u8 | required | Zone, a `ZONE_INFO.ZoneNo`. A zone missing from `ZONE_INFO` is an error and the row is skipped. |
+| `NpcID` | i16 | required | Template: a `K_MONSTER.sSid` when `ActType` is below 100, a `K_NPC.sSid` from 100 up. A missing template is an error and the row is skipped. |
+| `ActType` | u8 | required | Movement, 0–3 or 100–103 (100 added for NPC templates): 0 stands, 1 wanders, 2 walks its path in a loop, 3 walks its path once. |
+| `RegenType` | u8 | required | Respawn: 0 always, 1 once, 2 never. 0–2. |
+| `DungeonFamily` | u8 | required | Room number. When not 0, the spawn stays inside the `Limit…` rectangle. |
+| `SpecialType` | u8 | `0` | Special mark, copied to the spawn when not 0. |
+| `TrapNumber` | u8 | `0` | Trap mark, copied to the spawn when not 0. |
+| `LeftX` | i32 | required | Spawn area: one X edge, in metres. |
+| `TopZ` | i32 | required | Spawn area: one Z edge, in metres. |
+| `RightX` | i32 | required | Spawn area: the other X edge, in metres. |
+| `BottomZ` | i32 | required | Spawn area: the other Z edge, in metres. |
+| `LimitMinZ` | i32 | required | Room rectangle (with `DungeonFamily`): one Z edge, in metres. |
+| `LimitMinX` | i32 | required | Room rectangle: one X edge, in metres. |
+| `LimitMaxX` | i32 | required | Room rectangle: the other X edge, in metres. |
+| `LimitMaxZ` | i32 | required | Room rectangle: the other Z edge, in metres. |
+| `NumNPC` | u8 | required | How many to spawn. At least 1. |
+| `RegTime` | i16 | required | Respawn time, in seconds. Not negative. |
+| `byDirection` | u8 | `0` | Heading: 2 × `byDirection` degrees. 0 is a random heading. |
+| `DotCnt` | u8 | required | Number of path points, 1–64, for movement 2 and 3. |
+| `path` | text | required | Path points for movement 2 and 3: `DotCnt` groups of 8 ASCII digits, 4 for X and 4 for Z, in metres. For other movement an invalid path is ignored with a warning. |
+
+### `ZONE_INFO`
+
+**Required.** Source table: `ZONE_INFO`. Key: `ZoneNo`.
+
+Zones: each zone's number, map and entry point.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `ServerNo` | i32 | `0` | Not used. |
+| `ZoneNo` | i32 | required | Zone number, 1–65535. Only zones that the client conversion also produced are converted; the others are skipped with a warning. |
+| `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is an error and the row is skipped. |
+| `InitX` | i32 | required | Entry point X, in centimetres. |
+| `InitZ` | i32 | required | Entry point Z, in centimetres. |
+| `InitY` | i32 | `0` | Not used. |
+| `Type` | u8 | `0` | Not used. |
+| `RoomEvent` | u8 | `0` | Not used. |
+| `bz` | text | empty | Not used. |
+
+### `START_POSITION`
+
+**Optional.** Source table: `START_POSITION`. Key: `ZoneID`.
+
+Respawn areas per zone and nation. A zone without a row here takes its respawn areas from `HOME`. The columns
+`sKarusGateX`, `sKarusGateZ`, `sElmoGateX` and `sElmoGateZ` are accepted without a warning and not read.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `ZoneID` | u8 | required | Zone. |
+| `sKarusX` | i16 | required | Respawn area of nation 1: X corner, in metres. |
+| `sKarusZ` | i16 | required | Respawn area of nation 1: Z corner, in metres. |
+| `sElmoradX` | i16 | required | Respawn area of nation 2: X corner, in metres. |
+| `sElmoradZ` | i16 | required | Respawn area of nation 2: Z corner, in metres. |
+| `bRangeX` | u8 | required | Respawn area size along X, in metres. |
+| `bRangeZ` | u8 | required | Respawn area size along Z, in metres. |
+
+### `HOME`
+
+**Required.** Source table: `HOME`. Key: `Nation`.
+
+Respawn areas per nation, for zones without a `START_POSITION` row, and each nation's home points.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `Nation` | u8 | required | Nation, 1 or 2. Both must be present; a missing one is an error. |
+| `ElmoZoneX` | i32 | required | Respawn area in the home zone of nation 2: X corner, in metres. |
+| `ElmoZoneZ` | i32 | required | Respawn area in the home zone of nation 2: Z corner, in metres. |
+| `ElmoZoneLX` | u8 | required | Its size along X, in metres. |
+| `ElmoZoneLZ` | u8 | required | Its size along Z, in metres. |
+| `KarusZoneX` | i32 | required | Respawn area in the home zone of nation 1: X corner, in metres. |
+| `KarusZoneZ` | i32 | required | Respawn area in the home zone of nation 1: Z corner, in metres. |
+| `KarusZoneLX` | u8 | required | Its size along X, in metres. |
+| `KarusZoneLZ` | u8 | required | Its size along Z, in metres. |
+| `FreeZoneX` | i32 | required | Respawn area in zone 102 and zones 201 and up: X corner, in metres. Also copied to the package's home points. |
+| `FreeZoneZ` | i32 | required | Respawn area in zone 102 and zones 201 and up: Z corner, in metres. Also copied to the package's home points. |
+| `FreeZoneLX` | u8 | required | Its size along X, in metres. |
+| `FreeZoneLZ` | u8 | required | Its size along Z, in metres. |
+| `BattleZoneX` | i32 | required | Respawn area in zones 101–199: X corner, in metres. Also copied to the package's home points. |
+| `BattleZoneZ` | i32 | required | Respawn area in zones 101–199: Z corner, in metres. Also copied to the package's home points. |
+| `BattleZoneLX` | u8 | required | Its size along X, in metres. |
+| `BattleZoneLZ` | u8 | required | Its size along Z, in metres. |
+| `BattleZone2X` | i32 | `0` | Not used. |
+| `BattleZone2Z` | i32 | `0` | Not used. |
+| `BattleZone2LX` | u8 | `0` | Not used. |
+| `BattleZone2LZ` | u8 | `0` | Not used. |
+
+### `EVENT`
+
+**Required.** Source table: `EVENT`. Key: `ZoneNum`, `EventNum`.
+
+Zone events. Warp events (type 1) become warps from the map's event tiles to a destination.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `ZoneNum` | u8 | required | Zone of the event. A zone missing from `ZONE_INFO` skips the row with a warning. |
+| `EventNum` | i16 | required | Event number. The map's tiles that carry this number form the warp area. |
+| `Type` | u8 | required | Event type. Only 1 (warp) is converted; 3 (trap) and other types are skipped with a warning. |
+| `Cond1` | text | `0` | Not used. |
+| `Cond2` | text | `0` | Not used. |
+| `Cond3` | text | `0` | Not used. |
+| `Cond4` | text | `0` | Not used. |
+| `Cond5` | text | `0` | Not used. |
+| `Exec1` | text | required | Destination zone, a decimal integer. A zone missing from `ZONE_INFO` skips the row with a warning (201 is accepted when zone 71 is present). |
+| `Exec2` | text | required | Destination X, a decimal integer, in metres. |
+| `Exec3` | text | required | Destination Z, a decimal integer, in metres. |
+| `Exec4` | text | `0` | Not used. |
+| `Exec5` | text | `0` | Not used. |
+
+### `LEVEL_UP`
+
+**Required.** Source table: `LEVEL_UP`. Key: `level`.
+
+The experience each level needs.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `level` | u8 | required | Level, at least 1. Levels must run from 1 without a gap; a row after a gap is an error and is skipped. |
+| `Exp` | i32 | required | Experience the level needs, at least 1. The client's experience table wins for levels it holds. Values that are 1 or don't rise give one warning. |
+
+### `COEFFICIENT`
+
+**Required.** Source table: `COEFFICIENT`. Key: `sClass`.
+
+Per-class factors for weapon kinds and combat values, copied into the package as stored.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sClass` | i16 | required | Class. Classes 101–112 and 201–212 without a row give a warning. |
+| `ShortSword` | f64 | required | Factor for short swords. Not negative. |
+| `Sword` | f64 | required | Factor for swords. Not negative. |
+| `Axe` | f64 | required | Factor for axes. Not negative. |
+| `Club` | f64 | required | Factor for clubs. Not negative. |
+| `Spear` | f64 | required | Factor for spears. Not negative. |
+| `Pole` | f64 | `0` | Factor for polearms. Not negative. |
+| `Staff` | f64 | required | Factor for staffs. Not negative. |
+| `Bow` | f64 | required | Factor for bows. Not negative. |
+| `Hp` | f64 | required | Factor for hit points. Not negative. |
+| `Mp` | f64 | required | Factor for mana points. Not negative. |
+| `Sp` | f64 | required | Factor for stamina. Not negative. |
+| `Ac` | f64 | required | Factor for defence. Not negative. |
+| `Hitrate` | f64 | required | Factor for accuracy. Not negative. |
+| `Evasionrate` | f64 | required | Factor for evasion. Not negative. |
+
+### `ITEM`
+
+**Required.** Source table: `ITEM`. Key: `Num`.
+
+Items. The client's item tables give the items' looks, names and descriptions; this table gives their combat values
+and prices. Items the client lacks that are familiar items (kinds 151 and 152) or transformation scrolls are added
+from this table, with all the columns below.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `Num` | i32 | required | Item number, at least 1. |
+| `strName` | text | empty | Name. Used for the items the converter adds from the export (see above). |
+| `Kind` | u8 | required | Item kind. |
+| `Slot` | u8 | required | Where it is worn. |
+| `Race` | u8 | `0` | Race that can use it. |
+| `Class` | u8 | `0` | Class that can use it. |
+| `Damage` | i16 | required | Damage. |
+| `Delay` | i16 | required | Attack delay. |
+| `Range` | i16 | required | Reach. |
+| `Weight` | i16 | `0` | Weight. |
+| `Duration` | i16 | required | Durability. |
+| `BuyPrice` | i32 | `0` | Price. Also written to the shared price table. |
+| `SellPrice` | i32 | `0` | Selling rule. Also written to the shared price table. |
+| `Ac` | i16 | required | Defence. |
+| `Countable` | u8 | `0` | Stacking. Used for the items the converter adds from the export (see above). |
+| `Effect1` | i32 | `0` | Skill used by the item. Used for the items the converter adds from the export (see above). |
+| `Effect2` | i32 | `0` | Element effect. Used for the items the converter adds from the export (see above). |
+| `ReqLevel` | u8 | `0` | Lowest level that can use it. |
+| `ReqLevelMax` | u8 | `0` | Highest level that can use it. Used for the items the converter adds from the export (see above). |
+| `ReqRank` | u8 | `0` | Required rank. Used for the items the converter adds from the export (see above). |
+| `ReqTitle` | u8 | `0` | Required title. Used for the items the converter adds from the export (see above). |
+| `ReqStr` | u8 | `0` | Required strength. Used for the items the converter adds from the export (see above). |
+| `ReqSta` | u8 | `0` | Required health. Used for the items the converter adds from the export (see above). |
+| `ReqDex` | u8 | `0` | Required dexterity. Used for the items the converter adds from the export (see above). |
+| `ReqIntel` | u8 | `0` | Required intelligence. Used for the items the converter adds from the export (see above). |
+| `ReqCha` | u8 | `0` | Required magic power. Used for the items the converter adds from the export (see above). |
+| `SellingGroup` | u8 | `0` | Shop group. Items of group 231 can't be sold to NPCs. Used for the items the converter adds from the export (see above). |
+| `ItemType` | u8 | `0` | Grade. Used for the items the converter adds from the export (see above). |
+| `Hitrate` | i16 | required | Accuracy bonus. |
+| `Evasionrate` | i16 | required | Evasion bonus. |
+| `DaggerAc` | i16 | `0` | Defence against daggers. |
+| `SwordAc` | i16 | `0` | Defence against swords. |
+| `MaceAc` | i16 | `0` | Defence against maces. |
+| `AxeAc` | i16 | `0` | Defence against axes. |
+| `SpearAc` | i16 | `0` | Defence against spears. |
+| `BowAc` | i16 | `0` | Defence against bows. |
+| `FireDamage` | u8 | required | Fire damage. |
+| `IceDamage` | u8 | required | Ice damage. |
+| `LightningDamage` | u8 | required | Lightning damage. |
+| `PoisonDamage` | u8 | required | Poison damage. |
+| `HPDrain` | u8 | required | Hit point drain. |
+| `MPDamage` | u8 | required | Mana damage. |
+| `MPDrain` | u8 | required | Mana drain. |
+| `MirrorDamage` | u8 | required | Damage reflection. |
+| `Droprate` | u8 | `0` | Not used. |
+| `StrB` | i16 | required | Strength bonus. |
+| `StaB` | i16 | required | Health bonus. |
+| `DexB` | i16 | required | Dexterity bonus. |
+| `IntelB` | i16 | required | Intelligence bonus. |
+| `ChaB` | i16 | `0` | Magic power bonus. |
+| `MaxHpB` | i16 | required | Hit point bonus. |
+| `MaxMpB` | i16 | required | Mana point bonus. |
+| `FireR` | i16 | `0` | Fire resistance. |
+| `ColdR` | i16 | `0` | Cold resistance. |
+| `LightningR` | i16 | `0` | Lightning resistance. |
+| `MagicR` | i16 | `0` | Magic resistance. |
+| `PoisonR` | i16 | `0` | Poison resistance. |
+| `CurseR` | i16 | `0` | Curse resistance. |
+
+### `K_MONSTER_ITEM`
+
+**Optional.** Source table: `K_MONSTER_ITEM`. Key: `sIndex`.
+
+Drop tables: what a monster drops, and how likely. Templates refer to a row with `sItem`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sIndex` | i16 | required | Drop row number, referred to by `sItem` of the templates. A row no template uses gives a warning; a negative number is skipped with a warning. |
+| `iItem01` | i32 | required | First drop: an item production code (0–65535) for the production tables; 0 for none. |
+| `sPersent01` | i16 | required | Its chance, in hundredths of a percent (10000 is certain). |
+| `iItem02` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
+| `sPersent02` | i16 | required | Its chance, in hundredths of a percent. |
+| `iItem03` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
+| `sPersent03` | i16 | required | Its chance, in hundredths of a percent. |
+| `iItem04` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
+| `sPersent04` | i16 | required | Its chance, in hundredths of a percent. |
+| `iItem05` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
+| `sPersent05` | i16 | required | Its chance, in hundredths of a percent. |
+
+### `ITEM_UPGRADE`
+
+**Optional.** Source table: `ITEM_UPGRADE`. Key: `nIndex`.
+
+Upgrade recipes: which items a recipe takes, its materials, cost and chance, and what it makes.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `nIndex` | i32 | required | Recipe number. 100000–199999 and 300000–399999 select the item kinds through `nOriginType`; a negative number or one from 400000 up is skipped with a warning. |
+| `nOriginType` | i32 | required | Which item kinds the recipe takes: 0–12 for recipes 100000–199999, 18–21 for 300000–399999, -1 for any. Another value skips the row with a warning. |
+| `nOriginItem` | i32 | required | Item variant the recipe takes. |
+| `nReqItem1` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem2` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem3` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem4` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem5` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem6` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem7` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqItem8` | i32 | required | Material, an item number; 0 for none. A number missing from the items gives a warning; the recipe is kept. |
+| `nReqNoah` | i32 | required | Cost in coins. A negative cost skips the row with a warning. |
+| `nGenRate` | i32 | required | Success chance in hundredths of a percent, 0–10000. Another value skips the row with a warning. |
+| `nGiveItem` | i32 | required | Change to the item number on success. |
+
+### `MAKE_ITEM_GRADECODE`
+
+**Optional.** Source table: `MAKE_ITEM_GRADECODE`. Key: `byItemIndex`.
+
+Item production table, copied into the package as stored.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `byItemIndex` | u8 | required | Production code. |
+| `byGrade_1` | i16 | required | Grade value 1, copied as stored. |
+| `byGrade_2` | i16 | required | Grade value 2, copied as stored. |
+| `byGrade_3` | i16 | required | Grade value 3, copied as stored. |
+| `byGrade_4` | i16 | required | Grade value 4, copied as stored. |
+| `byGrade_5` | i16 | required | Grade value 5, copied as stored. |
+| `byGrade_6` | i16 | required | Grade value 6, copied as stored. |
+| `byGrade_7` | i16 | required | Grade value 7, copied as stored. |
+| `byGrade_8` | i16 | required | Grade value 8, copied as stored. |
+| `byGrade_9` | i16 | required | Grade value 9, copied as stored. |
+
+### `MAKE_WEAPON`
+
+**Optional.** Source table: `MAKE_WEAPON`. Key: `byLevel`.
+
+Item production table for weapons, copied into the package as stored.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `byLevel` | u8 | required | Level band. |
+| `sClass_1` | i16 | required | Value for class column 1, copied as stored. |
+| `sClass_2` | i16 | required | Value for class column 2, copied as stored. |
+| `sClass_3` | i16 | required | Value for class column 3, copied as stored. |
+| `sClass_4` | i16 | required | Value for class column 4, copied as stored. |
+| `sClass_5` | i16 | required | Value for class column 5, copied as stored. |
+| `sClass_6` | i16 | required | Value for class column 6, copied as stored. |
+| `sClass_7` | i16 | required | Value for class column 7, copied as stored. |
+| `sClass_8` | i16 | required | Value for class column 8, copied as stored. |
+| `sClass_9` | i16 | required | Value for class column 9, copied as stored. |
+| `sClass_10` | i16 | required | Value for class column 10, copied as stored. |
+| `sClass_11` | i16 | required | Value for class column 11, copied as stored. |
+| `sClass_12` | i16 | required | Value for class column 12, copied as stored. |
+
+### `MAKE_DEFENSIVE`
+
+**Optional.** Source table: `MAKE_DEFENSIVE`. Key: `byLevel`.
+
+Item production table for armour, copied into the package as stored.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `byLevel` | u8 | required | Level band. |
+| `sClass_1` | i16 | required | Value for class column 1, copied as stored. |
+| `sClass_2` | i16 | required | Value for class column 2, copied as stored. |
+| `sClass_3` | i16 | required | Value for class column 3, copied as stored. |
+| `sClass_4` | i16 | required | Value for class column 4, copied as stored. |
+| `sClass_5` | i16 | required | Value for class column 5, copied as stored. |
+| `sClass_6` | i16 | required | Value for class column 6, copied as stored. |
+| `sClass_7` | i16 | required | Value for class column 7, copied as stored. |
+
+### `MAKE_ITEM_LARECODE`
+
+**Optional.** Source table: `MAKE_ITEM_LARECODE`. Key: `byLevelGrade`.
+
+Item production table, copied into the package as stored. Its `sUpgradeItem` column is ignored with a warning.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `byLevelGrade` | u8 | required | Level band. |
+| `sLareItem` | i16 | required | Rare item value, copied as stored. |
+| `sMagicItem` | i16 | required | Magic item value, copied as stored. |
+| `sGereralItem` | i16 | required | General item value, copied as stored. |
+
+### `MAGIC`
+
+**Optional.** Source table: `MAGIC`. Key: `MagicNum`.
+
+Skills. Every row is copied into the package as stored. Where both this table and the client's skill table hold a
+skill, the converted skill takes the values below from the export, and each difference is a warning. Without the
+table, the client's skill table is used.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `MagicNum` | i32 | required | Skill number. |
+| `EnName` | text | empty | Copied as stored. |
+| `KrName` | text | empty | Copied as stored. |
+| `Description` | text | empty | Copied as stored. |
+| `BeforeAction` | i32 | `0` | Copied as stored. |
+| `TargetAction` | i32 | `0` | Copied as stored. |
+| `SelfEffect` | i32 | `0` | Copied as stored. |
+| `FlyingEffect` | i32 | `0` | Copied as stored. |
+| `TargetEffect` | i32 | `0` | Copied as stored. |
+| `Moral` | i32 | required | Who the skill targets. |
+| `SkillLevel` | i32 | required | Required skill level. |
+| `Skill` | i32 | required | Class and skill page. |
+| `Msp` | i32 | required | Mana cost. |
+| `HP` | i32 | required | Hit point cost. |
+| `ItemGroup` | i32 | `0` | Copied as stored. |
+| `UseItem` | i32 | required | Item the skill uses up. |
+| `CastTime` | i32 | `0` | Copied as stored. |
+| `ReCastTime` | i32 | `0` | Copied as stored. |
+| `SuccessRate` | i32 | `0` | Copied as stored. |
+| `Type1` | i32 | required | First effect type. |
+| `Type2` | i32 | required | Second effect type. |
+| `Range` | i32 | `0` | Copied as stored. |
+| `Etc` | i32 | `0` | Copied as stored. |
+
+### `MAGIC_TYPE1`
+
+**Optional.** Source table: `MAGIC_TYPE1`. Key: `iNum`.
+
+Skill details of type 1. Copied into the package as stored; where the client also holds a skill, the converted
+skill prefers the export's values, and differences are warnings. Without the table, the client's detail table is
+used.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `Name` | text | empty | Copied as stored. |
+| `Description` | text | empty | Copied as stored. |
+| `Type` | i32 | required | Kind of attack skill. |
+| `HitRate` | i32 | required | Accuracy. |
+| `Hit` | i32 | required | Damage. |
+| `AddDamage` | i32 | required | Added damage. |
+| `Delay` | i32 | `0` | Copied as stored. |
+| `ComboType` | i32 | `0` | Copied as stored. |
+| `ComboCount` | i32 | `0` | Copied as stored. |
+| `ComboDamage` | i32 | `0` | Copied as stored. |
+| `Range` | i32 | `0` | Copied as stored. |
+
+### `MAGIC_TYPE2`
+
+**Optional.** Source table: `MAGIC_TYPE2`. Key: `iNum`.
+
+Skill details of type 2 (archery). Used as `MAGIC_TYPE1`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `Name` | text | empty | Copied as stored. |
+| `Description` | text | empty | Copied as stored. |
+| `HitType` | i32 | required | Kind of shot. |
+| `HitRate` | i32 | required | Accuracy. |
+| `AddDamage` | i32 | required | Added damage. |
+| `AddRange` | i32 | required | Range bonus. |
+| `NeedArrow` | i32 | required | Arrows used. |
+
+### `MAGIC_TYPE3`
+
+**Optional.** Source table: `MAGIC_TYPE3`. Key: `iNum`.
+
+Skill details of type 3. Used as `MAGIC_TYPE1`, with one addition: when no valid row has a `Duration` or
+`Attribute` other than 0, the converter reads the columns as shifted by one place (`DirectType` from `Angle`,
+`FirstDamage` from `DirectType`, `TimeDamage` from `FirstDamage`, `Duration` from `EndDamage`, `Attribute` from
+`TimeDamage`). A warning on line 1 says which reading it used.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `Radius` | i32 | required | Area radius. |
+| `Angle` | i32 | `0` | Written as 0. Read only for the shifted reading. |
+| `DirectType` | i32 | required | Kind of effect. |
+| `FirstDamage` | i32 | required | First damage. |
+| `EndDamage` | i32 | `0` | Written as 0. Read only for the shifted reading. |
+| `TimeDamage` | i32 | required | Damage over time. |
+| `Duration` | i32 | required | Duration. |
+| `Attribute` | i32 | required | Element. |
+
+### `MAGIC_TYPE4`
+
+**Optional.** Source table: `MAGIC_TYPE4`. Key: `iNum`.
+
+Skill details of type 4. Used as `MAGIC_TYPE1`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `BuffType` | i32 | required | Kind of buff. |
+| `Radius` | i32 | required | Area radius. |
+| `Duration` | i32 | required | Duration. |
+| `AttackSpeed` | i32 | `0` | Change to attack speed. |
+| `Speed` | i32 | required | Change to movement speed. |
+| `AC` | i32 | required | Change to defence. |
+| `Attack` | i32 | required | Change to attack. |
+| `MaxHP` | i32 | required | Change to hit points. |
+| `HitRate` | i32 | required | Change to accuracy. |
+| `AvoidRate` | i32 | required | Change to evasion. |
+| `Str` | i32 | required | Change to strength. |
+| `Sta` | i32 | required | Change to health. |
+| `Dex` | i32 | required | Change to dexterity. |
+| `Intel` | i32 | required | Change to intelligence. |
+| `Cha` | i32 | required | Change to magic power. |
+| `FireR` | i32 | required | Change to fire resistance. |
+| `ColdR` | i32 | required | Change to cold resistance. |
+| `LightningR` | i32 | required | Change to lightning resistance. |
+| `MagicR` | i32 | required | Change to magic resistance. |
+| `DiseaseR` | i32 | required | Change to curse resistance. |
+| `PoisonR` | i32 | required | Change to poison resistance. |
+
+### `MAGIC_TYPE5`
+
+**Optional.** Source table: `MAGIC_TYPE5`. Key: `iNum`.
+
+Skill details of type 5. Used as `MAGIC_TYPE1`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `Name` | text | empty | Copied as stored. |
+| `Description` | text | empty | Copied as stored. |
+| `Type` | i32 | required | Kind of recovery; 4 is resurrection. |
+| `ExpRecover` | i32 | required | Experience recovered. |
+| `NeedStone` | i32 | required | Stones used. |
+
+### `MAGIC_TYPE8`
+
+**Optional.** Source table: `MAGIC_TYPE8`. Key: `iNum`.
+
+Skill details of type 8. Used as `MAGIC_TYPE1`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iNum` | i32 | required | Skill number. |
+| `Name` | text | empty | Copied as stored. |
+| `Description` | text | empty | Copied as stored. |
+| `Target` | i32 | `0` | Copied as stored. |
+| `Radius` | i32 | required | Area radius. |
+| `WarpType` | i32 | required | Kind of warp. |
+| `ExpRecover` | i32 | required | Experience recovered. |
+
+### `COUPON_SERIAL_LIST`
+
+**Optional.** Source table: `COUPON_SERIAL_LIST`. Key: none.
+
+Coupon codes the realm accepts. Rows have no key.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `strSerialNum` | text | required | A coupon code, 1–20 bytes in CP949. Another length gives a warning and the code is left out. |
+
+### `MONSTER_CHALLENGE`
+
+**Optional.** Source table: `MONSTER_CHALLENGE`. Key: `sIndex`.
+
+The schedule of the monster challenge wars: their level bands. Other columns of the table are ignored with a
+warning.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sIndex` | i16 | required | Schedule row. Rows 1 and 2 give the level bands of the two challenge wars. |
+| `bLevelMin` | u8 | required | Lowest level of the band. |
+| `bLevelMax` | u8 | required | Highest level of the band. A band whose highest level is below its lowest and not 0 is left out with a warning. |
+
+### `MONSTER_CHALLENGE_SUMMON_LIST`
+
+**Optional.** Source table: `MONSTER_CHALLENGE_SUMMON_LIST`. Key: `sIndex`.
+
+The monster waves of the challenge wars. The column `bStageLevel` is ignored with a warning.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `sIndex` | i16 | required | Wave row number. A negative number is skipped with a warning. |
+| `bLevel` | u8 | required | Level band (2 or 3) the wave belongs to. A band with no converted challenge war is skipped with a warning. |
+| `bStage` | u8 | required | Stage of the wave. |
+| `sTime` | i16 | required | Start time of the wave, copied as stored. |
+| `sSid` | i16 | required | Monster template, a `K_MONSTER.sSid`. A template that was not converted is skipped with a warning. |
+| `sCount` | i16 | required | How many monsters. |
+| `sPosX` | i16 | required | Spawn X, in metres. |
+| `sPosZ` | i16 | required | Spawn Z, in metres. |
+| `bRange` | u8 | required | Spawn spread, in metres. |
+
+### Tables that are accepted but not read
+
+These tables may be in the folder. The converter never opens them, and the report lists them under
+`server.accepted_not_read` (`accepted table left unread`):
+
+- `K_WARPINFO`
+- `K_OBJECTEVENT`
+- `ITEMUP_PROBABILITY`
+- `MAKE_ITEM`
+- `MAKE_ITEM_GROUP`
+- `ITEM_GROUP`
+- `K_NPC_ITEM`
+- `KNIGHTS_CAPE`
+- `EVENT_TRIGGER`
+- `SERVER_RESOURCE`
+- `MAGIC_TYPE6`
+- `MAGIC_TYPE7`
+- `MAGIC_TYPE9`
+
+## The rates file (`--server-rates`)
+
+`--server-rates <file>` replaces the experience of chosen monsters and NPCs. It needs `--server`. Without it, no
+rates file is read. The file is TOML in UTF-8, at most 16 MiB, kept outside the export folder:
+
+```toml
+format = 1
+experience = [
+  { table = "K_MONSTER", key = 7, value = 1200 },
+  { table = "K_NPC", key = 15, value = 0 },
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `format` | Must be `1`. |
+| `experience` | Optional. An array of at most 65,536 entries. |
+| `table` | `"K_MONSTER"` or `"K_NPC"`, in capitals. |
+| `key` | The template's `sSid`. It must be a row of that table. |
+| `value` | The experience, from 0 to 2147483647. It replaces the template's `iExp`. |
+
+Each table and key may appear once, and entries take no other keys. Any error stops the run with exit code 2,
+for example `<file>: K_MONSTER key 7 is not in its table` or
+`<file>: K_NPC key 15: a second entry for the same table and key`. The report gives the number of templates the
+file set as `server.rates_templates`.
+
+## Checks, messages and exit codes
+
+### Errors that stop the run
+
+These stop `cs-convert convert` before it writes anything, with exit code 2. The message is printed as
+`cs-convert: <file>[:<line>]: <reason>`. The file is relative to the export folder, or is the choices or rates
+file.
+
+| Reason | Cause |
+| --- | --- |
+| `unrecognized export files: [...]` | A file that is not part of the format. Printed with the export folder's path. |
+| `case-insensitive name collisions: ...` | Two file names that differ only in letter case. |
+| `expected a regular file of at most 1 GiB` | A file over 1 GiB, or not a regular file. |
+| `missing manifest` | `export.toml` is missing. |
+| `format must be the integer 1` | `export.toml` lacks `format = 1`. |
+| `encoding must be utf-8, cp949 or windows-1252` | Another `encoding`. |
+| `row_order must be database or unknown` | Another `row_order`. |
+| `<key> must be a string` | `encoding`, `null`, `row_order` or `exported` is not a string. |
+| `unknown key <key>`, `unknown key timer.<key>` | A key the manifest doesn't have. |
+| `TOML must be UTF-8`, or a TOML syntax message | `export.toml` can't be read as TOML. |
+| `timer must be a table`, `timer requires <key>`, `timer.<key> must be an integer`, `timer.<key> must be from 0 to <max>`, `timer.weather outside int32` | A wrong `timer`. |
+| `missing required table` | A required table's CSV file is missing. |
+| `forbidden column <name>`, `column #<n>: forbidden column` | A refused column (see [Refused data](#refused-data)). |
+| `missing required column <name>` | A required column is not in the header. |
+| `duplicate column <name>`, `empty column name` | A column name appears twice, or is empty. |
+| `BOM requires utf-8` | A UTF-8 byte order mark with another encoding. |
+| `column #<n>: cannot decode CSV in the declared encoding` | A header name is not valid in the manifest's encoding. |
+| `column <name>: cannot decode CSV in the declared encoding` | A key or number cell is not valid in the manifest's encoding. |
+| `row exceeds 64 KiB`, `file exceeds 1 GiB` | A size limit. |
+| `unterminated quoted field`, `invalid unquoted field`, `expected comma after quoted field` | A header that is not valid CSV, or a quoted cell still open at the end of the file. |
+| `<TABLE> key [<key>] line <line> names no duplicate` | A `--server-choices` entry that names no duplicate row. |
+| `choices must be an array of tables`, `each choice must be a table`, `choice requires table`, `choice requires an integer key or a pair of integer keys`, `key outside int32`, `choice requires an integer line of at least 2`, `multiple choices for the same table and key` | A wrong `--server-choices` file. |
+| `table must be "K_MONSTER" or "K_NPC"`, `experience entry requires an integer key`, `experience entry requires an integer value from 0 to 2147483647`, `experience has <n> entries; at most 65536 are allowed`, `rates file exceeds 16 MiB`, `<TABLE> key <key> is not in its table`, `<TABLE> key <key>: a second entry for the same table and key` | A wrong `--server-rates` file. |
+
+`--server-choices` and `--server-rates` without `--server` are refused as invalid arguments, also with exit code 2.
+
+### Findings
+
+Everything else the converter finds in the export is a finding: a line in `report.json` under `server.findings`,
+with its `severity` (`error` or `warning`), `file`, `line`, `column` and `reason`. An error finding skips its row (a
+missing `HOME` nation skips nothing); a warning keeps the row or says what was left out.
+`server.counts` gives, per table, the rows read (`input_rows`), the rows kept (`kept_rows`) and the identical
+duplicates (`identical_duplicates`).
+
+Findings don't change the exit code: `convert` exits with 0 when nothing else failed. With `--strict`, an error
+finding stops the run before it writes a package; the report is written and the exit code is 1.
+
+Error findings from the reader:
+
+| Reason | Cause |
+| --- | --- |
+| `wrong number of cells`, `invalid unquoted field`, `expected comma after quoted field` | A row that is not valid CSV for its header. |
+| `NULL in required numeric column` | A null cell in a number column without a default. |
+| `invalid Uint8 value`, `invalid Int16 value`, `invalid Int32 value`, `invalid Float64 value`, `invalid Text value` | A cell that doesn't fit its column's type (`u8`, `i16`, `i32`, `f64` or `text`); `invalid Text value` is a text over 4096 bytes. |
+| `must be at least 1`, `must be nonnegative`, `must be 1–65535`, `must be 0–2`, `must be 0–3 or 100–103`, `must be a decimal integer` | A value out of the range given in the column lists. |
+| `move type requires a path of 8 × DotCnt ASCII digits` | A `K_NPCPOS` row that walks a path without a valid `path`. |
+| `strZoneName does not name a classified map file` | A `ZONE_INFO` map that is not in `maps/`. |
+| `template is absent from K_MONSTER`, `template is absent from K_NPC`, `zone is absent from ZONE_INFO` | A `K_NPCPOS` row that names a missing template or zone. |
+| `missing nation 1`, `missing nation 2` | A `HOME` row is missing. |
+| `missing preceding level <n>` | A `LEVEL_UP` row after a gap in the levels. |
+
+Warning findings from the reader:
+
+| Reason | Cause |
+| --- | --- |
+| `optional columns defaulted: <names>` | Optional columns absent from the header. |
+| `unrecognized column ignored` | A column the table doesn't use. |
+| `optional table absent` | An optional table is missing. For the skill tables, the message also names the client's columns used instead. |
+| `accepted table left unread` | A table that is accepted but not read. |
+| `cannot decode CSV text cell in the declared encoding; using absent-value default` | A text cell that is not valid in the manifest's encoding; it takes its default. |
+| `cannot decode unread CSV column in the declared encoding` | The same in a column the converter ignores; reported once per column. |
+| `duplicate key [...]: ...` | See [Duplicate rows](#duplicate-rows-and---server-choices). |
+| `unknown act type is aggressive` | `byActType` above 7. |
+| `invalid path ignored` | A `path` on a spawn that doesn't walk a path, in the wrong form. |
+| `trap event type 3; row skipped`, `unsupported event type; row skipped` | An `EVENT` row whose `Type` is not 1. |
+| `event zone is absent from ZONE_INFO; row skipped`, `destination is absent from ZONE_INFO; row skipped` | An `EVENT` row with a missing zone. |
+| `weapon is absent from ITEM; template and weapon number kept` | A template weapon that is not an item. |
+| `drop row is absent from K_MONSTER_ITEM`, `drop row is unused by templates` | A drop row that is missing or that no template uses. |
+| `<n> level row(s) ask 1 experience or no more than the level before (levels ...); the table may be edited` | `LEVEL_UP` values that don't rise. |
+
+The conversion adds further warnings about rows it could not use, for example a template look or zone the client
+lacks; they are in the same list.
