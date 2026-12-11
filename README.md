@@ -1,16 +1,23 @@
 # cs-convert
 
-`cs-convert` turns your own installed Knight Online client (version 1534) into a content package for the
-[Crescent Siege engine](https://github.com/crescentsiege/crescentsiege). It can also read your own server data
-export, so that the package holds the monsters, NPCs, items, quests and zones a realm needs.
+`cs-convert` turns your own installed Knight Online client (version 1534) and your own server data export into a
+content package for the [Crescent Siege engine](https://github.com/crescentsiege/crescentsiege). The client gives
+the package its models, textures, sounds, interface and text; the server data export gives it the zones, monsters,
+NPCs, items and quests a realm needs.
 
-- **It needs:** a Knight Online 1534 client folder that you own. Optionally, a server data export folder and a
-  folder with your server programs, both your own.
+- **It needs:** a Knight Online 1534 client folder that you own, and a server data export from your own server.
+  Optionally, a folder with copies of your server programs.
 - **It makes:** a package folder, `ko1534.base`, and a run report, `report.json`, side by side in the output folder
   you choose. The engine's `cs-pack` tool packs that folder into a signed release, and `cs-server` serves it to the
   Crescent Siege client.
 - **It ships no game data.** This repository and its downloads hold only the converter. You must own the client
   you convert, and the output is for your own use. Don't share or publish the converted package.
+
+**A realm needs your server data export.** The zones come only from it. Without `--server`, the package still builds
+with `cs-pack`, but `cs-server` won't host it: it stops with "release contains no hosted zones". You make the export
+yourself from your own server's database, in the
+[server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); `cs-convert` can't make it for you
+yet. A conversion of the client alone is only for inspecting the client's own data.
 
 `cs-convert` only reads the client, the export and the server programs. It never changes them, and it never runs a
 program: it reads program files as data, to find the game's own wording (see
@@ -40,13 +47,17 @@ below.
 3. Get the engine source and Rust for the play step. The playtest realm tool, `cs-playtest`, is not a download
    yet, so the last two commands below run it from an engine checkout in `~/crescentsiege` or `C:\crescentsiege`:
    clone it and install the engine's requirements as in [Build the engine tools](#build-the-engine-tools).
-4. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
-   client folder, the one that holds `KnightOnLine.exe`.
+4. Have your server data export ready: a folder you made from your own server's database, in the
+   [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
+   Without it, `cs-server` can't host the realm.
+5. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
+   client folder, the one that holds `KnightOnLine.exe`, and `~/KnightOnline-server` or `C:\KnightOnline-server`
+   with your server data export folder.
 
 On Linux:
 
 ```sh
-cs-convert convert --client ~/KnightOnline --out ~/cs-converted
+cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
 cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
 cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
   --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.2
@@ -57,7 +68,7 @@ cargo run --release -p cs-playtest -- --package-store ~/cs-release
 On Windows, in PowerShell:
 
 ```powershell
-cs-convert convert --client C:\KnightOnline --out C:\cs-converted
+cs-convert convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
 cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
 $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.2
@@ -141,7 +152,7 @@ The examples use these folders. Replace them with your own:
 | Folder | Example |
 | --- | --- |
 | Your Knight Online client | `~/KnightOnline` |
-| Your server data export (optional) | `~/KnightOnline-server` |
+| Your server data export | `~/KnightOnline-server` |
 | The output | `~/cs-converted` |
 
 Keep the output folder outside the client and export folders. `cs-convert` refuses an output folder inside them.
@@ -157,20 +168,19 @@ folder only, not an installer or an archive file:
 `cs-convert` refuses a file, or a folder without `KnightOnLine.exe`, with exit code 2. When the program is one folder
 down, for example in `~/KnightOnline/Knight Online`, the message names that folder: give it instead.
 
-1. Convert the client:
+The server data export is a folder you make yourself from your own server's database, in the
+[server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
+`cs-convert` can't make it for you yet. A realm needs it: the zones come only from the export, and `cs-server` won't
+host a package without them.
 
-   ```sh
-   cs-convert convert --client ~/KnightOnline --out ~/cs-converted
-   ```
-
-   Optional and advanced: to include your own server data, add `--server` with your server data export folder:
+1. Convert the client and your server data:
 
    ```sh
    cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
    ```
 
-   You make the export yourself from your own server's database. [Server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md)
-   describes the folder.
+   Without `--server`, the converter converts the client alone. That package builds with `cs-pack`, but `cs-server`
+   won't host it; use it only to inspect the client's own data.
 
    Optional: to take the server's messages in the game's own wording, add `--server-programs` with a folder that
    holds copies of your server programs (see [The game's own wording](#the-games-own-wording)):
@@ -285,18 +295,22 @@ folder only, not an installer or an archive file:
 `cs-convert` refuses a file, or a folder without `KnightOnLine.exe`, with exit code 2. When the program is one folder
 down, for example in `C:\KnightOnline\Knight Online`, the message names that folder: give it instead.
 
-1. Convert the client:
+The server data export is a folder you make yourself from your own server's database, in the
+[server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
+`cs-convert` can't make it for you yet. A realm needs it: the zones come only from the export, and `cs-server` won't
+host a package without them.
 
-   ```powershell
-   .\cs-convert.exe convert --client C:\KnightOnline --out C:\cs-converted
-   ```
-
-   Optional and advanced, with your own server data export (see
-   [Server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md)):
+1. Convert the client and your server data:
 
    ```powershell
    .\cs-convert.exe convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
    ```
+
+   Without `--server`, the converter converts the client alone. That package builds with `cs-pack`, but `cs-server`
+   won't host it; use it only to inspect the client's own data.
+
+   To take the server's messages in the game's own wording, add `--server-programs` with a folder that holds copies
+   of your server programs, as on Linux.
 
 2. Wait. Expect a time and disk use similar to the Linux numbers above.
 
@@ -423,8 +437,9 @@ needs (on Windows: the Visual Studio C++ Build Tools, CMake and a DX12 GPU drive
    cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.2
    ```
 
-   `cs-pack build` took about two minutes, and the release folder took 360 MB. With server data, it prints
-   warnings about table rows the package lacks; they don't stop the release.
+   This packs the conversion with your server data from [Convert on Linux](#convert-on-linux) or
+   [Convert on Windows](#convert-on-windows-powershell). `cs-pack build` took about two minutes, and the release
+   folder took 360 MB. It prints warnings about table rows the package lacks; they don't stop the release.
 
 2. Start the realm, from the engine folder:
 
@@ -475,7 +490,7 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
    ```
 
-   With `--server`, your server data is in the release as server-only assets. `cs-pack release` lists their blobs
+   Your server data is in the release as server-only assets. `cs-pack release` lists their blobs
    in `release-1/server-only.txt`, and only the game server reads them.
 
 3. **Make a TLS certificate** for the game server, and print its pin:
@@ -588,7 +603,7 @@ cs-convert convert --client <folder> --out <folder> [options]
 | --- | --- |
 | `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
-| `--server <folder>` | Optional and advanced: your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). Adds the server data to the package. |
+| `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
 | `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |
 | `--npc-hostility peaceful\|literal` | With `--server`: `peaceful` (the default) makes NPCs from the NPC table unattackable and ignore players. `literal` keeps the export's own settings. |
@@ -665,7 +680,7 @@ under `errors`. Exit code 1 means the file could not be read or its type is not 
 | Exit code 0, but `input.indexed` in the report is tiny and `kinds` shows almost nothing | The client folder holds `KnightOnLine.exe` but few of the game's files. Give the folder that holds the program and the game's data folders, from a complete install or extract. |
 | Many `errors` with a `read` stage | The client is probably not version 1534. `cs-convert` reads only that version. It doesn't refuse others, but their files may not read or may convert wrongly. |
 | `output overlaps the read-only client tree` (or `server tree`), exit code 2 | Choose an output folder outside the client and export folders. |
-| `export.toml: missing manifest`, `missing required table`, `unrecognized export files: …` or `forbidden column …`, exit code 2 | The `--server` folder doesn't match the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); its [messages](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#checks-messages-and-exit-codes) section explains each one. `--server` is optional: leave it out to convert the client alone. |
+| `export.toml: missing manifest`, `missing required table`, `unrecognized export files: …` or `forbidden column …`, exit code 2 | The `--server` folder doesn't match the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); its [messages](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#checks-messages-and-exit-codes) section explains each one. Without `--server` the client converts alone, but `cs-server` can't host that package. |
 | `the following required arguments were not provided: --server` | `--server-choices`, `--server-rates`, `--councillor-entry` and most `--ko-…` options need `--server`. |
 | `unknown stock format kind "…"`, exit code 2 | Use a kind name from the report's `kinds` with `--only`. |
 | `File exists (os error 17)`, exit code 1 | An earlier run was stopped and left `.cs-convert.lock` in the output folder. If no other run uses the folder, delete that file and run again. |
@@ -673,6 +688,7 @@ under `errors`. Exit code 1 means the file could not be read or its type is not 
 | `missing_references` in the report | Files the client names but lacks. A complete 1534 client still has some; the converter writes the rest without them. |
 | `cs-pack build` warns about missing strings or unknown item numbers | These come from gaps in the original data. They don't stop the release. |
 | `cs-playtest` stops with `server failed`, and its `server.log` says the status socket path is over the limit of 107 bytes | The playtest folder's path is too long for a Unix socket on Linux. Set `XDG_STATE_HOME` to a shorter folder, for example `export XDG_STATE_HOME="$HOME/.st"`, and start again. |
+| `cs-server` stops with `release contains no hosted zones (SRV-004)` | The package was converted without `--server`, so it has no zones. Convert again with `--server` and your server data export, then pack and release again. |
 | `cs-server check-content` prints many `WARNING` lines | They don't stop the server. Only lines starting with `ERROR` and a non-zero exit code do. |
 
 Exit codes are listed under [Exit codes](#exit-codes).
