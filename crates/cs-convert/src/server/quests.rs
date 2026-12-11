@@ -180,17 +180,20 @@ pub(super) fn write(
     report
         .not_convertible
         .extend(sources.not_convertible(&helper, &converted));
+    // KOP-216 (Q-1720): quest 50 always exists, the converted one or the converter's own hidden quest.
+    if !quests
+        .iter()
+        .any(|quest| quest.get("id").and_then(Value::as_integer) == Some(BEGINNER_QUEST.into()))
+    {
+        quests.push(hidden_beginner_quest(strings));
+        quests.sort_by_key(|quest| quest.get("id").and_then(Value::as_integer));
+    }
     let mut scripts = intro_script(&quests);
     let mut events = Vec::new();
     if !scripts.is_empty() {
         events.push(intro_event());
     }
-    if quests
-        .iter()
-        .any(|quest| quest.get("id").and_then(Value::as_integer) == Some(BEGINNER_QUEST.into()))
-    {
-        events.push(graduation_event());
-    }
+    events.extend([graduation_event(), beginner_login_event()]);
     if !job_change.is_empty() {
         scripts.extend(job_change.iter().map(|&quest| {
             fields([
@@ -305,6 +308,10 @@ pub(crate) const BEGINNER_QUEST: u32 = 50;
 pub(crate) const BEGINNER_STATE_BIT: u8 = 16;
 /// KOP-216's graduation event, the next authored id after the 16 job-change events (MAP-840).
 pub(crate) const GRADUATION_EVENT: u32 = JOB_CHANGE_EVENT + 16;
+/// KOP-216's login event (Q-1720), the next authored id after the graduation event (MAP-840).
+pub(crate) const BEGINNER_LOGIN_EVENT: u32 = GRADUATION_EVENT + 1;
+/// MAP-545: the title of a quest without a guide row, written as the empty string (no authored wording).
+const UNTITLED: &str = "ko.quest.untitled";
 /// KOP-216 (51k §3.11 (2)): the graduation level. The stock server graduates at 40 instead when its own mode byte
 /// is 3; that byte is a setting of the stock server program, which neither the client, the server data export nor
 /// a converter option carries, so the converter writes the ordinary level.
@@ -314,12 +321,66 @@ const GRADUATION_COINS: u32 = 500_000;
 /// KOP-216: the notice kind whose `show` is `box` (HUD-130), for the graduation's OK box.
 pub(crate) const BOX_NOTICE: &str = "box";
 
+/// KOP-216 (Q-1720): the converter's own quest 50, written when the converted quests have none. The stock server
+/// never sets record 50 to 1 itself (a new character starts with it), so the login event sets it `active`.
+///
+/// It has only what the quest format (NQS-040) requires, an `id` and a `title`, plus `list = "hidden"`, which keeps
+/// it out of the client's journal (`shown` and `no_guide` only) and guide (`shown` and `no_journal` only) and the
+/// server's NPC quest lists (NQS-005); it has no `giver`, step or script either. The title is MAP-545's route for a
+/// quest without a guide row, `ko.quest.untitled`, written as the empty string.
+fn hidden_beginner_quest(strings: &mut BTreeMap<String, String>) -> Fields {
+    strings.entry(UNTITLED.into()).or_default();
+    own_beginner_quest()
+}
+
+fn own_beginner_quest() -> Fields {
+    fields([
+        ("id", BEGINNER_QUEST.into()),
+        ("title", UNTITLED.into()),
+        ("list", "hidden".into()),
+    ])
+}
+
+/// Whether a `quests` row is the converter's own hidden quest 50 (Q-1720), which has no steps by design: MAP-547's
+/// omission of quests without a representable step does not apply to it.
+pub(crate) fn is_own_beginner_quest(row: &Fields) -> bool {
+    *row == own_beginner_quest()
+}
+
+/// KOP-216 (NQS-026, Q-1720): the `events.on_login` event. For a character below the graduation level with no
+/// record 50 (the `quest` condition's status `none`), it sets quest 50 `active` at step 1, the stock record state 1
+/// a new character starts with.
+pub(crate) fn beginner_login_event() -> cs_formats::events::Event {
+    cs_formats::events::Event {
+        id: BEGINNER_LOGIN_EVENT,
+        conditions: vec![
+            fields([
+                ("op", "level".into()),
+                ("max", i64::from(GRADUATION_LEVEL - 1).into()),
+            ]),
+            fields([
+                ("op", "quest".into()),
+                ("quest", BEGINNER_QUEST.into()),
+                ("status", vec!["none"].into()),
+            ]),
+        ],
+        actions: vec![fields([
+            ("op", "quest_set".into()),
+            ("quest", BEGINNER_QUEST.into()),
+            ("status", "active".into()),
+            ("step", 1.into()),
+        ])],
+        otherwise: None,
+    }
+}
+
 /// KOP-216 (51k §3.11 (2), NQS-026, Q-1714): the level-30 graduation, the `events.on_level` event. With quest 50
 /// `active` and level 30 or higher it sets quest 50 `done`, gives 500,000 coins, plays the profile event
 /// `graduation` (effect 20047, FXR-098) on the player for everyone in view and shows text 6102 in an OK box.
 ///
-/// The `effect` action is written with the profile's binding, when the engine loads profile events
-/// (`PROFILE_EVENTS_LOADED`); until then the event leaves the effect out.
+/// The `effect` action is written with the profile's binding, as the pinned engine loads profile events
+/// (`PROFILE_EVENTS_LOADED`); an engine that did not would have the event leave the effect out. Every conversion with
+/// server data writes it, as quest 50 always exists (Q-1720).
 pub(crate) fn graduation_event() -> cs_formats::events::Event {
     graduation_event_with(crate::profile::effects::PROFILE_EVENTS_LOADED)
 }
@@ -368,8 +429,9 @@ fn graduation_event_with(effect: bool) -> cs_formats::events::Event {
     }
 }
 
-/// KOP-216 (NQS-070, NQS-026, Q-1667): the beginner-helper profile values: `entities.quest_state_bits` holds bit 16
-/// while quest 50 is `active`, and `events.on_level` names the graduation event when the global event set holds it.
+/// KOP-216 (NQS-070, NQS-026, Q-1667, Q-1720): the beginner-helper profile values: `entities.quest_state_bits` holds
+/// bit 16 while quest 50 is `active`, and `events.on_level` and `events.on_login` name the graduation and login
+/// events when the global event set holds them.
 /// The state-bit row joins the entity profile file the client conversion writes (its schema file), when there is one.
 pub(super) fn beginner_values(values: &mut Fields, package: &Package) -> FormatResult<()> {
     if package
@@ -386,15 +448,18 @@ pub(super) fn beginner_values(values: &mut Fields, package: &Package) -> FormatR
             Value::Table(fields([("quest_state_bits", vec![Value::Table(row)].into())])),
         );
     }
-    let graduation = match package.asset(&cs_formats::events::GLOBAL_ID.parse()?) {
+    let global: BTreeSet<u32> = match package.asset(&cs_formats::events::GLOBAL_ID.parse()?) {
         Some(global) => cs_formats::events::EventSet::from_slice(&global.bytes)?
             .events
             .iter()
-            .any(|event| event.id == GRADUATION_EVENT),
-        None => false,
+            .map(|event| event.id)
+            .collect(),
+        None => BTreeSet::new(),
     };
-    if graduation {
-        values["events"]["on_level"] = GRADUATION_EVENT.into();
+    for (key, event) in [("on_level", GRADUATION_EVENT), ("on_login", BEGINNER_LOGIN_EVENT)] {
+        if global.contains(&event) {
+            values["events"][key] = event.into();
+        }
     }
     Ok(())
 }
@@ -647,8 +712,8 @@ impl Sources {
             quest.insert("guide_max".into(), number(guide.1, 3).into());
         } else {
             warn(format!("MAP-545 missing guide {}", read(17)));
-            strings.entry("ko.quest.untitled".into()).or_default();
-            quest.insert("title".into(), "ko.quest.untitled".into());
+            strings.entry(UNTITLED.into()).or_default();
+            quest.insert("title".into(), UNTITLED.into());
         }
         if let Some(offer) = automatic {
             let message_type = number(offer, 2);
@@ -1189,7 +1254,14 @@ mod tests {
         assert_eq!(report.quest_helper_rows, BTreeMap::from([(300, vec![30, 31])]));
         assert_eq!(report.quest_variants.keys().copied().collect::<Vec<_>>(), [300]);
         let quests = crate::profile::skill_tables::package_rows(&package, "quests").unwrap();
-        assert_eq!(quests.len(), 1);
+        // Quest 300 and the converter's own hidden quest 50 (KOP-216, Q-1720).
+        assert_eq!(
+            quests
+                .iter()
+                .filter_map(|quest| quest["id"].as_integer())
+                .collect::<Vec<_>>(),
+            [50, 300]
+        );
         assert_eq!(
             crate::profile::skill_tables::package_rows(&package, "quest_steps")
                 .unwrap()
@@ -1426,27 +1498,21 @@ mod tests {
         let event = written(false);
         assert_eq!(Value::from(event.conditions.clone()), expected["when"]);
         assert_eq!(Value::from(event.actions.clone()), Value::Array(without));
-        // A conversion writes the effect exactly when it writes the profile's `graduation` binding.
-        assert_eq!(
-            graduation_event().actions.len(),
-            if crate::profile::effects::PROFILE_EVENTS_LOADED {
-                4
-            } else {
-                3
-            }
-        );
+        // A conversion writes the effect, with the profile's `graduation` binding (Q-1718).
+        assert_eq!(Value::from(graduation_event().actions), expected["do"]);
     }
 
-    /// KOP-216 (NQS-070, NQS-026, Q-1667): the beginner-helper values loaded through the pinned engine's profile
-    /// loader, whose build check refuses a state bit used twice: `entities.quest_state_bits` holds bit 16 while
-    /// quest 50 is `active`, and `events.on_level` names the graduation event only when the global set has it.
+    /// KOP-216 (NQS-070, NQS-026, Q-1667, Q-1720): the beginner-helper values loaded through the pinned engine's
+    /// profile loader, whose build check refuses a state bit used twice: `entities.quest_state_bits` holds bit 16
+    /// while quest 50 is `active`, and `events.on_level` and `events.on_login` name the graduation and login events
+    /// only when the global set has them.
     #[test]
-    fn kop_216_quest_state_bit_and_on_level_q_1667() {
+    fn kop_216_quest_state_bit_on_level_and_on_login_q_1667_q_1720() {
         let schema = cs_profile::engine::profile_schema().unwrap();
         let load = |package: &Package, extra: Option<Fields>| {
             let mut values: Fields = toml::from_str(include_str!("quests_party.toml")).unwrap();
             beginner_values(&mut values, package).unwrap();
-            let mut keys = vec!["entities.quest_state_bits", "events.on_level"];
+            let mut keys = vec!["entities.quest_state_bits", "events.on_level", "events.on_login"];
             if let Some(extra) = extra {
                 values["entities"]["quest_state_bits"]
                     .as_array_mut()
@@ -1501,6 +1567,7 @@ mod tests {
             r#"
             "entities.quest_state_bits" = [{ bit = 16, quest = 50, status = "active" }]
             "events.on_level" = 0
+            "events.on_login" = 0
             "#,
         );
         add_events(&mut package, vec![graduation_event()]).unwrap();
@@ -1510,6 +1577,17 @@ mod tests {
             r#"
             "entities.quest_state_bits" = [{ bit = 16, quest = 50, status = "active" }]
             "events.on_level" = 4000000018
+            "events.on_login" = 0
+            "#,
+        );
+        add_events(&mut package, vec![beginner_login_event()]).unwrap();
+        let profile = load(&package, None).unwrap();
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "entities.quest_state_bits" = [{ bit = 16, quest = 50, status = "active" }]
+            "events.on_level" = 4000000018
+            "events.on_login" = 4000000019
             "#,
         );
         // The same loader refuses a second row on bit 16, so the check is live for the written row.
@@ -1520,6 +1598,137 @@ mod tests {
         ]);
         let error = load(&package, Some(twice)).unwrap_err();
         assert!(format!("{error:?}").contains("bit 16 twice"), "{error:?}");
+    }
+
+    /// KOP-216 (NQS-021, NQS-022, NQS-026, Q-1720): the login event through the real event format: for a character
+    /// below level 30 whose record 50 is `none` (no record), quest 50 becomes `active` at step 1. It takes the
+    /// authored id after the graduation event and passes the event-set validation beside it.
+    #[test]
+    fn kop_216_login_event_sets_quest_50_active_q_1720() {
+        assert_eq!(BEGINNER_LOGIN_EVENT, 4_000_000_019);
+        let mut package = Package::default();
+        add_events(&mut package, vec![graduation_event(), beginner_login_event()]).unwrap();
+        let global = package
+            .asset(&cs_formats::events::GLOBAL_ID.parse().unwrap())
+            .unwrap();
+        cs_formats::events::validate(&global.bytes).unwrap();
+        let set = cs_formats::events::EventSet::from_slice(&global.bytes).unwrap();
+        assert_eq!(
+            set.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+            [GRADUATION_EVENT, BEGINNER_LOGIN_EVENT]
+        );
+        let event = &set.events[1];
+        let expected: Fields = toml::from_str(
+            r#"
+            when = [{ op = "level", max = 29 }, { op = "quest", quest = 50, status = ["none"] }]
+            do = [{ op = "quest_set", quest = 50, status = "active", step = 1 }]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(Value::from(event.conditions.clone()), expected["when"]);
+        assert_eq!(Value::from(event.actions.clone()), expected["do"]);
+        assert_eq!(event.otherwise, None);
+    }
+
+    /// KOP-216 (NQS-040, Q-1720): without a quest 50 among the converted quests, the quest writer adds its own hidden
+    /// quest 50 (id, the empty `ko.quest.untitled` title and `list = "hidden"`, nothing else), which the pinned
+    /// engine's `quests` schema compiles; with one, it keeps the converted quest 50 and adds no second row. Either
+    /// way it returns the graduation and login events. A synthetic `Quest_Helper` table through the stock reader.
+    #[test]
+    fn kop_216_hidden_quest_50_only_without_a_converted_one_q_1720() {
+        use crate::test_support::{Client, tbl};
+        use cs_formats::table::{self, NoResolver, SourceOptions};
+
+        // Helper rows (51o §2, 18 columns): 1 helper id, 3 level, 10 quest, 11 state.
+        let helper = |id: u32, quest: i32, state: i32| {
+            let mut row = row(18, &[(3, 1), (10, quest), (11, state)]);
+            row[0] = Cell::U32(id);
+            row
+        };
+        let columns: Vec<_> = std::iter::once(ko_formats::tbl::Column::U32)
+            .chain([ko_formats::tbl::Column::I32; 17])
+            .collect();
+        let written = |quests: &[i32]| {
+            let client = Client::new();
+            let rows: Vec<_> = quests
+                .iter()
+                .zip(0_u32..)
+                .flat_map(|(&quest, index)| [helper(10 * index, quest, 4), helper(10 * index + 1, quest, 1)])
+                .collect();
+            client.file("data/Quest_Helper_us.tbl", tbl(&columns, &rows));
+            let data = super::super::ServerData::new(
+                Default::default(),
+                ko_formats::server_export::ServerExport {
+                    manifest: Default::default(),
+                    tables: BTreeMap::new(),
+                    maps: Vec::new(),
+                    accepted_not_read: Default::default(),
+                    findings: Vec::new(),
+                },
+                super::super::NpcHostility::Literal,
+            );
+            let mut report = data.report();
+            let mut package = Package::default();
+            let mut strings = BTreeMap::new();
+            let events = write(
+                &client.index(),
+                &data,
+                &events::Dialogue::default(),
+                &mut strings,
+                &mut package,
+                &mut report,
+            )
+            .unwrap();
+            let source = package.asset(&"tables/quests.toml".parse().unwrap()).unwrap();
+            let tables = cs_profile::engine::engine_tables().unwrap();
+            let schema = tables.get("quests").unwrap();
+            let compiled = table::compile_with_schema(
+                schema,
+                source.id.as_str(),
+                &source.bytes,
+                &NoResolver,
+                &SourceOptions::default(),
+            )
+            .unwrap();
+            let table = table::Table::from_bytes_expecting(&compiled.bytes, schema).unwrap();
+            let quest = table.get(BEGINNER_QUEST).unwrap();
+            let list = match quest.get("list") {
+                Some(table::Value::Enum { name, .. }) => Some(name.to_owned()),
+                _ => None,
+            };
+            let rows = crate::profile::skill_tables::package_rows(&package, "quests").unwrap();
+            let ids: Vec<_> = events.iter().map(|event| event.id).collect();
+            (rows, list, strings, ids)
+        };
+
+        let (rows, list, strings, events) = written(&[300]);
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| row["id"].as_integer())
+                .collect::<Vec<_>>(),
+            [50, 300]
+        );
+        let expected: Fields = toml::from_str(
+            r#"id = 50
+title = "ko.quest.untitled"
+list = "hidden""#,
+        )
+        .unwrap();
+        assert_eq!(rows[0], expected);
+        assert_eq!(list.as_deref(), Some("hidden"));
+        assert_eq!(strings.get(UNTITLED).map(String::as_str), Some(""));
+        assert_eq!(events, [GRADUATION_EVENT, BEGINNER_LOGIN_EVENT]);
+
+        let (rows, list, _, events) = written(&[50, 300]);
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| row["id"].as_integer())
+                .collect::<Vec<_>>(),
+            [50, 300]
+        );
+        assert_eq!(list.as_deref(), Some("shown"));
+        assert!(rows[0].get("level_min").is_some(), "{:?}", rows[0]);
+        assert_eq!(events, [GRADUATION_EVENT, BEGINNER_LOGIN_EVENT]);
     }
 
     // TST-044 (Q-1498): MAP-547's job change: one event per class chained by `else`, base classes opening the class

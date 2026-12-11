@@ -2510,7 +2510,21 @@ fn t_map_552_nqs_020_kop_184_events_and_coupon_pack() {
     let zone = cs_formats::zone_server::ZoneServer::from_slice(&load("zones/10.cszsrv")).unwrap();
     assert_eq!(zone.events.as_deref(), Some("events/10.csevt"));
     let global = cs_formats::events::EventSet::from_slice(&load("events/global.csevt")).unwrap();
-    assert!(global.events.is_empty());
+    // KOP-216 (Q-1720): the export has no quest 50, so the conversion writes its own hidden quest 50, and the global
+    // set holds only the beginner helper's graduation (`events.on_level`) and login (`events.on_login`) events.
+    assert_eq!(
+        global.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+        [4_000_000_018, 4_000_000_019]
+    );
+    let quests = rows(&out, "quests");
+    let expected: Table = toml::from_str("id = 50\ntitle = 'ko.quest.untitled'\nlist = 'hidden'").unwrap();
+    assert_eq!(quests, [expected]);
+    let schema = cs_profile::engine::profile_schema().unwrap();
+    for (key, event) in [("on_level", 4_000_000_018), ("on_login", 4_000_000_019)] {
+        let file = schema.entry(&format!("events.{key}")).unwrap().file();
+        let file: Table = toml::from_slice(&fs::read(package.join(file)).unwrap()).unwrap();
+        assert_eq!(file["events"][key].as_integer(), Some(event), "events.{key}");
+    }
     let rejected = cs_formats::events::EventSet::from_slice(&load("events/20.csevt")).unwrap();
     assert!(rejected.events.is_empty());
     let set = cs_formats::events::EventSet::from_slice(&load("events/10.csevt")).unwrap();

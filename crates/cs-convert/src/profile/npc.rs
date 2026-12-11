@@ -1106,7 +1106,7 @@ fn sanitize_quest_references(
                     i64::try_from(*variant).expect("variant <= 15").into(),
                 );
                 *variant += 1;
-            } else if !variants.contains_key(&id) {
+            } else if !variants.contains_key(&id) && !crate::server::quests::is_own_beginner_quest(row) {
                 warn(
                     report,
                     name,

@@ -133,11 +133,16 @@ impl ValidatedAsset {
         role: Role,
         document: &impl serde::Serialize,
     ) -> FormatResult<Self> {
+        Self::source(id, kind, role, toml::to_string(document)?)
+    }
+
+    /// A generated folder source written as text, which cs-pack compiles or loads.
+    pub(crate) fn source(id: &str, kind: AssetKind, role: Role, text: String) -> FormatResult<Self> {
         Ok(Self(Asset {
             id: id.parse()?,
             kind,
             role,
-            bytes: toml::to_string(document)?.into_bytes(),
+            bytes: text.into_bytes(),
         }))
     }
 

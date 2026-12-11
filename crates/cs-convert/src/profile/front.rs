@@ -469,16 +469,19 @@ pub(crate) fn text_ids() -> impl Iterator<Item = u32> {
         3216, 3217, 3218, 3219, 3220, 4803, 6066, 6120, 6124, 6125, 6524, 6609, 6950, 6951, 6956, 7630, 7631,
         7654, 7675, 7698, 7699, 10420, 10421, 10422, 11413, 11414, 11415, 11720, 12500, 12501, 12502, 12503,
     ];
-    CITED.iter().copied().chain(1401..=1421)
+    // KOP-073 (Q-1719): `logout.countdown` is bound to the stock logout countdown text.
+    CITED.iter().copied().chain(1401..=1421).chain([LOGOUT_COUNTDOWN])
 }
 
-/// KOP-073 (GST-013, Q-1717): the message roles `profile/front/messages.toml` leaves unbound, for which the 1534
-/// client has no stock text: the engine shows each as its default string `front.<role>`, written with KOP-073's
-/// neutral English fallback and only the role's declared arguments (`front.zone.load_failed` uses none of its
-/// `{zone}`).
-pub(crate) const FALLBACK_MESSAGES: [(&str, &str); 9] = [
+/// KOP-073 (Q-1719): the stock text `front.logout.countdown` is bound to; its one placeholder is `seconds` (MAP-197).
+const LOGOUT_COUNTDOWN: u32 = 7632;
+
+/// KOP-073 (GST-013, Q-1717, Q-1719): the eight message roles `profile/front/messages.toml` leaves unbound, for which
+/// the 1534 client has no stock text: the engine shows each as its default string `front.<role>`, written with
+/// KOP-073's neutral English fallback and only the role's declared arguments (`front.zone.load_failed` uses none of
+/// its `{zone}`). `front.logout.countdown` is bound to its stock text instead (Q-1719).
+pub(crate) const FALLBACK_MESSAGES: [(&str, &str); 8] = [
     ("front.zone.load_failed", "The area could not be loaded."),
-    ("front.logout.countdown", "Logging out in {seconds} seconds."),
     ("front.register.ok", "Your account has been created."),
     ("front.register.name_taken", "That account name is already taken."),
     ("front.register.name_invalid", "That account name can't be used."),
@@ -528,6 +531,7 @@ pub(crate) fn write_texts(
         (1517, &["code"][..]),
         (2905, &["server", "code"]),
         (2906, &["server", "code"]),
+        (LOGOUT_COUNTDOWN, &["seconds"]),
         (12503, &["name"]),
     ]);
     let rows: BTreeMap<_, _> = texts.rows.iter().map(|row| (row.id, &row.text)).collect();
@@ -1066,6 +1070,8 @@ mod tests {
             (&["disconnect.version"], "4803", None),
             (&["disconnect.maintenance"], "2916", None),
             (&["disconnect.banned"], "2914", None),
+            // Q-1719: the stock logout countdown.
+            (&["logout.countdown"], "7632", None),
         ] {
             for role in roles {
                 let (loaded, loaded_title) = message_ids(&profile, role).unwrap_or_else(|| panic!("{role}"));
@@ -1073,15 +1079,65 @@ mod tests {
                 assert_eq!(loaded_title.map(str::to_owned), title.map(text), "{role}");
             }
         }
-        // Not bound (Q-1717): exactly the roles of `FALLBACK_MESSAGES` show the engine's `front.<role>` strings.
+        // Not bound (Q-1717, Q-1719): exactly the eight roles of `FALLBACK_MESSAGES` show the engine's `front.<role>`
+        // strings.
         let unbound: BTreeSet<_> = cs_profile::engine::front::MESSAGE_ROLES
             .iter()
             .map(|role| message_ids(&profile, role.name).unwrap().0)
             .filter(|id| id.starts_with("front."))
             .collect();
+        assert_eq!(unbound.len(), 8);
         assert_eq!(
             unbound,
             FALLBACK_MESSAGES.iter().map(|(id, _)| (*id).to_owned()).collect()
+        );
+    }
+
+    /// KOP-073 and MAP-197 (Q-1719): the logout countdown's stock text, read from a synthetic text table through the
+    /// stock reader, is written as `ko.text.7632` with its printf placeholder named `seconds`, the one argument the
+    /// pinned engine's catalogue declares for `logout.countdown`. Absent from the table, it is written empty and
+    /// reported as MAP-197 says.
+    #[test]
+    fn kop_073_map_197_logout_countdown_takes_seconds_q_1719() {
+        use crate::test_support::{tbl, text};
+        use ko_formats::tbl::{Cell, Column};
+
+        let role = cs_profile::engine::front::message_role("logout.countdown").unwrap();
+        assert_eq!(role.arguments, ["seconds"]);
+        let written = |rows: &[(u32, &str)]| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|&(id, value)| vec![Cell::U32(id), text(value)])
+                .collect();
+            let texts = TextTable::from_slice(&tbl(&[Column::U32, Column::String], &rows)).unwrap();
+            let mut entries = BTreeMap::new();
+            let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+            write_texts(Some(&texts), &mut entries, &mut report).unwrap();
+            let warned: Vec<_> = report
+                .warnings
+                .iter()
+                .map(|warning| warning.reason.clone())
+                .filter(|reason| reason.contains(" 7632"))
+                .collect();
+            (entries.remove("ko.text.7632"), warned)
+        };
+        assert_eq!(
+            written(&[(LOGOUT_COUNTDOWN, "Synthetic %d s")]),
+            (Some("Synthetic {seconds} s".to_owned()), vec![])
+        );
+        assert_eq!(
+            written(&[(LOGOUT_COUNTDOWN, "Synthetic %d %d")]),
+            (
+                Some("Synthetic {seconds} ".to_owned()),
+                vec!["MAP-197: text 7632 has 2 placeholders for 1 arguments".to_owned()]
+            )
+        );
+        assert_eq!(
+            written(&[]),
+            (
+                Some(String::new()),
+                vec!["MAP-197: missing text 7632. Emitted an empty string".to_owned()]
+            )
         );
     }
 

@@ -748,9 +748,118 @@ pub(crate) fn namespace(
     let program_texts = std::sync::Arc::clone(&report.options.program_texts);
     let entries = program_texts.apply(entries);
     check_written(&file, namespace, &entries, report);
-    let source = ValidatedAsset::toml(&file, AssetKind::Strings, role, &*entries)?;
-    strings::parse_source(LANGUAGE, namespace, &source.asset().bytes)?;
+    let declared = declarations(&file, &entries, report);
+    let source = ValidatedAsset::source(
+        &file,
+        AssetKind::Strings,
+        role,
+        source_document(&entries, &declared)?,
+    )?;
+    let table = strings::parse_source(LANGUAGE, namespace, &source.asset().bytes)?;
+    if table.args.len() != declared.len() {
+        return Err(format!(
+            "STR-005A: {file} carries {} declarations, expected {}",
+            table.args.len(),
+            declared.len()
+        )
+        .into());
+    }
     Ok(source)
+}
+
+/// STR-005A (Q-1722): the converter-written keys that a sender fills from positional `Args` (specs/32, Q-1721), each
+/// with its argument names in the order the sender puts its values in. Only keys whose order is known from the spec,
+/// the pinned engine or the converter's own profile rows are here. Not here: the engine's own keys (OPS-030A) and the
+/// war definitions' notices and `announce` texts (WAR-110), which the engine declares; keys the engine fills by name;
+/// dialogue texts, whose values the engine binds as `arg0` to `arg7`; and keys no sender gives arguments.
+pub(crate) const DECLARED_ARGS: [(&str, &[&str]); 11] = [
+    // NQS-071 (Q-1667): the server sends each `party_level_award` row's message with the amount as its argument; the
+    // converter's rule names text 6101 (KOP-216), whose directive MAP-221 names `{amount}`.
+    ("ko.text.6101", &["amount"]),
+    // ISV-018 and ISV-041 (MAP-423): the expiry and wear notices carry the item as their argument.
+    ("items.expired", &["item"]),
+    ("items.broken", &["item"]),
+    ("items.worn_out", &["item"]),
+    // WAR-050 to WAR-052 (WAR-110): an objective's `notice` goes out with the war first, then the objective's clan,
+    // the name, the nation and the objective. The fortress keepers' notices (`server::war::keeper`) are each one
+    // objective's own, and no war definition names them.
+    ("ko.war.keeper.90", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.91", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.92", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.93", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.98", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.99", OBJECTIVE_NOTICE),
+    ("ko.war.keeper.100", OBJECTIVE_NOTICE),
+];
+
+/// WAR-050 to WAR-052: the arguments of a war objective's notice, in the order the server sends them.
+const OBJECTIVE_NOTICE: &[&str] = &["war", "clan", "name", "nation", "objective"];
+
+/// STR-005A (Q-1722, Q-1723): the declarations a namespace's source writes, by key. A key of `DECLARED_ARGS` is
+/// declared when its text uses at least one placeholder and every placeholder it uses is among the declared names;
+/// a text that names no placeholder needs none. The text comes from the user's client, so this is checked per key:
+/// a text with a placeholder the declaration lacks keeps the plain form, which binds by first appearance, and the
+/// report lists the key. Only the default language is written, so only it declares.
+fn declarations(
+    file: &str,
+    entries: &BTreeMap<String, String>,
+    report: &mut Report,
+) -> BTreeMap<String, &'static [&'static str]> {
+    let mut declared = BTreeMap::new();
+    for (key, names) in DECLARED_ARGS {
+        let Some(text) = entries.get(key) else {
+            continue;
+        };
+        let mut placeholders = strings::format::placeholders(text).peekable();
+        if placeholders.peek().is_none() {
+            continue;
+        }
+        if placeholders.all(|placeholder| names.contains(&placeholder)) {
+            declared.insert(key.to_owned(), names);
+        } else {
+            report.warnings.insert(Warning {
+                file: file.into(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "STR-005A: {key} is written without its argument declaration; its text uses a placeholder the \
+                     declaration lacks"
+                ),
+            });
+        }
+    }
+    declared
+}
+
+/// A string source (STR-005): each key's text as a plain string, and each declared key as STR-005A's table entry
+/// `<id> = { text = "…", args = ["name", …] }`.
+fn source_document(
+    entries: &BTreeMap<String, String>,
+    declared: &BTreeMap<String, &[&str]>,
+) -> FormatResult<String> {
+    #[derive(serde::Serialize)]
+    struct Declared<'a> {
+        text: &'a str,
+        args: &'a [&'a str],
+    }
+    let plain: BTreeMap<&str, &str> = entries
+        .iter()
+        .filter(|(key, _)| !declared.contains_key(*key))
+        .map(|(key, text)| (key.as_str(), text.as_str()))
+        .collect();
+    let mut document = toml::to_string(&plain)?;
+    for (key, &args) in declared {
+        let Some(text) = entries.get(key) else {
+            continue;
+        };
+        serde::Serialize::serialize(key, toml::ser::ValueSerializer::new(&mut document))?;
+        document.push_str(" = ");
+        serde::Serialize::serialize(
+            &Declared { text, args },
+            toml::ser::ValueSerializer::new(&mut document),
+        )?;
+        document.push('\n');
+    }
+    Ok(document)
 }
 
 /// Q-1565: the stock-free checks of every written string namespace, listed in the report (MAP-499A, KOP-020).
@@ -2039,6 +2148,223 @@ mod tests {
         }
     }
 
+    /// The written source of a strings asset as TOML, and its table compiled by the pinned engine's string compiler
+    /// (the one `cs-pack` runs) and read back.
+    fn compiled(source: &[u8], namespace: &str) -> (toml::Table, Vec<u8>) {
+        let document: toml::Table = toml::from_slice(source).unwrap();
+        let table = strings::parse_source(LANGUAGE, namespace, source).unwrap();
+        (document, strings::write(&table).unwrap())
+    }
+
+    /// STR-005A (Q-1722, Q-1723): the keys a sender fills from positional `Args` are written as table entries
+    /// `{ text, args }` with the names in the sender's order, and the compiled `.csstr` carries them in its `ARGS`
+    /// section; every other key stays a plain string. Only the default language is written, so only it declares, and
+    /// no key is declared with an empty list. Synthetic texts through the stock reader and the strings writer.
+    #[test]
+    fn str_005a_positional_keys_declare_their_arguments_q_1722() {
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_profile::engine::items_ui::FILE,
+                    AssetKind::Profile,
+                    Role::Client,
+                    &toml::Table::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let (package, report) = convert_texts(
+            &[
+                (6101, "Synthetic manner %d"),
+                (6068, "Synthetic worn %s"),
+                (7685, "Synthetic broken %s"),
+                (7679, "Synthetic expired %s"),
+                (6069, "Synthetic own %s"),
+                (2601, "Synthetic weight"),
+            ],
+            &[],
+            true,
+            package,
+        );
+        let mut declared = BTreeMap::new();
+        for id in package.ids() {
+            let asset = package.asset(id).unwrap();
+            let id = id.as_str();
+            let Some(namespace) = id
+                .strip_prefix("strings/")
+                .and_then(|path| path.strip_suffix(".toml"))
+                .and_then(|path| path.strip_prefix(&format!("{LANGUAGE}/")))
+            else {
+                assert!(
+                    !id.starts_with("strings/"),
+                    "{id}: only the default language is written"
+                );
+                continue;
+            };
+            let source = std::str::from_utf8(&asset.bytes).unwrap();
+            assert!(!source.contains("args = []"), "{id}");
+            let (document, bytes) = compiled(&asset.bytes, namespace);
+            let table = strings::read(
+                bytes.as_slice(),
+                &strings::asset_path(LANGUAGE, namespace).unwrap(),
+            )
+            .unwrap();
+            for (key, value) in &document {
+                match value {
+                    toml::Value::String(_) => assert_eq!(table.args(key), None, "{key}"),
+                    toml::Value::Table(entry) => {
+                        let names: Vec<_> = entry["args"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|name| name.as_str().unwrap())
+                            .collect();
+                        assert!((1..=strings::MAX_ARGS).contains(&names.len()), "{key}");
+                        assert_eq!(entry.len(), 2, "{key}");
+                        assert_eq!(table.args(key), Some(names.clone()), "{key}");
+                        assert_eq!(table.get(key), entry["text"].as_str(), "{key}");
+                        declared.insert(key.clone(), names.join(","));
+                    }
+                    other => panic!("{id}: {key} is {other:?}"),
+                }
+            }
+        }
+        assert_eq!(
+            declared,
+            BTreeMap::from([
+                ("ko.text.6101".to_owned(), "amount".to_owned()),
+                ("items.expired".to_owned(), "item".to_owned()),
+                ("items.broken".to_owned(), "item".to_owned()),
+                ("items.worn_out".to_owned(), "item".to_owned()),
+            ])
+        );
+        let items = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+        let (document, _) = compiled(&items.bytes, "items");
+        assert_eq!(
+            document["items.expired"]["text"].as_str(),
+            Some("Synthetic expired {item}")
+        );
+        // The plain keys beside them keep the plain form, placeholders or not.
+        assert_eq!(document["items.loot.self"].as_str(), Some("Synthetic own {item}"));
+        assert_eq!(
+            document["items.code.too_heavy"].as_str(),
+            Some("Synthetic weight")
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.starts_with("STR-005A"))
+        );
+    }
+
+    /// STR-005A: a declared key's text comes from the user's client, so each is checked when written. A text with a
+    /// placeholder its declaration lacks is written plain (it binds by first appearance) and reported by key; a text
+    /// with no placeholder needs no declaration; a text that leaves a declared name out keeps the declaration, which
+    /// still puts the values it uses in the sender's place. A namespace with no declaration writes the same plain source
+    /// as before, and its compiled table has no `ARGS` section.
+    #[test]
+    fn str_005a_declarations_follow_the_texts_placeholders() {
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let entries = BTreeMap::from([
+            (
+                "items.broken".to_owned(),
+                "Synthetic {item} by {other}".to_owned(),
+            ),
+            ("items.expired".to_owned(), "Synthetic {item} gone".to_owned()),
+            ("items.worn_out".to_owned(), "Synthetic worn".to_owned()),
+            ("items.shop.page".to_owned(), "{page}".to_owned()),
+        ]);
+        let asset = namespace("items", Role::Client, &entries, &mut report).unwrap();
+        let (document, bytes) = compiled(&asset.asset().bytes, "items");
+        assert!(document["items.broken"].is_str());
+        assert!(document["items.worn_out"].is_str());
+        assert!(document["items.shop.page"].is_str());
+        assert_eq!(document["items.expired"]["args"].as_array().unwrap().len(), 1);
+        let table = strings::read(bytes.as_slice(), "strings/en/items.csstr").unwrap();
+        assert_eq!(table.args("items.expired"), Some(vec!["item"]));
+        assert_eq!(table.args("items.broken"), None);
+        assert_eq!(table.get("items.broken"), Some("Synthetic {item} by {other}"));
+        let dropped: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("STR-005A"))
+            .map(|warning| (warning.file.as_str(), &warning.class))
+            .collect();
+        assert_eq!(dropped, [("strings/en/items.toml", &WarningClass::KnownDefect)]);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.starts_with("STR-005A: items.broken "))
+        );
+
+        // WAR-050 to WAR-052: a fortress keeper's notice declares the objective notice's five arguments in order.
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let entries = BTreeMap::from([
+            (
+                "ko.war.keeper.90".to_owned(),
+                "*** Synthetic {name} of {clan} ***".to_owned(),
+            ),
+            ("ko.war.keeper.100".to_owned(), "Synthetic {clan}".to_owned()),
+            ("ko.war.opened".to_owned(), "Synthetic {war}".to_owned()),
+        ]);
+        let asset = namespace("ko", Role::Client, &entries, &mut report).unwrap();
+        let (document, bytes) = compiled(&asset.asset().bytes, "ko");
+        let table = strings::read(bytes.as_slice(), "strings/en/ko.csstr").unwrap();
+        for key in ["ko.war.keeper.90", "ko.war.keeper.100"] {
+            assert_eq!(
+                table.args(key),
+                Some(vec!["war", "clan", "name", "nation", "objective"]),
+                "{key}"
+            );
+        }
+        // A war definition's notice is the engine's to declare.
+        assert!(document["ko.war.opened"].is_str());
+        assert!(report.warnings.is_empty());
+
+        // A declared name the text leaves out keeps the declaration.
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let entries = BTreeMap::from([(
+            "ko.text.6101".to_owned(),
+            "Synthetic {amount} and {amount:int}".to_owned(),
+        )]);
+        let asset = namespace("ko", Role::Client, &entries, &mut report).unwrap();
+        let (_, bytes) = compiled(&asset.asset().bytes, "ko");
+        let table = strings::read(bytes.as_slice(), "strings/en/ko.csstr").unwrap();
+        assert_eq!(table.args("ko.text.6101"), Some(vec!["amount"]));
+        assert!(report.warnings.is_empty());
+
+        // Without a declaration the source is the plain document and the compiled table has no `ARGS`.
+        let entries = BTreeMap::from([
+            ("ko.text.1".to_owned(), "Synthetic {name}".to_owned()),
+            ("ko.text.2".to_owned(), "Synthetic two".to_owned()),
+        ]);
+        let asset = namespace("ko", Role::Client, &entries, &mut report).unwrap();
+        assert_eq!(
+            asset.asset().bytes,
+            toml::to_string(&entries).unwrap().into_bytes()
+        );
+        let (_, bytes) = compiled(&asset.asset().bytes, "ko");
+        assert!(!bytes.windows(4).any(|window| window == b"ARGS"));
+    }
+
+    /// STR-005A (Q-1722): the declared keys name 1 to 8 distinct placeholder names each, and none is the engine's own
+    /// (OPS-030A), which the engine declares.
+    #[test]
+    fn str_005a_declared_args_are_valid_declarations() {
+        for (key, names) in DECLARED_ARGS {
+            let _: StringId = key.parse().unwrap();
+            assert!((1..=strings::MAX_ARGS).contains(&names.len()), "{key}");
+            for (i, name) in names.iter().enumerate() {
+                assert!(strings::format::is_placeholder_name(name), "{key}: {name}");
+                assert!(!names[..i].contains(name), "{key}: {name}");
+            }
+            assert!(!SERVER_NOTICES.iter().any(|&(_, id, _)| id == key), "{key}");
+        }
+    }
+
     #[test]
     fn map_751_copies_operator_rows_and_reports_missing_text_once() {
         let mut entries = BTreeMap::from([("ko.text.7672".into(), "Operator guard message".into())]);
@@ -2321,10 +2647,11 @@ mod tests {
         );
     }
 
-    /// KOP-073 (GST-013, Q-1717): the strings writer gives each unbound message role's `front.<role>` string KOP-073's
-    /// neutral fallback, read back through the real reader, whose placeholders are only the role's declared arguments
-    /// (the engine's catalogue and formatter). The report lists each as a fallback of the client source, by ID and
-    /// never by text. `profile::front`'s KOP-073 test checks these are exactly the unbound roles.
+    /// KOP-073 (GST-013, Q-1717, Q-1719): the strings writer gives each unbound message role's `front.<role>` string
+    /// KOP-073's neutral fallback, read back through the real reader, whose placeholders are only the role's declared
+    /// arguments (the engine's catalogue and formatter). The report lists each as a fallback of the client source, by
+    /// ID and never by text. `profile::front`'s KOP-073 test checks these are exactly the eight unbound roles; the
+    /// logout countdown, bound to its stock text (Q-1719), is neither written nor listed.
     #[test]
     fn kop_073_unbound_front_roles_take_the_fallbacks_q_1717() {
         use strings::format::{Formatter, Value};
@@ -2352,10 +2679,9 @@ mod tests {
             );
             assert!(!shown.contains('{') && !shown.contains('['), "{id}: {shown}");
         }
-        assert_eq!(
-            front.get("front.logout.countdown"),
-            Some("Logging out in {seconds} seconds.")
-        );
+        // Q-1719: the logout countdown is bound to its stock text, so it has no fallback.
+        assert_eq!(front.entries.len(), 8);
+        assert_eq!(front.get("front.logout.countdown"), None);
         assert_eq!(
             front.get("front.select.delete_prompt"),
             Some("Delete {name}? This can't be undone.")
@@ -2370,6 +2696,10 @@ mod tests {
         for id in &fallbacks {
             assert!(listed.contains(id), "{id}: {listed:?}");
         }
+        assert!(
+            !listed.iter().any(|id| id == "front.logout.countdown"),
+            "{listed:?}"
+        );
         let json = json.to_string();
         for (_, text) in crate::profile::front::FALLBACK_MESSAGES {
             assert!(!json.contains(text), "{text}");

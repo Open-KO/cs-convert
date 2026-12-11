@@ -229,7 +229,7 @@ pub(super) fn write(
             "town.points" | "town.sources" => "MAP-719",
             "recommend.cooldown" => "KOP-246",
             "entities.quest_state_bits" => "KOP-216",
-            "events.on_level" if value != Value::Integer(0) => "KOP-216",
+            "events.on_level" | "events.on_login" if value != Value::Integer(0) => "KOP-216",
             name if name.starts_with("town.") => "KOP-245",
             name if [
                 "quests.",

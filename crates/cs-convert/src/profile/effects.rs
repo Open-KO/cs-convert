@@ -25,11 +25,11 @@ pub(crate) const GRADUATION: &str = "graduation";
 pub(crate) const PROFILE_EVENTS: [(&str, &[u32]); 1] = [(GRADUATION, &[20047])];
 
 /// Whether the engine release this converter is built against loads `PROFILE_EVENTS`; it turns on both their
-/// bindings and the graduation event's `effect` action (`server::quests::graduation_event`). Release 0.1.2 registers
-/// an `effects.events` entry only for each of FXR-098's engine events (`cs_profile::engine::effects::EVENTS`), and its
-/// profile loader refuses any other event name as an unknown key, so a package with the binding would not load. The
-/// test `fxr_098_profile_events_q_1714` fails when this no longer matches the engine's loader.
-pub(crate) const PROFILE_EVENTS_LOADED: bool = false;
+/// bindings and the graduation event's `effect` action (`server::quests::graduation_event`). Release 0.1.3 loads an
+/// `effects.events` entry under a name of the profile's own beside FXR-098's engine events (Q-1714, Q-1718), and its
+/// `cs-pack` refuses an `effect` action that names an event the profile does not bind. The test
+/// `fxr_098_profile_events_q_1714` fails when this no longer matches the engine's loader.
+pub(crate) const PROFILE_EVENTS_LOADED: bool = true;
 
 #[derive(Serialize)]
 struct Effects {
@@ -155,52 +155,44 @@ mod tests {
         )
     }
 
-    /// FXR-098 and KOP-216 (Q-1714): the profile binds its own event `graduation` to effect 20047, under a name that
-    /// is not an engine event's. The binding is written exactly when the pinned engine's profile loader takes it
-    /// (`PROFILE_EVENTS_LOADED`): with it, the effect values load with `graduation` bound to 20047 (`[events.graduation]
-    /// ids = [20047]`, the default choice and joint); refused, the written values leave it out and load.
+    /// FXR-098 and KOP-216 (Q-1714, Q-1718): the profile binds its own event `graduation` to effect 20047, under a
+    /// name that is not an engine event's. The pinned engine's profile loader takes it (`PROFILE_EVENTS_LOADED`), so
+    /// the effect values a conversion writes load with `graduation` bound to 20047 (`[events.graduation] ids =
+    /// [20047]`, the default choice and joint), and the loader lists it as the profile's own event, the name the
+    /// graduation event's `effect` action must name.
     #[test]
     fn fxr_098_profile_events_q_1714() {
         let [(name, ids)] = PROFILE_EVENTS;
         assert_eq!((name, ids), ("graduation", &[20047][..]));
         assert!(
             !cs_profile::engine::effects::EVENTS.contains(&name)
-                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                && cs_profile::engine::effects::is_profile_event_name(name)
         );
-        let bound = load(&values_with(true, true).unwrap());
-        match &bound {
-            Ok(profile) => {
-                let ids = profile.list("effects.events.graduation.ids").unwrap();
-                assert_eq!(ids, [cs_profile::ProfileValue::Int(20047)]);
-                assert_ne!(profile.str("effects.events.graduation.choice"), Some("random"));
-            }
-            Err(error) => {
-                let [problem] = error.problems.as_slice() else {
-                    panic!("{error}")
-                };
-                assert_eq!(problem.file, "profile/effects.toml");
-                assert_eq!(problem.key.as_deref(), Some("events.graduation"), "{error}");
-                assert!(
-                    matches!(problem.kind, cs_profile::ProblemKind::UnknownKey(_)),
-                    "{error}"
-                );
-            }
-        }
-        assert_eq!(
-            bound.is_ok(),
-            PROFILE_EVENTS_LOADED,
-            "the pinned engine's loader {} own event names: set PROFILE_EVENTS_LOADED to match",
-            if bound.is_ok() { "takes" } else { "refuses" }
-        );
-        // What a conversion writes loads, with or without the quest markers.
+        // What a conversion writes loads, with or without the quest markers, and binds the graduation.
         for markers in [false, true] {
             let profile = load(&values(markers).unwrap()).unwrap();
+            let ids = profile.list("effects.events.graduation.ids").unwrap();
+            assert_eq!(ids, [cs_profile::ProfileValue::Int(20047)]);
+            assert_eq!(profile.str("effects.events.graduation.choice"), Some("first"));
+            assert_eq!(profile.int("effects.events.graduation.joint"), Some(-1));
             assert_eq!(
-                profile
-                    .list("effects.events.graduation.ids")
-                    .is_some_and(|ids| !ids.is_empty()),
-                PROFILE_EVENTS_LOADED
+                cs_profile::engine::effects::profile_events(&profile).collect::<Vec<_>>(),
+                [GRADUATION]
             );
         }
+        // The graduation event's `effect` action names that event, as engine 0.1.3's `cs-pack` requires of every
+        // `effect` action (FXR-098, Q-1718).
+        let event = crate::server::quests::graduation_event();
+        let named: Vec<_> = event
+            .actions
+            .iter()
+            .filter(|action| action.get("op").and_then(toml::Value::as_str) == Some("effect"))
+            .filter_map(|action| action.get("event").and_then(toml::Value::as_str))
+            .collect();
+        assert_eq!(named, [GRADUATION]);
+        // Without the binding, the values still load and name no event of the profile's own.
+        let profile = load(&values_with(true, false).unwrap()).unwrap();
+        assert!(profile.list("effects.events.graduation.ids").is_none());
+        assert_eq!(cs_profile::engine::effects::profile_events(&profile).count(), 0);
     }
 }

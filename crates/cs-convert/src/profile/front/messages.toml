@@ -59,6 +59,10 @@ name_taken = { text = "ko.text.1912", title = "ko.text.1901" }
 not_allowed = { text = "ko.text.1907", title = "ko.text.1901" }
 refused = { text = "ko.text.1915", title = "ko.text.1901" }
 
+[logout]
+# KOP-073 (Q-1719): the stock logout countdown text.
+countdown = "ko.text.7632"
+
 [rename]
 required = "ko.text.12503"
 too_long = "ko.text.12502"
