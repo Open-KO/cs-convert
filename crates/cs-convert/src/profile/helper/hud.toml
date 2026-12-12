@@ -117,8 +117,10 @@ z_sign = -1
 
 [taskbar]
 buttons = [
-  { control = "btn_00", action = "posture", show_when = "standing" },
-  { control = "btn_01", action = "posture", show_when = "sitting" },
+  # KOP-085 (Q-1733): btn_00's art is the standing figure (the stand-up button), shown while sitting; btn_01's is the
+  # seated figure (the sit-down button), shown while standing.
+  { control = "btn_00", action = "posture", show_when = "sitting" },
+  { control = "btn_01", action = "posture", show_when = "standing" },
   # KOP-085 (Q-1442): the stock button treats a hostile target as none and prints no invitation line.
   { control = "btn_02", action = "server", arg = "party_invite_quiet" },
   { control = "btn_03", action = "server", arg = "trade" },

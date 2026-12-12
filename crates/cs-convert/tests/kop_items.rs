@@ -502,6 +502,42 @@ fn requirements_and_slot_selection() {
     }
 }
 
+/// KOP-062 (Q-1758): the weight limit has no level term. A level-70 rogue with strength 71 and +26 strength from
+/// equipment carries (71 + 26) × 50 = 4850 tenths, shown as 485.0.
+#[test]
+fn kop_062_weight_limit_has_no_level_term_q_1758() {
+    let mut host = host(
+        vec![
+            ("ko/coefficient", Rows(vec![(102, numbers([("ac", 1)]))])),
+            ("ko/item_combat", Rows(vec![(1, numbers([("str_b", 26)]))])),
+        ],
+        &[],
+    );
+    for level in [1, 70] {
+        let derived = call(
+            &mut host,
+            "derive_stats",
+            &[Value::record([
+                ("race", Value::Int(1)),
+                ("class", Value::Int(102)),
+                ("level", Value::Int(level)),
+                ("zone", Value::Int(1)),
+                ("stats", numbers([("str", 71)])),
+                (
+                    "equipment",
+                    Value::map([("5", ints([("id", 1), ("durability", 10)]))]),
+                ),
+            ])],
+        );
+        let values = derived.field("values").unwrap();
+        assert_eq!(
+            values.field("weight_limit").unwrap().as_real(),
+            Some(4850.0),
+            "level {level}"
+        );
+    }
+}
+
 #[test]
 fn weight_and_wear() {
     let mut host = host(
@@ -545,7 +581,8 @@ fn weight_and_wear() {
         ("dex_bonus", 3.0),
         ("int_bonus", 4.0),
         ("cha_bonus", 5.0),
-        ("weight_limit", 3750.0),
+        // Q-1758: (50 + 5) × 50, no level term.
+        ("weight_limit", 2750.0),
     ] {
         assert_eq!(values.field(name).unwrap().as_real(), Some(value));
     }

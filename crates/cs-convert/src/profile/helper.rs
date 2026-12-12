@@ -1020,8 +1020,8 @@ pub(crate) mod tests {
             // KOP-085's whole table, in its order, ahead of MAP-703's buttons.
             let kop_085: toml::Value = toml::from_str(
                 r#"buttons = [
-  { control = "btn_00", action = "posture", show_when = "standing" },
-  { control = "btn_01", action = "posture", show_when = "sitting" },
+  { control = "btn_00", action = "posture", show_when = "sitting" },
+  { control = "btn_01", action = "posture", show_when = "standing" },
   { control = "btn_02", action = "server", arg = "party_invite_quiet" },
   { control = "btn_03", action = "server", arg = "trade" },
   { control = "btn_04", action = "window", arg = "skills" },
@@ -1044,6 +1044,20 @@ pub(crate) mod tests {
                 panic!("{key}")
             };
             assert_eq!(&profile.list(key).unwrap()[..expected.len()], expected.as_slice());
+            // KOP-085 (Q-1733): a standing character's posture button is btn_01, the sit-down button; a sitting
+            // character's is btn_00, the stand-up button.
+            let posture = |state: &str| -> Vec<String> {
+                cs_profile::engine::hud::taskbar_buttons(&profile)
+                    .into_iter()
+                    .filter(|button| {
+                        matches!(button.action, cs_profile::engine::hud::Action::Posture)
+                            && button.show_when.iter().any(|term| term == state)
+                    })
+                    .map(|button| button.control)
+                    .collect()
+            };
+            assert_eq!(posture("standing"), ["btn_01"]);
+            assert_eq!(posture("sitting"), ["btn_00"]);
         }
         assert_eq!(profile.str("nqp.helper.reopen.escape"), Some("first_keep_talk"));
         assert_eq!(profile.list("blc.end_screen.sets").unwrap().len(), 0);

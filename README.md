@@ -59,7 +59,7 @@ On Linux:
 cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
 cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
 cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.3
+  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
 cs-playtest --package-store ~/cs-release
 ```
 
@@ -69,7 +69,7 @@ On Windows, in PowerShell:
 cs-convert convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
 cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
 $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.3
+cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.4
 cs-playtest --package-store C:\cs-release
 ```
 
@@ -443,13 +443,13 @@ and the steps below use the programs from that download's folder on your `PATH`.
 [local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/playtest.md#from-a-release-download)
 for how a run from the download works.
 
-1. Pack the converted package into a release. The package version, `0.1.3` here, is the `version` in
+1. Pack the converted package into a release. The package version, `0.1.4` here, is the `version` in
    `ko1534.base/package.toml`, the same as `cs-convert --version`.
 
    ```sh
    cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
    cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.3
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
    ```
 
    In PowerShell:
@@ -457,7 +457,7 @@ for how a run from the download works.
    ```powershell
    cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
    $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.3
+   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.4
    ```
 
    This packs the conversion with your server data from [Convert on Linux](#convert-on-linux) or
@@ -505,7 +505,7 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    mkdir -p ~/cs-realm && cd ~/cs-realm
    cs-pack build ~/cs-converted/ko1534.base --out ./release-1
    cs-pack release --out ./release-1 --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.3
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
    cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
    ```
 

@@ -1512,7 +1512,8 @@ fn kop_162_derivation_with_a_status_view() {
     assert_eq!(field(&result, "hp_max"), 692);
     assert_eq!(whole_stat(&values, "defence"), 40);
     assert_eq!(whole_stat(&values, "res_fire"), 0);
-    assert_eq!(whole_stat(&values, "weight_limit"), 8000);
+    // Q-1758: stored strength 150 × 50, no level term.
+    assert_eq!(whole_stat(&values, "weight_limit"), 7500);
     assert_eq!(result.field("attack_interval").unwrap().as_real(), Some(1.5));
 }
 

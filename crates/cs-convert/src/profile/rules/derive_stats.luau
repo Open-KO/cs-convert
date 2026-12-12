@@ -107,7 +107,8 @@ local function derive_stats(character)
         accuracy = (1 + (coefficient.hitrate or 0) * level * D) * sum.hit_rate / 100,
         evasion = (1 + (coefficient.evasionrate or 0) * level * D) * sum.evasion_rate / 100,
         item_defence = ac,
-        weight_limit = ((stored.str or 0) + level + sum.str_b) * WEIGHT_PER_STR,
+        -- No level term (Q-1758): (stored strength + equipment strength) × 50.
+        weight_limit = ((stored.str or 0) + sum.str_b) * WEIGHT_PER_STR,
         cha_equipment = sum.cha_b,
         ko_spell_cha = 0,
         ko_attack_percent = 100,

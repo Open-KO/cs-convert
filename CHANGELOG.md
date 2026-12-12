@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4
+
+- **Carry weight.** A character's weight limit is (strength + strength from equipment) × 50, as in the stock game. It
+  no longer grows with the character's level.
+- **Task bar posture button.** The sit and stand buttons were swapped: a standing character now sees the sit-down
+  button, and a sitting character the stand-up button.
+
+Still built against the Crescent Siege engine 0.1.3.
+
 ## 0.1.3
 
 - **Engine 0.1.3.** `cs-convert` is built against the Crescent Siege engine 0.1.3, and the packages it writes need

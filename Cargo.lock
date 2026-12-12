@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "cs-convert"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "clap",
  "cs-formats",
@@ -1009,11 +1009,11 @@ dependencies = [
 
 [[package]]
 name = "ko-eval"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "ko-formats"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "encoding_rs",
  "object",
