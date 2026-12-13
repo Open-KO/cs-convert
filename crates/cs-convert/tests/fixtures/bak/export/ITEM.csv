@@ -1,0 +1,2 @@
+Num,Kind,Slot,Damage,Delay,Range,Duration,Ac,Hitrate,Evasionrate,FireDamage,IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,MaxMpB
+12345,11,5,8,2,3,4,9,10,15,1,2,3,4,5,6,7,8,11,12,13,14,19,20

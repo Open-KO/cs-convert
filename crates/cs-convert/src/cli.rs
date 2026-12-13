@@ -10,6 +10,7 @@ use std::{
 };
 
 pub mod audio;
+mod bak;
 pub(crate) mod effects;
 mod server_maps;
 pub(crate) mod settings;
@@ -54,6 +55,9 @@ enum Command {
     },
     /// Translate stock options into a reference-capture settings table.
     Settings(settings::SettingsArgs),
+    /// Diagnostic: describe a SQL Server backup from its container and catalog, without decoding any record.
+    #[command(subcommand, hide = true)]
+    Bak(bak::BakCommand),
 }
 
 #[derive(Args)]
@@ -202,6 +206,7 @@ where
         Command::Settings(args) => settings::run(&args, stdout)
             .map(|()| 0)
             .map_err(|error| (1, error)),
+        Command::Bak(command) => bak::run(&command, stdout).map(|()| 0).map_err(|error| (1, error)),
     };
     match result {
         Ok(code) => code,

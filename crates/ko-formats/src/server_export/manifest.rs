@@ -100,18 +100,39 @@ impl Manifest {
     pub const FORMAT: i64 = 1;
 
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with(bytes, Encoding::Utf8, RowOrder::Unknown)
+    }
+
+    /// SVD-140: the manifest beside a backup, whose `encoding` defaults to `cp949` and `row_order` to `database`.
+    pub fn parse_for_backup(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with(bytes, Encoding::Cp949, RowOrder::Database)
+    }
+
+    /// SVD-140: the manifest of a backup folder without `export.toml`.
+    pub fn backup_default() -> Self {
+        Self {
+            encoding: Encoding::Cp949,
+            row_order: RowOrder::Database,
+            ..Self::default()
+        }
+    }
+
+    fn parse_with(bytes: &[u8], encoding: Encoding, row_order: RowOrder) -> Result<Self, String> {
+        let (default_encoding, default_order) = (encoding, row_order);
         let mut table = parse_toml(bytes)?;
         if table.remove("format") != Some(Value::Integer(Self::FORMAT)) {
             return Err("format must be the integer 1".into());
         }
         let encoding = match string(&mut table, "encoding")?.as_deref() {
-            None | Some("utf-8") => Encoding::Utf8,
+            None => default_encoding,
+            Some("utf-8") => Encoding::Utf8,
             Some("cp949") => Encoding::Cp949,
             Some("windows-1252") => Encoding::Windows1252,
             _ => return Err("encoding must be utf-8, cp949 or windows-1252".into()),
         };
         let row_order = match string(&mut table, "row_order")?.as_deref() {
-            None | Some("unknown") => RowOrder::Unknown,
+            None => default_order,
+            Some("unknown") => RowOrder::Unknown,
             Some("database") => RowOrder::Database,
             _ => return Err("row_order must be database or unknown".into()),
         };

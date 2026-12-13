@@ -1,0 +1,2 @@
+ZoneID,NpcID,ActType,RegenType,DungeonFamily,LeftX,TopZ,RightX,BottomZ,LimitMinZ,LimitMinX,LimitMaxX,LimitMaxZ,NumNPC,RegTime,DotCnt,path
+1,9,1,0,0,8,8,12,12,0,0,0,0,1,15,0,

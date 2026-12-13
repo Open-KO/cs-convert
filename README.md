@@ -29,6 +29,7 @@ program: it reads program files as data, to find the game's own wording (see
 - [Install](#install)
 - [Convert on Linux](#convert-on-linux)
 - [Convert on Windows (PowerShell)](#convert-on-windows-powershell)
+- [Convert from your server's database backup](#convert-from-your-servers-database-backup)
 - [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
 - [Options](#options)
 - [Troubleshooting](#troubleshooting)
@@ -40,15 +41,16 @@ The whole path from your client to a game you can log in to, on your own compute
 below.
 
 1. Get `cs-convert`: download a release or build it ([Install](#install)), and put its folder on your `PATH`.
-2. Get the engine's playtest download, `CrescentSiege-0.1.3-cs-playtest-<system>`, from the engine's
-   [0.1.3 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.3), unpack it and put its
+2. Get the engine's playtest download, `CrescentSiege-0.1.5-cs-playtest-<system>`, from the engine's
+   [0.1.5 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.5), unpack it and put its
    folder on your `PATH` ([Download the engine tools](#download-the-engine-tools)). It holds the playtest realm tool
    `cs-playtest` with the `cs-pack`, `cs-server`, game client and launcher of the same release, and needs no Rust or
    compiler. Building the tools from the engine source also works
    ([Build the engine tools](#build-the-engine-tools)).
 3. Have your server data export ready: a folder you made from your own server's database, in the
-   [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
-   Without it, `cs-server` can't host the realm.
+   [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place
+   of the CSV files, the folder may hold the database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map
+   files ([how](#convert-from-your-servers-database-backup)). Without it, `cs-server` can't host the realm.
 4. Convert, pack and play: run the block for your system. Replace `~/KnightOnline` or `C:\KnightOnline` with your
    client folder, the one that holds `KnightOnLine.exe`, and `~/KnightOnline-server` or `C:\KnightOnline-server`
    with your server data export folder.
@@ -59,7 +61,7 @@ On Linux:
 cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
 cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
 cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
+  --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.5
 cs-playtest --package-store ~/cs-release
 ```
 
@@ -69,7 +71,7 @@ On Windows, in PowerShell:
 cs-convert convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
 cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
 $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.4
+cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.5
 cs-playtest --package-store C:\cs-release
 ```
 
@@ -167,8 +169,12 @@ down, for example in `~/KnightOnline/Knight Online`, the message names that fold
 
 The server data export is a folder you make yourself from your own server's database, in the
 [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
-`cs-convert` can't make it for you yet. A realm needs it: the zones come only from the export, and `cs-server` won't
-host a package without them.
+In place of the CSV files, the folder may hold the database's full backup: the `.bak` file a SQL Server 2000 or 2008 to
+2022 server's own backup tool writes, copied in unchanged, with the map files under `maps/` as usual. `cs-convert` reads
+the game tables straight from it and needs no database server
+([how](#convert-from-your-servers-database-backup)).
+A realm needs one or the other: the zones come only from the server data, and `cs-server` won't host a package
+without them.
 
 1. Convert the client and your server data:
 
@@ -294,8 +300,12 @@ down, for example in `C:\KnightOnline\Knight Online`, the message names that fol
 
 The server data export is a folder you make yourself from your own server's database, in the
 [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md).
-`cs-convert` can't make it for you yet. A realm needs it: the zones come only from the export, and `cs-server` won't
-host a package without them.
+In place of the CSV files, the folder may hold the database's full backup: the `.bak` file a SQL Server 2000 or 2008 to
+2022 server's own backup tool writes, copied in unchanged, with the map files under `maps/` as usual. `cs-convert` reads
+the game tables straight from it and needs no database server
+([how](#convert-from-your-servers-database-backup)).
+A realm needs one or the other: the zones come only from the server data, and `cs-server` won't host a package
+without them.
 
 1. Convert the client and your server data:
 
@@ -329,35 +339,106 @@ host a package without them.
 
 The output folder, report and exit codes are the same as on Linux.
 
+## Convert from your server's database backup
+
+You don't have to export your server's tables to CSV files. `cs-convert` can read them straight from the game
+database's full backup, the `.bak` file your SQL Server's own backup tool writes. It needs no database server and
+runs none, and it reads backups of **SQL Server 2000** and **SQL Server 2008 to 2022**.
+
+1. Make a full backup of your server's game database, the one that holds the table `K_MONSTER`, to a single file.
+   In SQL Server Management Studio, use **Back Up** with the backup type **Full** and no compression or encryption.
+   In a query window, replace `<your game database>` and the path:
+
+   - On SQL Server 2008 to 2022:
+
+     ```sql
+     BACKUP DATABASE [<your game database>] TO DISK = N'C:\backup\game.bak' WITH INIT, NO_COMPRESSION, CHECKSUM;
+     ```
+
+     `CHECKSUM` makes the server check every page as it writes the backup. `cs-convert` doesn't verify page checksums
+     itself.
+   - On SQL Server 2000:
+
+     ```sql
+     BACKUP DATABASE [<your game database>] TO DISK = N'C:\backup\game.bak' WITH INIT;
+     ```
+
+2. Make the server data folder: put the `.bak` file in it, unchanged, beside the `maps/` folder of the server's map
+   files. `export.toml` is optional.
+
+   ```text
+   KnightOnline-server/
+     game.bak
+     maps/
+       <map>.smd
+       <zone>.evt
+   ```
+
+   Don't put CSV files in the same folder; a folder with both is refused. Other backups there, such as an account
+   database's, are listed in the report and not read.
+3. Convert as usual, with that folder as `--server`. On Linux:
+
+   ```sh
+   cs-convert convert --client ~/KnightOnline --server ~/KnightOnline-server --out ~/cs-converted
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   cs-convert convert --client C:\KnightOnline --server C:\KnightOnline-server --out C:\cs-converted
+   ```
+
+The package is the same as one converted from the same database's CSV export. Only the game tables are read. Every
+other table, such as accounts, characters and logs, stays in the backup: the converter notes its name, columns and
+row count in the report and never reads its rows. `report.json` gains a `server_backup` section that lists the
+backup's SQL Server release, its date and every table, marked `read`, `personal` or `unknown`.
+
+These stop the run with exit code 2, and the message says what was found:
+
+| Found | Make instead |
+| --- | --- |
+| A backup from SQL Server 2005 | Restore it on SQL Server 2008 to 2022 and make a new full backup there, or the CSV export. |
+| A backup from a release after SQL Server 2022, or an unknown one | The CSV export. |
+| A compressed or encrypted backup | A full backup without compression or encryption. |
+| A differential, incremental or transaction log backup | A full database backup. |
+| A backup striped over several files | A full backup to a single file. |
+| CSV files and a backup in the same folder | One or the other. |
+
+A game table that uses page or row compression is treated like a missing table: a required one stops the run, and
+the message names it. Rebuild the table without compression and make a new backup, or make the CSV export. The
+backup's transaction log isn't replayed, so a backup made while the server was busy may lack its very last changes.
+The [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)
+has the details.
+
 ## Run the result on the Crescent Siege engine
 
-The converted package runs on the Crescent Siege engine at version `v0.1.3`, the version this `cs-convert` is built
-against. A package whose strings declare their arguments, as `cs-convert` writes them, needs engine 0.1.3 or later.
+The converted package runs on the Crescent Siege engine at version `v0.1.5`, the version this `cs-convert` is built
+against. Use that engine version, or a later one, to pack and serve it.
 You need two engine tools: `cs-pack`, which packs the package folder into a release, and `cs-server`, the game
-server. The engine's [v0.1.3 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.3) offers
+server. The engine's [v0.1.5 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.5) offers
 both as downloads for Linux and Windows, and a playtest download that holds the playtest realm tool, `cs-playtest`,
 with both tools, the game client and the launcher ([Download the engine tools](#download-the-engine-tools)); you can
 also build them from the engine source ([Build the engine tools](#build-the-engine-tools)).
 
 ### Download the engine tools
 
-From the engine's [v0.1.3 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.3), download
+From the engine's [v0.1.5 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.5), download
 `SHA256SUMS` and the archives for your system.
 
 For the [quick path](#quick-path-a-local-playtest-realm), the playtest download is all you need:
 
-- **Linux:** `CrescentSiege-0.1.3-cs-playtest-linux-x86-64.tar.gz`
-- **Windows:** `CrescentSiege-0.1.3-cs-playtest-windows-x86-64.zip`
+- **Linux:** `CrescentSiege-0.1.5-cs-playtest-linux-x86-64.tar.gz`
+- **Windows:** `CrescentSiege-0.1.5-cs-playtest-windows-x86-64.zip`
 
 It holds `cs-playtest` and the `cs-pack`, `cs-server`, `cs-client` and `cs-launcher` of the same release. It needs no
 Rust or compiler. Keep the programs in its folder together: `cs-playtest` runs the ones beside it.
 
 For the [full path](#full-path-your-own-realm), download `cs-pack` and `cs-server` on their own:
 
-- **Linux:** `CrescentSiege-0.1.3-cs-pack-linux-x86-64.tar.gz` and
-  `CrescentSiege-0.1.3-cs-server-linux-x86-64.tar.gz`
-- **Windows:** `CrescentSiege-0.1.3-cs-pack-windows-x86-64.zip` and
-  `CrescentSiege-0.1.3-cs-server-windows-x86-64.zip`
+- **Linux:** `CrescentSiege-0.1.5-cs-pack-linux-x86-64.tar.gz` and
+  `CrescentSiege-0.1.5-cs-server-linux-x86-64.tar.gz`
+- **Windows:** `CrescentSiege-0.1.5-cs-pack-windows-x86-64.zip` and
+  `CrescentSiege-0.1.5-cs-server-windows-x86-64.zip`
 
 Each archive holds one folder of the archive's name, with the programs, a `README.txt` and the licence files. Check
 the archives against `SHA256SUMS` before you unpack them, as for `cs-convert`
@@ -367,39 +448,39 @@ On Linux, in the folder with the playtest download:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf CrescentSiege-0.1.3-cs-playtest-linux-x86-64.tar.gz
-export PATH="$PWD/CrescentSiege-0.1.3-cs-playtest-linux-x86-64:$PATH"
+tar -xzf CrescentSiege-0.1.5-cs-playtest-linux-x86-64.tar.gz
+export PATH="$PWD/CrescentSiege-0.1.5-cs-playtest-linux-x86-64:$PATH"
 ```
 
 `sha256sum` prints `OK` after the archive's name. For `cs-pack` and `cs-server` on their own:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf CrescentSiege-0.1.3-cs-pack-linux-x86-64.tar.gz
-tar -xzf CrescentSiege-0.1.3-cs-server-linux-x86-64.tar.gz
-export PATH="$PWD/CrescentSiege-0.1.3-cs-pack-linux-x86-64:$PWD/CrescentSiege-0.1.3-cs-server-linux-x86-64:$PATH"
+tar -xzf CrescentSiege-0.1.5-cs-pack-linux-x86-64.tar.gz
+tar -xzf CrescentSiege-0.1.5-cs-server-linux-x86-64.tar.gz
+export PATH="$PWD/CrescentSiege-0.1.5-cs-pack-linux-x86-64:$PWD/CrescentSiege-0.1.5-cs-server-linux-x86-64:$PATH"
 ```
 
 On Windows, in PowerShell, in the folder with the playtest download:
 
 ```powershell
-$zip = Get-Item CrescentSiege-0.1.3-cs-playtest-windows-x86-64.zip
+$zip = Get-Item CrescentSiege-0.1.5-cs-playtest-windows-x86-64.zip
 $expected = ((Select-String -Path SHA256SUMS -SimpleMatch $zip.Name).Line -split ' ')[0]
 (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $expected
 Expand-Archive $zip -DestinationPath .
-$env:PATH = "$PWD\CrescentSiege-0.1.3-cs-playtest-windows-x86-64;$env:PATH"
+$env:PATH = "$PWD\CrescentSiege-0.1.5-cs-playtest-windows-x86-64;$env:PATH"
 ```
 
 For `cs-pack` and `cs-server` on their own:
 
 ```powershell
 foreach ($tool in 'cs-pack', 'cs-server') {
-  $zip = Get-Item "CrescentSiege-0.1.3-$tool-windows-x86-64.zip"
+  $zip = Get-Item "CrescentSiege-0.1.5-$tool-windows-x86-64.zip"
   $expected = ((Select-String -Path SHA256SUMS -SimpleMatch $zip.Name).Line -split ' ')[0]
   (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -eq $expected
   Expand-Archive $zip -DestinationPath .
 }
-$env:PATH = "$PWD\CrescentSiege-0.1.3-cs-pack-windows-x86-64;$PWD\CrescentSiege-0.1.3-cs-server-windows-x86-64;$env:PATH"
+$env:PATH = "$PWD\CrescentSiege-0.1.5-cs-pack-windows-x86-64;$PWD\CrescentSiege-0.1.5-cs-server-windows-x86-64;$env:PATH"
 ```
 
 Each check prints `True`. The `export` and `$env:PATH` lines last for that terminal only; repeat them in a new
@@ -408,11 +489,11 @@ terminal, or add the folders to your `PATH` for good.
 ### Build the engine tools
 
 Instead of downloading the engine tools, you can build them from the engine source. Install the engine's
-[requirements](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/README.md#requirements) first: Rust
+[requirements](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/README.md#requirements) first: Rust
 through rustup, a C and C++ compiler, CMake, and on Linux the development packages it lists. Then:
 
 ```sh
-git clone --branch v0.1.3 https://github.com/crescentsiege/crescentsiege.git ~/crescentsiege
+git clone --branch v0.1.5 https://github.com/crescentsiege/crescentsiege.git ~/crescentsiege
 cd ~/crescentsiege
 rustup toolchain install
 cargo build --locked --release -p cs-pack -p cs-server
@@ -422,7 +503,7 @@ export PATH="$HOME/crescentsiege/target/release:$PATH"
 In PowerShell on Windows:
 
 ```powershell
-git clone --branch v0.1.3 https://github.com/crescentsiege/crescentsiege.git C:\crescentsiege
+git clone --branch v0.1.5 https://github.com/crescentsiege/crescentsiege.git C:\crescentsiege
 cd C:\crescentsiege
 rustup toolchain install
 cargo build --locked --release -p cs-pack -p cs-server
@@ -440,16 +521,16 @@ the server, client and launcher on its first start.
 the game client against it. It works on Linux and Windows. It comes in the engine's playtest download with the
 `cs-pack`, `cs-server`, game client and launcher it runs ([Download the engine tools](#download-the-engine-tools)),
 and the steps below use the programs from that download's folder on your `PATH`. See the engine's
-[local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/playtest.md#from-a-release-download)
+[local playtest guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/playtest.md#from-a-release-download)
 for how a run from the download works.
 
-1. Pack the converted package into a release. The package version, `0.1.4` here, is the `version` in
+1. Pack the converted package into a release. The package version, `0.1.5` here, is the `version` in
    `ko1534.base/package.toml`, the same as `cs-convert --version`.
 
    ```sh
    cs-pack build ~/cs-converted/ko1534.base --out ~/cs-release
    cs-pack release --out ~/cs-release --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.5
    ```
 
    In PowerShell:
@@ -457,7 +538,7 @@ for how a run from the download works.
    ```powershell
    cs-pack build C:\cs-converted\ko1534.base --out C:\cs-release
    $created = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.4
+   cs-pack release --out C:\cs-release --realm ko1534 --channel live --number 1 --created $created --package ko1534.base@0.1.5
    ```
 
    This packs the conversion with your server data from [Convert on Linux](#convert-on-linux) or
@@ -484,9 +565,9 @@ makes a new database.
 ### Full path: your own realm
 
 These steps run a realm on one Linux computer that the launcher can add. On Windows, use the quick path above;
-the hosting guide's [Windows](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/hosting.md#windows)
+the hosting guide's [Windows](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/hosting.md#windows)
 section covers `cs-server` there. The engine's
-[hosting guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/hosting.md) explains each part in
+[hosting guide](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/hosting.md) explains each part in
 detail, including hostnames, trusted TLS certificates, an HTTPS content host, a systemd service and backups. The
 commands below need `openssl` and `python3`, and the engine tools on your `PATH`.
 
@@ -505,7 +586,7 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    mkdir -p ~/cs-realm && cd ~/cs-realm
    cs-pack build ~/cs-converted/ko1534.base --out ./release-1
    cs-pack release --out ./release-1 --realm ko1534 --channel live --number 1 \
-     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.4
+     --created "$(date -u +%FT%TZ)" --package ko1534.base@0.1.5
    cs-pack sign ./release-1/channels/live.release --key ~/.config/crescent/realm-signing.pem
    ```
 
@@ -597,15 +678,15 @@ commands below need `openssl` and `python3`, and the engine tools on your `PATH`
    `cp -rl` links the files instead of copying them, so `public` takes no extra space.
 
 8. **Connect with the launcher.** Download the launcher from the engine's
-   [v0.1.3 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.3) and open the realm file
+   [v0.1.5 release](https://github.com/crescentsiege/crescentsiege/releases/tag/v0.1.5) and open the realm file
    with it: start the launcher with the file's path, for example
-   `./CrescentSiege-0.1.3-linux-x86-64.AppImage ~/cs-realm/public/ko1534.csrealm`. Accept the realm, press
+   `./CrescentSiege-0.1.5-linux-x86-64.AppImage ~/cs-realm/public/ko1534.csrealm`. Accept the realm, press
    **Install**, then **Play**, and log in as `Player1` with the printed password.
 
 To run the realm on another computer of yours, follow the hosting guide's
-[game content](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/hosting.md#game-content),
-[realm file](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/hosting.md#realm-file-and-news) and
-[ports and TLS](https://github.com/crescentsiege/crescentsiege/blob/v0.1.3/docs/hosting.md#ports-and-tls)
+[game content](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/hosting.md#game-content),
+[realm file](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/hosting.md#realm-file-and-news) and
+[ports and TLS](https://github.com/crescentsiege/crescentsiege/blob/v0.1.5/docs/hosting.md#ports-and-tls)
 sections. The converted content is for your own use: don't publish it.
 
 ## Options
@@ -622,7 +703,7 @@ cs-convert convert --client <folder> --out <folder> [options]
 | --- | --- |
 | `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
-| `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
+| `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
 | `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |
 | `--npc-hostility peaceful\|literal` | With `--server`: `peaceful` (the default) makes NPCs from the NPC table unattackable and ignore players. `literal` keeps the export's own settings. |

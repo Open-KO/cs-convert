@@ -185,6 +185,9 @@ pub struct Report {
     pub source_formats: BTreeMap<String, SourceCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) server: Option<crate::server::ServerReport>,
+    /// SVD-144: the database backup the server data came from, when `--server` held one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) server_backup: Option<BackupReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) looks: Option<LooksCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,6 +263,7 @@ impl Report {
             full_client: false,
             source_formats: BTreeMap::new(),
             server: None,
+            server_backup: None,
             looks: None,
             zones: None,
             effects: None,
@@ -343,4 +347,121 @@ pub(crate) fn serialize_slash<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&ko_formats::paths::slash(path))
+}
+
+/// SVD-144: the backup's inventory in `report.json`. Names, types and counts only: never a record of any table.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct BackupReport {
+    file: String,
+    /// The SQL Server release the backup set's software version names.
+    release: &'static str,
+    /// The backup software's version as the backup set records it (SQL Server's major and minor version).
+    sql_server_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utc_offset_minutes: Option<i32>,
+    /// The size of the backup's log section. The log is not replayed: changes it holds that had not reached the
+    /// data pages when the backup was taken are missing.
+    log_bytes: u64,
+    tables: Vec<BackupTable>,
+    refused: Vec<BackupRefusal>,
+    /// The tables whose records were decoded.
+    read_trace: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    other_backups: Vec<OtherBackup>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BackupTable {
+    name: String,
+    status: &'static str,
+    columns: Vec<BackupColumn>,
+    catalog_rows: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows_read: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages_skipped: Option<u64>,
+    /// Data pages carrying a page checksum, which is not verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unverified_checksum_pages: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BackupColumn {
+    name: String,
+    #[serde(rename = "type")]
+    sql_type: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BackupRefusal {
+    table: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct OtherBackup {
+    file: String,
+}
+
+impl From<&ko_formats::server_export::BackupInventory> for BackupReport {
+    fn from(inventory: &ko_formats::server_export::BackupInventory) -> Self {
+        use ko_formats::server_export::TableStatus;
+        let slash = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+        Self {
+            file: slash(&inventory.file),
+            release: inventory.release,
+            sql_server_version: format!(
+                "{}.{}",
+                inventory.software_version.0, inventory.software_version.1
+            ),
+            backup_date: inventory.written.clone(),
+            utc_offset_minutes: inventory.utc_offset_minutes,
+            log_bytes: inventory.log_bytes,
+            tables: inventory
+                .tables
+                .iter()
+                .map(|table| BackupTable {
+                    name: table.name.clone(),
+                    status: match table.status {
+                        TableStatus::Read => "read",
+                        TableStatus::Personal => "personal",
+                        TableStatus::Unknown => "unknown",
+                    },
+                    columns: table
+                        .columns
+                        .iter()
+                        .map(|(name, sql_type)| BackupColumn {
+                            name: name.clone(),
+                            sql_type: sql_type.clone(),
+                        })
+                        .collect(),
+                    catalog_rows: table.catalog_rows,
+                    slots: table.slots,
+                    rows_read: table.rows_read,
+                    pages_skipped: table.pages_skipped,
+                    unverified_checksum_pages: table.unverified_checksums,
+                })
+                .collect(),
+            refused: inventory
+                .refused
+                .iter()
+                .map(|refused| BackupRefusal {
+                    table: refused.table.clone(),
+                    reason: refused.reason.clone(),
+                })
+                .collect(),
+            read_trace: inventory.read_trace.clone(),
+            other_backups: inventory
+                .other_backups
+                .iter()
+                .map(|other| OtherBackup {
+                    file: slash(&other.file),
+                })
+                .collect(),
+        }
+    }
 }

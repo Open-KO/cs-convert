@@ -388,6 +388,7 @@ fn synthetic_skill_package_builds_and_releases() {
         tables: BTreeMap::from([("MAGIC", magic)]),
         maps: Vec::new(),
         accepted_not_read: BTreeMap::new(),
+        backup: None,
         findings: Vec::new(),
     };
     let server = ServerData::new(
@@ -1676,6 +1677,7 @@ fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Ta
         tables: BTreeMap::from([("MAGIC_TYPE5", type_5)]),
         maps: Vec::new(),
         accepted_not_read: BTreeMap::new(),
+        backup: None,
         findings: Vec::new(),
     };
     let server = ServerData::new(

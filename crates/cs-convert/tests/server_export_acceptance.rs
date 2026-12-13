@@ -2604,3 +2604,766 @@ fn assert_recipe_branches(pack: &std::path::Path) {
         }
     }
 }
+
+// SVD-140 to SVD-144: the same synthetic export as a SQL Server 2000 backup, and as a backup of a later release.
+
+/// Marker text in the synthetic backup's personal and unknown tables: it must never reach an output, the report or
+/// the log (T-SVD-16).
+const MARKER: &str = "synthetic-personal-marker-5c1e";
+
+/// A column type for the synthetic backup, chosen from the CSV cells it holds.
+fn backup_column(name: &str, cells: &[&[u8]]) -> mssql_bak::fixture::HeapColumn {
+    use mssql_bak::fixture::HeapColumn;
+    let texts: Option<Vec<&str>> = cells
+        .iter()
+        .filter(|cell| !cell.is_empty())
+        .map(|cell| std::str::from_utf8(cell).ok())
+        .collect();
+    match texts {
+        Some(texts) if !texts.is_empty() && texts.iter().all(|t| t.parse::<i16>().is_ok()) => {
+            HeapColumn::smallint(name)
+        }
+        Some(texts) if !texts.is_empty() && texts.iter().all(|t| t.parse::<i32>().is_ok()) => {
+            HeapColumn::int(name)
+        }
+        Some(texts)
+            if !texts.is_empty() && texts.iter().all(|t| t.parse::<f64>().is_ok() && t.contains('.')) =>
+        {
+            HeapColumn::float(name)
+        }
+        _ => {
+            let width = cells.iter().map(|cell| cell.len()).max().unwrap_or(1).max(1);
+            HeapColumn::varchar(name, width as i16)
+        }
+    }
+}
+
+/// A cell's stored bytes for its column; an empty CSV cell is NULL (the export's `null` text is empty).
+fn backup_cell(column: &mssql_bak::fixture::HeapColumn, cell: &[u8]) -> Option<Vec<u8>> {
+    if cell.is_empty() {
+        return None;
+    }
+    let text = || std::str::from_utf8(cell).unwrap();
+    Some(match column.xtype {
+        52 => text().parse::<i16>().unwrap().to_le_bytes().to_vec(),
+        56 => text().parse::<i32>().unwrap().to_le_bytes().to_vec(),
+        62 => text().parse::<f64>().unwrap().to_le_bytes().to_vec(),
+        _ => cell.to_vec(),
+    })
+}
+
+/// One table of the synthetic game database: object id, name, columns, and cells as stored bytes (`None` for NULL).
+type SyntheticTable = (
+    i32,
+    String,
+    Vec<mssql_bak::fixture::HeapColumn>,
+    Vec<Vec<Option<Vec<u8>>>>,
+);
+
+/// A table of `varchar(64)` columns.
+fn text_table(id: i32, name: &str, columns: &[&str], rows: &[&[&str]]) -> SyntheticTable {
+    let columns = columns
+        .iter()
+        .map(|c| mssql_bak::fixture::HeapColumn::varchar(c, 64))
+        .collect();
+    let rows = rows
+        .iter()
+        .map(|row| row.iter().map(|cell| Some(cell.as_bytes().to_vec())).collect())
+        .collect();
+    (id, name.to_owned(), columns, rows)
+}
+
+/// The synthetic game database of the (unquoted, cp949) export in `export`: every CSV table, with column types chosen
+/// from its cells, plus personal and unknown tables holding [`MARKER`]. Both the hand-built backups and the SQL
+/// script of the T-SVD-17 fixture maker hold exactly these tables.
+fn synthetic_tables(export: &Path) -> Vec<SyntheticTable> {
+    let mut tables = Vec::new();
+    let mut id = 1000;
+    let mut csvs: Vec<_> = fs::read_dir(export)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "csv"))
+        .collect();
+    csvs.sort();
+    for path in csvs {
+        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        id += 1;
+        if name == "K_WARPINFO" {
+            // An accepted table (SVD-104): decoded for the report, never converted.
+            tables.push(text_table(id, &name, &["nIndex"], &[&["1"]]));
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        let lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
+        let header: Vec<&str> = std::str::from_utf8(lines[0]).unwrap().split(',').collect();
+        let rows: Vec<Vec<&[u8]>> = lines[1..]
+            .iter()
+            .map(|l| l.split(|&b| b == b',').collect())
+            .collect();
+        let columns: Vec<_> = header
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                let cells: Vec<&[u8]> = rows.iter().map(|row| row[i]).collect();
+                backup_column(column, &cells)
+            })
+            .collect();
+        let cells: Vec<Vec<Option<Vec<u8>>>> = rows
+            .iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .zip(row)
+                    .map(|(c, cell)| backup_cell(c, cell))
+                    .collect()
+            })
+            .collect();
+        tables.push((id, name, columns, cells));
+    }
+    tables.push(text_table(
+        2001,
+        "TB_USER",
+        &["strAccountID", "strPasswd"],
+        &[&[MARKER, MARKER]],
+    ));
+    tables.push(text_table(
+        2002,
+        "USERDATA",
+        &["strUserID", "Nation"],
+        &[&[MARKER, "1"], &["second", MARKER]],
+    ));
+    tables.push(text_table(2003, "SERVER_NOTES", &["strText"], &[&[MARKER]]));
+    tables
+}
+
+/// Writes `game.bak`, a SQL Server 2000 backup holding [`synthetic_tables`].
+fn backup_from_export(export: &Path, options: mssql_bak::fixture::ContainerOptions) -> Vec<u8> {
+    backup_from_export_at(export, 539, &[], options)
+}
+
+/// As [`backup_from_export`], for a database of `version`, with the tables named in `page_compressed` marked as
+/// page-compressed (a later release's catalog only). The container names the release that writes `version` unless
+/// `options` names another.
+fn backup_from_export_at(
+    export: &Path,
+    version: u16,
+    page_compressed: &[&str],
+    options: mssql_bak::fixture::ContainerOptions,
+) -> Vec<u8> {
+    use mssql_bak::fixture::{DatabaseSpec, container, software_major_for};
+    let mut db = DatabaseSpec::new("synthetic_game");
+    db.version = version;
+    let mut page = 64;
+    for (id, name, columns, cells) in synthetic_tables(export) {
+        page = db.add_heap(id, &name, &columns, &cells, page);
+    }
+    for table in &mut db.tables {
+        if page_compressed.contains(&table.name.as_str()) {
+            table.compression = 2;
+        }
+    }
+    let options = mssql_bak::fixture::ContainerOptions {
+        software_major: options
+            .software_major
+            .or_else(|| Some(software_major_for(version))),
+        ..options
+    };
+    container(&db.data_stream(), options)
+}
+
+/// A second backup: an account database with only personal tables.
+fn account_backup() -> Vec<u8> {
+    use mssql_bak::fixture::{ContainerOptions, DatabaseSpec, container};
+    let mut db = DatabaseSpec::new("synthetic_account");
+    let (id, name, columns, cells) = text_table(3001, "TB_USER", &["strAccountID"], &[&[MARKER]]);
+    db.add_heap(id, &name, &columns, &cells, 64);
+    container(&db.data_stream(), ContainerOptions::default())
+}
+
+/// A `--server` folder holding `backup` as `game.bak` and the export's maps.
+fn backup_folder(export: &Path, folder: &Path, backup: &[u8]) {
+    let _ = fs::remove_dir_all(folder);
+    write(&folder.join("game.bak"), backup);
+    for entry in fs::read_dir(export.join("maps")).unwrap() {
+        let entry = entry.unwrap();
+        write(
+            &folder.join("maps").join(entry.file_name()),
+            fs::read(entry.path()).unwrap(),
+        );
+    }
+}
+
+fn contains_marker(bytes: &[u8]) -> bool {
+    bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes())
+}
+
+/// T-SVD-16 (SVD-142, SVD-144), with the synthetic counterpart of T-SVD-14 (SVD-140, SVD-143): a backup of the
+/// same tables as a CSV export converts to the same package, its personal tables are never decoded, and their
+/// marker text reaches no output, report or log.
+#[test]
+fn t_svd_14_t_svd_16_synthetic_backup_converts_like_its_export_and_keeps_personal_data() {
+    for (version, release, sql_server_version) in [
+        (539, "SQL Server 2000", "8.0"),
+        (904, "SQL Server 2019", "15.0"),
+        (957, "SQL Server 2022", "16.0"),
+    ] {
+        synthetic_backup_converts_like_its_export(version, release, sql_server_version);
+    }
+}
+
+fn synthetic_backup_converts_like_its_export(version: u16, release: &str, sql_server_version: &str) {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let csv = root.path().join("server-csv");
+    client(&client_root);
+    export(&csv, true, false, false, false, C5_EXPORT);
+    let out_csv = root.path().join("out-csv");
+    check(convert(&client_root, Some(&csv), &out_csv, &[]), 0);
+
+    let bak = root.path().join("server-bak");
+    backup_folder(
+        &csv,
+        &bak,
+        &backup_from_export_at(
+            &csv,
+            version,
+            &[],
+            mssql_bak::fixture::ContainerOptions {
+                log_bytes: 4096,
+                ..Default::default()
+            },
+        ),
+    );
+    write(&bak.join("account.bak"), account_backup());
+    let out_bak = root.path().join("out-bak");
+    let output = convert(&client_root, Some(&bak), &out_bak, &[]);
+    assert!(!contains_marker(&output.stdout) && !contains_marker(&output.stderr));
+    check(output, 0);
+
+    let mut csv_files = output_files(&out_csv);
+    let mut bak_files = output_files(&out_bak);
+    csv_files.remove(Path::new("report.json"));
+    let report_bytes = bak_files.remove(Path::new("report.json")).unwrap();
+    assert_eq!(
+        csv_files.keys().collect::<Vec<_>>(),
+        bak_files.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &csv_files {
+        assert!(*bytes == bak_files[name], "{} differs", name.display());
+    }
+    assert!(!contains_marker(&report_bytes));
+    for (name, bytes) in &bak_files {
+        assert!(!contains_marker(bytes), "{}", name.display());
+    }
+
+    let report = report(&out_bak);
+    let backup = &report["server_backup"];
+    assert_eq!(backup["file"], "game.bak");
+    assert_eq!(backup["release"], release);
+    assert_eq!(backup["sql_server_version"], sql_server_version);
+    assert_eq!(backup["backup_date"], "2003-04-05 06:07:08");
+    assert_eq!(backup["log_bytes"], 4096);
+    // SVD-144 (Q-1798): the metadata comes from the backup's header, which keeps the database's name and version
+    // where no published document says; they are left out.
+    assert!(backup.get("database_name").is_none() && backup.get("database_version").is_none());
+    assert_eq!(backup["other_backups"], json!([{ "file": "account.bak" }]));
+    let tables = backup["tables"].as_array().unwrap();
+    let table = |name: &str| tables.iter().find(|t| t["name"] == name).unwrap().clone();
+    assert_eq!(table("TB_USER")["status"], "personal");
+    assert_eq!(table("USERDATA")["status"], "personal");
+    assert_eq!(table("USERDATA")["catalog_rows"], 2);
+    assert_eq!(table("USERDATA")["slots"], 2);
+    assert!(table("USERDATA").get("rows_read").is_none());
+    assert_eq!(
+        table("USERDATA")["columns"],
+        json!([{ "name": "strUserID", "type": "varchar(64)" }, { "name": "Nation", "type": "varchar(64)" }])
+    );
+    assert_eq!(table("SERVER_NOTES")["status"], "unknown");
+    let monsters = table("K_MONSTER");
+    assert_eq!(monsters["status"], "read");
+    assert_eq!(monsters["rows_read"], 2);
+    assert_eq!(monsters["pages_skipped"], 0);
+    assert_eq!(table("K_WARPINFO")["rows_read"], 1);
+    assert_eq!(backup["refused"], json!([]));
+    let trace: Vec<&str> = backup["read_trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(
+        trace.contains(&"K_MONSTER") && trace.contains(&"K_WARPINFO"),
+        "{trace:?}"
+    );
+    for unread in ["TB_USER", "USERDATA", "SERVER_NOTES"] {
+        assert!(!trace.contains(&unread), "{unread} decoded: {trace:?}");
+    }
+    for name in trace {
+        assert_eq!(table(name)["status"], "read", "{name}");
+    }
+}
+
+/// T-SVD-15 (SVD-140, SVD-141): each refused backup stops the run with exit code 2 and a message that names what
+/// was found and what to do; so do folders with both CSV tables and a backup, and with two game databases.
+#[test]
+fn t_svd_15_refused_backups_stop_with_their_messages() {
+    use mssql_bak::fixture::ContainerOptions;
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let csv = root.path().join("server-csv");
+    client(&client_root);
+    export(&csv, true, false, false, false, &[]);
+    let good = backup_from_export(&csv, ContainerOptions::default());
+    let folder = root.path().join("server-bak");
+    let refused = |backup: Vec<u8>, expected: &[&str]| {
+        backup_folder(&csv, &folder, &backup);
+        let output = convert(&client_root, Some(&folder), &root.path().join("out"), &[]);
+        let message = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{message}");
+        for part in expected {
+            assert!(message.contains(part), "{part:?} not in {message}");
+        }
+        assert!(!contains_marker(&output.stderr) && !contains_marker(&output.stdout));
+        assert!(!root.path().join("out/report.json").exists());
+    };
+    let with = |options: ContainerOptions| backup_from_export(&csv, options);
+    let advice =
+        "reads backups of SQL Server 2000 databases (database version 539) and of SQL Server 2008 to 2022";
+    for (major, release) in [(7, "an unknown release"), (17, "an unknown release")] {
+        refused(
+            with(ContainerOptions {
+                software_major: Some(major),
+                ..Default::default()
+            }),
+            &[
+                "game.bak: unsupported backup",
+                &format!("a backup written by {release} (backup software version {major})"),
+                advice,
+                "make the CSV export instead",
+            ],
+        );
+    }
+    // SQL Server 2005 (SVD-141, Q-1798): restore it on a newer server and back it up again.
+    refused(
+        with(ContainerOptions {
+            software_major: Some(9),
+            ..Default::default()
+        }),
+        &[
+            "game.bak: unsupported backup",
+            "a backup written by SQL Server 2005 (backup software version 9)",
+            "restore the backup on a server running SQL Server 2008 to 2022 and make a new full backup there",
+        ],
+    );
+    // A page-compressed table that SVD-103 requires (refused per table, SVD-141).
+    for version in [904, 957] {
+        refused(
+            backup_from_export_at(&csv, version, &["K_NPCPOS"], ContainerOptions::default()),
+            &[
+                "game.bak:K_NPCPOS: table K_NPCPOS uses page compression",
+                "rebuild the table without compression",
+            ],
+        );
+    }
+    refused(
+        with(ContainerOptions {
+            block_attributes: 1 << 2,
+            ..Default::default()
+        }),
+        &["compressed backup", "make an uncompressed full backup"],
+    );
+    refused(
+        with(ContainerOptions {
+            software_compression: 1,
+            ..Default::default()
+        }),
+        &["compressed backup", "make an uncompressed full backup"],
+    );
+    refused(
+        with(ContainerOptions {
+            stream_media_attributes: 1 << 3,
+            ..Default::default()
+        }),
+        &["encrypted stream", "make an unencrypted full backup"],
+    );
+    refused(
+        with(ContainerOptions {
+            set_attributes: Some(1 << 3),
+            ..Default::default()
+        }),
+        &[
+            "differential or incremental backup",
+            "make a full database backup",
+        ],
+    );
+    refused(
+        with(ContainerOptions {
+            omit_data: true,
+            ..Default::default()
+        }),
+        &[
+            "no database data stream",
+            "transaction log backup",
+            "make a full database backup",
+        ],
+    );
+    refused(
+        with(ContainerOptions {
+            media_sequence: Some(2),
+            ..Default::default()
+        }),
+        &[
+            "medium 2 of a backup spanning several files",
+            "make the full backup to a single file",
+        ],
+    );
+    // One stripe of a backup striped over two files: the boot page went to the other file.
+    let mut stripe = good.clone();
+    let boot_header = {
+        let mut h = vec![1u8, 13];
+        h.resize(32, 0);
+        h.extend_from_slice(&9u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h
+    };
+    let at = stripe
+        .windows(boot_header.len())
+        .position(|w| w[..2] == boot_header[..2] && w[32..38] == boot_header[32..38])
+        .unwrap();
+    stripe[at..at + 8192].fill(0);
+    refused(
+        stripe,
+        &[
+            "lacks the database's page (1:9)",
+            "striped over several files",
+            "make the full backup to a single file",
+        ],
+    );
+
+    // Both kinds of input, and two game databases.
+    backup_folder(&csv, &folder, &good);
+    fs::copy(csv.join("K_MONSTER.csv"), folder.join("K_MONSTER.csv")).unwrap();
+    let output = convert(&client_root, Some(&folder), &root.path().join("out"), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("both CSV tables (K_MONSTER.csv) and a database backup (game.bak)"),
+        "{message}"
+    );
+    backup_folder(&csv, &folder, &good);
+    write(&folder.join("second.bak"), &good);
+    let output = convert(&client_root, Some(&folder), &root.path().join("out"), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message
+            .contains("more than one backup holds a game database (a table K_MONSTER): game.bak, second.bak"),
+        "{message}"
+    );
+}
+
+// T-SVD-17 (SVD-141, SVD-143): backups that real SQL Server releases made of the synthetic game database.
+
+/// T-SVD-17's fixtures: `export/`, the synthetic database's CSV export (the reference), the backups `*.bak` made from
+/// the same rows by `tools/bak-fixtures`, and under `refused/` the backups each SVD-141 refusal stops.
+fn bak_fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bak")
+}
+
+fn backups_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bak")))
+        .collect();
+    backups.sort();
+    backups
+}
+
+/// What each refusal fixture's message must name, by file name.
+const REFUSED_FIXTURES: &[(&str, &[&str])] = &[
+    (
+        "page-compressed",
+        &["uses page compression", "rebuild the table without compression"],
+    ),
+    (
+        "compressed",
+        &[
+            "a compressed or encrypted backup",
+            "MSSQLBAK",
+            "without compression or encryption",
+        ],
+    ),
+    (
+        "encrypted",
+        &[
+            "a compressed or encrypted backup",
+            "MSSQLBAK",
+            "without compression or encryption",
+        ],
+    ),
+    ("differential", &["differential", "make a full database backup"]),
+    ("log", &["no database data stream", "transaction log backup"]),
+];
+
+/// T-SVD-17: each backup under [`bak_fixtures`] converts to output byte-identical with its CSV export's, decodes no
+/// personal table, and each refusal fixture stops with exit code 2 and its message. Skips, with a note, while the
+/// folder holds no backup.
+#[test]
+fn t_svd_17_real_backups_convert_like_their_export() {
+    let dir = bak_fixtures();
+    if check_backup_fixtures(&dir) == 0 {
+        eprintln!(
+            "T-SVD-17: no backups under {}; nothing to compare (tools/bak-fixtures makes them)",
+            dir.display()
+        );
+    }
+}
+
+/// The T-SVD-17 harness itself, on a folder laid out as [`bak_fixtures`] holding synthetic backups of SQL Server
+/// 2019 and 2022 and synthetic refusal fixtures.
+#[test]
+fn t_svd_17_harness_checks_a_fixture_folder() {
+    use mssql_bak::fixture::ContainerOptions;
+    let root = fixture();
+    let dir = root.path().join("bak");
+    let export_dir = dir.join("export");
+    export(&export_dir, true, false, false, false, C5_EXPORT);
+    for (name, version) in [("sql2019.bak", 904), ("sql2022.bak", 957)] {
+        write(
+            &dir.join(name),
+            backup_from_export_at(&export_dir, version, &[], ContainerOptions::default()),
+        );
+    }
+    let refused = |name: &str, compressed: &[&str], options: ContainerOptions| {
+        write(
+            &dir.join("refused").join(name),
+            backup_from_export_at(&export_dir, 957, compressed, options),
+        );
+    };
+    refused("page-compressed.bak", &["K_NPCPOS"], ContainerOptions::default());
+    // SQL Server 2022 writes compressed and encrypted backups behind an MSSQLBAK header.
+    for name in ["compressed.bak", "encrypted.bak"] {
+        let mut wrapped = b"MSSQLBAK".to_vec();
+        wrapped.resize(4096, 0);
+        write(&dir.join("refused").join(name), wrapped);
+    }
+    refused(
+        "differential.bak",
+        &[],
+        ContainerOptions {
+            set_attributes: Some(1 << 3),
+            ..Default::default()
+        },
+    );
+    refused(
+        "log.bak",
+        &[],
+        ContainerOptions {
+            omit_data: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(check_backup_fixtures(&dir), 7);
+}
+
+/// Checks every backup of a T-SVD-17 fixture folder; returns how many there were.
+fn check_backup_fixtures(dir: &Path) -> usize {
+    let backups = backups_in(dir);
+    let refused = backups_in(&dir.join("refused"));
+    if backups.is_empty() && refused.is_empty() {
+        return 0;
+    }
+    let export = dir.join("export");
+    assert!(
+        export.join("export.toml").is_file(),
+        "the backups' CSV export is missing from {}",
+        export.display()
+    );
+    let root = fixture();
+    let client_root = root.path().join("client");
+    client(&client_root);
+    let out_csv = root.path().join("out-csv");
+    check(convert(&client_root, Some(&export), &out_csv, &[]), 0);
+    let mut csv_files = output_files(&out_csv);
+    csv_files.remove(Path::new("report.json"));
+
+    for file in &backups {
+        let name = file.file_name().unwrap();
+        let folder = root.path().join("server").join(name);
+        backup_folder(&export, &folder, &fs::read(file).unwrap());
+        let out = root.path().join("out").join(name);
+        let output = convert(&client_root, Some(&folder), &out, &[]);
+        assert!(!contains_marker(&output.stdout) && !contains_marker(&output.stderr));
+        check(output, 0);
+        let mut files = output_files(&out);
+        for (path, bytes) in &files {
+            assert!(!contains_marker(bytes), "{}: {}", file.display(), path.display());
+        }
+        let report_bytes = files.remove(Path::new("report.json")).unwrap();
+        assert!(!contains_marker(&report_bytes), "{}", file.display());
+        assert_eq!(
+            csv_files.keys().collect::<Vec<_>>(),
+            files.keys().collect::<Vec<_>>(),
+            "{}",
+            file.display()
+        );
+        for (path, bytes) in &csv_files {
+            assert!(
+                *bytes == files[path],
+                "{}: {} differs",
+                file.display(),
+                path.display()
+            );
+        }
+        let report = report(&out);
+        let backup = &report["server_backup"];
+        let release = backup["release"].as_str().unwrap();
+        assert!(
+            ["SQL Server 2017", "SQL Server 2019", "SQL Server 2022"].contains(&release),
+            "{}: {release}",
+            file.display()
+        );
+        let trace: Vec<&str> = backup["read_trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap())
+            .collect();
+        for unread in ["TB_USER", "USERDATA", "SERVER_NOTES"] {
+            assert!(!trace.contains(&unread), "{}: {unread} decoded", file.display());
+        }
+        eprintln!(
+            "T-SVD-17: {} ({release}, SQL Server version {}) converts like its export",
+            file.display(),
+            backup["sql_server_version"]
+        );
+    }
+
+    for file in &refused {
+        let stem = file.file_stem().unwrap().to_str().unwrap();
+        let (_, expected) = REFUSED_FIXTURES
+            .iter()
+            .find(|(name, _)| *name == stem)
+            .unwrap_or_else(|| panic!("{}: no expected refusal for this name", file.display()));
+        let folder = root.path().join("refused").join(stem);
+        backup_folder(&export, &folder, &fs::read(file).unwrap());
+        let output = convert(&client_root, Some(&folder), &root.path().join("out-refused"), &[]);
+        let message = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{}: {message}", file.display());
+        for part in *expected {
+            assert!(
+                message.contains(part),
+                "{}: {part:?} not in {message}",
+                file.display()
+            );
+        }
+        assert!(!contains_marker(&output.stderr) && !contains_marker(&output.stdout));
+        eprintln!("T-SVD-17: {} refused: {}", file.display(), message.trim_end());
+    }
+    backups.len() + refused.len()
+}
+
+/// A SQL literal for a cell of `column`, as [`backup_cell`] stores it.
+fn sql_literal(column: &mssql_bak::fixture::HeapColumn, cell: Option<&[u8]>) -> String {
+    let Some(bytes) = cell else {
+        return "NULL".to_owned();
+    };
+    match column.xtype {
+        52 => i16::from_le_bytes(bytes.try_into().unwrap()).to_string(),
+        56 => i32::from_le_bytes(bytes.try_into().unwrap()).to_string(),
+        // The shortest text that reads back to the same double, as a float literal.
+        62 => format!("{:e}", f64::from_le_bytes(bytes.try_into().unwrap())),
+        // The stored bytes exactly, whatever their code page: a binary literal converted to varchar.
+        167 => {
+            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            format!("CONVERT(varchar({}), 0x{hex})", column.length)
+        }
+        other => panic!("no SQL type for type id {other}"),
+    }
+}
+
+/// The SQL script that creates [`synthetic_tables`] in the current database: heaps, filled in CSV row order.
+fn synthetic_sql(export: &Path) -> String {
+    let mut sql = String::from(
+        "-- The synthetic game database of T-SVD-17: made-up rows only. Written by the cs-convert test\n\
+         -- write_bak_fixture_sources; tools/bak-fixtures runs it.\nSET NOCOUNT ON;\n\
+         -- Text cells keep their trailing spaces, as the CSV export does.\nSET ANSI_PADDING ON;\nGO\n",
+    );
+    for (_, name, columns, rows) in synthetic_tables(export) {
+        let definitions: Vec<String> = columns
+            .iter()
+            .map(|c| {
+                let ty = match c.xtype {
+                    52 => "smallint".to_owned(),
+                    56 => "int".to_owned(),
+                    62 => "float".to_owned(),
+                    167 => format!("varchar({})", c.length),
+                    other => panic!("no SQL type for type id {other}"),
+                };
+                format!("[{}] {ty} NULL", c.name)
+            })
+            .collect();
+        sql.push_str(&format!(
+            "CREATE TABLE [dbo].[{name}] ({});\nGO\n",
+            definitions.join(", ")
+        ));
+        sql.push_str("BEGIN TRANSACTION;\n");
+        for row in &rows {
+            let values: Vec<String> = columns
+                .iter()
+                .zip(row)
+                .map(|(c, cell)| sql_literal(c, cell.as_deref()))
+                .collect();
+            sql.push_str(&format!(
+                "INSERT INTO [dbo].[{name}] VALUES ({});\n",
+                values.join(", ")
+            ));
+        }
+        sql.push_str("COMMIT TRANSACTION;\nGO\n");
+    }
+    sql
+}
+
+/// The sources `tools/bak-fixtures` turns into T-SVD-17's backups, written under `CS_BAK_FIXTURE_SOURCES`:
+/// `export/`, the CSV export of the synthetic game database (the reference T-SVD-17 converts), and `create.sql`,
+/// the script that creates the same tables with the same rows.
+#[test]
+#[ignore = "writes the sources of tools/bak-fixtures (CS_BAK_FIXTURE_SOURCES)"]
+fn write_bak_fixture_sources() {
+    let Some(out) = env::var_os("CS_BAK_FIXTURE_SOURCES") else {
+        eprintln!("CS_BAK_FIXTURE_SOURCES is not set; nothing written");
+        return;
+    };
+    let out = PathBuf::from(out);
+    let export_dir = out.join("export");
+    let _ = fs::remove_dir_all(&export_dir);
+    export(&export_dir, true, false, false, false, C5_EXPORT);
+    write(&out.join("create.sql"), synthetic_sql(&export_dir));
+}
+
+/// The fixture maker's script holds the same tables and rows as the synthetic backups: one CREATE TABLE per table
+/// and one INSERT per row, text as its stored bytes.
+#[test]
+fn the_fixture_script_holds_the_synthetic_rows() {
+    let root = fixture();
+    let csv = root.path().join("export");
+    export(&csv, true, false, false, false, C5_EXPORT);
+    let sql = synthetic_sql(&csv);
+    let tables = synthetic_tables(&csv);
+    assert_eq!(sql.matches("CREATE TABLE").count(), tables.len());
+    assert_eq!(
+        sql.matches("INSERT INTO").count(),
+        tables.iter().map(|t| t.3.len()).sum::<usize>()
+    );
+    // Made-up rows only: the personal tables hold the marker, as its stored bytes.
+    let hex: String = MARKER.bytes().map(|b| format!("{b:02X}")).collect();
+    assert!(sql.contains(&format!("CONVERT(varchar(64), 0x{hex})")));
+    assert!(sql.contains("CREATE TABLE [dbo].[K_MONSTER] ("));
+    // Reals as float literals that read back to the same double.
+    assert!(sql.contains("INSERT INTO [dbo].[COEFFICIENT] VALUES (101, 1e-1, 2e-1,"));
+    // Trailing spaces of a varchar cell are kept.
+    assert!(sql.starts_with("-- ") && sql.contains("SET ANSI_PADDING ON;"));
+}

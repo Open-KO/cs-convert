@@ -918,6 +918,7 @@ mod tests {
                     tables: Default::default(),
                     maps: Vec::new(),
                     accepted_not_read: Default::default(),
+                    backup: None,
                     findings: Vec::new(),
                 },
                 crate::server::NpcHostility::Literal,

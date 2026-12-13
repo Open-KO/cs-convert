@@ -62,6 +62,9 @@ colours = { title = 0xfffaf4c9, title_ready = 0xffcccccc, line = 0xffdad4a9, lin
 tags = []
 # KOP-187 and MAP-547 (Q-1498): item 900002000 is the national points reward's display item.
 reward_icons = { money = 900000000, experience = 900001000, national_points = 900002000 }
+# Q-1775 (53, NQP-050): quest strips take the `quest` style, index 1 of `wkc.strip.styles`.
+[nqp.notice]
+style = 1
 [nqp.helper]
 requires = { quest = 500, status = "done" }
 # KOP-187 (Q-1152): the stock mute lets no helper row through; stock types 14, 17-29 and 101-106 are dropped while

@@ -82,6 +82,10 @@ pub(crate) fn run(
     let mut report = Report::new(options, index.counts(), counts);
     std::sync::Arc::clone(&report.options.program_texts).record(&mut report);
     report.server = server.as_ref().map(crate::server::ServerData::report);
+    report.server_backup = server
+        .as_ref()
+        .and_then(|server| server.export.backup.as_ref())
+        .map(crate::report::BackupReport::from);
     report.full_client = registry.cover_all_by_default && report.options.only.is_empty();
     let front = profile::front::Sources::load(index, report.full_client);
     root_references.retain(|key| {

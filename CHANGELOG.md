@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.5
+
+- **Engine 0.1.5.** `cs-convert` is built against the Crescent Siege engine 0.1.5; pack and serve its packages with
+  engine 0.1.5 or later.
+- **Server database backups.** The `--server` folder may hold your server database's full backup (a `.bak` file of
+  SQL Server 2000, or of SQL Server 2008 to 2022) in place of the CSV export, with the map files under `maps/` as
+  before. `cs-convert` reads the game tables straight from it, with no database server, and converts them exactly as
+  their CSV export. It decodes no other table: account, character, clan and log tables are listed in the report by
+  name and row count only. Compressed, encrypted, differential, log and striped backups, backups of releases after
+  2022, and tables using page or row compression are refused with a message that says what to do instead; a SQL
+  Server 2005 backup is refused with the advice to restore it on a newer server and back it up again. Page checksums
+  are not verified; the report counts the pages that carry one, and the guide recommends backing up `WITH CHECKSUM`.
+  The report's new `server_backup` section describes the backup: its SQL Server version and date from the backup's
+  header, and the database's tables.
+- **HUD controls that start hidden.** The HP bar's mail icons, the chat window's filter base and knights button, the
+  minimap's war map groups and war score bar, and the target bar's trailing health bars now start hidden, as in the
+  stock client; the game shows them when they apply. The war score bar no longer shows under the minimap outside the
+  war zone.
+- **Alliance pages.** The alliance leader and member pages sit inside the character window's frame, under its tabs,
+  like the clan pages, instead of at the top of the screen.
+- **Quest list track box.** The quest list's check box template is converted under the name the engine looks for, so
+  quest rows show their track boxes.
+- **World map.** The world map's unused cultivation page is converted hidden, so it no longer draws over the map pages.
+- **Monster attack range.** The converted monster table no longer sets a default attack range; every converted
+  monster carries its own.
+
 ## 0.1.4
 
 - **Carry weight.** A character's weight limit is (strength + strength from equipment) × 50, as in the stock game. It

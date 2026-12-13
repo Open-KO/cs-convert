@@ -1,5 +1,7 @@
-//! Read-only reader for stock server game-data exports.
+//! Read-only reader for stock server game-data exports: a folder of CSV tables (SVD-100), or the server database's
+//! full backup in their place (SVD-140).
 
+mod backup;
 mod classify;
 mod csv;
 mod manifest;
@@ -10,12 +12,17 @@ mod validate;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
+pub use backup::{
+    BackupInventory, CatalogTable, OtherBackup, RefusedFeature, TableStatus, is_game_table, table_status,
+    type_text,
+};
 pub use csv::{check_csv, check_csv_cells};
 pub use manifest::{Encoding, Manifest, RowOrder, Timer};
 pub use rates::{MAX_RATE_ENTRIES, MAX_RATES_BYTES, RateTable, Rates};
@@ -131,6 +138,8 @@ pub struct ServerExport {
     pub maps: Vec<PathBuf>,
     pub accepted_not_read: BTreeMap<&'static str, PathBuf>,
     pub findings: Vec<Finding>,
+    /// SVD-144: the backup's inventory when the tables came from a database backup.
+    pub backup: Option<BackupInventory>,
 }
 
 fn read_toml(path: &Path) -> Result<Vec<u8>, ExportError> {
@@ -175,18 +184,70 @@ fn forbidden(name: &str) -> bool {
             .any(|part| name.contains(part))
 }
 
+/// One cell as a row source hands it to the shared row reader.
+pub(super) enum Field<'a> {
+    /// A CSV cell's bytes in the manifest's encoding; a cell equal to the manifest's `null` text is NULL.
+    Csv(Cow<'a, [u8]>),
+    /// A backup's stored code-page text, decoded in the manifest's encoding (SVD-143: the collation is not trusted).
+    Stored(Cow<'a, [u8]>),
+    /// A backup value already in text form: a number, a date, or text stored as UTF-16.
+    Text(Cow<'a, str>),
+    /// A backup's NULL. A backup marks NULL itself, so the manifest's `null` text does not apply to it.
+    Null,
+}
+
+impl Field<'_> {
+    /// The cell's text, `None` for NULL, or the decoding error.
+    fn text(&self, manifest: &Manifest) -> Result<Option<Cow<'_, str>>, &'static str> {
+        match self {
+            Field::Csv(bytes) => {
+                let text = csv::decode(bytes, manifest.encoding)?;
+                Ok((text != manifest.null).then_some(text))
+            }
+            Field::Stored(bytes) => csv::decode(bytes, manifest.encoding).map(Some),
+            Field::Text(text) => Ok(Some(Cow::Borrowed(text))),
+            Field::Null => Ok(None),
+        }
+    }
+
+    /// Whether the cell decodes in `encoding` (the check SVD-110 makes on columns the converter does not read).
+    fn decodes(&self, encoding: Encoding) -> bool {
+        match self {
+            Field::Csv(bytes) | Field::Stored(bytes) => csv::decode(bytes, encoding).is_ok(),
+            Field::Text(_) | Field::Null => true,
+        }
+    }
+}
+
+/// One table being read: its header bound to the schema, and the rows read so far. CSV files and backups feed it
+/// the same way, row by row (SVD-143), so both pass through the same checks (SVD-110 to SVD-115).
 struct Input {
     table: Table,
-    file: File,
-    header_bytes: usize,
     field_count: usize,
     unread_columns: Vec<(usize, String)>,
     indices: Vec<Option<usize>>,
     key_indices: Vec<usize>,
+    groups: BTreeMap<Vec<i32>, Vec<usize>>,
+    keys: BTreeSet<Vec<i32>>,
+    undecodable_columns: BTreeSet<usize>,
+}
+
+/// A CSV table's open file and where its rows start.
+struct CsvRows {
+    file: File,
+    header_bytes: usize,
 }
 
 const TEXT_DECODE_WARNING: &str =
     "cannot decode CSV text cell in the declared encoding; using absent-value default";
+
+/// SVD-105 step 3 for one header name: a personal-data column stops the run before any row is read.
+fn check_column_name(name: &str, error: &impl Fn(&str) -> ExportError) -> Result<(), ExportError> {
+    if forbidden(name) {
+        return Err(error(&format!("forbidden column {name}")));
+    }
+    Ok(())
+}
 
 impl Input {
     fn open(
@@ -195,14 +256,12 @@ impl Input {
         schema: &Schema,
         encoding: Encoding,
         findings: &mut Vec<Finding>,
-    ) -> Result<Self, ExportError> {
+    ) -> Result<(Self, CsvRows), ExportError> {
         let error = |reason: &str| ExportError::new(path, Some(1), reason);
         let mut file = File::open(root.join(path)).map_err(|e| ExportError::new(path, None, e))?;
         let bytes = csv::header(&mut file).map_err(|e| ExportError::new(path, Some(1), e))?;
         let fields = csv::header_fields(&bytes, encoding).map_err(error)?;
-        let mut names = BTreeMap::new();
-        let mut unread_columns = Vec::new();
-        let mut decoded = Vec::with_capacity(fields.len());
+        let mut names = Vec::with_capacity(fields.len());
         for (index, field) in fields.iter().enumerate() {
             let name = match csv::decode(field, encoding) {
                 Ok(name) => name,
@@ -229,9 +288,33 @@ impl Input {
                     return Err(error(&format!("{position}: {reason}")));
                 }
             };
-            if forbidden(&name) {
-                return Err(error(&format!("forbidden column {name}")));
-            }
+            check_column_name(&name, &error)?;
+            names.push(name.into_owned());
+        }
+        let input = Self::bind(path, schema, names, findings)?;
+        Ok((
+            input,
+            CsvRows {
+                file,
+                header_bytes: bytes.len() + 1,
+            },
+        ))
+    }
+
+    /// Binds a table's header (its column names in order) to the schema: SVD-105's column check, then SVD-110's
+    /// structure checks and SVD-103's required and optional columns.
+    fn bind(
+        path: &Path,
+        schema: &Schema,
+        header: Vec<String>,
+        findings: &mut Vec<Finding>,
+    ) -> Result<Self, ExportError> {
+        let error = |reason: &str| ExportError::new(path, Some(1), reason);
+        let mut names = BTreeMap::new();
+        let field_count = header.len();
+        let mut decoded = Vec::with_capacity(header.len());
+        for (index, name) in header.into_iter().enumerate() {
+            check_column_name(&name, &error)?;
             if name.is_empty() {
                 return Err(error("empty column name"));
             }
@@ -263,6 +346,7 @@ impl Input {
                 format!("optional columns defaulted: {}", missing.join(", ")),
             );
         }
+        let mut unread_columns = Vec::new();
         for (index, name) in decoded {
             let lower = name.to_ascii_lowercase();
             let unread_gate = schema.name == "START_POSITION"
@@ -273,7 +357,6 @@ impl Input {
             if !names.contains_key(&lower) {
                 continue;
             }
-            unread_columns.push((index, name.to_string()));
             if !unread_gate {
                 finding(
                     findings,
@@ -284,6 +367,7 @@ impl Input {
                     "unrecognized column ignored",
                 );
             }
+            unread_columns.push((index, name));
         }
         let key_indices = schema
             .key
@@ -306,28 +390,32 @@ impl Input {
                 magic_type3_shifted: false,
                 dropped_rows: Vec::new(),
             },
-            file,
-            header_bytes: bytes.len() + 1,
-            field_count: fields.len(),
+            field_count,
             unread_columns,
             indices,
             key_indices,
+            groups: BTreeMap::new(),
+            keys: BTreeSet::new(),
+            undecodable_columns: BTreeSet::new(),
         })
     }
 
-    fn read(
+    /// Reads a CSV table's rows.
+    fn read_csv(
         mut self,
+        rows: CsvRows,
         name: &'static str,
         manifest: &Manifest,
         maps: &BTreeSet<String>,
         choices: &mut manifest::Choices,
         findings: &mut Vec<Finding>,
     ) -> Result<Table, ExportError> {
-        let mut records = csv::Records::new(BufReader::new(&mut self.file), self.header_bytes);
+        let CsvRows {
+            mut file,
+            header_bytes,
+        } = rows;
+        let mut records = csv::Records::new(BufReader::new(&mut file), header_bytes);
         let mut bytes = Vec::new();
-        let mut groups = BTreeMap::<Vec<i32>, Vec<usize>>::new();
-        let mut keys = BTreeSet::new();
-        let mut undecodable_columns = BTreeSet::new();
         loop {
             let line = records.line + 1;
             let path = &self.table.file;
@@ -350,89 +438,113 @@ impl Input {
                     continue;
                 }
             };
-            let mut row = Row {
-                line,
-                cells: Vec::with_capacity(self.indices.len()),
-            };
-            for (position, (column, index)) in self.table.columns.iter().zip(&self.indices).enumerate() {
-                let raw = match index
-                    .map(|index| csv::decode(&fields[index], manifest.encoding))
-                    .transpose()
-                {
-                    Ok(raw) => raw,
-                    // SVD-103: default of Q-892 for read text cells.
-                    Err(_) if column.storage == Storage::Text && !self.key_indices.contains(&position) => {
-                        finding(
-                            findings,
-                            Severity::Warning,
-                            path,
-                            line,
-                            Some(&column.name),
-                            TEXT_DECODE_WARNING,
-                        );
-                        None
-                    }
-                    Err(reason) => return Err(error(&format!("column {}: {reason}", column.name))),
-                };
-                let value = raw
-                    .as_deref()
-                    .filter(|&raw| raw != manifest.null)
-                    .or(column.default)
-                    .or_else(|| (column.storage == Storage::Text).then_some(""));
-                match value.and_then(|value| column.parse(value)) {
-                    Some(cell) => row.cells.push(cell),
-                    None => finding(
-                        findings,
-                        Severity::Error,
-                        path,
-                        line,
-                        Some(&column.name),
-                        if value.is_none() {
-                            "NULL in required numeric column".into()
-                        } else {
-                            format!("invalid {:?} value", column.storage)
-                        },
-                    ),
-                }
-            }
-            for (index, column) in &self.unread_columns {
-                if !undecodable_columns.contains(index)
-                    && csv::decode(&fields[*index], manifest.encoding).is_err()
-                {
-                    undecodable_columns.insert(*index);
+            let fields: Vec<Field<'_>> = fields.into_iter().map(Field::Csv).collect();
+            self.row(name, line, &fields, manifest, maps, findings)?;
+        }
+        Ok(self.finish(name, manifest.row_order, choices, findings))
+    }
+
+    /// Reads one row: decodes and parses the cells the schema reads (SVD-110, SVD-111), checks the domains
+    /// (SVD-112) and records its key for duplicate selection (SVD-115). `fields` follow the header's columns.
+    fn row(
+        &mut self,
+        name: &'static str,
+        line: usize,
+        fields: &[Field<'_>],
+        manifest: &Manifest,
+        maps: &BTreeSet<String>,
+        findings: &mut Vec<Finding>,
+    ) -> Result<(), ExportError> {
+        let path = &self.table.file;
+        let error = |reason: &str| ExportError::new(path, Some(line), reason);
+        let mut row = Row {
+            line,
+            cells: Vec::with_capacity(self.indices.len()),
+        };
+        for (position, (column, index)) in self.table.columns.iter().zip(&self.indices).enumerate() {
+            let text = match index.map(|index| fields[index].text(manifest)) {
+                None => None,
+                Some(Ok(text)) => text,
+                // SVD-103: default of Q-892 for read text cells.
+                Some(Err(_)) if column.storage == Storage::Text && !self.key_indices.contains(&position) => {
                     finding(
                         findings,
                         Severity::Warning,
                         path,
                         line,
-                        Some(column),
-                        csv::UNREAD_DECODE_WARNING,
+                        Some(&column.name),
+                        TEXT_DECODE_WARNING,
                     );
+                    None
                 }
+                Some(Err(reason)) => return Err(error(&format!("column {}: {reason}", column.name))),
+            };
+            let value = text
+                .as_deref()
+                .or(column.default)
+                .or_else(|| (column.storage == Storage::Text).then_some(""));
+            match value.and_then(|value| column.parse(value)) {
+                Some(cell) => row.cells.push(cell),
+                None => finding(
+                    findings,
+                    Severity::Error,
+                    path,
+                    line,
+                    Some(&column.name),
+                    if value.is_none() {
+                        "NULL in required numeric column".into()
+                    } else {
+                        format!("invalid {:?} value", column.storage)
+                    },
+                ),
             }
-            if row.cells.len() != self.indices.len() {
-                continue;
-            }
-            let key: Vec<_> = self
-                .key_indices
-                .iter()
-                .map(|&index| match row.cells[index] {
-                    Cell::Integer(key) => key,
-                    _ => unreachable!("schema key is integer"),
-                })
-                .collect();
-            if !key.is_empty() {
-                keys.insert(key.clone());
-            }
-            if !validate::domains(name, &self.table, &mut row, maps, findings) {
-                continue;
-            }
-            if !key.is_empty() {
-                groups.entry(key).or_default().push(self.table.rows.len());
-            }
-            self.table.rows.push(row);
         }
-        self.table.distinct_keys = keys.len();
+        for (index, column) in &self.unread_columns {
+            if !self.undecodable_columns.contains(index) && !fields[*index].decodes(manifest.encoding) {
+                self.undecodable_columns.insert(*index);
+                finding(
+                    findings,
+                    Severity::Warning,
+                    path,
+                    line,
+                    Some(column),
+                    csv::UNREAD_DECODE_WARNING,
+                );
+            }
+        }
+        if row.cells.len() != self.indices.len() {
+            return Ok(());
+        }
+        let key: Vec<_> = self
+            .key_indices
+            .iter()
+            .map(|&index| match row.cells[index] {
+                Cell::Integer(key) => key,
+                _ => unreachable!("schema key is integer"),
+            })
+            .collect();
+        if !key.is_empty() {
+            self.keys.insert(key.clone());
+        }
+        if !validate::domains(name, &self.table, &mut row, maps, findings) {
+            return Ok(());
+        }
+        if !key.is_empty() {
+            self.groups.entry(key).or_default().push(self.table.rows.len());
+        }
+        self.table.rows.push(row);
+        Ok(())
+    }
+
+    /// Ends the table: MAP-492's reading of `MAGIC_TYPE3`, then duplicate selection (SVD-115).
+    fn finish(
+        mut self,
+        name: &'static str,
+        order: RowOrder,
+        choices: &mut manifest::Choices,
+        findings: &mut Vec<Finding>,
+    ) -> Table {
+        self.table.distinct_keys = self.keys.len();
         if name == "MAGIC_TYPE3" {
             let table = &mut self.table;
             let nonzero = table
@@ -462,8 +574,9 @@ impl Input {
                 ),
             );
         }
-        self.select_duplicates(name, groups, manifest.row_order, choices, findings);
-        Ok(self.table)
+        let groups = std::mem::take(&mut self.groups);
+        self.select_duplicates(name, groups, order, choices, findings);
+        self.table
     }
 
     fn select_duplicates(
@@ -537,67 +650,58 @@ impl Input {
     }
 }
 
+/// Reads the `--server-choices` file, when one is named.
+fn load_choices(choices: Option<&Path>) -> Result<manifest::Choices, ExportError> {
+    match choices {
+        Some(path) => manifest::parse_choices(&read_toml(path)?).map_err(|e| ExportError::new(path, None, e)),
+        None => Ok(manifest::Choices::new()),
+    }
+}
+
 impl ServerExport {
     pub fn open(dir: &Path, choices: Option<&Path>) -> Result<Self, ExportError> {
         let files = classify::classify(dir)?;
-        let manifest_path = files
-            .manifest
-            .as_deref()
-            .ok_or_else(|| ExportError::new(Path::new("export.toml"), None, "missing manifest"))?;
-        let manifest = Manifest::parse(&read_toml(&dir.join(manifest_path))?)
-            .map_err(|e| ExportError::new(manifest_path, None, e))?;
-        let mut findings = Vec::new();
-        let mut headers = BTreeMap::new();
-        for schema in TABLES {
-            if let Some(path) = files.tables.get(schema.name) {
-                headers.insert(
-                    schema.name,
-                    Input::open(dir, path, schema, manifest.encoding, &mut findings)?,
-                );
-            } else {
-                let path = PathBuf::from(format!("{}.csv", schema.name));
-                if schema.required {
-                    return Err(ExportError::new(&path, None, "missing required table"));
-                }
-                finding(
-                    &mut findings,
-                    Severity::Warning,
-                    &path,
-                    1,
-                    None,
-                    schema::optional_table_absence(schema.name),
-                );
-            }
-        }
-        for path in files.unread.values() {
-            finding(
-                &mut findings,
-                Severity::Warning,
-                path,
-                1,
-                None,
-                "accepted table left unread",
-            );
-        }
-        let mut selections = match choices {
+        let from_backup = !files.backups.is_empty();
+        let manifest = match files.manifest.as_deref() {
             Some(path) => {
-                manifest::parse_choices(&read_toml(path)?).map_err(|e| ExportError::new(path, None, e))?
+                let bytes = read_toml(&dir.join(path))?;
+                if from_backup {
+                    Manifest::parse_for_backup(&bytes)
+                } else {
+                    Manifest::parse(&bytes)
+                }
+                .map_err(|e| ExportError::new(path, None, e))?
             }
-            None => manifest::Choices::new(),
+            // SVD-140: beside a backup the manifest is optional.
+            None if from_backup => Manifest::backup_default(),
+            None => {
+                return Err(ExportError::new(
+                    Path::new("export.toml"),
+                    None,
+                    "missing manifest",
+                ));
+            }
         };
-        let maps = files
+        let maps: BTreeSet<String> = files
             .maps
             .iter()
             .filter_map(|path| path.to_str())
             .map(|path| path[5..].to_ascii_lowercase())
             .collect();
-        let mut tables = BTreeMap::new();
-        for (name, input) in headers {
-            tables.insert(
-                name,
-                input.read(name, &manifest, &maps, &mut selections, &mut findings)?,
-            );
-        }
+        let mut findings = Vec::new();
+        let (mut tables, accepted_not_read, backup, selections) = if from_backup {
+            let read = backup::read(dir, &files.backups, &manifest, &maps, choices, &mut findings)?;
+            (
+                read.tables,
+                read.accepted_not_read,
+                Some(read.inventory),
+                read.selections,
+            )
+        } else {
+            let (tables, selections) =
+                read_csv_tables(dir, &files, &manifest, &maps, choices, &mut findings)?;
+            (tables, files.unread.clone(), None, selections)
+        };
         if let Some(((table, key), line)) = selections.first_key_value() {
             return Err(ExportError::new(
                 choices.expect("choices supplied"),
@@ -610,8 +714,63 @@ impl ServerExport {
             manifest,
             tables,
             maps: files.maps,
-            accepted_not_read: files.unread,
+            accepted_not_read,
             findings,
+            backup,
         })
     }
+}
+
+type ReadTables = (BTreeMap<&'static str, Table>, manifest::Choices);
+
+/// Reads the CSV tables of an export folder (SVD-100).
+fn read_csv_tables(
+    dir: &Path,
+    files: &classify::Files,
+    manifest: &Manifest,
+    maps: &BTreeSet<String>,
+    choices: Option<&Path>,
+    findings: &mut Vec<Finding>,
+) -> Result<ReadTables, ExportError> {
+    let mut headers = BTreeMap::new();
+    for schema in TABLES {
+        if let Some(path) = files.tables.get(schema.name) {
+            headers.insert(
+                schema.name,
+                Input::open(dir, path, schema, manifest.encoding, findings)?,
+            );
+        } else {
+            let path = PathBuf::from(format!("{}.csv", schema.name));
+            if schema.required {
+                return Err(ExportError::new(&path, None, "missing required table"));
+            }
+            finding(
+                findings,
+                Severity::Warning,
+                &path,
+                1,
+                None,
+                schema::optional_table_absence(schema.name),
+            );
+        }
+    }
+    for path in files.unread.values() {
+        finding(
+            findings,
+            Severity::Warning,
+            path,
+            1,
+            None,
+            "accepted table left unread",
+        );
+    }
+    let mut selections = load_choices(choices)?;
+    let mut tables = BTreeMap::new();
+    for (name, (input, rows)) in headers {
+        tables.insert(
+            name,
+            input.read_csv(rows, name, manifest, maps, &mut selections, findings)?,
+        );
+    }
+    Ok((tables, selections))
 }

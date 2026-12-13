@@ -759,6 +759,7 @@ mod tests {
                         .map(|&name| (name, PathBuf::from(format!("{name}.csv"))))
                         .collect(),
                     findings: Vec::new(),
+                    backup: None,
                 },
                 NpcHostility::Literal,
             );

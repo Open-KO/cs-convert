@@ -319,12 +319,26 @@ fn scenes(raw: &Sources, strings: &mut Strings, report: &mut Report) -> Vec<Tabl
         .collect()
 }
 
-/// MAP-701 and MAP-720 use one-button world map messages.
+/// MAP-701 and MAP-720 use one-button world map messages. MAP-701 (Q-1797): the world map's unused cultivation
+/// page, `Group_cultivation_new_old`, which no page row names and the stock client never shows (51t section 6), is
+/// written hidden.
 pub(crate) fn hide_unused_map_controls(source: &str, root: &mut cs_formats::layout::LayoutNode) {
-    if matches!(
+    fn hide_cultivation(node: &mut cs_formats::layout::LayoutNode) {
+        if node.id.eq_ignore_ascii_case("Group_cultivation_new_old") {
+            node.hidden = true;
+        }
+        for child in &mut node.children {
+            hide_cultivation(child);
+        }
+    }
+    if !matches!(
         source.rsplit('/').next(),
         Some("co_map1024_us.uif" | "co_map1280_us.uif" | "co_map1600_us.uif")
-    ) && let Some(group) = root
+    ) {
+        return;
+    }
+    hide_cultivation(root);
+    if let Some(group) = root
         .children
         .iter_mut()
         .rev()
@@ -1194,6 +1208,46 @@ pub(crate) mod tests {
                 .len(),
             16
         );
+    }
+
+    // MAP-701 (Q-1797): the world maps' `Group_cultivation_new_old` page is written hidden; the other pages and
+    // other layouts keep theirs shown.
+    #[test]
+    fn map_701_cultivation_page_hidden_q_1797() {
+        let layout = r#"format = 1
+design_size = [1024, 768]
+
+[root]
+kind = "window"
+id = "map"
+rect = [0, 0, 1024, 768]
+
+[[root.children]]
+kind = "window"
+id = "Group_cultivation"
+rect = [0, 0, 1024, 768]
+
+[[root.children]]
+kind = "window"
+id = "Group_cultivation_new_old"
+rect = [0, 0, 1024, 768]
+"#;
+        for source in [
+            "ui_us/co_map1024_us.uif",
+            "ui_us/co_map1280_us.uif",
+            "ui_us/co_map1600_us.uif",
+            "ui_us/co_other_us.uif",
+        ] {
+            let mut root = cs_formats::layout::read(layout.as_bytes()).unwrap().root;
+            hide_unused_map_controls(source, &mut root);
+            let map = source.contains("co_map");
+            assert_eq!(
+                root.find_child("Group_cultivation_new_old").unwrap().hidden,
+                map,
+                "{source}"
+            );
+            assert!(!root.find_child("Group_cultivation").unwrap().hidden, "{source}");
+        }
     }
 
     // MAP-720: the world maps' two-button message box is hidden, its one-button form kept; the sub task bar's

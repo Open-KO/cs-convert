@@ -565,6 +565,7 @@ mod tests {
             tables: Default::default(),
             maps: Vec::new(),
             accepted_not_read: Default::default(),
+            backup: None,
             findings: Vec::new(),
         };
         report.server = Some(ServerData::new(Default::default(), export, NpcHostility::Literal).report());

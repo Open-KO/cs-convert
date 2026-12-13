@@ -17,6 +17,7 @@ tools: export each table listed below to a CSV file, copy your server's map file
 - [CSV files](#csv-files)
 - [Duplicate rows and `--server-choices`](#duplicate-rows-and---server-choices)
 - [The `maps` folder](#the-maps-folder)
+- [A database backup in place of the CSV files](#a-database-backup-in-place-of-the-csv-files)
 - [Refused data](#refused-data)
 - [Tables](#tables)
 - [The rates file (`--server-rates`)](#the-rates-file---server-rates)
@@ -178,6 +179,77 @@ A map file that fails is listed in the report under `server.zones.failed_maps` w
 `SMD check failed: 12 trailing bytes at offset 4096` or `EVT check failed: line 7: duplicate EVENT number 3`.
 The zones that use a failed `.smd` are not converted, and their spawns and events are skipped. A failed `.evt`
 gives its zone no events. The run goes on in both cases.
+
+## A database backup in place of the CSV files
+
+In place of the CSV files and `export.toml`, the folder may hold your server database's **full backup**: the `.bak`
+file the server's own backup tool writes, copied in unchanged. `cs-convert` reads the tables straight from it; it
+needs no database server and runs none. This version reads backups of **SQL Server 2000** databases and of **SQL
+Server 2008 to 2022** databases (2008 R2, 2012, 2014, 2016, 2017 and 2019 included). It doesn't read SQL Server 2005
+backups: restore such a backup on a server running SQL Server 2008 to 2022 and back it up again there.
+
+```text
+my-export/
+  game.bak              the full backup of your server's game database
+  maps/
+    <map>.smd           the server's map files, as above
+    <zone>.evt
+  export.toml           optional
+```
+
+- The backup goes directly in the folder; its name must end in `.bak` (letter case doesn't matter).
+- A folder that holds both CSV tables and a backup is refused.
+- `export.toml` is optional. Its keys have the same meaning as above, but beside a backup `encoding` defaults to
+  `cp949` and `row_order` to `database`. `null` doesn't apply: a backup marks NULL itself.
+- The game database is the backup that holds the table `K_MONSTER`. Other backups in the folder, such as an
+  account or log database, are listed in the report by file name and are not read further than their list of
+  tables. Two backups that both hold `K_MONSTER` are refused.
+
+Each table of [Tables](#tables) is read from the backup and checked exactly as its CSV file would be. Rows come in
+the database's own order. Columns are matched by name in any letter case. Text is the stored bytes, decoded with the
+manifest's `encoding` (the database's collation is not trusted: stock databases declare code page 1252 and hold
+cp949 text). Findings name a table of a backup as `<backup>:<TABLE>`, and a row's line is its position in the table
+plus one, as in a CSV file with a header line; `--server-choices` uses these lines.
+
+**Personal data stays in the backup.** The converter decodes records only of the tables this page lists (in
+[Tables](#tables) and [Tables that are accepted but not read](#tables-that-are-accepted-but-not-read)). For every
+other table it reads only the table's name, its columns and their types, and its row count; it never decodes, prints
+or copies its rows.
+
+**What is refused.** These stop the run with exit code 2, and the message names what was found and what to do:
+
+| Found | What to do |
+| --- | --- |
+| A backup of SQL Server 2005 | Restore it on a server running SQL Server 2008 to 2022 and make a new full backup there, or make the CSV export. |
+| A backup of a release after SQL Server 2022, or of an unknown release (the message names the release) | Make the CSV export instead. |
+| A compressed backup | Make an uncompressed full backup with the server's own backup tool. |
+| An encrypted backup | Make an unencrypted full backup, or the CSV export. |
+| A compressed or encrypted backup in the format SQL Server 2022 writes them (the message can't tell which of the two) | Make a full backup without compression or encryption (`WITH NO_COMPRESSION`, no `ENCRYPTION` option), or the CSV export. |
+| A differential or incremental backup | Make a full database backup. |
+| A transaction log backup, or another backup without the database's pages | Make a full database backup. |
+| One file of a backup striped over several files, or a continuation file | Make the full backup to a single file. |
+| A damaged backup or table | Make a new full backup. The message names the damaged page. |
+
+A table that this version can't read is refused as a missing table is: a required table stops the run; an optional
+one is left out with a warning, and the report lists it. That covers a table that uses page or row compression or is a
+columnstore (rebuild it without compression and make a new full backup, or make the CSV export), a table split into
+several partitions, and a table holding a value this version can't read (for example a long text value stored as a
+tree of pages, or a text or `max` value whose pointer structure stays in its row).
+
+**Page checksums are not verified.** SQL Server 2005 and later can protect each page with a checksum. This version
+can't verify those checksums: pages that carry one get the same structural checks as every other page, and the report
+counts them for each read table. Make your backup with the server's own `BACKUP ... WITH CHECKSUM` option: the server
+then checks every page's checksum as it writes the backup. A page whose structure fails makes its table fail, naming
+the page.
+
+**The transaction log is not replayed.** A backup taken while the server was running may lack the last changes
+that were still only in its log. The report gives the log's size.
+
+**The report.** `report.json` gains a `server_backup` section: the backup file, the SQL Server release and version and
+the backup date (all three from the backup's own header), the log size, every table
+of the database with its columns, types and row counts marked `read`, `personal` or `unknown` (the last two are never
+read), the rows read, pages skipped and pages with an unverified checksum of each read table, any refused table, and
+`read_trace`, the tables whose records were decoded. It never holds a row of any table.
 
 ## Refused data
 
@@ -924,6 +996,10 @@ file.
 | `row exceeds 64 KiB`, `file exceeds 1 GiB` | A size limit. |
 | `unterminated quoted field`, `invalid unquoted field`, `expected comma after quoted field` | A header that is not valid CSV, or a quoted cell still open at the end of the file. |
 | `<TABLE> key [<key>] line <line> names no duplicate` | A `--server-choices` entry that names no duplicate row. |
+| `the folder holds both CSV tables (...) and a database backup (...)` | Give either the CSV files or the backup. |
+| `<backup>: unsupported backup: ...`, `<backup>: damaged backup: ...` | A backup that can't be read; see [A database backup in place of the CSV files](#a-database-backup-in-place-of-the-csv-files). |
+| `more than one backup holds a game database ...`, `none of the backups (...) is the game database ...` | Keep the one backup that holds `K_MONSTER`. |
+| `<backup>:<TABLE>: damaged table: ...` | A damaged page in a table the converter reads. |
 | `choices must be an array of tables`, `each choice must be a table`, `choice requires table`, `choice requires an integer key or a pair of integer keys`, `key outside int32`, `choice requires an integer line of at least 2`, `multiple choices for the same table and key` | A wrong `--server-choices` file. |
 | `table must be "K_MONSTER" or "K_NPC"`, `experience entry requires an integer key`, `experience entry requires an integer value from 0 to 2147483647`, `experience has <n> entries; at most 65536 are allowed`, `rates file exceeds 16 MiB`, `<TABLE> key <key> is not in its table`, `<TABLE> key <key>: a second entry for the same table and key` | A wrong `--server-rates` file. |
 

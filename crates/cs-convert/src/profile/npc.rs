@@ -1467,6 +1467,33 @@ mod tests {
         // The labels' values: `kop_183_quest_viewer_labels_are_the_layout_captions_q_1565` (kinds/strings.rs).
     }
 
+    // Q-1775 (53, NQP-050): quest strips take the `quest` style: `nqp.notice.style` is its index in the converted
+    // `wkc.strip.styles`, with or without the generated nations, and passes the engine's schema type.
+    #[test]
+    fn q_1775_quest_notices_use_the_quest_strip_style() {
+        let war: Table = toml::from_str(include_str!("../server/war_ui.toml")).unwrap();
+        let styles: Vec<_> = war["wkc"]["strip"]["styles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|style| style.as_str().unwrap())
+            .collect();
+        let quest = styles.iter().position(|style| *style == "quest").unwrap() as i64;
+        assert_eq!(quest, 1);
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        for has_nations in [true, false] {
+            let values = values(has_nations).unwrap();
+            let style = &values["nqp"]["notice"]["style"];
+            assert_eq!(style.as_integer(), Some(quest));
+            schema
+                .entry("nqp.notice.style")
+                .unwrap()
+                .ty
+                .from_toml(style)
+                .unwrap();
+        }
+    }
+
     // TST-044 (Q-1145, Q-1152): KOP-181's recruiting threshold and KOP-187's helper mute and queue rules.
     #[test]
     fn kop_181_kop_187_recruit_and_helper_queue_values() {

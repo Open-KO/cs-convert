@@ -1,0 +1,23 @@
+[package]
+name = "mssql-bak-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+mssql-bak = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "bak_read"
+path = "fuzz_targets/bak_read.rs"
+test = false
+doc = false
+bench = false

@@ -98,16 +98,34 @@ pub(super) fn window_registry(
         }
         windows.insert(name, window);
     }
-    // MAP-402 (Q-1561): the pages shown as tabs of `status` (`status_page`, `friends`, and CSC-020's clan and knights
-    // pages) are placed against the frame at their root's origin in the frame's file coordinates, so they follow it
+    // MAP-402 (Q-1561): the pages shown as tabs of `status` (`status_page`, `friends`, CSC-020's clan and knights
+    // pages, and MAP-580's alliance pages) are placed against the frame at their root's origin in the frame's file coordinates, so they follow it
     // through its slide (the stock pages are children of the frame). LAY-041 sets a `top-left` anchor with `after`
     // above its reference, so the page is anchored `bottom-left` with the frame's height taken off the offset: its
     // top lands at the frame's top plus the origin (MAP-402, Q-1562).
-    for (page, column) in [("status_page", 8), ("friends", 11), ("clan", 9), ("clan_alt", 73)] {
+    for (page, column) in [
+        ("status_page", 8),
+        ("friends", 11),
+        ("clan", 9),
+        ("clan_alt", 73),
+        ("alliance_leader", 74),
+        ("alliance_member", 75),
+    ] {
         if let Some(window) = windows.get_mut(page)
             && let Some(offset) = page_offset(table, column, context)?
         {
             window.place = Some(anchor("bottom-left", offset, Some("status")));
+        }
+    }
+    // MAP-126 (Q-1777): the chat and message windows sit against the left and right screen edges, which the stock
+    // client reaches by translation, so their controls stay at their layout's own x. Their anchors after the task
+    // bar take the root rect's left x (chat) and its right overhang past the design width (message window) as the
+    // horizontal offset.
+    for (name, column, edge) in [("chat", 4, "top-left"), ("info_box", 5, "top-right")] {
+        if let Some(window) = windows.get_mut(name)
+            && let Some(x) = edge_offset(table, column, edge == "top-right", context)?
+        {
+            window.place = Some(anchor(edge, [x, 0], Some("task_bar")));
         }
     }
     if let Some(shop) = windows.get("shop").cloned() {
@@ -214,19 +232,52 @@ fn page_offset(
     Ok(None)
 }
 
+/// MAP-126 (Q-1777): the horizontal anchor offset that keeps an edge-placed window's layout x, from the converted
+/// layout of the first nation row (1, then 2) whose layout converted: the root rect's left x for a left edge, and
+/// for a right edge its overhang past the design width (0 when none).
+fn edge_offset(
+    table: &UiTable,
+    column: usize,
+    right_edge: bool,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<i32>> {
+    for nation in [1, 2] {
+        let row = table.rows.iter().find(|row| row.nation == nation);
+        if let Some(layout) = root_layout(row, column, context)? {
+            let [left, _, right, _] = layout.root.rect;
+            let design_width = i32::try_from(layout.design_size[0]).unwrap_or(i32::MAX);
+            return Ok(Some(if right_edge {
+                right.saturating_sub(design_width).max(0)
+            } else {
+                left
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// The root rect of the converted layout a row's column names (its file coordinates, MAP-120).
 fn root_rect(
     row: Option<&UiRow>,
     column: usize,
     context: &ConversionContext<'_>,
 ) -> FormatResult<Option<Rect>> {
+    Ok(root_layout(row, column, context)?.map(|layout| layout.root.rect))
+}
+
+/// The converted layout a row's column names.
+fn root_layout(
+    row: Option<&UiRow>,
+    column: usize,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<layout::Layout>> {
     let (Some(id), Some(package)) = (layout_id(row, column, context)?, context.package) else {
         return Ok(None);
     };
     let Some(asset) = package.asset(&id.parse()?) else {
         return Ok(None);
     };
-    Ok(Some(layout::read(&asset.bytes)?.root.rect))
+    Ok(Some(layout::read(&asset.bytes)?))
 }
 
 fn column_layout(
@@ -308,6 +359,8 @@ fn window_name(column: usize) -> Option<&'static str> {
         193 => "party_ask_bar",
         194 => "party_ask",
         212 => "quest_tracker",
+        // MAP-541 (Q-1807): a template, never shown as a window; NQP-048 copies it into each quest row.
+        213 => "check_button",
         // MAP-741's familiar windows and the war catapult (MAP-210 gives them client-set styles).
         97 => "catapult",
         132 => "companion_commands",
@@ -667,6 +720,8 @@ mod tests {
         assert_eq!(window_name(188), Some("familiar_bar"));
         assert_eq!(window_name(190), Some("familiar_vitals"));
         assert_eq!(window_name(97), Some("catapult"));
+        // MAP-541 row 213 (Q-1807): the quest list's track box template.
+        assert_eq!(window_name(213), Some("check_button"));
     }
 
     /// A stock UI resource table (51g §1, §2.4) with both nations' rows naming `paths` (one-based column, path),
@@ -905,7 +960,7 @@ mod tests {
         [x + dx, y + dy]
     }
 
-    // MAP-402 (Q-1561, Q-1562): the pages shown as tabs of `status` are anchored bottom-left after `status`, the
+    // MAP-402 (Q-1561, Q-1562) and MAP-580: the pages shown as tabs of `status`, the alliance pages included, are anchored bottom-left after `status`, the
     // offset being their root's origin in the frame's file coordinates less the frame's height in y, taken from the
     // converted layouts; placed by the engine's rule, each page's top-left lands at the frame's origin plus that
     // origin, inside the frame, wherever the frame is in its slide. The frame keeps its own placement, and without a
@@ -920,6 +975,20 @@ mod tests {
             (11, "co_page_friends", [12, 65, 300, 470], "friends", [10, 60]),
             (9, "co_page_clan", [2, 58, 338, 490], "clan", [0, 53]),
             (73, "co_page_knights", [7, 61, 330, 495], "clan_alt", [5, 56]),
+            (
+                74,
+                "co_page_knights_union_main",
+                [4, 60, 336, 488],
+                "alliance_leader",
+                [2, 55],
+            ),
+            (
+                75,
+                "co_page_knights_union_sub",
+                [6, 59, 334, 486],
+                "alliance_member",
+                [4, 54],
+            ),
         ];
         let mut formats = Registry::default();
         register(&mut formats).unwrap();
@@ -991,6 +1060,76 @@ mod tests {
                 })
             );
             assert_eq!(windows["status"].layout.is_some(), with_frame);
+        }
+    }
+
+    // MAP-126 (Q-1777): the chat window's anchor after the task bar keeps its layout's x (the root's left x, -2 here),
+    // and the message window's keeps its right overhang past the design width (6 here, 0 when the root ends inside
+    // it). Without a converted layout they keep the plain anchors. Placed by the engine's rule after a task bar at
+    // x 0, the chat root lands at its own layout x.
+    #[test]
+    fn map_126_edge_windows_keep_their_layout_x_q_1777() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement};
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        let cases: [(Option<Rect>, Option<Rect>, i32, i32); 3] = [
+            (Some([-2, 0, 414, 205]), Some([700, 0, 1030, 205]), -2, 6),
+            (Some([0, 0, 416, 205]), Some([600, 0, 1024, 205]), 0, 0),
+            (None, None, 0, 0),
+        ];
+        for (chat, info, chat_x, info_x) in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            std::fs::create_dir_all(root.join("ui_us")).unwrap();
+            std::fs::create_dir_all(root.join("data")).unwrap();
+            let mut paths = Vec::new();
+            for (column, stem, region) in [(4, "co_chatting_box", chat), (5, "co_messagebox", info)] {
+                if let Some(region) = region {
+                    std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(region)).unwrap();
+                    paths.push((column, format!("UI_us\\{stem}_us.uif")));
+                }
+            }
+            let paths: Vec<_> = paths
+                .iter()
+                .map(|(column, path)| (*column, path.as_str()))
+                .collect();
+            std::fs::write(root.join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
+            let index = ClientIndex::build(root).unwrap();
+            let options = crate::report::RunOptions {
+                only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+                ..Default::default()
+            };
+            let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let bytes = &package
+                .asset(&layout::registry::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes;
+            let windows = layout::registry::read(bytes).unwrap();
+            let chat_anchor = Anchor {
+                edge: AnchorEdge::TopLeft,
+                offset: [chat_x, 0],
+                after: Some("task_bar".into()),
+            };
+            assert_eq!(
+                windows["chat"].place,
+                Placement::Anchor(chat_anchor.clone()),
+                "{chat:?}"
+            );
+            assert_eq!(
+                windows["info_box"].place,
+                Placement::Anchor(Anchor {
+                    edge: AnchorEdge::TopRight,
+                    offset: [info_x, 0],
+                    after: Some("task_bar".into()),
+                }),
+                "{info:?}"
+            );
+            if let Some([left, top, right, bottom]) = chat {
+                let task_bar = [0, 700, 1024, 768];
+                let [x, _] = anchored_after(&chat_anchor, [right - left, bottom - top], task_bar);
+                assert_eq!(x, left);
+            }
         }
     }
 

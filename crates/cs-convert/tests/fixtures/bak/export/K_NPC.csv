@@ -1,0 +1,3 @@
+sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,byAttackRange,bySearchRange,byTracingRange,byDirectAttack
+9,7,100,3,4,11,0,1,0,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,1
+11,7,100,3,4,10,0,1,0,20,1,4,4,4,1000,2,5,1000,0,0,0,0,100,2,3,4,1

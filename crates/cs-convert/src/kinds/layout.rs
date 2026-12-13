@@ -308,8 +308,32 @@ fn replace_fortune_light(node: &mut LayoutNode, asset: &str) {
     }
 }
 
-/// MAP-210 (Q-1396): controls the stock client never draws start hidden; the chat window's second entry frame
-/// (KOP-086).
+/// MAP-210 "Controls that start hidden": the stock client hides these at load, so they are written hidden (LAY-002) and
+/// the behaviour that owns one shows it. The HP bar's mail icons; the chat window's filter base, second entry frame
+/// (never drawn, KOP-086, Q-1396) and knights button (KOP-082); the minimap's war map groups and button (WKC-021);
+/// the target bar's trailing health bars.
+const START_HIDDEN: &[(&str, &[&str])] = &[
+    ("co_hpbar_us.uif", &["img_mail_normal", "img_mail_on"]),
+    (
+        "co_chatting_box_us.uif",
+        &["base_filter", "img_edit2", "btn_knights"],
+    ),
+    (
+        "co_minimap_us.uif",
+        &[
+            "Group_Mark",
+            "Group_Note",
+            "Group_WarMap",
+            "Group_Toggle",
+            "Btn_WarMap",
+        ],
+    ),
+    (
+        "co_targetbar_us.uif",
+        &["Progress_HP_slow", "Progress_HP_drop", "Progress_HP_lasting"],
+    ),
+];
+
 fn hide_never_drawn(source: &str, root: &mut LayoutNode) {
     fn hide(node: &mut LayoutNode, ids: &[&str]) {
         if ids.iter().any(|id| node.id.eq_ignore_ascii_case(id)) {
@@ -319,8 +343,12 @@ fn hide_never_drawn(source: &str, root: &mut LayoutNode) {
             hide(child, ids);
         }
     }
-    if source.rsplit('/').next() == Some("co_chatting_box_us.uif") {
-        hide(root, &["img_edit2"]);
+    let file = source.rsplit('/').next().unwrap_or(source);
+    if let Some((_, ids)) = START_HIDDEN
+        .iter()
+        .find(|(name, _)| file.eq_ignore_ascii_case(name))
+    {
+        hide(root, ids);
     }
 }
 
@@ -532,6 +560,11 @@ fn convert_node(node: &Node, parent: [i32; 2], context: &ConversionContext<'_>) 
             .zip(frames)
             .for_each(|(slot, frame)| *slot = frame);
     }
+    // MAP-120 (Q-1789): a button's state images (its image children with roles 0 to 3, 51f 1.3) come first, and its
+    // other children follow in file order: the stock button draws its current state image, then its other children.
+    if matches!(kind, NodeKind::Button { .. }) {
+        ordered.sort_by_key(|child| !is_state_image(child));
+    }
     let children = ordered
         .into_iter()
         .map(|child| convert_node(child, [node.region[0], node.region[1]], context))
@@ -555,6 +588,11 @@ fn convert_node(node: &Node, parent: [i32; 2], context: &ConversionContext<'_>) 
         hidden: false,
         children,
     })
+}
+
+/// A button's state image (51f 1.3): an image child with role 0 (normal), 1 (pressed), 2 (hover) or 3 (disabled).
+fn is_state_image(child: &Node) -> bool {
+    matches!(child.control, Control::Image { .. }) && child.role_index <= 3
 }
 
 fn inverted([left, top, right, bottom]: Rect) -> bool {
@@ -769,6 +807,138 @@ mod tests {
         let mut other = tree();
         hide_never_drawn("ui_us/co_chat_name_us.uif", &mut other);
         assert!(!other.children[1].hidden);
+    }
+
+    // MAP-210: all 13 controls that start hidden are written hidden in their window's layout, nested or not, and
+    // their siblings and the same names in other layouts stay shown.
+    #[test]
+    fn map_210_controls_that_start_hidden() {
+        let leaf = |id: &str| LayoutNode {
+            kind: NodeKind::Static,
+            id: id.into(),
+            rect: [0, 0, 1, 1],
+            drag: None,
+            role: 0,
+            tooltip: None,
+            sounds: NodeSounds::default(),
+            resident: Residency::OnOpen,
+            hidden: false,
+            children: vec![],
+        };
+        let mut total = 0;
+        for &(file, ids) in START_HIDDEN {
+            let tree = || {
+                let mut group = leaf("Group_Base");
+                group.children = ids.iter().map(|id| leaf(&id.to_ascii_lowercase())).collect();
+                let mut root = leaf("window");
+                root.children = vec![leaf("kept"), group];
+                root
+            };
+            let mut root = tree();
+            hide_never_drawn(&format!("ui_us/{}", file.to_ascii_uppercase()), &mut root);
+            assert!(!root.children[0].hidden, "{file}");
+            assert!(!root.children[1].hidden, "{file}");
+            assert!(root.children[1].children.iter().all(|node| node.hidden), "{file}");
+            total += root.children[1].children.len();
+            let mut other = tree();
+            hide_never_drawn("ui_us/co_other_us.uif", &mut other);
+            assert!(
+                other.children[1].children.iter().all(|node| !node.hidden),
+                "{file}"
+            );
+        }
+        assert_eq!(total, 13);
+    }
+
+    // MAP-120 (Q-1789): a button whose file lists its text before its state images gets the state images first, in
+    // file order, and its other children after them in file order; other parents keep file order.
+    #[test]
+    fn map_120_button_state_images_come_first_q_1789() {
+        let node = |control, role_index, id: &str| Node {
+            name: String::new(),
+            version: 2,
+            children: Vec::new(),
+            id: id.into(),
+            region: [10, 10, 90, 30],
+            drag_rect: [0; 4],
+            style: 0,
+            role_index,
+            tooltip_text: String::new(),
+            open_sound: String::new(),
+            close_sound: String::new(),
+            texture_residency: Some(0),
+            control,
+        };
+        let image = || Control::Image {
+            texture: String::new(),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            frame_rate: 0.0,
+        };
+        let text = || Control::Text {
+            font: None,
+            color: u32::MAX,
+            text: "Synthetic".into(),
+            text_had_errors: false,
+            line_spacing: None,
+        };
+        let children = || {
+            vec![
+                node(text(), 0, "label"),
+                node(image(), 0, "normal"),
+                node(image(), 1, "down"),
+                node(text(), 0, "shadow"),
+                node(image(), 2, "on"),
+                node(image(), 3, "dis"),
+            ]
+        };
+        let mut button = node(
+            Control::Button {
+                click_rect: [10, 10, 90, 30],
+                hover_sound: String::new(),
+                click_sound: String::new(),
+            },
+            0,
+            "btn_ok",
+        );
+        button.style = 0x10000;
+        button.children = children();
+        let mut window = node(Control::Window, 0, "group");
+        window.children = children();
+        let directory = tempfile::tempdir().unwrap();
+        let index = ClientIndex::build(directory.path()).unwrap();
+        let context = ConversionContext {
+            index: &index,
+            parsed: &BTreeMap::new(),
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
+        };
+        let ids = |node: &LayoutNode| {
+            node.children
+                .iter()
+                .map(|child| child.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let converted = convert_node(&button, [0, 0], &context).unwrap();
+        assert!(matches!(converted.kind, NodeKind::Button { .. }));
+        assert_eq!(
+            ids(&converted),
+            ["normal", "down", "on", "dis", "label", "shadow"]
+        );
+        assert_eq!(
+            converted
+                .children
+                .iter()
+                .map(|child| child.role)
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 3, 0, 0]
+        );
+        let converted = convert_node(&window, [0, 0], &context).unwrap();
+        assert_eq!(
+            ids(&converted),
+            ["label", "normal", "down", "shadow", "on", "dis"]
+        );
     }
 
     #[test]

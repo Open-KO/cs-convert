@@ -2184,6 +2184,7 @@ mod tests {
                 tables: BTreeMap::new(),
                 maps: Vec::new(),
                 accepted_not_read: Default::default(),
+                backup: None,
                 findings: Vec::new(),
             },
             super::super::NpcHostility::Literal,

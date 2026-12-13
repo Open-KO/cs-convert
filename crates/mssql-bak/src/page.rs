@@ -1,0 +1,309 @@
+//! 8 KB data file pages: locating them in the backup's data streams and reading their 96-byte header.
+//!
+//! A full backup copies the allocated extents of each data file. In the `MQDA` stream, after zero padding up to the
+//! next 512-byte boundary of the file, the pages follow one another, each self-identified by the file and page
+//! number in its header. Pages of an allocated extent that were never formatted are written as zeros and are skipped.
+//!
+//! Header fields (offsets in bytes): header version 0 (always 1), page type 1, level 3, flag bits 4, index id 6,
+//! previous page 8 (page 4 bytes, file 2), fixed record length 14, next page 16, slot count 22, object id 24,
+//! free byte count 28, free data offset 30, page id 32 (page 4 bytes, file 2 at 36), torn bits 60. The slot array
+//! grows backwards from the end of the page, two bytes per slot.
+//!
+//! From SQL Server 2005 on, the object id and index id fields name the page's allocation unit rather than its table:
+//! the allocation unit id is the index id field shifted left by 48 bits, ORed with the object id field shifted left
+//! by 16 (Paul Randal's write-up, see the README). The torn-bits field holds either the torn-page bits (flag bit
+//! 0x100) or a page checksum (flag bit 0x200).
+
+use std::collections::HashMap;
+
+use crate::{
+    error::{Error, Result},
+    mtf::DataStream,
+    source::Source,
+};
+
+pub(crate) const PAGE_SIZE: usize = 8192;
+pub(crate) const HEADER_SIZE: usize = 96;
+const SECTOR: usize = 512;
+/// Flag bit: torn-page detection has replaced two bits at the end of each 512-byte sector.
+const FLAG_TORN_BITS: u16 = 0x100;
+/// Flag bit: the torn-bits field holds a page checksum.
+const FLAG_CHECKSUM: u16 = 0x200;
+
+/// Page types this reader names.
+pub(crate) mod kind {
+    pub const DATA: u8 = 1;
+    pub const TEXT_MIX: u8 = 3;
+    pub const TEXT_TREE: u8 = 4;
+    pub const IAM: u8 = 10;
+    pub const PFS: u8 = 11;
+    pub const BOOT: u8 = 13;
+}
+
+/// A page address: file id and page number in that file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PageId {
+    pub file: u16,
+    pub page: u32,
+}
+
+impl PageId {
+    pub(crate) const NULL: PageId = PageId { file: 0, page: 0 };
+
+    /// Reads a 6-byte page pointer: page (4 bytes) then file (2 bytes).
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        PageId {
+            page: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            file: u16::from_le_bytes([bytes[4], bytes[5]]),
+        }
+    }
+
+    pub(crate) fn is_null(self) -> bool {
+        self.page == 0 && self.file == 0
+    }
+}
+
+impl std::fmt::Display for PageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}:{})", self.file, self.page)
+    }
+}
+
+/// One page's bytes, torn bits restored.
+pub(crate) struct Page {
+    pub id: PageId,
+    bytes: Box<[u8]>,
+}
+
+pub(crate) fn le16(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+pub(crate) fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// The allocation unit id a page header names (SQL Server 2005 and later): index id field << 48 | object id field
+/// << 16.
+pub(crate) fn header_allocation_unit(header: &[u8]) -> u64 {
+    (u64::from(le16(header, 6)) << 48) | (u64::from(le32(header, 24)) << 16)
+}
+
+/// Whether a page header says the page carries a checksum in its torn-bits field.
+pub(crate) fn header_has_checksum(header: &[u8]) -> bool {
+    le16(header, 4) & FLAG_CHECKSUM != 0
+}
+
+impl Page {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn kind(&self) -> u8 {
+        self.bytes[1]
+    }
+    pub fn level(&self) -> u8 {
+        self.bytes[3]
+    }
+    pub fn prev(&self) -> PageId {
+        PageId::from_bytes(&self.bytes[8..14])
+    }
+    pub fn next(&self) -> PageId {
+        PageId::from_bytes(&self.bytes[16..22])
+    }
+    pub fn slot_count(&self) -> usize {
+        usize::from(le16(&self.bytes, 22))
+    }
+    /// The allocation unit the header names (meaningful from SQL Server 2005 on).
+    pub fn allocation_unit(&self) -> u64 {
+        header_allocation_unit(&self.bytes)
+    }
+    /// Whether the page carries a checksum, which this reader cannot verify (see the README).
+    pub fn has_checksum(&self) -> bool {
+        header_has_checksum(&self.bytes)
+    }
+
+    /// The byte offset of slot `slot`'s record, or `None` for an empty slot (offset 0).
+    pub fn slot(&self, slot: usize) -> Result<Option<usize>> {
+        let at = PAGE_SIZE - 2 - 2 * slot;
+        let offset = usize::from(le16(&self.bytes, at));
+        if offset == 0 {
+            return Ok(None);
+        }
+        if offset < HEADER_SIZE || offset >= self.record_limit() {
+            return Err(Error::malformed(format!(
+                "page {}: slot {slot} offset {offset} out of range",
+                self.id
+            )));
+        }
+        Ok(Some(offset))
+    }
+
+    /// The first byte of the slot array: records end before it.
+    pub fn record_limit(&self) -> usize {
+        PAGE_SIZE - 2 * self.slot_count()
+    }
+
+    fn from_raw(id: PageId, mut bytes: Box<[u8]>) -> Result<Self> {
+        if bytes[0] != 1 {
+            return Err(Error::unsupported(format!(
+                "page {id}: header version {}",
+                bytes[0]
+            )));
+        }
+        let own = PageId {
+            page: le32(&bytes, 32),
+            file: le16(&bytes, 36),
+        };
+        if own != id {
+            return Err(Error::malformed(format!(
+                "page {id} holds the header of page {own}"
+            )));
+        }
+        if le16(&bytes, 4) & FLAG_TORN_BITS != 0 {
+            // Torn-page detection overwrote the low two bits of the last byte of sectors 1 to 15 with a pattern;
+            // the original bits are kept in the header's torn-bits word, two bits per sector (sector n at bit 2n).
+            let torn = le32(&bytes, 60);
+            for sector in 1..PAGE_SIZE / SECTOR {
+                let at = SECTOR * sector + SECTOR - 1;
+                bytes[at] = (bytes[at] & !3) | ((torn >> (2 * sector)) & 3) as u8;
+            }
+        }
+        let page = Page { id, bytes };
+        if 2 * page.slot_count() > PAGE_SIZE - HEADER_SIZE {
+            return Err(Error::malformed(format!(
+                "page {id}: slot count {}",
+                page.slot_count()
+            )));
+        }
+        Ok(page)
+    }
+}
+
+fn missing(id: PageId) -> Error {
+    Error::malformed(format!(
+        "page {id} is not in the backup (a damaged backup, or one file of a backup striped over several files)"
+    ))
+}
+
+/// Where a page lives in the backup.
+#[derive(Clone, Copy)]
+struct Location {
+    stream: usize,
+    offset: u64,
+}
+
+/// Every page of the backup, by id.
+pub(crate) struct PageStore {
+    source: Source,
+    streams: Vec<DataStream>,
+    index: HashMap<PageId, Location>,
+    /// Pages written as all zeros (never formatted), counted for diagnostics.
+    pub empty_pages: usize,
+}
+
+impl PageStore {
+    pub fn build(source: Source, streams: Vec<DataStream>) -> Result<Self> {
+        let mut index = HashMap::new();
+        let mut empty_pages = 0;
+        for (stream_index, stream) in streams.iter().enumerate() {
+            let start = stream.start().unwrap_or(0);
+            let pad = (SECTOR as u64 - start % SECTOR as u64) % SECTOR as u64;
+            let total = stream.len();
+            if pad > total {
+                return Err(Error::malformed("data stream shorter than its alignment padding"));
+            }
+            let mut padding = vec![0u8; pad as usize];
+            stream.read_at(&source, 0, &mut padding)?;
+            if padding.iter().any(|&b| b != 0) {
+                return Err(Error::unsupported(
+                    "data stream does not start with zero padding to a 512-byte boundary",
+                ));
+            }
+            let body = total - pad;
+            if !body.is_multiple_of(PAGE_SIZE as u64) {
+                return Err(Error::unsupported(format!(
+                    "data stream of {body} bytes is not a whole number of 8 KB pages \
+                     (a compressed or encrypted backup, or an unknown layout)"
+                )));
+            }
+            let mut header = [0u8; HEADER_SIZE];
+            for n in 0..body / PAGE_SIZE as u64 {
+                let offset = pad + n * PAGE_SIZE as u64;
+                stream.read_at(&source, offset, &mut header)?;
+                if header.iter().all(|&b| b == 0) {
+                    let mut page = vec![0u8; PAGE_SIZE];
+                    stream.read_at(&source, offset, &mut page)?;
+                    if page.iter().any(|&b| b != 0) {
+                        return Err(Error::malformed(format!(
+                            "page at stream offset {offset} has an empty header but data"
+                        )));
+                    }
+                    empty_pages += 1;
+                    continue;
+                }
+                if header[0] != 1 {
+                    return Err(Error::unsupported(format!(
+                        "data stream holds no SQL Server page at offset {offset} (header version {}): \
+                         a compressed or encrypted backup, or an unknown layout",
+                        header[0]
+                    )));
+                }
+                let id = PageId {
+                    page: le32(&header, 32),
+                    file: le16(&header, 36),
+                };
+                let location = Location {
+                    stream: stream_index,
+                    offset,
+                };
+                // A later data stream may copy pages again (SQL Server 2019 and 2022 repeat the data file's first
+                // 16 pages after the rest); its copy is the later one and replaces the earlier. Within one stream
+                // each page appears once.
+                if let Some(earlier) = index.insert(id, location)
+                    && earlier.stream == stream_index
+                {
+                    return Err(Error::malformed(format!(
+                        "page {id} appears twice in one data stream of the backup"
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            source,
+            streams,
+            index,
+            empty_pages,
+        })
+    }
+
+    /// Whether the backup holds page `id`.
+    pub fn contains(&self, id: PageId) -> bool {
+        self.index.contains_key(&id)
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.index.len()
+    }
+
+    /// All page ids, sorted.
+    pub fn ids(&self) -> Vec<PageId> {
+        let mut ids: Vec<_> = self.index.keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn page(&self, id: PageId) -> Result<Page> {
+        let location = self.index.get(&id).ok_or_else(|| missing(id))?;
+        let mut bytes = vec![0u8; PAGE_SIZE].into_boxed_slice();
+        self.streams[location.stream].read_at(&self.source, location.offset, &mut bytes)?;
+        Page::from_raw(id, bytes)
+    }
+
+    /// Reads a page's header bytes only (for scans over every page).
+    pub fn header(&self, id: PageId) -> Result<[u8; HEADER_SIZE]> {
+        let location = self.index.get(&id).ok_or_else(|| missing(id))?;
+        let mut header = [0u8; HEADER_SIZE];
+        self.streams[location.stream].read_at(&self.source, location.offset, &mut header)?;
+        Ok(header)
+    }
+}

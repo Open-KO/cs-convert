@@ -26,6 +26,21 @@ pub(super) struct Files {
     pub tables: BTreeMap<&'static str, PathBuf>,
     pub maps: Vec<PathBuf>,
     pub unread: BTreeMap<&'static str, PathBuf>,
+    /// SVD-140: database backups (`.bak` files at the top of the folder), sorted.
+    pub backups: Vec<PathBuf>,
+}
+
+/// The SVD-104 tables: accepted, never read from CSV.
+pub(super) fn is_accepted(name: &str) -> bool {
+    ACCEPTED.iter().any(|table| table.eq_ignore_ascii_case(name))
+}
+
+/// The SVD-104 table name as the list spells it.
+pub(super) fn accepted_name(name: &str) -> Option<&'static str> {
+    ACCEPTED
+        .iter()
+        .copied()
+        .find(|table| table.eq_ignore_ascii_case(name))
 }
 
 pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
@@ -63,6 +78,8 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
         }
         if name == "EXPORT.TOML" {
             files.manifest = Some(path);
+        } else if !name.contains('/') && name.ends_with(".BAK") {
+            files.backups.push(path);
         } else if name
             .strip_prefix("MAPS/")
             .is_some_and(|file| !file.contains('/') && (file.ends_with(".SMD") || file.ends_with(".EVT")))
@@ -99,6 +116,33 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
             None,
             format!("case-insensitive name collisions: {collisions:?}"),
         ));
+    }
+    if !files.backups.is_empty() && !(files.tables.is_empty() && files.unread.is_empty()) {
+        let slash = |path: &PathBuf| path.to_string_lossy().replace('\\', "/");
+        let tables: Vec<_> = files
+            .tables
+            .values()
+            .chain(files.unread.values())
+            .map(slash)
+            .collect();
+        let backups: Vec<_> = files.backups.iter().map(slash).collect();
+        return Err(ExportError::new(
+            root,
+            None,
+            format!(
+                "the folder holds both CSV tables ({}) and a database backup ({}): give either the CSV export or \
+                 the backup, not both",
+                tables.join(", "),
+                backups.join(", ")
+            ),
+        ));
+    }
+    for path in &files.backups {
+        // A backup may exceed the CSV size limit; every read of it is bounded by the reader.
+        let metadata = fs::symlink_metadata(root.join(path)).map_err(|e| ExportError::new(path, None, e))?;
+        if !metadata.is_file() {
+            return Err(ExportError::new(path, None, "expected a regular file"));
+        }
     }
     for path in files
         .manifest

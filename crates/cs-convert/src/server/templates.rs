@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cs_formats::table::{IntType, Schema};
+use cs_formats::table::{ColumnDef, IntType, Schema};
 use cs_pack_core::Role;
 use cs_profile::EngineTables;
 use ko_formats::{
@@ -131,6 +131,16 @@ fn combat(table: &Table, row: &Row, id: u32, peaceful_mode: bool, npc: bool) -> 
         );
     }
     source
+}
+
+/// MAP-252 (Q-1792): the converted `npc_combat` schema restates `attack_range` without a default. Every converted
+/// template carries its `byAttackRange`, so no converted row needs one, and the package doesn't put 2 m in place of
+/// the engine's rule for an unset range (Q-1781). The other engine columns are restated as they are.
+fn restated_combat_column(mut column: ColumnDef) -> ColumnDef {
+    if column.name == "attack_range" {
+        column.default = None;
+    }
+    column
 }
 
 /// MAP-252 (Q-1332): every row's `iExp` by `sSid`, kept and dropped duplicates alike, in file order.
@@ -309,7 +319,16 @@ pub(super) fn write(
         .unwrap_or_default();
     let mut model_radii = BTreeMap::new();
     let template_schema = engine.get("npc_templates").expect("engine schema");
-    let combat_base = engine.get("npc_combat").expect("engine schema");
+    let combat_base = Schema::new(
+        engine
+            .get("npc_combat")
+            .expect("engine schema")
+            .columns()
+            .iter()
+            .cloned()
+            .map(restated_combat_column)
+            .collect(),
+    )?;
     let combat_schema = Schema::new(
         combat_base
             .columns()
@@ -621,7 +640,7 @@ pub(super) fn write(
     report.unused_templates = data.template_keys.difference(&used).copied().collect();
     package.add(vec![raw_table::extended_schema(
         "npc_combat",
-        combat_base,
+        &combat_base,
         tables::int_columns(EXTRA),
     )?])?;
     tables::write_source(
@@ -1153,6 +1172,27 @@ mod map_tests {
 
         let combats = rows(&package, "npc_combat");
         let combat = |id| row(&combats, id);
+        // MAP-252 (Q-1792): the written schema restates `attack_range` without a default; the other engine
+        // columns keep theirs, and every converted row carries its range.
+        let schema: toml::Table = toml::from_slice(
+            &package
+                .asset(&"profile/tables/npc_combat.schema.toml".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let column = |name: &str| {
+            schema["column"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|column| column["name"].as_str() == Some(name))
+                .unwrap()
+                .clone()
+        };
+        assert!(column("attack_range").get("default").is_none());
+        assert!(column("search_range").get("default").is_some());
+        assert!(combats.iter().all(|row| row.get("attack_range").is_some()));
         let boss = combat(500);
         for (key, value) in [
             ("hp_max", 4000),
