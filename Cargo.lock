@@ -304,6 +304,7 @@ dependencies = [
  "cs-profile",
  "cs-script",
  "cs-world",
+ "directories",
  "encoding_rs",
  "glam",
  "ko-eval",

@@ -58,7 +58,34 @@ pub mod verify;
 mod writer;
 mod zone;
 
+pub mod studio;
+
 pub use ko_formats;
+
+/// The registry of every stock format `cs-convert` reads, as the command line and the studio use it.
+pub fn stock_registry() -> plugin::FormatResult<plugin::Registry> {
+    let mut registry = plugin::Registry::default();
+    registry.cover_all_by_default();
+    mesh::register(&mut registry)?;
+    terrain::register(&mut registry)?;
+    effect::register(&mut registry)?;
+    cli::audio::register_audio(&mut registry)?;
+    registry.register(texture::TextureFormat)?;
+    registry.register(skeleton::SkeletonFormat)?;
+    registry.register(animation::AnimationFormat)?;
+    registry.register(character::CharacterFormat)?;
+    registry.register(looks::LooksFormat)?;
+    registry.register(part::PartFormat)?;
+    registry.register(plug::PlugFormat)?;
+    registry.register(skin::CollisionSkinFormat)?;
+    registry.register(skin::SkinSetFormat)?;
+    registry.register(sky::SkyFormat)?;
+    layout::register(&mut registry)?;
+    registry.register(strings::StringsFormat)?;
+    registry.register(collision::CollisionFormat)?;
+    registry.register(shape::ShapeFormat::with_part_meshes(shape::ProgressivePartMeshes))?;
+    Ok(registry)
+}
 
 /// ARCH-043: the profile API version the ko1534 profile states. The pinned engine (98e2c1ae) implements 1.28, whose
 /// only addition is `client.window_icon` (PLAT-013, Q-1567); the KO profile leaves that key unset and stays at 1.27,

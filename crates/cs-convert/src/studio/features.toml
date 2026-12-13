@@ -1,0 +1,284 @@
+# CONV-054: the 1534 feature set. Each feature lists its needs; a need is met by a source whose index holds it,
+# understood.
+#
+# A need names one of:
+# - `file`: a client file, by its client-relative path in lower case with `/` separators. `{a,b}` and `{0..42}` in
+#   the path stand for one need per name;
+# - `table`: a server table, by its SVD-103 name.
+# `kind` is the index kind the entry must have. `rows` lists table rows (keys) the need requires.
+
+format = 1
+
+[[feature]]
+id = "front_end"
+name = "Front end"
+
+# MAP-190, MAP-191: the select scenes take the zones of rows 10000 and 10001.
+[[feature.need]]
+kind = "zone"
+file = "data/zones.tbl"
+rows = [10000, 10001]
+
+# MAP-190, MAP-192: the camera paths, seven per nation.
+[[feature.need]]
+kind = "other"
+file = "chrselect/data/{ka,el}_{lording,center_left,center_right,left_center,right_center,left_right,right_left}_camera.n3camera"
+
+# MAP-190, MAP-193: the scene lights.
+[[feature.need]]
+kind = "other"
+file = "chrselect/{ka,el}_light_{0,1}.n3light"
+
+# MAP-190, MAP-198: the UI table's front-end columns, both rows.
+[[feature.need]]
+kind = "layout_set"
+file = "data/uis_us.tbl"
+rows = [1, 2]
+
+# MAP-190, MAP-197: the front end's texts.
+[[feature.need]]
+kind = "string_set"
+file = "data/texts_us.tbl"
+
+# MAP-190, MAP-199: the splash.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_usa_logo_us.uif"
+
+# MAP-198 (51g §2.4 columns 119, 120 and 121): the login intro and the character selection.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_login_intro_us.uif"
+
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_login_intro_sub_us.uif"
+
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_characterselect_us.uif"
+
+# MAP-190, MAP-172: the splash sound and the front-end music.
+[[feature.need]]
+kind = "sound"
+file = "snd/bless.wav"
+
+[[feature.need]]
+kind = "sound"
+file = "snd/intro_sound.mp3"
+
+[[feature]]
+id = "character_creation"
+name = "Character creation"
+
+# MAP-195: the creation table.
+[[feature.need]]
+kind = "client_table"
+file = "data/newchrvalue.tbl"
+
+# MAP-196: the player looks.
+[[feature.need]]
+kind = "character_look"
+file = "data/upc_defaultlooks.tbl"
+
+# MAP-194: the seven select characters' skeletons and clips.
+[[feature.need]]
+kind = "animation"
+file = "chrselect/upc_{el_ba,el_rm,el_rf,ka_at,ka_tu,ka_wt,ka_pu}.{n3joint,n3anim}"
+
+# MAP-198 (51g §2.4 column 122): the creation window.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_charactercreate_us.uif"
+
+[[feature]]
+id = "zones"
+name = "Zones"
+
+# MAP-130: the zone table.
+[[feature.need]]
+kind = "zone"
+file = "data/zones.tbl"
+
+# MAP-144: the server's zones.
+[[feature.need]]
+kind = "server_table"
+table = "ZONE_INFO"
+
+# MAP-255: the spawns.
+[[feature.need]]
+kind = "server_table"
+table = "K_NPCPOS"
+
+# MAP-250: the monster and NPC templates the spawns name.
+[[feature.need]]
+kind = "server_table"
+table = "K_MONSTER"
+
+[[feature.need]]
+kind = "server_table"
+table = "K_NPC"
+
+[[feature]]
+id = "hud"
+name = "HUD"
+
+# MAP-210: the HUD windows are named by the UI table's columns, both nation rows.
+[[feature.need]]
+kind = "layout_set"
+file = "data/uis_us.tbl"
+rows = [1, 2]
+
+# MAP-210: the HUD layouts (51g §2.4 columns 4, 5, 7, 12, 15, 27, 85, 86, 156 to 160 and 177).
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{chatting_box,information_box,various_frame,inventory,targetbar,messagebox,exitmenu,resurrection,buffer,taskbar_main,taskbar_sub,hpbar,minimap,maintopnotice}_us.uif"
+
+# MAP-210: the per-nation layouts of columns 17, 23 and 76.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_{skilltree,notice,cmdlist}_us.uif"
+
+[[feature]]
+id = "items"
+name = "Items"
+
+# MAP-321, MAP-322: the item base table.
+[[feature.need]]
+kind = "item_table_row_group"
+file = "data/item_org_us.tbl"
+
+# MAP-320, MAP-323: the 43 item extension tables.
+[[feature.need]]
+kind = "item_table_row_group"
+file = "data/item_ext_{0..42}_us.tbl"
+
+# MAP-261: the server's item columns.
+[[feature.need]]
+kind = "server_table"
+table = "ITEM"
+
+[[feature]]
+id = "skills"
+name = "Skills"
+
+# MAP-480: the skill table.
+[[feature.need]]
+kind = "client_table"
+file = "data/skill_magic_main_us.tbl"
+
+# MAP-480: the skill detail tables.
+[[feature.need]]
+kind = "client_table"
+file = "data/skill_magic_{1,2,3,4,6,7,9}.tbl"
+
+# MAP-480: the server's skills (without it every server value falls back to the client column, MAP-481).
+[[feature.need]]
+kind = "server_table"
+table = "MAGIC"
+
+# MAP-210 (51g §2.4 column 17): the skill window.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_skilltree_us.uif"
+
+[[feature]]
+id = "quests"
+name = "Quests"
+
+# 52 §28 sources, MAP-545 to MAP-548: the quest states.
+[[feature.need]]
+kind = "client_table"
+file = "data/quest_helper_us.tbl"
+
+# 52 §28 sources: the quest needs, kills and rewards.
+[[feature.need]]
+kind = "client_table"
+file = "data/{item_exchange,quest_monster_exchange}_us.tbl"
+
+# 52 §28 sources: the quest texts.
+[[feature.need]]
+kind = "client_table"
+file = "data/quest_{talk,menu,guide}_us.tbl"
+
+# MAP-552: the server's events.
+[[feature.need]]
+kind = "server_table"
+table = "EVENT"
+
+# MAP-541 (51g §2.4 columns 163 to 168): the quest windows.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_quest_{npc_talk,npc_menu,seed,viewer,map,requital,completed}_us.uif"
+
+[[feature]]
+id = "clans"
+name = "Clans"
+
+# MAP-580 (51g §2.4 columns 9, 45, 73 and 78): the clan pages and windows.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{page_clan,creat_clan,page_knights,knights_crest}_us.uif"
+
+# MAP-722: the clan cloaks.
+[[feature.need]]
+kind = "client_table"
+file = "data/cloak.tbl"
+
+[[feature]]
+id = "party"
+name = "Party"
+
+# MAP-541 (51g §2.4 columns 20, 21 and 110): the party, the party board and its message.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{party,partyboard,partyboard_message}_us.uif"
+
+[[feature]]
+id = "merchants"
+name = "Merchants"
+
+# MAP-781 (51g §2.4 columns 13 and 67 to 72): the shop and the stall windows.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{transaction,tradeinventory,tradebuyinventory,tradeitemdisplay,tradeprice,tradecount,trademessagebox}_us.uif"
+
+# 52 §31 sources, MAP-784: the two counter models.
+[[feature.need]]
+kind = "model"
+file = "misc/{obj_counter,obj_counter_g}.n3shape"
+
+[[feature]]
+id = "war"
+name = "War"
+
+# MAP-636 (51g §2.4 columns 146, 179 and 214): the war timer, its loading screen and the vote board.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{time,loading_event,voteboard}_us.uif"
+
+# MAP-640: the event mark effect.
+[[feature.need]]
+kind = "effect"
+file = "data/fx.tbl"
+rows = [30017]
+
+# MAP-631: the zones' war columns.
+[[feature.need]]
+kind = "server_table"
+table = "ZONE_INFO"
+
+# MAP-632: the nation homes.
+[[feature.need]]
+kind = "server_table"
+table = "HOME"
+
+[[feature]]
+id = "king"
+name = "King"
+
+# MAP-636 (51g §2.4 columns 133 to 141 and 215): the ruler boxes, the election, the treasury and the map vote. The
+# stock king tables are account and character data, never read (MAP-675), so the feature has no server need.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{msgboxok_king,msgboxokcancel_king,king_electionboard,king_electionlist,king_electionmain,king_memberrecommend,king_electionregist,king_lunamap,nationtaxnpc,nationtaxrate}_us.uif"

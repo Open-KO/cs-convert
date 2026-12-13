@@ -30,6 +30,7 @@ program: it reads program files as data, to find the game's own wording (see
 - [Convert on Linux](#convert-on-linux)
 - [Convert on Windows (PowerShell)](#convert-on-windows-powershell)
 - [Convert from your server's database backup](#convert-from-your-servers-database-backup)
+- [Build from a recipe](#build-from-a-recipe)
 - [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
 - [Options](#options)
 - [Troubleshooting](#troubleshooting)
@@ -410,6 +411,68 @@ backup's transaction log isn't replayed, so a backup made while the server was b
 The [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)
 has the details.
 
+## Build from a recipe
+
+A recipe is a small TOML file that names your client folder, your server data and the options of a conversion, so
+the same conversion can run again with one command:
+
+```text
+cs-convert build ~/my-realm.toml
+```
+
+`build` writes exactly what `convert` writes with the same folders and options: the package and `report.json` in the
+recipe's output folder, with the same exit codes.
+
+```toml
+format = 1
+
+[[source]]
+id = "client"
+kind = "client"
+path = "KnightOnline"
+
+[[source]]
+id = "server"
+kind = "server"
+path = "KnightOnline-server"
+
+# Which source each part of the game comes from. All client parts take the same client folder for now.
+[layers]
+front_end = "client"
+hud = "client"
+zones = "client"
+items = "client"
+effects = "client"
+strings = "client"
+server = "server"
+
+[output]
+dir = "cs-converted"
+
+# `convert` options, by name without the leading `--`.
+[options]
+npc-hostility = "literal"
+ko-neutral-town = true
+```
+
+- **`[[source]]`:** one per folder, each with an `id` of lower-case letters, digits, `-` or `_`, its `kind`
+  (`client` or `server`) and its `path`. A server source is the export folder, or the folder holding your database
+  backup and its `maps` folder.
+- **`[layers]`:** `front_end`, `hud`, `zones`, `items`, `effects` and `strings` name the client source, and must
+  all name the same one; `server` names the server source and may be left out for a client-only conversion.
+- **`[output]`:** `dir` is the folder `--out` takes. `realm`, `channel` and `package` are kept for packing a
+  release and are checked, but `build` does not pack yet.
+- **`[options]`:** any `convert` option except `client`, `server`, `out` and `only`, named without the leading
+  `--`, with the values `convert` takes: `true` or `false` for an option that takes no value, such as
+  `strict = true`; one value for an option that takes one, such as `jobs = 4` or `server-programs = "programs"`; and
+  a list for an option you can give more than once, such as `ko-preview-npcs = [10, 20]`. The options that need
+  server data in `convert` need a `server` layer here. A recipe converts everything it chooses, so `only` is not
+  an option.
+
+Relative paths are relative to the recipe's folder, in `[options]` too: saved as `~/my-realm.toml`, the example
+reads `~/KnightOnline` and `~/KnightOnline-server` and writes to `~/cs-converted`. An unknown key, an id no source has, or a value `convert` would
+refuse stops `build` with exit code 2 and a message naming it, before anything is written.
+
 ## Run the result on the Crescent Siege engine
 
 The converted package runs on the Crescent Siege engine at version `v0.1.5`, the version this `cs-convert` is built
@@ -748,6 +811,15 @@ word = "admin"
 [[row]]
 word = "moderator"
 ```
+
+### `build`
+
+```text
+cs-convert build <recipe>
+```
+
+Runs the conversion a recipe describes ([Build from a recipe](#build-from-a-recipe)), with `convert`'s output and
+exit codes.
 
 ### `verify`
 

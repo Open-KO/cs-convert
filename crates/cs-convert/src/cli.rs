@@ -20,7 +20,7 @@ pub(crate) mod sound;
 pub(crate) mod sound_table;
 mod zones;
 
-use clap::{Args, Parser, Subcommand, error::ErrorKind};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueHint, error::ErrorKind};
 
 use crate::{
     index::{ClientIndex, extension, fold, open_data_file},
@@ -44,6 +44,11 @@ struct Cli {
 enum Command {
     /// Convert a read-only client tree to a folder package.
     Convert(Box<ConvertArgs>),
+    /// Convert what a recipe chooses: the same output as `convert` with the recipe's folders and options.
+    Build {
+        /// The recipe file (TOML).
+        recipe: PathBuf,
+    },
     /// Print the parsed contents of one file as JSON.
     Inspect { file: PathBuf },
     /// Verify numeric equivalence against a converted package.
@@ -129,6 +134,69 @@ struct ConvertArgs {
     server_programs: Option<PathBuf>,
 }
 
+/// The `convert` options a recipe gives in its own sections, not in `[options]` (CONV-057).
+const RECIPE_SECTIONS: [&str; 4] = ["client", "server", "out", "only"];
+
+/// What a `convert` option takes on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// Nothing: given or not.
+    Switch,
+    /// One value.
+    Value,
+    /// A value each time it is given; `empty` when it may be given with none.
+    Values { empty: bool },
+}
+
+/// One `convert` option a recipe's `[options]` may name (CONV-057).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecipeOption {
+    /// The option's name without the leading `--`.
+    pub(crate) name: String,
+    pub(crate) takes: Takes,
+    /// Whether its values are paths, which a recipe gives relative to its own folder.
+    pub(crate) path: bool,
+}
+
+/// CONV-057: every `convert` option but `--client`, `--server`, `--out` and `--only`, read from `convert`'s own
+/// definition so that a recipe takes exactly what `convert` takes.
+pub(crate) fn recipe_options() -> Vec<RecipeOption> {
+    let mut command = Cli::command();
+    command.build();
+    let convert = command.find_subcommand("convert").expect("convert is a command");
+    convert
+        .get_arguments()
+        .filter(|arg| {
+            matches!(
+                arg.get_action(),
+                ArgAction::Set | ArgAction::Append | ArgAction::SetTrue
+            )
+        })
+        .filter_map(|arg| {
+            let name = arg.get_long()?;
+            (!RECIPE_SECTIONS.contains(&name)).then(|| RecipeOption {
+                name: name.to_owned(),
+                takes: match arg.get_action() {
+                    ArgAction::SetTrue => Takes::Switch,
+                    ArgAction::Append => Takes::Values {
+                        empty: arg.get_num_args().is_some_and(|range| range.min_values() == 0),
+                    },
+                    _ => Takes::Value,
+                },
+                path: matches!(
+                    arg.get_value_hint(),
+                    ValueHint::AnyPath | ValueHint::FilePath | ValueHint::DirPath
+                ),
+            })
+        })
+        .collect()
+}
+
+/// Parses a `convert` command line as `cs-convert` would, without running it: why it is refused, or nothing.
+pub(crate) fn check_command_line(args: Vec<OsString>) -> Result<(), clap::Error> {
+    Cli::try_parse_from(args).map(drop)
+}
+
 /// The longest blocked word the engine accepts (STR-032), in bytes.
 pub(crate) const MAX_NAME_FILTER_WORD: usize = 64;
 const MAX_NAME_FILTER_BYTES: u64 = 1 << 20;
@@ -199,6 +267,7 @@ where
     };
     let result = match cli.command {
         Command::Convert(args) => convert(registry, *args),
+        Command::Build { recipe } => build(registry, &recipe),
         Command::Inspect { file } => inspect(registry, &file, stdout)
             .map(|()| 0)
             .map_err(|error| (1, error)),
@@ -308,6 +377,18 @@ fn convert(registry: &Registry, args: ConvertArgs) -> CommandResult {
         !report.errors.is_empty()
             || report.options.strict && report.server.as_ref().is_some_and(|server| server.has_errors()),
     ))
+}
+
+/// CONV-057: a recipe stands for one `convert` command line, which runs as `convert` itself would run it.
+fn build(registry: &Registry, recipe: &Path) -> CommandResult {
+    let recipe = crate::studio::Recipe::load(recipe).map_err(|error| (2, error.into()))?;
+    let args = recipe.convert_args().map_err(|error| (2, error.into()))?;
+    let cli =
+        Cli::try_parse_from(args).map_err(|error| (2, error.to_string().trim_end().to_owned().into()))?;
+    let Command::Convert(args) = cli.command else {
+        return Err((2, "the recipe did not give a conversion".into()));
+    };
+    convert(registry, *args)
 }
 
 fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatResult<()> {

@@ -237,6 +237,11 @@ impl Registry {
         self.formats.contains_key(kind)
     }
 
+    /// The registered format of a stock kind.
+    pub(crate) fn format(&self, kind: &str) -> Option<&dyn RegisteredFormat> {
+        self.formats.get(kind).map(Box::as_ref)
+    }
+
     pub(crate) fn formats(&self) -> impl Iterator<Item = &dyn RegisteredFormat> {
         self.formats.values().map(Box::as_ref)
     }

@@ -1,0 +1,552 @@
+//! CONV-052: scanning a source, read-only, with a hash cache, progress, cancellation and a thread of its own.
+
+use std::{
+    collections::BTreeMap,
+    fmt, fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::UNIX_EPOCH,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    check, detect,
+    record::{FileRecord, Status},
+    source::{Source, SourceKind, Version},
+};
+use crate::{
+    index::{ClientIndex, FileClass},
+    plugin::Registry,
+};
+
+/// The largest file a scan reads into memory for its reader; a larger one is hashed only.
+const MAX_CHECKED_BYTES: u64 = 1 << 30;
+
+/// What one scan found in one source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceScan {
+    pub source: Source,
+    /// The settled version (CONV-052).
+    pub version: Version,
+    /// Why the version is what it is: the fingerprint matched, or the first thing that did not.
+    pub version_detail: String,
+    /// Every file, by path.
+    pub files: Vec<FileRecord>,
+    /// The files this scan opened and read; the others came from the hash cache.
+    #[serde(skip)]
+    pub files_read: Vec<String>,
+    /// Whether this scan ran the export reader over a server source (it does when a file of it changed).
+    #[serde(skip)]
+    pub export_checked: bool,
+    /// For a client source, what the converter's reference walk (CONV-012) found: how many files nothing refers
+    /// to, or why the walk could not run.
+    #[serde(default)]
+    pub reference_walk: String,
+}
+
+impl SourceScan {
+    pub fn size(&self) -> u64 {
+        self.files.iter().map(|file| file.size).sum()
+    }
+
+    pub fn file(&self, path: &str) -> Option<&FileRecord> {
+        self.files
+            .binary_search_by(|file| file.path.as_str().cmp(path))
+            .ok()
+            .map(|index| &self.files[index])
+    }
+}
+
+/// Progress of a running scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub source: String,
+    /// Files handled in this source so far.
+    pub done: usize,
+    pub total: usize,
+    /// The file being handled.
+    pub path: String,
+}
+
+/// Cancels a running scan; clones share the flag.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Debug)]
+pub enum ScanError {
+    Cancelled,
+    /// A source could not be walked.
+    Source {
+        id: String,
+        reason: String,
+    },
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("the scan was cancelled"),
+            Self::Source { id, reason } => write!(f, "source {id}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ScanError {}
+
+/// The workspace's record of every file last scanned, by source path, so that a rescan reads only what changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HashCache {
+    format: u32,
+    sources: BTreeMap<PathBuf, SourceScan>,
+}
+
+const CACHE_FORMAT: u32 = 2;
+
+impl HashCache {
+    /// Reads the cache file; a missing, unreadable or older cache is an empty one.
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|cache| cache.format == CACHE_FORMAT)
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let cache = Self {
+            format: CACHE_FORMAT,
+            sources: self.sources.clone(),
+        };
+        let bytes = serde_json::to_vec(&cache).map_err(io::Error::other)?;
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, bytes)?;
+        fs::rename(temporary, path)
+    }
+
+    fn get(&self, path: &Path) -> Option<&SourceScan> {
+        self.sources.get(path)
+    }
+
+    fn insert(&mut self, scan: &SourceScan) {
+        self.sources.insert(scan.source.path.clone(), scan.clone());
+    }
+
+    /// A cached record still describes a file only when its size and modification time are unchanged.
+    pub(crate) fn still_valid(record: &FileRecord, size: u64, modified: Option<(u64, u32)>) -> bool {
+        record.size == size && record.modified == modified && modified.is_some()
+    }
+}
+
+/// Scans `sources` in turn, reusing `cache` and updating it.
+pub fn scan(
+    sources: &[Source],
+    cache: &mut HashCache,
+    registry: &Registry,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &Cancel,
+) -> Result<Vec<SourceScan>, ScanError> {
+    let mut scans = Vec::new();
+    for source in sources {
+        let scan = scan_source(source, cache.get(&source.path), registry, progress, cancel)?;
+        cache.insert(&scan);
+        scans.push(scan);
+    }
+    Ok(scans)
+}
+
+/// A scan running on its own thread.
+pub struct ScanJob {
+    cancel: Cancel,
+    handle: JoinHandle<Result<(Vec<SourceScan>, HashCache), ScanError>>,
+}
+
+impl ScanJob {
+    /// Starts scanning `sources` off the caller's thread. `progress` is called from the scan's thread.
+    pub fn start(
+        sources: Vec<Source>,
+        mut cache: HashCache,
+        registry: Arc<Registry>,
+        mut progress: impl FnMut(Progress) + Send + 'static,
+    ) -> Self {
+        let cancel = Cancel::default();
+        let flag = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let scans = scan(&sources, &mut cache, &registry, &mut progress, &flag)?;
+            Ok((scans, cache))
+        });
+        Self { cancel, handle }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+
+    /// Waits for the scan: the scans and the updated cache.
+    pub fn join(self) -> Result<(Vec<SourceScan>, HashCache), ScanError> {
+        self.handle.join().unwrap_or_else(|_| {
+            Err(ScanError::Source {
+                id: String::new(),
+                reason: "the scan stopped unexpectedly".into(),
+            })
+        })
+    }
+}
+
+fn scan_source(
+    source: &Source,
+    cached: Option<&SourceScan>,
+    registry: &Registry,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &Cancel,
+) -> Result<SourceScan, ScanError> {
+    let failed = |reason: String| ScanError::Source {
+        id: source.id.clone(),
+        reason,
+    };
+    let (index, walked) = match source.kind {
+        SourceKind::Client => {
+            let (index, walked) = walk_client(&source.path).map_err(|error| failed(error.to_string()))?;
+            (Some(index), walked)
+        }
+        SourceKind::Server => (
+            None,
+            walk_server(&source.path).map_err(|error| failed(error.to_string()))?,
+        ),
+    };
+    let total = walked.len();
+    let mut files = Vec::with_capacity(total);
+    let mut files_read = Vec::new();
+    let mut changed = cached.is_none_or(|cached| cached.files.len() != total);
+    for (done, file) in walked.into_iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        progress(Progress {
+            source: source.id.clone(),
+            done,
+            total,
+            path: file.key.clone(),
+        });
+        let metadata =
+            fs::symlink_metadata(&file.path).map_err(|error| failed(format!("{}: {error}", file.key)))?;
+        let size = metadata.len();
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|time| (time.as_secs(), time.subsec_nanos()));
+        if let Some(record) = cached
+            .and_then(|cached| cached.file(&file.key))
+            .filter(|record| HashCache::still_valid(record, size, modified))
+        {
+            files.push(record.clone());
+            continue;
+        }
+        changed = true;
+        let record = match source.kind {
+            SourceKind::Client => client_record(&file, size, modified, registry, &mut files_read),
+            SourceKind::Server => server_record(&file, size, modified, &mut files_read),
+        };
+        files.push(record);
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut scan = SourceScan {
+        source: source.clone(),
+        version: Version::Unknown,
+        version_detail: String::new(),
+        files,
+        files_read,
+        export_checked: false,
+        reference_walk: String::new(),
+    };
+    match source.kind {
+        SourceKind::Client => {
+            detect::client(&mut scan);
+            match (cached.filter(|_| !changed), index) {
+                // Nothing in the source changed: the walk's verdicts, kept in the records, still hold.
+                (Some(cached), _) => scan.reference_walk.clone_from(&cached.reference_walk),
+                (None, Some(index)) => {
+                    if cancel.is_cancelled() {
+                        return Err(ScanError::Cancelled);
+                    }
+                    reference_walk(&mut scan, &index, registry);
+                }
+                (None, None) => {}
+            }
+        }
+        SourceKind::Server => match cached.filter(|_| !changed) {
+            // Nothing in the source changed: the export reader's verdict and table rows still hold.
+            Some(cached) => {
+                scan.version = cached.version;
+                scan.version_detail.clone_from(&cached.version_detail);
+            }
+            None => {
+                scan.export_checked = true;
+                detect::server(&mut scan);
+            }
+        },
+    }
+    Ok(scan)
+}
+
+/// A file of a source, before it is read.
+struct Walked {
+    key: String,
+    path: PathBuf,
+    class: FileClass,
+}
+
+/// A client folder, walked by the converter's own index (CONV-010): every regular file with its class.
+fn walk_client(root: &Path) -> io::Result<(ClientIndex, Vec<Walked>)> {
+    let index = ClientIndex::build(root)?;
+    let walked = index
+        .files()
+        .map(|file| Walked {
+            key: file.key().to_owned(),
+            path: file.path().to_owned(),
+            class: file.class(),
+        })
+        .collect();
+    Ok((index, walked))
+}
+
+/// CONV-052: the converter's own reference walk (CONV-012) over a client source, as a default `convert` without a
+/// server export walks it. An understood file it does not reach is understood but unused (not referenced); other
+/// statuses keep their own reason. It runs again whenever a file of the source changed, as references span files.
+fn reference_walk(scan: &mut SourceScan, index: &ClientIndex, registry: &Registry) {
+    for record in &mut scan.files {
+        if record.status.is_not_referenced() {
+            record.status = Status::Understood;
+        }
+    }
+    match crate::pipeline::unreferenced(index, registry, None) {
+        Ok(unreferenced) => {
+            let mut count = 0;
+            for record in &mut scan.files {
+                if record.status == Status::Understood && unreferenced.contains(&record.path) {
+                    record.status = Status::not_referenced();
+                    count += 1;
+                }
+            }
+            let files = if count == 1 { "file is" } else { "files are" };
+            scan.reference_walk = format!("{count} understood {files} not referenced");
+        }
+        Err(error) => scan.reference_walk = format!("the reference walk failed: {error}"),
+    }
+}
+
+/// A server source: a folder walked whole, or one backup file.
+fn walk_server(root: &Path) -> io::Result<Vec<Walked>> {
+    let metadata = fs::metadata(root)?;
+    if metadata.is_file() {
+        let name = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io::Error::other("the file name is not valid text"))?;
+        return Ok(vec![Walked {
+            key: name.to_lowercase(),
+            path: root.to_owned(),
+            class: FileClass::Data,
+        }]);
+    }
+    let mut files = Vec::new();
+    let mut directories = vec![(root.to_owned(), String::new())];
+    while let Some((directory, prefix)) = directories.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            let name = entry.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| io::Error::other(format!("{prefix}: the file name is not valid text")))?;
+            let key = format!("{prefix}{}", name.to_lowercase());
+            if file_type.is_dir() {
+                directories.push((entry.path(), format!("{key}/")));
+            } else if file_type.is_file() {
+                files.push(Walked {
+                    key,
+                    path: entry.path(),
+                    class: FileClass::Data,
+                });
+            }
+        }
+    }
+    files.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(files)
+}
+
+fn client_record(
+    file: &Walked,
+    size: u64,
+    modified: Option<(u64, u32)>,
+    registry: &Registry,
+    files_read: &mut Vec<String>,
+) -> FileRecord {
+    let mut record = FileRecord {
+        path: file.key.clone(),
+        size,
+        modified,
+        sha256: None,
+        format: String::new(),
+        kind: super::record::EntryKind::Other,
+        status: Status::Understood,
+        layout: None,
+        rows: None,
+        looks: None,
+        tables: Vec::new(),
+    };
+    // CONV-011: programs, libraries, logs and settings files are never opened by a scan.
+    match file.class {
+        FileClass::Executable => {
+            record.format = "program".into();
+            record.status = Status::Unused {
+                why: "a program or library: never read as data (CONV-011)".into(),
+            };
+            return record;
+        }
+        FileClass::Ignored => {
+            let symbol = crate::server::clans::is_symbol_cache(&file.key);
+            record.format = if symbol { "symbol cache" } else { "settings or log" }.into();
+            record.status = Status::Unused {
+                why: if symbol {
+                    "a cached clan symbol the client wrote: not game data"
+                } else {
+                    "a log or settings file: not read as data (CONV-011)"
+                }
+                .into(),
+            };
+            return record;
+        }
+        FileClass::Data => {}
+    }
+    files_read.push(file.key.clone());
+    let opened = crate::index::open_data_file(&file.path).and_then(|mut opened| {
+        let bytes = read_hashed(&mut opened, size)?;
+        Ok((opened, bytes))
+    });
+    let (mut opened, (sha256, bytes)) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            record.format = "unknown".into();
+            record.kind = super::record::EntryKind::Unknown;
+            record.status = Status::Damaged {
+                why: format!("cannot be read: {error}"),
+            };
+            return record;
+        }
+    };
+    record.sha256 = Some(sha256);
+    let Some(bytes) = bytes else {
+        record.format = "unknown".into();
+        record.kind = super::record::EntryKind::Unknown;
+        record.status = Status::Unused {
+            why: format!("larger than {MAX_CHECKED_BYTES} bytes: hashed, not checked"),
+        };
+        return record;
+    };
+    let checked = check::client_data(&file.key, &bytes, &mut opened, registry);
+    record.format = checked.format;
+    record.kind = checked.kind;
+    record.status = checked.status;
+    record.layout = checked.layout;
+    record.rows = checked.rows;
+    record
+}
+
+fn server_record(
+    file: &Walked,
+    size: u64,
+    modified: Option<(u64, u32)>,
+    files_read: &mut Vec<String>,
+) -> FileRecord {
+    files_read.push(file.key.clone());
+    let backup = !file.key.contains('/') && crate::index::extension(&file.key) == Some("bak");
+    let read = fs::File::open(&file.path).and_then(|mut opened| {
+        // A backup is hashed only: its tables are listed from its catalog below (SVD-142).
+        read_hashed(&mut opened, if backup { u64::MAX } else { size })
+    });
+    let (sha256, bytes) = match read {
+        Ok(read) => read,
+        Err(error) => {
+            return FileRecord {
+                path: file.key.clone(),
+                size,
+                modified,
+                sha256: None,
+                format: "unknown".into(),
+                kind: super::record::EntryKind::Unknown,
+                status: Status::Damaged {
+                    why: format!("cannot be read: {error}"),
+                },
+                layout: None,
+                rows: None,
+                looks: None,
+                tables: Vec::new(),
+            };
+        }
+    };
+    let checked = check::server_file(&file.key, bytes.as_deref());
+    let mut record = FileRecord {
+        path: file.key.clone(),
+        size,
+        modified,
+        sha256: Some(sha256),
+        format: checked.format,
+        kind: checked.kind,
+        status: checked.status,
+        layout: None,
+        rows: None,
+        looks: None,
+        tables: Vec::new(),
+    };
+    if backup {
+        match check::backup_tables(&file.path) {
+            Ok(tables) => record.tables = tables,
+            Err(why) => record.status = Status::Damaged { why },
+        }
+    }
+    record
+}
+
+/// SHA-256 of the whole file, and its bytes when it is at most `MAX_CHECKED_BYTES` and `size` (the size the walk
+/// saw, so a file growing meanwhile is not read without bound).
+fn read_hashed(file: &mut fs::File, size: u64) -> io::Result<(String, Option<Vec<u8>>)> {
+    let keep = size <= MAX_CHECKED_BYTES;
+    let mut hasher = Sha256::new();
+    let mut bytes = Vec::new();
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        if keep {
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let hex = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((hex, keep.then_some(bytes)))
+}

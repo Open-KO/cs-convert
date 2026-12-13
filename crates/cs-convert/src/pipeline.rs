@@ -40,7 +40,31 @@ pub(crate) fn run(
     registry: &Registry,
     jobs: Option<NonZeroUsize>,
     options: RunOptions,
+    server: Option<crate::server::ServerData>,
+) -> FormatResult<(Package, Report)> {
+    run_until(index, registry, jobs, options, server, false)
+}
+
+/// CONV-012's reference walk, as a default run without a server export walks it: the client's data files that nothing
+/// refers to (the report's unused list). The files the walk reaches are not converted; the tables the run reads still
+/// are, since reading them settles the list. The import studio's scan uses it (CONV-052).
+pub(crate) fn unreferenced(
+    index: &ClientIndex,
+    registry: &Registry,
+    jobs: Option<NonZeroUsize>,
+) -> FormatResult<BTreeSet<String>> {
+    let (_, report) = run_until(index, registry, jobs, RunOptions::default(), None, true)?;
+    Ok(report.unused_files)
+}
+
+/// A run; with `walk_only` the files the reference walk reaches are not converted.
+fn run_until(
+    index: &ClientIndex,
+    registry: &Registry,
+    jobs: Option<NonZeroUsize>,
+    options: RunOptions,
     mut server: Option<crate::server::ServerData>,
+    walk_only: bool,
 ) -> FormatResult<(Package, Report)> {
     let mut threads = ThreadPoolBuilder::new();
     if let Some(jobs) = jobs {
@@ -232,15 +256,19 @@ pub(crate) fn run(
                 })
                 .map(|file| file.key().to_owned()),
         );
-        convert(
-            index,
-            &pool,
-            &inputs,
-            &discovery.parsed,
-            &texture_uses,
-            &mut report,
-            &mut package,
-        );
+        // The walk alone converts no file of its own; the table steps below still run, as they settle which tables
+        // the run reads.
+        if !walk_only {
+            convert(
+                index,
+                &pool,
+                &inputs,
+                &discovery.parsed,
+                &texture_uses,
+                &mut report,
+                &mut package,
+            );
+        }
     }
     let mut sound_ids = None;
     let mut effect_ids = None;

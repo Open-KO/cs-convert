@@ -1,0 +1,345 @@
+//! The import studio's model (CONV-050 to CONV-057): sources and their scans, the index, the feature view, the
+//! choices and the recipe. It has no window of its own; a window drives it.
+//!
+//! Nothing is ever written into a source: the studio writes only to its workspace (the scan cache) and to the recipe
+//! path it is given, and refuses either inside a source.
+
+mod catalogue;
+mod check;
+mod choices;
+mod detect;
+mod expand;
+mod features;
+mod recipe;
+mod record;
+mod scan;
+mod source;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fmt, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub use catalogue::{Entry, Filter, Index, Location};
+pub use choices::{ChoiceError, Choices, Layer, Mismatch, NumberCheck, NumberKind, Severity, number_check};
+pub use features::{Completeness, Feature, FeatureState, Features, MissingNeed, Need, Target};
+pub use recipe::{OptionValue, Output, Recipe, RecipeError};
+pub use record::{EntryKind, FileRecord, NOT_REFERENCED, Status, StatusKind, TableRecord};
+pub use scan::{Cancel, HashCache, Progress, ScanError, ScanJob, SourceScan, scan};
+pub use source::{Source, SourceKind, Version, valid_id};
+
+use crate::plugin::Registry;
+
+/// The studio's folder: the scan cache and the recipes (CONV-050).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    dir: PathBuf,
+}
+
+impl Workspace {
+    /// `<user data>/cs-convert/studio/`, where the system has a user data folder.
+    pub fn default_dir() -> Option<PathBuf> {
+        directories::BaseDirs::new().map(|dirs| dirs.data_dir().join("cs-convert").join("studio"))
+    }
+
+    /// Opens the workspace folder, creating it when missing.
+    pub fn open(dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        Ok(Self {
+            dir: fs::canonicalize(dir)?,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The hash cache's file.
+    pub fn cache_path(&self) -> PathBuf {
+        self.dir.join("scan-cache.json")
+    }
+
+    /// The folder recipes are saved in by default.
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.dir.join("recipes")
+    }
+}
+
+/// An operation the studio refused.
+#[derive(Debug)]
+pub enum StudioError {
+    Io(io::Error),
+    /// A path that would put the workspace or a recipe inside a source, or a source inside the workspace.
+    InsideSource(String),
+    UnknownSource(String),
+    DuplicateId(String),
+    Choice(ChoiceError),
+    Recipe(RecipeError),
+    Scan(ScanError),
+}
+
+impl fmt::Display for StudioError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::InsideSource(reason) => f.write_str(reason),
+            Self::UnknownSource(id) => write!(f, "no source has the id {id:?}"),
+            Self::DuplicateId(id) => write!(f, "a source already has the id {id:?}"),
+            Self::Choice(error) => error.fmt(f),
+            Self::Recipe(error) => error.fmt(f),
+            Self::Scan(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StudioError {}
+
+impl From<io::Error> for StudioError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// The studio's state: its sources, their last scans, and the choices.
+pub struct Studio {
+    workspace: Workspace,
+    sources: Vec<Source>,
+    scans: Vec<SourceScan>,
+    choices: Choices,
+    cache: HashCache,
+    features: Features,
+}
+
+impl Studio {
+    /// Opens a studio on `workspace`, with its hash cache.
+    pub fn open(workspace: Workspace) -> Self {
+        let cache = HashCache::load(&workspace.cache_path());
+        Self {
+            workspace,
+            sources: Vec::new(),
+            scans: Vec::new(),
+            choices: Choices::default(),
+            cache,
+            features: Features::stock(),
+        }
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    /// Adds a source under a new id (`client-1`, `server-1`, …). A source may not hold the workspace, nor the
+    /// workspace the source.
+    pub fn add_source(&mut self, kind: SourceKind, path: &Path) -> Result<String, StudioError> {
+        let id = (1..)
+            .map(|n| format!("{kind}-{n}"))
+            .find(|id| self.source(id).is_none())
+            .expect("an unused id");
+        self.add_source_with_id(&id, kind, path)?;
+        Ok(id)
+    }
+
+    pub fn add_source_with_id(&mut self, id: &str, kind: SourceKind, path: &Path) -> Result<(), StudioError> {
+        if !valid_id(id) {
+            return Err(StudioError::Recipe(RecipeError(format!(
+                "source id {id:?}: use 1 to 64 lower-case letters, digits, - or _"
+            ))));
+        }
+        if self.source(id).is_some() {
+            return Err(StudioError::DuplicateId(id.to_owned()));
+        }
+        let path = fs::canonicalize(path)?;
+        let workspace = self.workspace.dir();
+        if workspace.starts_with(&path) || path.starts_with(workspace) {
+            return Err(StudioError::InsideSource(format!(
+                "{}: the studio's workspace {} may not be inside a source, nor a source inside it",
+                path.display(),
+                workspace.display()
+            )));
+        }
+        self.sources.push(Source {
+            id: id.to_owned(),
+            kind,
+            path,
+        });
+        Ok(())
+    }
+
+    /// Removes a source with its scan and every choice of it.
+    pub fn remove_source(&mut self, id: &str) -> bool {
+        let before = self.sources.len();
+        self.sources.retain(|source| source.id != id);
+        self.scans.retain(|scan| scan.source.id != id);
+        self.choices.forget(id);
+        self.sources.len() != before
+    }
+
+    pub fn source(&self, id: &str) -> Option<&Source> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    /// Scans every source on the caller's thread, then saves the hash cache.
+    pub fn scan(
+        &mut self,
+        registry: &Registry,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<(), StudioError> {
+        let scans =
+            scan(&self.sources, &mut self.cache, registry, progress, cancel).map_err(StudioError::Scan)?;
+        self.scans = scans;
+        self.cache.save(&self.workspace.cache_path())?;
+        Ok(())
+    }
+
+    /// Starts scanning every source on a thread of its own; give the result to `finish_scan`.
+    pub fn start_scan(
+        &self,
+        registry: Arc<Registry>,
+        progress: impl FnMut(Progress) + Send + 'static,
+    ) -> ScanJob {
+        ScanJob::start(self.sources.clone(), self.cache.clone(), registry, progress)
+    }
+
+    /// Takes a finished scan's result (sources removed meanwhile are dropped) and saves the hash cache.
+    pub fn finish_scan(&mut self, job: ScanJob) -> Result<(), StudioError> {
+        let (scans, cache) = job.join().map_err(StudioError::Scan)?;
+        self.scans = scans
+            .into_iter()
+            .filter(|scan| self.sources.contains(&scan.source))
+            .collect();
+        self.cache = cache;
+        self.cache.save(&self.workspace.cache_path())?;
+        Ok(())
+    }
+
+    /// The last scans, in source order.
+    pub fn scans(&self) -> &[SourceScan] {
+        &self.scans
+    }
+
+    pub fn scan_of(&self, id: &str) -> Option<&SourceScan> {
+        self.scans.iter().find(|scan| scan.source.id == id)
+    }
+
+    /// The catalogue of every scanned source (CONV-053).
+    pub fn index(&self) -> Index {
+        Index::build(&self.scans)
+    }
+
+    pub fn features(&self) -> &Features {
+        &self.features
+    }
+
+    /// Each feature's state from one source (CONV-054).
+    pub fn features_for_source(&self, id: &str) -> Vec<FeatureState> {
+        self.features.for_source(&self.scans, id)
+    }
+
+    /// Each feature's state from the current choices (CONV-054, CONV-055).
+    pub fn features_for_choices(&self) -> Result<Vec<FeatureState>, StudioError> {
+        let client = self.choices.client().map_err(StudioError::Choice)?;
+        Ok(self
+            .features
+            .for_choices(&self.scans, client, self.choices.server()))
+    }
+
+    pub fn choices(&self) -> &Choices {
+        &self.choices
+    }
+
+    /// Chooses `source` for `layer`. A choice that mixes client sources is kept, and reported by
+    /// `features_for_choices`, `number_check` and `recipe` as not yet supported.
+    pub fn choose(&mut self, layer: Layer, source: &str) -> Result<(), StudioError> {
+        let kind = self
+            .source(source)
+            .map(|source| source.kind)
+            .ok_or_else(|| StudioError::UnknownSource(source.to_owned()))?;
+        if kind != layer.source_kind() {
+            return Err(StudioError::Choice(ChoiceError::WrongKind {
+                layer,
+                source: source.to_owned(),
+                kind,
+            }));
+        }
+        self.choices.set(layer, source);
+        Ok(())
+    }
+
+    /// Chooses `source` for every client layer.
+    pub fn choose_client(&mut self, source: &str) -> Result<(), StudioError> {
+        for layer in Layer::ALL.into_iter().filter(|layer| *layer != Layer::Server) {
+            self.choose(layer, source)?;
+        }
+        Ok(())
+    }
+
+    /// The item, monster and NPC number check between the chosen client and server, both ways (CONV-055).
+    pub fn number_check(&self) -> Result<NumberCheck, StudioError> {
+        let client = self.choices.complete_client().map_err(StudioError::Choice)?;
+        let server = self
+            .choices
+            .server()
+            .ok_or(StudioError::Choice(ChoiceError::MissingServer))?;
+        let scanned = |id: &str| {
+            self.scan_of(id)
+                .ok_or_else(|| StudioError::UnknownSource(format!("{id} (not scanned yet)")))
+        };
+        Ok(number_check(scanned(client)?, scanned(server)?))
+    }
+
+    /// The recipe of the current choices: the chosen sources, `output` and `options`.
+    pub fn recipe(&self, output: Output, options: Vec<(String, OptionValue)>) -> Result<Recipe, StudioError> {
+        let chosen: Vec<&str> = self.choices.iter().map(|(_, source)| source).collect();
+        let recipe = Recipe {
+            sources: self
+                .sources
+                .iter()
+                .filter(|source| chosen.contains(&source.id.as_str()))
+                .cloned()
+                .collect(),
+            layers: self.choices.clone(),
+            output,
+            options: options.into_iter().collect(),
+        };
+        recipe.check().map_err(StudioError::Recipe)?;
+        Ok(recipe)
+    }
+
+    /// Saves the recipe of the current choices at `path` (CONV-057). The path may not be inside a source.
+    pub fn save_recipe(
+        &self,
+        path: &Path,
+        output: Output,
+        options: Vec<(String, OptionValue)>,
+    ) -> Result<Recipe, StudioError> {
+        let recipe = self.recipe(output, options)?;
+        let text = recipe.to_toml().map_err(StudioError::Recipe)?;
+        let folder = path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(folder)?;
+        let folder = fs::canonicalize(folder)?;
+        if let Some(source) = self
+            .sources
+            .iter()
+            .find(|source| folder.starts_with(&source.path))
+        {
+            return Err(StudioError::InsideSource(format!(
+                "{}: a recipe may not be saved inside the source {}",
+                path.display(),
+                source.id
+            )));
+        }
+        fs::write(path, text)?;
+        Ok(recipe)
+    }
+}

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Build from a recipe.** `cs-convert build <recipe>` runs a conversion described in a small TOML file: the client
+  folder, the server data, the output folder and the `convert` options. It writes exactly what `convert` writes with
+  the same folders and options. Its `[options]` take any `convert` option except `client`, `server`, `out` and
+  `only`, by name without the leading `--`; relative paths are relative to the recipe's folder. An unknown key, an
+  unknown source id or a value `convert` refuses stops it with exit code 2 and a message naming it. Packing a release
+  from the recipe is not available yet. See "Build from a recipe" in the README.
+
 ## 0.1.5
 
 - **Engine 0.1.5.** `cs-convert` is built against the Crescent Siege engine 0.1.5; pack and serve its packages with

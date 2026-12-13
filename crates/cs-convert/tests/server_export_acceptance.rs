@@ -3367,3 +3367,80 @@ fn the_fixture_script_holds_the_synthetic_rows() {
     // Trailing spaces of a varchar cell are kept.
     assert!(sql.starts_with("-- ") && sql.contains("SET ANSI_PADDING ON;"));
 }
+
+/// T-CONV-09 (CONV-057): a recipe saved by the studio model and built by `cs-convert build` writes byte for byte what
+/// `convert` writes with the same client, server and options, the report included.
+#[test]
+fn t_conv_09_a_studio_recipe_builds_what_convert_writes() {
+    use cs_convert::studio::{Layer, OptionValue, Output as RecipeOutput, SourceKind, Studio, Workspace};
+
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let server = root.path().join("server");
+    client(&client_root);
+    export(&server, false, false, false, false, C5_EXPORT);
+    let converted = root.path().join("converted");
+    check(
+        convert(
+            &client_root,
+            Some(&server),
+            &converted,
+            &["--npc-hostility", "literal", "--ko-neutral-town"],
+        ),
+        0,
+    );
+
+    let mut studio = Studio::open(Workspace::open(&root.path().join("workspace")).unwrap());
+    let client_id = studio.add_source(SourceKind::Client, &client_root).unwrap();
+    let server_id = studio.add_source(SourceKind::Server, &server).unwrap();
+    studio.choose_client(&client_id).unwrap();
+    studio.choose(Layer::Server, &server_id).unwrap();
+    let built = root.path().join("built");
+    let recipe = studio.workspace().recipes_dir().join("realm.toml");
+    studio
+        .save_recipe(
+            &recipe,
+            RecipeOutput {
+                dir: built.clone(),
+                ..RecipeOutput::default()
+            },
+            vec![
+                ("npc-hostility".into(), OptionValue::Text("literal".into())),
+                ("ko-neutral-town".into(), OptionValue::Flag(true)),
+            ],
+        )
+        .unwrap();
+    let output = Command::new(CONVERT).arg("build").arg(&recipe).output().unwrap();
+    check(output, 0);
+
+    let (expected, actual) = (output_files(&converted), output_files(&built));
+    assert!(expected.contains_key(Path::new("report.json")));
+    assert!(
+        expected
+            .keys()
+            .filter(|name| name.starts_with("ko1534.base"))
+            .count()
+            > 10
+    );
+    assert_eq!(
+        actual.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &actual {
+        assert!(*bytes == expected[name], "{}", name.display());
+    }
+
+    // A recipe naming a source it does not list is refused before anything is written.
+    let bad = root.path().join("bad.toml");
+    fs::write(
+        &bad,
+        fs::read_to_string(&recipe)
+            .unwrap()
+            .replace(&format!("hud = \"{client_id}\""), "hud = \"elsewhere\""),
+    )
+    .unwrap();
+    let output = Command::new(CONVERT).arg("build").arg(&bad).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(stderr.contains("no source has the id \"elsewhere\""), "{stderr}");
+    check(output, 2);
+}

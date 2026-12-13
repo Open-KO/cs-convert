@@ -18,6 +18,7 @@ cs-pack-core.workspace = true
 cs-profile.workspace = true
 cs-script.workspace = true
 cs-world.workspace = true
+directories = "6.0.0"
 encoding_rs = "=0.8.35"
 glam = "0.34.3"
 ko-eval = { path = "../ko-eval" }

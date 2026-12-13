@@ -29,6 +29,28 @@ pub use rates::{MAX_RATE_ENTRIES, MAX_RATES_BYTES, RateTable, Rates};
 pub use schema::{Column, Storage};
 use schema::{Schema, TABLES};
 
+/// One table SVD-103 names, as the export reader checks it.
+#[derive(Clone, Copy, Debug)]
+pub struct KnownTable {
+    pub name: &'static str,
+    /// Whether a conversion refuses an export without it.
+    pub required: bool,
+    /// The columns that key its rows.
+    pub key: &'static [&'static str],
+    /// Its columns in schema order; those without a default must be present.
+    pub columns: &'static [Column],
+}
+
+/// The tables SVD-103 names, in the reader's order.
+pub fn known_tables() -> impl Iterator<Item = KnownTable> {
+    TABLES.iter().map(|schema| KnownTable {
+        name: schema.name,
+        required: schema.required,
+        key: schema.key,
+        columns: schema.columns,
+    })
+}
+
 const MAX_FILE_BYTES: u64 = 1 << 30;
 /// SVD-112 (Q-1127): the end of the warning about `LEVEL_UP` rows that ask 1 or do not rise. The converter appends
 /// MAP-259's client levels to it (Q-1331).
