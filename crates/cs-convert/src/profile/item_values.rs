@@ -30,6 +30,7 @@ pub(super) fn write(
     package: &mut Package,
     has_items: bool,
     server: Option<&crate::server::ServerReport>,
+    version: crate::version::ClientVersion,
 ) -> FormatResult<Vec<String>> {
     if !has_items {
         return Ok(Vec::new());
@@ -37,6 +38,10 @@ pub(super) fn write(
     let schema = cs_profile::engine::profile_schema()?;
     let mut groups: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
     let mut values = values()?;
+    // CONV-062: the 1.298 hot-key bar's own controls (`docs/versions/ko1298.md`).
+    if let Some(layouts) = crate::version::hotkey_layouts(version) {
+        values.insert("hotkeys.window.layouts".into(), layouts);
+    }
     if let Some(server) = server
         && !server.exchange_roulette.is_empty()
         && let Some(Value::Table(services)) = values.get_mut("iwn.services")
@@ -264,7 +269,7 @@ mod tests {
     #[test]
     fn map_415_page_keys_and_storage_switches_q_1416_q_1417() {
         let mut package = Package::default();
-        let groups = write(&mut package, true, None).unwrap();
+        let groups = write(&mut package, true, None, Default::default()).unwrap();
         assert!(groups.iter().any(|group| group == "iwn"));
         let id = cs_profile::value_file("iwn").parse().unwrap();
         let written: Table = toml::from_slice(&package.asset(&id).unwrap().bytes).unwrap();
@@ -298,7 +303,7 @@ mod tests {
     #[test]
     fn map_407_kop_128_inventory_closes_skills_and_loot_client_range_q_1583_q_1608() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let file = cs_profile::value_file("iwn");
         let written: Table = toml::from_slice(&package.asset(&file.parse().unwrap()).unwrap().bytes).unwrap();
         // The other written rows use item conditions over the converted item columns, which this fixture has not.
@@ -347,7 +352,7 @@ mod tests {
         use cs_profile::ProfileValue;
 
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let file = cs_profile::value_file("iwn");
         let written: Table = toml::from_slice(&package.asset(&file.parse().unwrap()).unwrap().bytes).unwrap();
         // The other written rows use item conditions over the converted item columns, which this fixture has not.
@@ -438,7 +443,7 @@ mod tests {
     #[test]
     fn map_423_notice_and_repair_colours_read_back() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let file = cs_profile::value_file("iwn");
         let written: Table = toml::from_slice(&package.asset(&file.parse().unwrap()).unwrap().bytes).unwrap();
         // The other written rows use item conditions over the converted item columns, which this fixture has not.
@@ -470,7 +475,7 @@ mod tests {
     #[test]
     fn map_416_trade_asking_colour_reads_back_q_1621() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let file = cs_profile::value_file("iwn");
         let written: Table = toml::from_slice(&package.asset(&file.parse().unwrap()).unwrap().bytes).unwrap();
         // The other written rows use item conditions over the converted item columns, which this fixture has not.
@@ -492,7 +497,7 @@ mod tests {
     #[test]
     fn map_406_equip_checks_end_with_the_requirement_failed_catch_all_q_1579() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let file = cs_profile::value_file("iwn");
         let written: Table = toml::from_slice(&package.asset(&file.parse().unwrap()).unwrap().bytes).unwrap();
         let checks = written["equip_checks"].as_array().unwrap();
@@ -513,7 +518,7 @@ mod tests {
     #[test]
     fn map_404_407_411_417_audit_keys_q_1414_q_1415_q_1418_q_1419() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let id = cs_profile::value_file("iwn").parse().unwrap();
         let written: Table = toml::from_slice(&package.asset(&id).unwrap().bytes).unwrap();
         assert_eq!(written["shop"]["right_click_buy"].as_bool(), Some(false));
@@ -784,13 +789,42 @@ mod tests {
         toml::from_slice(&package.asset(&id).unwrap().bytes).unwrap()
     }
 
+    /// CONV-062: a 1.298 client's hot-key bar is one layout of its own controls (the mapping of
+    /// `docs/versions/ko1298.md`); a 1534 client keeps the two 1534 layouts.
+    #[test]
+    fn conv_062_the_ko1298_hotkey_bar_maps_onto_the_bindings() {
+        let mut package = Package::default();
+        write(&mut package, true, None, crate::version::ClientVersion::Ko1298).unwrap();
+        let hotkeys = written_group(&package, "hotkeys");
+        let layouts = hotkeys["window"]["layouts"].as_array().unwrap();
+        assert_eq!(layouts.len(), 1);
+        let ids = |key: &str| -> Vec<&str> {
+            layouts[0][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(ids("slots"), ["0", "1", "2", "3", "4", "5", "6", "7"]);
+        assert_eq!(ids("counts"), ids("slots"));
+        assert_eq!(ids("names"), ["10", "11", "12", "13", "14", "15", "16", "17"]);
+        assert!(ids("icons").is_empty());
+        assert!(layouts[0].get("group").is_none());
+
+        let mut package = Package::default();
+        write(&mut package, true, None, Default::default()).unwrap();
+        let hotkeys = written_group(&package, "hotkeys");
+        assert_eq!(hotkeys["window"]["layouts"].as_array().unwrap().len(), 2);
+    }
+
     // MAP-414 (51m §4.7), MAP-416 (51m §6) and MAP-418 (51m §8; Q-979): the repair tooltip's right edge and price
     // colours, the nine trade cells and the hotkey item keys of the written item UI profile, each passing the
     // engine's declared type.
     #[test]
     fn map_414_416_418_repair_trade_and_hotkey_values() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         let iwn = written_group(&package, "iwn");
         assert_eq!(iwn["repair"]["right_edge"].as_integer(), Some(1024));
         assert_eq!(iwn["repair"]["price_colour"].as_integer(), Some(0xFFFF_FF00));
@@ -871,7 +905,7 @@ mod tests {
     #[test]
     fn map_435_440_441_447_567_796_profile_checks_read_back() {
         let mut package = Package::default();
-        write(&mut package, true, None).unwrap();
+        write(&mut package, true, None, Default::default()).unwrap();
         // The item server keys live in the `items` value file (cs-profile's `value_in_items_file`).
         let file = cs_profile::value_file("items");
         let written = written_group(&package, "items");

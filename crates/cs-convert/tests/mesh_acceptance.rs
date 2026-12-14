@@ -139,13 +139,16 @@ fn mesh_t_conv_01_conv_002_plain_and_progressive_convert_and_inspect() {
 
     let report: Value = serde_json::from_slice(&fs::read(out.join("report.json")).unwrap()).unwrap();
     // The synthetic program holds none of the game's own wording: every client program text falls back, each with
-    // a warning naming the client programs. The two others are the meshes'. The `front.` message roles the client
-    // has no text for are fallbacks too, listed without a warning (KOP-073, Q-1717, Q-1719).
+    // a warning naming the client programs. The two others are the meshes'; the synthetic client matches no version's
+    // fingerprint, so a third says ko1534 was assumed (CONV-060). The `front.` message roles the client has no text
+    // for are fallbacks too, listed without a warning (KOP-073, Q-1717, Q-1719).
     let (program, meshes): (Vec<_>, Vec<_>) = report["warnings"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|warning| warning["class"] != "version")
         .partition(|warning| warning["file"] == "client programs");
+    assert_eq!(report["versions"]["client_detected"], "unknown");
     assert_eq!(meshes.len(), 2, "{meshes:?}");
     assert_eq!(
         report["program_text"]["client"]["files_scanned"],
@@ -198,7 +201,7 @@ impl Format for SyntheticOwner {
         vec!["root.synthetic".into()]
     }
 
-    fn read(&self, _: fs::File) -> FormatResult<Parsed<()>> {
+    fn read(&self, _: cs_convert::index::DataFile) -> FormatResult<Parsed<()>> {
         Ok(Parsed {
             data: (),
             references: vec!["demo\\PLANE.n3mesh".into(), "DEMO\\Steps.n3pmesh".into()],

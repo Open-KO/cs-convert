@@ -1,6 +1,8 @@
 //! Stock text conversion and layout literals (MAP-124, MAP-197, KOP-020–022).
 
-use std::{collections::BTreeMap, fmt::Write as _, fs::File};
+use std::{collections::BTreeMap, fmt::Write as _};
+
+use crate::index::DataFile;
 
 use cs_formats::{
     layout::{self, LayoutNode, NodeKind, TextValue},
@@ -39,7 +41,7 @@ impl Format for StringsFormat {
             .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = TextTable::read(file)?;
         let mut known_defects = Vec::new();
         if data.duplicate_rows > 0 {
@@ -1600,10 +1602,10 @@ mod tests {
         let index = ClientIndex::build(directory.path()).unwrap();
         let mut parsed = BTreeMap::from([(
             STOCK.to_owned(),
-            RegisteredFormat::read(&StringsFormat, STOCK, File::open(path).unwrap()).unwrap(),
+            RegisteredFormat::read(&StringsFormat, STOCK, std::fs::File::open(path).unwrap().into()).unwrap(),
         )]);
         for (source, _) in layouts {
-            let file = File::open(directory.path().join(source)).unwrap();
+            let file = DataFile::from(std::fs::File::open(directory.path().join(source)).unwrap());
             let layout = RegisteredFormat::read(&LayoutFormat, source, file).unwrap();
             parsed.insert((*source).to_owned(), layout);
         }

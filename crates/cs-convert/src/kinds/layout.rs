@@ -1,9 +1,8 @@
 //! Stock UI layouts and window registration (MAP-120–128).
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::index::DataFile;
 
 use cs_formats::layout::{
     self, AreaKind, ButtonMode, Entry, FillDirection, Font, HorizontalAlign, Layout, LayoutNode, NodeKind,
@@ -69,11 +68,11 @@ impl Format for LayoutFormat {
             .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         self.read_named("", file)
     }
 
-    fn read_named(&self, source: &str, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read_named(&self, source: &str, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         if source == OBSOLETE {
             return Ok(Parsed {
                 data: None,
@@ -699,7 +698,7 @@ impl Format for UiTableFormat {
             .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = UiTable::read(file)?;
         let references = data
             .rows

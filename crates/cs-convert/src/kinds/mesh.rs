@@ -1,6 +1,6 @@
 //! MAP-030, MAP-031, MAP-040 and MAP-041 mesh and classic material conversion.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::{
     gltf::{
@@ -44,7 +44,7 @@ impl Format for Plain {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = PlainMesh::read(file)?;
         let mut known_defects = Vec::new();
         if data.exceeds_stock_warning_threshold() {
@@ -82,7 +82,7 @@ impl Format for Progressive {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = ProgressiveMesh::read(file)?;
         let mut known_defects = Vec::new();
         if data.negative_positions_starts != 0 {

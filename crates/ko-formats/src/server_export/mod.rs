@@ -241,6 +241,15 @@ impl Field<'_> {
     }
 }
 
+/// A fixed-width value without its padding, its trailing spaces (SVD-102).
+fn without_padding(text: Cow<'_, str>) -> Cow<'_, str> {
+    match text {
+        Cow::Borrowed(text) => Cow::Borrowed(text.trim_end_matches(' ')),
+        Cow::Owned(text) if text.ends_with(' ') => Cow::Owned(text.trim_end_matches(' ').to_owned()),
+        text => text,
+    }
+}
+
 /// One table being read: its header bound to the schema, and the rows read so far. CSV files and backups feed it
 /// the same way, row by row (SVD-143), so both pass through the same checks (SVD-110 to SVD-115).
 struct Input {
@@ -252,6 +261,11 @@ struct Input {
     groups: BTreeMap<Vec<i32>, Vec<usize>>,
     keys: BTreeSet<Vec<i32>>,
     undecodable_columns: BTreeSet<usize>,
+    /// SVD-112 (Q-1836): the source is ko1298, whose `K_NPCPOS` ActType 4 and 104 rows place stationary spawns.
+    ko1298: bool,
+    /// SVD-102 (Q-1836): per schema column, whether its values are fixed-width (`char` or `nchar`), whose trailing
+    /// spaces are padding, removed before any check.
+    fixed_width: Vec<bool>,
 }
 
 /// A CSV table's open file and where its rows start.
@@ -419,6 +433,8 @@ impl Input {
             groups: BTreeMap::new(),
             keys: BTreeSet::new(),
             undecodable_columns: BTreeSet::new(),
+            ko1298: false,
+            fixed_width: vec![false; schema.columns.len()],
         })
     }
 
@@ -501,6 +517,12 @@ impl Input {
                 }
                 Some(Err(reason)) => return Err(error(&format!("column {}: {reason}", column.name))),
             };
+            // SVD-102 (Q-1836): a fixed-width value's padding goes before any check, as the stock server's reads
+            // ignore it.
+            let text = match text {
+                Some(text) if self.fixed_width[position] => Some(without_padding(text)),
+                text => text,
+            };
             let value = text
                 .as_deref()
                 .or(column.default)
@@ -548,7 +570,7 @@ impl Input {
         if !key.is_empty() {
             self.keys.insert(key.clone());
         }
-        if !validate::domains(name, &self.table, &mut row, maps, findings) {
+        if !validate::domains(name, &self.table, &mut row, maps, self.ko1298, findings) {
             return Ok(());
         }
         if !key.is_empty() {
@@ -682,6 +704,17 @@ fn load_choices(choices: Option<&Path>) -> Result<manifest::Choices, ExportError
 
 impl ServerExport {
     pub fn open(dir: &Path, choices: Option<&Path>) -> Result<Self, ExportError> {
+        Self::open_with(dir, choices, &|_| false)
+    }
+
+    /// As [`ServerExport::open`], for a source that may be ko1298 (SVD-112, Q-1836): `ko1298` tells from the backup's
+    /// inventory, or from nothing for a CSV export, whether it is. A ko1298 source's `K_NPCPOS` rows of ActType 4 and
+    /// 104 are kept, each with a warning, to be placed as stationary spawns.
+    pub fn open_with(
+        dir: &Path,
+        choices: Option<&Path>,
+        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
+    ) -> Result<Self, ExportError> {
         let files = classify::classify(dir)?;
         let from_backup = !files.backups.is_empty();
         let manifest = match files.manifest.as_deref() {
@@ -707,12 +740,20 @@ impl ServerExport {
         let maps: BTreeSet<String> = files
             .maps
             .iter()
-            .filter_map(|path| path.to_str())
-            .map(|path| path[5..].to_ascii_lowercase())
+            .filter_map(|path| path.file_name()?.to_str())
+            .map(str::to_ascii_lowercase)
             .collect();
         let mut findings = Vec::new();
         let (mut tables, accepted_not_read, backup, selections) = if from_backup {
-            let read = backup::read(dir, &files.backups, &manifest, &maps, choices, &mut findings)?;
+            let read = backup::read(
+                dir,
+                &files.backups,
+                &manifest,
+                &maps,
+                choices,
+                ko1298,
+                &mut findings,
+            )?;
             (
                 read.tables,
                 read.accepted_not_read,
@@ -720,8 +761,15 @@ impl ServerExport {
                 read.selections,
             )
         } else {
-            let (tables, selections) =
-                read_csv_tables(dir, &files, &manifest, &maps, choices, &mut findings)?;
+            let (tables, selections) = read_csv_tables(
+                dir,
+                &files,
+                &manifest,
+                &maps,
+                choices,
+                ko1298(None),
+                &mut findings,
+            )?;
             (tables, files.unread.clone(), None, selections)
         };
         if let Some(((table, key), line)) = selections.first_key_value() {
@@ -752,6 +800,7 @@ fn read_csv_tables(
     manifest: &Manifest,
     maps: &BTreeSet<String>,
     choices: Option<&Path>,
+    ko1298: bool,
     findings: &mut Vec<Finding>,
 ) -> Result<ReadTables, ExportError> {
     let mut headers = BTreeMap::new();
@@ -788,7 +837,15 @@ fn read_csv_tables(
     }
     let mut selections = load_choices(choices)?;
     let mut tables = BTreeMap::new();
-    for (name, (input, rows)) in headers {
+    for (name, (mut input, rows)) in headers {
+        input.ko1298 = ko1298;
+        // SVD-102 (Q-1836): a CSV export does not say which columns are fixed-width; the stock database's are.
+        input.fixed_width = input
+            .table
+            .columns
+            .iter()
+            .map(|column| schema::fixed_width(name, &column.name))
+            .collect();
         tables.insert(
             name,
             input.read_csv(rows, name, manifest, maps, &mut selections, findings)?,

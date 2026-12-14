@@ -76,7 +76,8 @@ impl Content {
         report: &mut Report,
     ) -> FormatResult<()> {
         if let Some((file, areas)) = &self.areas {
-            zone.areas = event_areas(file, areas, row_id, report);
+            let legacy = crate::terrain::reads_old_layout(context.index.version());
+            zone.areas = event_areas(file, areas, row_id, legacy, report);
         }
         if let Some((file, input)) = &self.effects {
             zone.object_effects = object_effects(file, input, context, package, report)?;
@@ -247,8 +248,9 @@ fn flag_texture(flag: &zones::Flag) -> String {
     format!("misc/flag/{}", flag.texture_filename())
 }
 
-fn event_areas(file: &str, input: &EventAreas, id: u32, report: &mut Report) -> Vec<Area> {
-    if input.version.is_none() {
+/// Event areas (51d §7). The legacy layout's areas convert for a version whose client reads it (CONV-061).
+fn event_areas(file: &str, input: &EventAreas, id: u32, legacy: bool, report: &mut Report) -> Vec<Area> {
+    if input.version.is_none() && !legacy {
         warn(report, file, "legacy event areas omitted");
         return Vec::new();
     }
@@ -470,7 +472,7 @@ mod tests {
     fn map_136_place_names_are_written_with_the_first_slash_as_a_line_break() {
         let input = EventAreas::from_slice(&event_file(&[10101, 10102, 30])).unwrap();
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
-        let areas = event_areas("zone/sample.evtsub", &input, 211, &mut report);
+        let areas = event_areas("zone/sample.evtsub", &input, 211, false, &mut report);
         assert_eq!(areas[0].action, AreaAction::Notice);
         assert_eq!(areas[0].timing, [0.5, 1.0, 1.0]);
         assert_eq!(areas[0].text, "ko.zone.211.place.10101");
@@ -478,7 +480,7 @@ mod tests {
         assert_eq!(areas[2].text, "ko.text.7642");
         assert!(report.warnings.is_empty());
         let mut other = Report::new(Default::default(), Default::default(), BTreeMap::new());
-        let none = event_areas("zone/sample.evtsub", &input, 500, &mut other);
+        let none = event_areas("zone/sample.evtsub", &input, 500, false, &mut other);
         assert_eq!(none[0].action, AreaAction::None);
         assert!(none[0].text.is_empty());
         assert!(other.place_names.is_empty());
@@ -498,7 +500,7 @@ mod tests {
             RegisteredFormat::read(
                 &crate::strings::StringsFormat,
                 TEXTS,
-                std::fs::File::open(path).unwrap(),
+                std::fs::File::open(path).unwrap().into(),
             )
             .unwrap(),
         )]);

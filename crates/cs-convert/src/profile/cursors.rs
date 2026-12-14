@@ -78,7 +78,21 @@ pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Pack
         Err(_) if index.lookup(CURSOR_PROGRAM).is_none() => Some(MISSING_PROGRAM.into()),
         Err(error) => Some(format!("MAP-129: {error}")),
     };
-    if let Some(failure) = failure {
+    // CONV-062: the program of a client of another version may keep its cursors otherwise than the 1534 program
+    // (MAP-129 is written for it): the cursors are absent, with a warning, and the cursor map names none.
+    if let Some(failure) = &failure
+        && index.version() != crate::version::ClientVersion::Ko1534
+        && index.lookup(CURSOR_PROGRAM).is_some()
+    {
+        report.warnings.insert(crate::report::Warning {
+            file: CURSOR_PROGRAM.to_owned(),
+            class: crate::report::WarningClass::Absent,
+            reason: format!(
+                "{failure}; the {} client's cursors are not converted (CONV-062)",
+                index.version()
+            ),
+        });
+    } else if let Some(failure) = failure {
         report.fail(KIND, CURSOR_PROGRAM, ErrorStage::Read, failure);
         if report.options.strict {
             report.stopped_early = true;

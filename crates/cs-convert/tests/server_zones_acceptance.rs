@@ -1998,3 +1998,63 @@ fn map_144_553_nation_3_binds_are_anyones_q_1614() {
         [(301, 1), (301, 2), (302, 1), (302, 2)]
     );
 }
+
+/// SVD-112 (Q-1836): in ko1298 server data, `K_NPCPOS` rows of ActType 4 (a monster) and 104 (an NPC) place
+/// stationary spawns; the same rows from any other source are skipped by the export reader.
+#[test]
+fn svd_112_ko1298_move_type_4_spawns_stand_q_1836() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33;
+    let unit = 4.0;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 3.0);
+    let zone = build_synthetic_zone(n, unit, "zones/stand.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,stand.smd,0,0"],
+        &[
+            "1,100,4,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "1,301,104,0,0,0,0,12,12,16,16,0,0,0,0,2,30,0,",
+            "1,100,1,0,0,0,0,20,20,24,24,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &[
+            "1,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+            "2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &["301,301,100,3,0,21,0,50,0,1000,50,50,50,50,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[("stand.smd", SyntheticSmd::new(n, unit).to_bytes())],
+    );
+    let numbering = ZoneNumbering::new([10]);
+    let client_zones = BTreeMap::from([(
+        10_u16,
+        ClientZoneData {
+            zone: &zone,
+            terrain: &terrain,
+        },
+    )]);
+    let spawns = |export: &ServerExport| {
+        let kept = kept_template_keys(export);
+        let out =
+            convert_zones_for_test(export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+        out.zone_servers[&10]
+            .spawns
+            .iter()
+            .map(|spawn| (spawn.template, spawn.movement, spawn.count))
+            .collect::<Vec<_>>()
+    };
+
+    let ko1298 = ServerExport::open_with(&dir, None, &|_| true).unwrap();
+    assert_eq!(
+        spawns(&ko1298),
+        [
+            (100, SpawnMove::Stand, 1),
+            (100_301, SpawnMove::Stand, 2),
+            (100, SpawnMove::Wander, 1)
+        ]
+    );
+
+    let ko1534 = ServerExport::open(&dir, None).unwrap();
+    assert_eq!(spawns(&ko1534), [(100, SpawnMove::Wander, 1)]);
+}

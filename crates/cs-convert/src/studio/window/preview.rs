@@ -2,10 +2,7 @@
 //! conversion shows its report lines. Layouts and the HUD are drawn at a chosen resolution, scaled to fit the pane;
 //! a character can be posed by each clip of its clip table in turn.
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use cs_platform::window::PixelSize;
 use cs_render::wgpu;
@@ -14,7 +11,7 @@ use cs_tool_shell::{
 };
 use cs_viewer::{Look, Subject, Viewport, ViewportConfig, ViewportRect, ViewportState, viewport::Clip};
 
-use super::{Rows, cells, label, note};
+use super::{Action, Rows, cells, label, note, right_cells};
 use crate::studio::preview::Preview;
 
 /// The longest time one frame advances the subject by, as in the engine's viewer pane.
@@ -63,9 +60,9 @@ impl PreviewPane {
         }
     }
 
-    /// Opens the folder package at `package` and shows `subject` once it has loaded, drawing the preview shown before
-    /// until then.
-    pub(crate) fn open(&mut self, package: &Path, subject: Subject) {
+    /// Shows `subject` of a package the preview worker opened, once it has loaded, drawing the preview shown before
+    /// until then. Nothing is read here: the package was opened on the worker (CONV-050).
+    pub(crate) fn open(&mut self, config: Result<Box<ViewportConfig>, String>, subject: Subject) {
         self.last_frame = None;
         self.error = None;
         // The drawn viewport stays until the new one is ready: the one shown, or the one shown before a load that
@@ -74,8 +71,8 @@ impl PreviewPane {
             Inner::Ready(viewport) if *viewport.state() == ViewportState::Ready => Some(viewport),
             _ => self.previous.take(),
         };
-        self.inner = match open_config(package) {
-            Ok(config) => Inner::Waiting(Box::new(config), subject),
+        self.inner = match config {
+            Ok(config) => Inner::Waiting(config, subject),
             Err(error) => Inner::Failed(error),
         };
     }
@@ -140,14 +137,6 @@ fn ready<'a>(inner: &'a mut Inner, target: &ViewportTarget<'_>) -> Option<&'a mu
         Inner::Ready(viewport) => Some(viewport),
         _ => None,
     }
-}
-
-/// The viewport configuration of a folder package, read as the viewer reads one in developer mode.
-pub(crate) fn open_config(package: &Path) -> Result<ViewportConfig, String> {
-    let opened = cs_viewer::package::open_folder(package, cs_pack::cs_pack_core::Limits::default())
-        .map_err(|error| format!("The preview package does not open: {error}"))?;
-    ViewportConfig::new(opened, wgpu::TextureFormat::Rgba8UnormSrgb)
-        .map_err(|error| format!("The viewport settings do not load: {error}"))
 }
 
 /// The largest rectangle of `resolution`'s shape that fits a target of `size`, centred.
@@ -263,11 +252,12 @@ pub(crate) struct PreviewTab {
     pub(crate) clip: Option<usize>,
     next_clip: Button,
     default_pose: Button,
+    cancel: Button,
     report: List,
 }
 
 enum Pending {
-    Open(std::path::PathBuf, Subject),
+    Open(Result<Box<ViewportConfig>, String>, Subject),
     Subject(Subject),
     Clear,
 }
@@ -284,6 +274,7 @@ impl PreviewTab {
             clip: None,
             next_clip: Button::new("Next clip"),
             default_pose: Button::new("Default pose"),
+            cancel: Button::new("Cancel"),
             report: List::new(Vec::new()),
         };
         tab.relabel();
@@ -311,8 +302,9 @@ impl PreviewTab {
         self.converting = Some(title.to_owned());
     }
 
-    /// Takes a finished conversion: its package goes to the viewport, or its report lines are listed.
-    pub(crate) fn show(&mut self, preview: Preview) {
+    /// Takes a finished conversion: its package, opened on the preview worker as `config`, goes to the viewport, or
+    /// its report lines are listed.
+    pub(crate) fn show(&mut self, preview: Preview, config: Option<Result<Box<ViewportConfig>, String>>) {
         self.converting = None;
         self.clip = None;
         self.report.items = preview.report.clone();
@@ -320,8 +312,10 @@ impl PreviewTab {
             self.report.items.insert(0, why.clone());
         }
         self.report.selected = None;
-        self.pending = Some(match (&preview.package, &preview.subject) {
-            (Some(package), Ok(subject)) => Pending::Open(package.clone(), subject.clone()),
+        self.pending = Some(match (config, &preview.subject) {
+            (Some(config), Ok(subject)) if preview.package.is_some() => {
+                Pending::Open(config, subject.clone())
+            }
             _ => Pending::Clear,
         });
         self.current = Some(preview);
@@ -350,12 +344,22 @@ impl PreviewTab {
         matches!(self.subject(), Some(Subject::Character(_)))
     }
 
-    pub(crate) fn show_pane(&mut self, ui: &mut Ui<'_>, rect: Rect) {
+    pub(crate) fn show_pane(&mut self, ui: &mut Ui<'_>, rect: Rect, actions: &mut Vec<Action>) {
         let panel = ui.theme().colours.panel;
         ui.painter().fill(rect, panel);
         let rect = rect.shrink(ui.px(ui.theme().metrics.padding));
         let mut rows = Rows::new(ui, rect);
         let title_row = rows.next();
+        // A preview converting can be cancelled; another request replaces it anyway (CONV-050).
+        let title_row = if self.converting.is_some() {
+            let (title, [cancel]) = right_cells(ui, title_row, [90.0]);
+            if self.cancel.show(ui, cancel) {
+                actions.push(Action::CancelPreview);
+            }
+            title
+        } else {
+            title_row
+        };
 
         let mut subject_changed = false;
         if self.is_layout() {
@@ -392,7 +396,7 @@ impl PreviewTab {
         let mut loading = false;
         if let Some(pane) = ui.viewports().get_mut::<PreviewPane>(id) {
             match self.pending.take() {
-                Some(Pending::Open(package, subject)) => pane.open(&package, subject),
+                Some(Pending::Open(config, subject)) => pane.open(config, subject),
                 Some(Pending::Subject(subject)) => pane.set_subject(subject),
                 Some(Pending::Clear) => pane.clear(),
                 None => {}

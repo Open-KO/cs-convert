@@ -92,6 +92,21 @@ pub(super) fn rivers(fields: &mut Fields<'_>) -> Result<RiverSection, Error> {
     } else {
         fields.count("river count")?
     };
+    river_bodies(fields, name, version, count)
+}
+
+/// 51c §2.6: an old-layout river section, `i32` count and the rivers.
+pub(super) fn old_rivers(fields: &mut Fields<'_>) -> Result<RiverSection, Error> {
+    let count = fields.count("river count")?;
+    river_bodies(fields, String::new(), 0, count)
+}
+
+fn river_bodies(
+    fields: &mut Fields<'_>,
+    name: String,
+    version: i32,
+    count: usize,
+) -> Result<RiverSection, Error> {
     check_bodies(fields, count, 12 + 4 * VERTEX_BYTES, "river count")?;
     let mut bodies = Vec::with_capacity(count);
     for _ in 0..count {
@@ -126,6 +141,22 @@ pub(super) fn ponds(fields: &mut Fields<'_>) -> Result<PondSection, Error> {
     } else {
         fields.i32("pond count")?.max(0) as usize
     };
+    pond_bodies(fields, name, version, count, true)
+}
+
+/// 51c §2.6: an old-layout pond section, `i32` count and the ponds; without `wave_height` the ponds have none (0).
+pub(super) fn old_ponds(fields: &mut Fields<'_>, wave_height: bool) -> Result<PondSection, Error> {
+    let count = fields.i32("pond count")?.max(0) as usize;
+    pond_bodies(fields, String::new(), 0, count, wave_height)
+}
+
+fn pond_bodies(
+    fields: &mut Fields<'_>,
+    name: String,
+    version: i32,
+    count: usize,
+    has_wave_height: bool,
+) -> Result<PondSection, Error> {
     check_bodies(fields, count, 4, "pond count")?;
     let mut bodies = Vec::with_capacity(count);
     for _ in 0..count {
@@ -140,8 +171,12 @@ pub(super) fn ponds(fields: &mut Fields<'_>) -> Result<PondSection, Error> {
             return Err(fields.invalid("pond row width", "expected complete rows"));
         }
         let texture_name = texture_name(fields)?;
-        let vertices = vertices(fields, count, 8)?;
-        let [wave_height] = fields.floats("pond wave height")?;
+        let vertices = vertices(fields, count, if has_wave_height { 8 } else { 4 })?;
+        let wave_height = if has_wave_height {
+            fields.floats::<1>("pond wave height")?[0]
+        } else {
+            0.0
+        };
         let triangle_count = fields.count("pond triangle count")?;
         if triangle_count != 2 * (row_width - 1) * (count / row_width - 1) {
             return Err(fields.invalid("pond triangle count", "does not match grid dimensions"));

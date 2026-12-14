@@ -1,6 +1,6 @@
 //! MAP-066 rigid attachments and MAP-067 cloak grids.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::{
     character::{
@@ -36,7 +36,7 @@ impl Format for PlugFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<StockPlug>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<StockPlug>> {
         let data = StockPlug::read(file)?;
         let references = [&data.mesh, &data.texture]
             .into_iter()

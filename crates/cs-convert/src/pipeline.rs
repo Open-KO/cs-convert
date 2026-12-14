@@ -59,12 +59,19 @@ pub(crate) fn run(
 /// CONV-012's reference walk, as a default run without a server export walks it: the client's data files that nothing
 /// refers to (the report's unused list). The files the walk reaches are not converted; the tables the run reads still
 /// are, since reading them settles the list. The import studio's scan uses it (CONV-052).
+/// The studio's scan passes `sharing`: its pool's steps pass the scan's gate, and a cancelled scan stops the walk at
+/// its next batch (the list is then incomplete, and the scan discards it).
 pub(crate) fn unreferenced(
     index: &ClientIndex,
     registry: &Registry,
     jobs: Option<NonZeroUsize>,
+    sharing: crate::sharing::Sharing,
 ) -> FormatResult<BTreeSet<String>> {
-    let (_, report) = run_until(index, registry, jobs, RunOptions::default(), None, true)?;
+    let options = RunOptions {
+        sharing,
+        ..RunOptions::default()
+    };
+    let (_, report) = run_until(index, registry, jobs, options, None, true)?;
     Ok(report.unused_files)
 }
 
@@ -87,7 +94,8 @@ fn run_until(
         .files()
         .filter_map(|file| {
             let key = file.key();
-            if file.class() != FileClass::Data {
+            // CONV-063: a file another of its asset ID supersedes is not converted; it is listed as unused.
+            if file.class() != FileClass::Data || index.superseded().contains(key) {
                 return None;
             }
             Some((key, registry.for_file(key)?))
@@ -115,6 +123,17 @@ fn run_until(
         );
     }
     let mut report = Report::new(options, index.counts(), counts);
+    for reason in report
+        .versions
+        .iter_mut()
+        .flat_map(|versions| std::mem::take(&mut versions.warnings))
+    {
+        report.warnings.insert(Warning {
+            file: String::new(),
+            class: WarningClass::Version,
+            reason,
+        });
+    }
     std::sync::Arc::clone(&report.options.program_texts).record(&mut report);
     report.server = server.as_ref().map(crate::server::ServerData::report);
     report.server_backup = server
@@ -633,16 +652,23 @@ fn discover<'a>(
             .filter_map(|key| Some((key, *inputs.get(key)?)))
             .collect();
         for batch in wave.chunks(BATCH_SIZE) {
+            // CONV-050: a cancelled studio run stops at its next batch; each step passes the studio's gate.
+            let sharing = report.options.sharing.clone();
+            if sharing.cancelled() {
+                report.stopped_early = true;
+                return discovery;
+            }
             let results: Vec<_> = pool.install(|| {
                 batch
                     .par_iter()
                     .map(|&(key, format)| {
+                        let _permit = sharing.enter();
                         let result = index
                             .open(key)
                             .map_err(Into::into)
                             .and_then(|file| format.read(key, file));
                         let result = result.and_then(|mut parsed| {
-                            terrain::attach_companions(key, &mut parsed, &links)?;
+                            terrain::attach_companions(key, &mut parsed, &links, index.version())?;
                             Ok(parsed)
                         });
                         (key, format.kind(), result)
@@ -678,6 +704,15 @@ fn discover<'a>(
                     }
                     Err(error) => {
                         discovery.failed.insert(key.to_owned());
+                        // CONV-063: a file damaged in the client's version as shipped is a warning.
+                        if let Some(reason) = index.version().known_defect(key) {
+                            report.warnings.insert(Warning {
+                                file: key.to_owned(),
+                                class: WarningClass::KnownDefect,
+                                reason: format!("{reason}: {error}"),
+                            });
+                            continue;
+                        }
                         report.fail(kind, key, ErrorStage::Read, error.to_string());
                         if report.options.strict {
                             report.stopped_early = true;
@@ -878,7 +913,12 @@ fn convert(
         .chunk_by(|a, b| phase(a) == phase(b))
         .flat_map(|group| group.chunks(BATCH_SIZE));
     let mut deviations: BTreeMap<DeviationNote, BTreeSet<String>> = BTreeMap::new();
+    let sharing = report.options.sharing.clone();
     for batch in batches {
+        if sharing.cancelled() {
+            report.stopped_early = true;
+            break;
+        }
         let context = ConversionContext {
             index,
             parsed,
@@ -891,6 +931,7 @@ fn convert(
             batch
                 .par_iter()
                 .map(|&(key, data, format)| {
+                    let _permit = sharing.enter();
                     let result = format
                         .convert(key, data, &context)
                         .map_err(|error| (ErrorStage::Convert, error))

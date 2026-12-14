@@ -15,11 +15,11 @@ pub(super) fn inspect(key: &str, path: &Path) -> FormatResult<Option<Value>> {
     let value = match extension(key) {
         Some("mp3" | "wav") => {
             let format = SoundFileFormat;
-            format.inspect(&format.read_named(key, open_data_file(path)?)?.data)?
+            format.inspect(&format.read_named(key, open_data_file(path)?.into())?.data)?
         }
         Some("tbl") if key == "sound.tbl" => {
             let format = SoundTableFormat;
-            format.inspect(&format.read(open_data_file(path)?)?.data)?
+            format.inspect(&format.read(open_data_file(path)?.into())?.data)?
         }
         _ => return Ok(None),
     };
@@ -217,6 +217,39 @@ pub(crate) mod tests {
         );
         assert!(package.asset(&"snd/pair.wav".parse().unwrap()).is_none());
         assert!(package.asset(&"snd/tone.wav".parse().unwrap()).is_some());
+    }
+
+    // CONV-063: when the sound table names only one file of the pair, that file converts and the other is unused.
+    #[test]
+    fn conv_063_the_pair_file_the_sound_table_names_wins() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("data")).unwrap();
+        fs::create_dir(root.join("snd")).unwrap();
+        fs::write(
+            root.join(SOUND_TABLE),
+            table_bytes(&[(1, "Snd\\Pair.mp3", 1), (3, "snd/tone.wav", 1)]),
+        )
+        .unwrap();
+        fs::write(root.join("snd/pair.wav"), PCM8).unwrap();
+        fs::write(root.join("snd/Pair.MP3"), MPEG1).unwrap();
+        fs::write(root.join("snd/tone.wav"), PCM16).unwrap();
+        let index = ClientIndex::build(root).unwrap();
+        assert_eq!(index.superseded(), &BTreeSet::from(["snd/pair.wav".to_owned()]));
+        let mut registry = Registry::default();
+        register_audio(&mut registry).unwrap();
+        for all in [false, true] {
+            let options = RunOptions {
+                all,
+                only: BTreeSet::from([SoundTableFormat::KIND.to_owned()]),
+                ..RunOptions::default()
+            };
+            let (package, report) = pipeline::run(&index, &registry, None, options, None).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            assert!(package.asset(&"snd/pair.wav".parse().unwrap()).is_some());
+            assert!(report.unused_files.contains("snd/pair.wav"), "all = {all}");
+            assert!(!report.unused_files.contains("snd/pair.mp3"), "all = {all}");
+        }
     }
 
     #[test]

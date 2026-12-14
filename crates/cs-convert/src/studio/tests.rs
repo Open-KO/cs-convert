@@ -647,3 +647,55 @@ fn ko1534_stock_client_is_detected() {
         scan.reference_walk
     );
 }
+
+/// Optional (T-CONV-12): the 1.298 server backup's folder in `CS_KO_SERVER_1298_DIR` is detected as ko1298 by its
+/// schema shape. Prints only the verdict.
+#[test]
+fn ko1298_stock_server_is_detected() {
+    let Some(dir) = std::env::var_os("CS_KO_SERVER_1298_DIR") else {
+        eprintln!("SKIPPED: CS_KO_SERVER_1298_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut studio = studio(temp.path());
+    let id = studio.add_source(SourceKind::Server, Path::new(&dir)).unwrap();
+    scan_all(&mut studio);
+    let scan = studio.scan_of(&id).unwrap();
+    eprintln!("verdict: {}", scan.version);
+    assert_eq!(scan.version, Version::Ko1298, "{}", scan.version_detail);
+}
+
+/// Optional (T-CONV-12): the 1.298 client in `CS_KO_CLIENT_1298_DIR` is detected as ko1298. Prints only the verdict
+/// and counts.
+#[test]
+fn ko1298_stock_client_is_detected() {
+    let Some(dir) = std::env::var_os("CS_KO_CLIENT_1298_DIR") else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_1298_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut studio = studio(temp.path());
+    let id = studio.add_source(SourceKind::Client, Path::new(&dir)).unwrap();
+    scan_all(&mut studio);
+    let scan = studio.scan_of(&id).unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    for file in &scan.files {
+        *counts.entry(format!("{:?}", file.status.kind())).or_insert(0) += 1;
+    }
+    eprintln!(
+        "verdict: {}; files: {}; by status: {counts:?}",
+        scan.version,
+        scan.files.len()
+    );
+    assert_eq!(scan.version, Version::Ko1298, "{}", scan.version_detail);
+    for table in crate::version::ClientVersion::Ko1298.tables() {
+        if let Some(record) = scan.file(table.file) {
+            assert!(
+                !matches!(record.status, Status::Damaged { .. }),
+                "{}: {:?}",
+                table.file,
+                record.status
+            );
+        }
+    }
+}

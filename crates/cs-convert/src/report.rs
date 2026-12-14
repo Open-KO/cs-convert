@@ -38,6 +38,12 @@ pub struct RunOptions {
     /// CONV-056 (Q-1816): a preview's per-entry scope; never set by `convert`.
     #[serde(skip)]
     pub(crate) scope: Option<crate::pipeline::Scope>,
+    /// CONV-060: the versions used, for the report; `None` for a ko1534 client that no option overrides.
+    #[serde(skip)]
+    pub(crate) versions: Option<crate::version::VersionReport>,
+    /// CONV-050 (Q-1829): the studio's gate on the run's pool and its cancel flag; never set by `convert`.
+    #[serde(skip)]
+    pub(crate) sharing: crate::sharing::Sharing,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -119,6 +125,8 @@ pub enum WarningClass {
     KnownDefect,
     /// An input a mapping reads is absent; the documented absent value is written.
     Absent,
+    /// CONV-060: a version option the source's fingerprints contradict.
+    Version,
 }
 
 #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -181,6 +189,9 @@ pub struct Report {
     profile: Option<ProfileReport>,
     pub options: RunOptions,
     pub input: IndexCounts,
+    /// CONV-060: the client and server versions used, when either is not the plain ko1534 the profile is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) versions: Option<crate::version::VersionReport>,
     pub kinds: BTreeMap<&'static str, KindCounts>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_client: bool,
@@ -260,6 +271,7 @@ impl Report {
         Self {
             schema_version: 1,
             profile: None,
+            versions: options.versions.clone(),
             options,
             input,
             kinds,
@@ -373,6 +385,15 @@ pub(crate) struct BackupReport {
     read_trace: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     other_backups: Vec<OtherBackup>,
+    /// SVD-144: the data blocks skipped as not pages (SVD-143), by file offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped_blocks: Option<SkippedBlocks>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct SkippedBlocks {
+    count: usize,
+    offsets: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -390,6 +411,12 @@ struct BackupTable {
     /// Data pages carrying a page checksum, which is not verified.
     #[serde(skip_serializing_if = "Option::is_none")]
     unverified_checksum_pages: Option<u64>,
+    /// SVD-143, SVD-144: data pages naming the table as a database upgraded from SQL Server 2000 does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upgraded_pages: Option<u64>,
+    /// SVD-143: rows left out because a large text value of theirs could not be followed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows_failed: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -447,6 +474,8 @@ impl From<&ko_formats::server_export::BackupInventory> for BackupReport {
                     rows_read: table.rows_read,
                     pages_skipped: table.pages_skipped,
                     unverified_checksum_pages: table.unverified_checksums,
+                    upgraded_pages: table.upgraded_pages,
+                    rows_failed: table.rows_failed,
                 })
                 .collect(),
             refused: inventory
@@ -465,6 +494,10 @@ impl From<&ko_formats::server_export::BackupInventory> for BackupReport {
                     file: slash(&other.file),
                 })
                 .collect(),
+            skipped_blocks: (!inventory.skipped_blocks.is_empty()).then(|| SkippedBlocks {
+                count: inventory.skipped_blocks.len(),
+                offsets: inventory.skipped_blocks.clone(),
+            }),
         }
     }
 }

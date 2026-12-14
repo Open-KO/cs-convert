@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+cs-engine.workspace = true
 cs-formats.workspace = true
 cs-pack.workspace = true
 cs-pack-core.workspace = true
@@ -39,7 +40,6 @@ tempfile = "3.27.0"
 toml = "1.2.3"
 
 [dev-dependencies]
-cs-engine.workspace = true
 cs-ui.workspace = true
 
 [[test]]

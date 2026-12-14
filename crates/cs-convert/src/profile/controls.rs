@@ -49,6 +49,32 @@ pub(crate) fn write(
         movement.remove("npc_always_collide");
         movement.remove("npc_never_collide");
     }
+    // CONV-062: a client of another version lacks some NPC looks the 1534 lists name (the 1.298 client has no look
+    // 30200); a list keeps only the looks the package has, and each left out is a warning.
+    if context.index.version() != crate::version::ClientVersion::Ko1534
+        && let Some(looks) = &looks
+    {
+        let movement = group_mut(&mut doc, "move")?;
+        for key in ["npc_always_collide", "npc_never_collide"] {
+            let Some(Value::Array(ids)) = movement.get_mut(key) else {
+                continue;
+            };
+            ids.retain(|id| {
+                let present = id.as_integer().is_some_and(|id| looks.contains(&id));
+                if !present {
+                    report.warnings.insert(crate::report::Warning {
+                        file: "profile/controls/controls.toml".into(),
+                        class: crate::report::WarningClass::Absent,
+                        reason: format!(
+                            "move.{key}: the {} client has no looks row {id}; it is left out (CONV-062)",
+                            context.index.version()
+                        ),
+                    });
+                }
+                present
+            });
+        }
+    }
     for (group, key, id, expected) in [
         ("controls", "move_marker", 30001, "fx/target_pointer.fxb"),
         ("aim", "circle_effect", 30002, "fx/zone_pointer.fxb"),

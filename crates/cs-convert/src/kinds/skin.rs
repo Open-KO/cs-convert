@@ -1,6 +1,8 @@
 //! MAP-064 geometry shared by visible parts and MAP-065 collision parts.
 
-use std::{collections::BTreeMap, fs::File};
+use std::collections::BTreeMap;
+
+use crate::index::DataFile;
 
 use cs_formats::{
     character::part::{self, PartData, PartJoint, PartPrimitive},
@@ -31,7 +33,7 @@ impl Format for CollisionSkinFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Skin>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Skin>> {
         let data = Skin::read(file)?;
         Ok(Parsed {
             known_defects: skin_warnings(std::slice::from_ref(&data)),
@@ -58,7 +60,7 @@ impl Format for SkinSetFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<SkinSet>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<SkinSet>> {
         let data = SkinSet::read(file)?;
         Ok(Parsed {
             known_defects: skin_warnings(&data.lods),

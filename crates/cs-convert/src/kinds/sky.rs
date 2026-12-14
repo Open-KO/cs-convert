@@ -1,6 +1,8 @@
 //! Stock sky schedules and the weather shared by their environments (MAP-180 through MAP-185).
 
-use std::{f32::consts::PI, fs::File};
+use std::f32::consts::PI;
+
+use crate::index::DataFile;
 
 use cs_formats::environment::{
     self, Change, Colour, Environment, Fog, FogMeasure, FogMode, Initial, LightColours, Lightning, Lights,
@@ -47,7 +49,7 @@ impl Format for SkyFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = Sky::from_slice(&zones::read_bytes(file)?)?;
         let references = data
             .textures()
@@ -61,6 +63,16 @@ impl Format for SkyFormat {
             references,
             known_defects: Vec::new(),
         })
+    }
+
+    fn conversion_warnings(&self, _: &str, _: &Sky, context: &ConversionContext<'_>) -> Vec<String> {
+        if PETAL_TEXTURES
+            .into_iter()
+            .all(|path| texture::referenced_asset_id(context, path, None).is_ok_and(|id| id.is_some()))
+        {
+            return Vec::new();
+        }
+        vec!["CONV-062: the petal textures are absent; the weather has no petals".into()]
     }
 
     fn convert(&self, source: &str, data: &Sky, context: &ConversionContext<'_>) -> FormatResult<Converted> {
@@ -128,10 +140,13 @@ pub(crate) fn environment(
         .map(schedule_change)
         .collect::<FormatResult<Vec<_>>>()?;
     let snow_texture = texture_id(SNOW_TEXTURE)?;
+    // CONV-062: a client without the petal textures (the 1.298 client) has no petals: the presets show none, and
+    // the list the format requires names the snow texture, which no preset then draws with petals.
     let petal_textures = PETAL_TEXTURES
         .into_iter()
-        .map(texture_id)
-        .collect::<FormatResult<_>>()?;
+        .map(&texture_id)
+        .collect::<FormatResult<Vec<_>>>()
+        .ok();
     Ok(Environment {
         format: environment::FORMAT_VERSION,
         sky,
@@ -224,7 +239,9 @@ fn schedule_change(change: &SkyChange) -> FormatResult<Change> {
     })
 }
 
-fn weather(snow_texture: String, petal_textures: Vec<String>) -> Weather {
+fn weather(snow_texture: String, petal_textures: Option<Vec<String>>) -> Weather {
+    let petals = petal_textures.is_some();
+    let petal_textures = petal_textures.unwrap_or_else(|| vec![snow_texture.clone()]);
     Weather {
         box_size: 20.0,
         fade_in: 10.0,
@@ -267,11 +284,11 @@ fn weather(snow_texture: String, petal_textures: Vec<String>) -> Weather {
             .into_iter()
             .map(|(above, textures)| WeatherClouds { above, textures })
             .collect(),
-        presets: presets(),
+        presets: presets(petals),
     }
 }
 
-fn presets() -> Vec<Preset> {
+fn presets(with_petals: bool) -> Vec<Preset> {
     use environment::Role::{Base, Clear, Wet};
     let rain = Rain {
         density: [0.0, 0.03],
@@ -287,17 +304,17 @@ fn presets() -> Vec<Preset> {
         drift_random: [3.0, 0.0],
         size: [0.1, 0.1],
     };
-    let petals = Petals {
+    let petals = with_petals.then_some(Petals {
         density: [0.0, 0.009],
         size: [0.2, 0.1],
         fall: [0.8, 0.0],
-    };
+    });
     [
         (1, Base, 100.0, 0.01, [0.5, 0.5], None, None, None),
         (2, Wet, 70.0, 0.01, [0.25, 0.75], Some(rain), None, None),
         (3, Wet, 70.0, 0.01, [0.25, 0.75], None, Some(snow), None),
-        (4, Clear, 70.0, 0.01, [1.0, 0.0], None, None, Some(petals)),
-        (5, Wet, 70.0, 0.004, [1.0, 0.0], Some(rain), None, Some(petals)),
+        (4, Clear, 70.0, 0.01, [1.0, 0.0], None, None, petals),
+        (5, Wet, 70.0, 0.004, [1.0, 0.0], Some(rain), None, petals),
     ]
     .into_iter()
     .map(|(id, role, max, scale, visibility, rain, snow, petals)| Preset {

@@ -1,6 +1,8 @@
 //! The entry points implemented by each stock format.
 
-use std::{any::Any, collections::BTreeMap, error::Error, fs::File};
+use std::{any::Any, collections::BTreeMap, error::Error};
+
+use crate::index::DataFile;
 
 use cs_pack_core::AssetId;
 use serde_json::Value;
@@ -96,10 +98,10 @@ pub trait Format: Send + Sync + 'static {
     /// by directory membership or a filename pattern.
     fn roots(&self, index: &ClientIndex) -> Vec<String>;
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>>;
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>>;
 
     /// Read a source whose references or layout depend on its client-relative path.
-    fn read_named(&self, _source: &str, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read_named(&self, _source: &str, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         self.read(file)
     }
 
@@ -140,14 +142,14 @@ pub(crate) struct ErasedParsed {
 pub(crate) trait RegisteredFormat: Send + Sync {
     fn kind(&self) -> &'static str;
     fn roots(&self, index: &ClientIndex) -> Vec<String>;
-    fn read(&self, source: &str, file: File) -> FormatResult<ErasedParsed>;
+    fn read(&self, source: &str, file: DataFile) -> FormatResult<ErasedParsed>;
     fn convert(
         &self,
         source: &str,
         parsed: &ErasedParsed,
         context: &ConversionContext<'_>,
     ) -> FormatResult<(Converted, Vec<String>)>;
-    fn inspect(&self, source: &str, file: File) -> FormatResult<Value>;
+    fn inspect(&self, source: &str, file: DataFile) -> FormatResult<Value>;
 }
 
 impl<F: Format> RegisteredFormat for F {
@@ -159,7 +161,7 @@ impl<F: Format> RegisteredFormat for F {
         Format::roots(self, index)
     }
 
-    fn read(&self, source: &str, file: File) -> FormatResult<ErasedParsed> {
+    fn read(&self, source: &str, file: DataFile) -> FormatResult<ErasedParsed> {
         let Parsed {
             data,
             references,
@@ -187,7 +189,7 @@ impl<F: Format> RegisteredFormat for F {
         Ok((converted, self.conversion_warnings(source, data, context)))
     }
 
-    fn inspect(&self, source: &str, file: File) -> FormatResult<Value> {
+    fn inspect(&self, source: &str, file: DataFile) -> FormatResult<Value> {
         Format::inspect(self, &self.read_named(source, file)?.data)
     }
 }

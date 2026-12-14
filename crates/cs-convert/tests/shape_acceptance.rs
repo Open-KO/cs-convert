@@ -74,7 +74,7 @@ impl Format for FixtureResource {
         vec!["start.fixture".into()]
     }
 
-    fn read(&self, _: fs::File) -> FormatResult<Parsed<()>> {
+    fn read(&self, _: cs_convert::index::DataFile) -> FormatResult<Parsed<()>> {
         Ok(Parsed {
             data: (),
             references: Vec::new(),
@@ -82,7 +82,7 @@ impl Format for FixtureResource {
         })
     }
 
-    fn read_named(&self, source: &str, file: fs::File) -> FormatResult<Parsed<()>> {
+    fn read_named(&self, source: &str, file: cs_convert::index::DataFile) -> FormatResult<Parsed<()>> {
         let mut parsed = self.read(file)?;
         if source == "start.fixture" {
             parsed.references.push("FX\\Example\\Demo.N3Shape".into());
@@ -362,7 +362,7 @@ impl Format for BundleRoot {
         vec!["start.bundleroot".into()]
     }
 
-    fn read(&self, _: fs::File) -> FormatResult<Parsed<()>> {
+    fn read(&self, _: cs_convert::index::DataFile) -> FormatResult<Parsed<()>> {
         Ok(Parsed {
             data: (),
             references: vec!["FX\\Mesh.fxb".into()],

@@ -1,6 +1,6 @@
 //! Stock effect bundles (MAP-150 through MAP-159).
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::{
     effect::{
@@ -45,7 +45,7 @@ impl Format for EffectFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<FxBundle>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<FxBundle>> {
         let data = FxBundle::read(file)?;
         let mut known_defects = Vec::new();
         if matches!(data.version, 1 | 2) && data.slots.len() < 26 {

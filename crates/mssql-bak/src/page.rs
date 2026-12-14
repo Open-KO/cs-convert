@@ -30,6 +30,12 @@ const FLAG_TORN_BITS: u16 = 0x100;
 /// Flag bit: the torn-bits field holds a page checksum.
 const FLAG_CHECKSUM: u16 = 0x200;
 
+/// The page types SQL Server's published page anatomy names (see the README): a block whose header names another
+/// type is not a page (SVD-143).
+const KNOWN_KINDS: [u8; 16] = [1, 2, 3, 4, 7, 8, 9, 10, 11, 13, 15, 16, 17, 18, 19, 20];
+/// Pages per extent: a full backup copies whole extents, so a page keeps its place within its extent.
+const EXTENT_PAGES: u64 = 8;
+
 /// Page types this reader names.
 pub(crate) mod kind {
     pub const DATA: u8 = 1;
@@ -199,12 +205,15 @@ pub(crate) struct PageStore {
     index: HashMap<PageId, Location>,
     /// Pages written as all zeros (never formatted), counted for diagnostics.
     pub empty_pages: usize,
+    /// The file offsets of the 8 KB blocks of the data streams that failed the page checks: skipped, never read.
+    pub skipped_blocks: Vec<u64>,
 }
 
 impl PageStore {
     pub fn build(source: Source, streams: Vec<DataStream>) -> Result<Self> {
         let mut index = HashMap::new();
         let mut empty_pages = 0;
+        let mut skipped_blocks = Vec::new();
         for (stream_index, stream) in streams.iter().enumerate() {
             let start = stream.start().unwrap_or(0);
             let pad = (SECTOR as u64 - start % SECTOR as u64) % SECTOR as u64;
@@ -233,25 +242,24 @@ impl PageStore {
                 if header.iter().all(|&b| b == 0) {
                     let mut page = vec![0u8; PAGE_SIZE];
                     stream.read_at(&source, offset, &mut page)?;
-                    if page.iter().any(|&b| b != 0) {
-                        return Err(Error::malformed(format!(
-                            "page at stream offset {offset} has an empty header but data"
-                        )));
+                    if page.iter().all(|&b| b == 0) {
+                        empty_pages += 1;
+                        continue;
                     }
-                    empty_pages += 1;
-                    continue;
-                }
-                if header[0] != 1 {
-                    return Err(Error::unsupported(format!(
-                        "data stream holds no SQL Server page at offset {offset} (header version {}): \
-                         a compressed or encrypted backup, or an unknown layout",
-                        header[0]
-                    )));
                 }
                 let id = PageId {
                     page: le32(&header, 32),
                     file: le16(&header, 36),
                 };
+                // SVD-143 (Q-1830): a block that is not a page (wrong header version, a page type no published
+                // source names, or a page id out of its place in its extent) is skipped and counted, never read.
+                if header[0] != 1
+                    || !KNOWN_KINDS.contains(&header[1])
+                    || u64::from(id.page) % EXTENT_PAGES != n % EXTENT_PAGES
+                {
+                    skipped_blocks.push(stream.file_offset(offset));
+                    continue;
+                }
                 let location = Location {
                     stream: stream_index,
                     offset,
@@ -273,6 +281,7 @@ impl PageStore {
             streams,
             index,
             empty_pages,
+            skipped_blocks,
         })
     }
 

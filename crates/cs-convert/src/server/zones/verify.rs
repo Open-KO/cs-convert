@@ -174,7 +174,8 @@ pub fn check_spawns(
         let reg_time = int_cell(npcpos, row, "RegTime");
         let npc_id_i32 = int_cell(npcpos, row, "NpcID");
         let zone_id_i32 = int_cell(npcpos, row, "ZoneID");
-        if !matches!(act_type, 0..=3 | 100..=103)
+        // SVD-112 (Q-1836): 4 and 104 reach here only from a ko1298 source, as standing spawns.
+        if !matches!(act_type, 0..=4 | 100..=104)
             || !(0..=2).contains(&regen_type)
             || !(1..=1_000).contains(&num_npc)
             || !(0..=86_400).contains(&reg_time)

@@ -1477,7 +1477,9 @@ fn convert_spawns(
             });
         };
 
-        if !matches!(act_type, 0..=3 | 100..=103) {
+        // SVD-112 (Q-1836): the export reader keeps ActType 4 and 104 only from a ko1298 source, whose server has no
+        // movement for move type 4: those spawns stand.
+        if !matches!(act_type, 0..=4 | 100..=104) {
             skip(format!("unknown ActType {act_type}"));
             continue;
         }
@@ -1527,7 +1529,7 @@ fn convert_spawns(
 
         let move_code = act_type % 100;
         let movement = match move_code {
-            0 => "stand",
+            0 | 4 => "stand",
             1 => "wander",
             2 => "path_loop",
             3 => "path_once",

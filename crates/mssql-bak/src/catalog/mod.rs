@@ -35,8 +35,12 @@ pub enum Flavour {
 pub(crate) enum Owner {
     /// SQL Server 2000: the header's object id is the table's (a heap's pages have index id 0).
     Object(i32),
-    /// SQL Server 2005 and later: the header names the allocation unit.
+    /// SQL Server 2005 and later: the header names the allocation unit (the catalog's own tables).
     Unit(u64),
+    /// SQL Server 2005 and later, a user table: the header names the allocation unit, or, in a database upgraded from
+    /// SQL Server 2000, still names the table's object id and index id as SQL Server 2000 did (SVD-143, Q-1832; Paul
+    /// Randal, "Inside the Storage Engine: Anatomy of a page", see the README).
+    Table { unit: u64, object: i32 },
 }
 
 impl Owner {
@@ -45,7 +49,28 @@ impl Owner {
         match self {
             Owner::Object(id) => le32(header, 24) == id as u32 && (!heap || le16(header, 6) == 0),
             Owner::Unit(unit) => header_allocation_unit(header) == unit,
+            Owner::Table { unit, .. } => {
+                header_allocation_unit(header) == unit || self.upgraded(header, heap)
+            }
         }
+    }
+
+    /// Whether a page header names this table only as a database upgraded from SQL Server 2000 does: by the table's
+    /// object id (and, asked with `heap`, index id 0), not by its allocation unit.
+    pub(crate) fn upgraded(self, header: &[u8], heap: bool) -> bool {
+        match self {
+            Owner::Table { unit, object } => {
+                header_allocation_unit(header) != unit
+                    && le32(header, 24) == object as u32
+                    && (!heap || le16(header, 6) == 0)
+            }
+            Owner::Object(_) | Owner::Unit(_) => false,
+        }
+    }
+
+    /// Whether the owner is of SQL Server 2005 or later.
+    pub(crate) fn later(self) -> bool {
+        !matches!(self, Owner::Object(_))
     }
 }
 
@@ -53,7 +78,7 @@ impl std::fmt::Display for Owner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Owner::Object(id) => write!(f, "object {id}"),
-            Owner::Unit(unit) => write!(f, "allocation unit {unit}"),
+            Owner::Unit(unit) | Owner::Table { unit, .. } => write!(f, "allocation unit {unit}"),
         }
     }
 }

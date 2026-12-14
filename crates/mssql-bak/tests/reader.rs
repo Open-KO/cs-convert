@@ -5,12 +5,13 @@ use mssql_bak::{
     Backup, Database, ErrorKind, Flavour, Refusal, SqlType, Storage, Value,
     fixture::{
         ColumnSpec, ContainerOptions, DatabaseSpec, HeapColumn, PageSpec, TableSpec, TableStorage, container,
-        data_record, forwarding_stub, pid, record_of_type, small_lob_record, software_major_for,
+        data_record, forwarding_stub, pid, record_of_type, small_lob_record, software_major_for, stream_of,
         text_pointer, utf16,
     },
 };
 
 const CP1252_COLLATION: u32 = 0x3400_D008;
+const PAGE: usize = 8192;
 
 fn col(name: &str, xtype: u8, length: i16, colid: i16, xoffset: i16) -> ColumnSpec {
     ColumnSpec::new(name, xtype, length, colid, xoffset)
@@ -293,7 +294,22 @@ fn reads_the_container_and_catalog() {
         assert_eq!(info.format_logical_block, 1024);
         let (pages, empty) = backup.page_counts();
         assert!(pages > 10);
-        assert_eq!(empty, 2);
+        // The never-formatted pages: the gaps inside the extents and the two the stream ends with.
+        let stream = standard_at(version).data_stream();
+        let zeros = |pages: &[u8]| {
+            pages
+                .chunks(PAGE)
+                .filter(|page| page.iter().all(|&b| b == 0))
+                .count()
+        };
+        // SQL Server 2019 and 2022 repeat the first 16 pages in a second data stream.
+        let repeated = if software_major_for(version) >= 15 {
+            zeros(&stream[..16 * PAGE])
+        } else {
+            0
+        };
+        assert!(zeros(&stream) >= 2);
+        assert_eq!(empty, zeros(&stream) + repeated);
         let database = backup.database().unwrap();
         assert_eq!(database.version(), (version == 539).then_some(539));
         if version == 539 {
@@ -587,12 +603,11 @@ fn refuses_striped_and_spanning_backups() {
 
     // One stripe of a striped backup: the other file holds the boot page.
     let pages = standard().build_pages();
-    let stripe: Vec<u8> = pages
-        .iter()
+    let stripe: Vec<Vec<u8>> = pages
+        .into_iter()
         .filter(|p| p[32..36] != 9u32.to_le_bytes())
-        .flatten()
-        .copied()
         .collect();
+    let stripe = stream_of(&stripe);
     let backup = open(container(&stripe, ContainerOptions::default()));
     let error = backup.database().err().expect("stripe refused");
     assert_eq!(error.refusal(), Some(Refusal::Striped));
@@ -742,20 +757,72 @@ fn refuses_files_that_are_not_backups() {
 
 #[test]
 fn refuses_unknown_text_structures() {
-    for version in FLAVOURS {
-        let mut db = standard_at(version);
-        for page in &mut db.pages {
-            if page.id == pid(47) {
-                page.records[1] = Some(small_lob_record(0x12, b"0123456789", 5));
+    // A root of structure type 4, whose layout no published description gives; a root of type 5 whose bytes are
+    // not a tree's root (no links).
+    for (structure, expected) in [(4, "structure type 4"), (5, "holds 0 of at most")] {
+        for version in FLAVOURS {
+            let mut db = standard_at(version);
+            for page in &mut db.pages {
+                if page.id == pid(47) {
+                    page.records[1] = Some(small_lob_record(0x12, b"0123456789", structure));
+                }
             }
+            let backup = open(build(&db, ContainerOptions::default()));
+            let database = backup.database().unwrap();
+            let error = database
+                .scan(database.table("LOBS").unwrap(), |_| Ok(()))
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(error.refusal(), Some(Refusal::TextTree));
+            assert!(error.message().contains(expected), "{error}");
         }
-        let backup = open(build(&db, ContainerOptions::default()));
+    }
+}
+
+/// SVD-143 (Q-1830): blocks of the data stream that are not pages (a header version other than 1, a page type no
+/// published source names, a page id out of its place in its extent) are skipped and counted with their offsets,
+/// never read; the tables read as before.
+#[test]
+fn skips_and_counts_blocks_that_are_not_pages() {
+    for version in FLAVOURS {
+        let db = standard_at(version);
+        let mut data = db.data_stream();
+        let blocks = data.len() / PAGE;
+        // The stream ends with two never-formatted pages; append three blocks that are not pages after them.
+        let mut stale = vec![0x5a_u8; PAGE];
+        stale[0] = 0x22;
+        let mut unknown_kind = vec![0u8; PAGE];
+        unknown_kind[0] = 1;
+        unknown_kind[1] = 101;
+        // A copy of page 0 whose page id is not the id of its place (block `blocks + 2`) within an extent.
+        let mut misplaced = data[..PAGE].to_vec();
+        misplaced[32..36].copy_from_slice(&(blocks as u32 + 3).to_le_bytes());
+        for block in [&stale, &unknown_kind, &misplaced] {
+            data.extend_from_slice(block);
+        }
+        let backup = open(container(
+            &data,
+            ContainerOptions {
+                software_major: Some(software_major_for(version)),
+                ..ContainerOptions::default()
+            },
+        ));
+        let skipped = backup.skipped_blocks();
+        assert_eq!(skipped.len(), 3, "{version}");
+        assert!(
+            skipped.windows(2).all(|pair| pair[1] - pair[0] == PAGE as u64),
+            "{version}"
+        );
+        let reference = open(build(&db, ContainerOptions::default()));
+        assert!(reference.skipped_blocks().is_empty());
+        assert_eq!(backup.page_counts(), reference.page_counts(), "{version}");
         let database = backup.database().unwrap();
-        let error = database
-            .scan(database.table("LOBS").unwrap(), |_| Ok(()))
-            .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert!(error.message().contains("structure type 5"), "{error}");
+        let reference_database = reference.database().unwrap();
+        assert_eq!(
+            rows(&database, "TYPES"),
+            rows(&reference_database, "TYPES"),
+            "{version}"
+        );
     }
 }
 

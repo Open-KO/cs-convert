@@ -10,9 +10,18 @@ use std::{
     ffi::OsString,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
+
+use cs_engine::assets::RuntimeProfile;
+use cs_render::wgpu;
+use cs_viewer::ViewportConfig;
 
 use cs_formats::layout::registry::{self as windows, WindowLayout};
 use cs_profile::engine::hud::WindowRole;
@@ -20,7 +29,10 @@ use cs_viewer::viewport::{Clip, Look, Subject, ZoneView};
 use serde::Deserialize;
 
 use super::{Entry, Source, SourceKind, Studio, Workspace};
-use crate::plugin::Registry;
+use crate::{
+    plugin::Registry,
+    sharing::{Gate, Sharing, limit_beside_preview},
+};
 
 /// The kinds a layout window or HUD preview converts: the layouts, the UI table that registers them, the texts.
 const LAYOUT_KINDS: &[&str] = &["uif", "ui_table", "strings"];
@@ -300,6 +312,16 @@ fn new_folder(workspace: &Workspace) -> io::Result<PathBuf> {
 
 /// Converts `request` into a new preview folder of `workspace` with `convert`'s own code, and settles what to show.
 pub fn convert(registry: &Registry, workspace: &Workspace, request: &PreviewRequest) -> Preview {
+    convert_shared(registry, workspace, request, Sharing::default())
+}
+
+/// As [`convert`], sharing the machine as `sharing` says: a set cancel flag stops the conversion at its next batch.
+pub(crate) fn convert_shared(
+    registry: &Registry,
+    workspace: &Workspace,
+    request: &PreviewRequest,
+    sharing: Sharing,
+) -> Preview {
     let failed = |line: String| Preview {
         title: request.title.clone(),
         package: None,
@@ -311,7 +333,12 @@ pub fn convert(registry: &Registry, workspace: &Workspace, request: &PreviewRequ
         Ok(out) => out,
         Err(error) => return failed(format!("cannot make a preview folder: {error}")),
     };
-    let result = crate::cli::convert_scoped(registry, request.convert_args(&out), request.pipeline_scope());
+    let result = crate::cli::convert_scoped(
+        registry,
+        request.convert_args(&out),
+        request.pipeline_scope(),
+        sharing,
+    );
     let mut report = report_lines(&out.join("report.json"));
     let code = match result {
         Ok(code) => code,
@@ -504,30 +531,238 @@ pub fn zone_ids(package: &Path) -> Result<Vec<u32>, String> {
     Ok(zones.row.into_iter().map(|row| row.id).collect())
 }
 
-/// A preview converting on a thread of its own.
-pub struct PreviewJob {
-    handle: JoinHandle<Preview>,
+/// What the preview worker gives back for a request.
+#[derive(Debug)]
+pub enum Outcome {
+    /// The preview converted (or failed to); with a package, `config` is the package opened for the viewport, or why
+    /// it does not open.
+    Converted {
+        preview: Preview,
+        config: Option<Result<Box<ViewportConfig>, String>>,
+    },
+    /// The request was cancelled, or a newer one replaced it before it finished.
+    Cancelled,
 }
 
-impl PreviewJob {
-    pub fn start(registry: Arc<Registry>, workspace: Workspace, request: PreviewRequest) -> Self {
+/// A request's answer from the preview worker.
+#[derive(Debug)]
+pub struct Finished {
+    /// The request's number, from [`PreviewWorker::request`].
+    pub id: u64,
+    pub outcome: Outcome,
+    /// How long the conversion took on the worker.
+    pub converted_in: Duration,
+}
+
+/// A test's hook on the preview worker.
+pub(crate) type JobHook = Arc<dyn Fn(u64) + Send + Sync>;
+
+struct Job {
+    id: u64,
+    request: PreviewRequest,
+    cancel: Arc<AtomicBool>,
+}
+
+/// CONV-050 (Q-1829): previews' own worker thread, separate from the scan's pool. A request starts converting at once,
+/// scan or no scan; the newest request wins (an older one still converting is cancelled at its next batch, and one
+/// not yet started never starts). While a preview converts, the scan pool's gate keeps at most (cores − 2) threads at
+/// work, at least 1. The worker also opens the converted package for the viewport and reads its runtime profile, and
+/// removes older preview folders, so the window's thread reads no file.
+pub struct PreviewWorker {
+    jobs: Option<mpsc::Sender<Job>>,
+    results: mpsc::Receiver<Finished>,
+    /// The newest request and its cancel flag, until its answer is taken.
+    current: Option<(u64, Arc<AtomicBool>)>,
+    next: u64,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl PreviewWorker {
+    /// Starts the worker on `workspace`. Preview folders a previous window left are removed first. While a preview
+    /// converts, `scan_gate` (the scan pool's gate) is lowered to [`limit_beside_preview`] of `cores`.
+    pub fn start(registry: Arc<Registry>, workspace: Workspace, scan_gate: Arc<Gate>, cores: usize) -> Self {
+        Self::start_with_hook(registry, workspace, scan_gate, cores, None)
+    }
+
+    /// As [`Self::start`]; `hook` is called on the worker with each request's number once the scan's gate is lowered,
+    /// before the request converts (a test's slow start).
+    pub(crate) fn start_with_hook(
+        registry: Arc<Registry>,
+        workspace: Workspace,
+        scan_gate: Arc<Gate>,
+        cores: usize,
+        hook: Option<JobHook>,
+    ) -> Self {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (outbox, results) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("cs-convert preview".into())
+            .spawn(move || {
+                let _ = clear_previews(&workspace, None);
+                // The package last answered, which the window may be showing.
+                let mut shown = None;
+                while let Ok(mut job) = inbox.recv() {
+                    // The newest request wins: older ones waiting are answered as cancelled, unstarted.
+                    while let Ok(newer) = inbox.try_recv() {
+                        let _ = outbox.send(Finished {
+                            id: job.id,
+                            outcome: Outcome::Cancelled,
+                            converted_in: Duration::ZERO,
+                        });
+                        job = newer;
+                    }
+                    let finished = run_job(
+                        &registry,
+                        &workspace,
+                        &scan_gate,
+                        cores,
+                        job,
+                        hook.as_ref(),
+                        &mut shown,
+                    );
+                    if outbox.send(finished).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("the preview thread starts");
         Self {
-            handle: std::thread::spawn(move || convert(&registry, &workspace, &request)),
+            jobs: Some(jobs),
+            results,
+            current: None,
+            next: 0,
+            handle: Some(handle),
         }
     }
 
-    pub fn is_finished(&self) -> bool {
-        self.handle.is_finished()
+    /// Asks for a preview; a request still converting is cancelled. Returns the request's number.
+    pub fn request(&mut self, request: PreviewRequest) -> u64 {
+        self.cancel();
+        self.next += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.current = Some((self.next, Arc::clone(&cancel)));
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job {
+                id: self.next,
+                request,
+                cancel,
+            });
+        }
+        self.next
     }
 
-    /// Waits for the conversion.
-    pub fn join(self) -> Preview {
-        self.handle.join().unwrap_or_else(|_| Preview {
-            title: String::new(),
-            package: None,
-            subject: Err("The preview stopped unexpectedly.".into()),
-            code: 1,
-            report: vec!["The preview stopped unexpectedly.".into()],
+    /// Cancels the newest request; its answer comes back as [`Outcome::Cancelled`] unless it had already finished.
+    pub fn cancel(&self) {
+        if let Some((_, cancel)) = &self.current {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the newest request is still waiting for its answer.
+    pub fn busy(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// The newest request's answer, once it is there; older answers are dropped. Never waits.
+    pub fn poll(&mut self) -> Option<Finished> {
+        while let Ok(finished) = self.results.try_recv() {
+            if let Some(answer) = self.take(finished) {
+                return Some(answer);
+            }
+        }
+        None
+    }
+
+    /// Waits for the newest request's answer (for callers without frames); `None` when nothing is asked.
+    pub fn wait(&mut self) -> Option<Finished> {
+        while self.current.is_some() {
+            let finished = self.results.recv().ok()?;
+            if let Some(answer) = self.take(finished) {
+                return Some(answer);
+            }
+        }
+        None
+    }
+
+    fn take(&mut self, finished: Finished) -> Option<Finished> {
+        let newest = self.current.as_ref().is_some_and(|(id, _)| *id == finished.id);
+        newest.then(|| {
+            self.current = None;
+            finished
         })
     }
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        self.cancel();
+        self.jobs = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// One request on the worker: converts with the scan's gate lowered, then opens the package. Every preview folder but
+/// the one answered last (`shown`) is removed.
+fn run_job(
+    registry: &Registry,
+    workspace: &Workspace,
+    scan_gate: &Gate,
+    cores: usize,
+    job: Job,
+    hook: Option<&JobHook>,
+    shown: &mut Option<PathBuf>,
+) -> Finished {
+    let cancelled = |converted_in| Finished {
+        id: job.id,
+        outcome: Outcome::Cancelled,
+        converted_in,
+    };
+    scan_gate.set_limit(limit_beside_preview(cores));
+    if let Some(hook) = hook {
+        hook(job.id);
+    }
+    // A request cancelled before it started never converts.
+    if job.cancel.load(Ordering::Relaxed) {
+        scan_gate.set_limit(cores);
+        let _ = clear_previews(workspace, shown.as_deref());
+        return cancelled(Duration::ZERO);
+    }
+    let started = Instant::now();
+    let sharing = Sharing {
+        gate: None,
+        cancel: Some(Arc::clone(&job.cancel)),
+    };
+    let preview = convert_shared(registry, workspace, &job.request, sharing);
+    let converted_in = started.elapsed();
+    scan_gate.set_limit(cores);
+    if job.cancel.load(Ordering::Relaxed) {
+        let _ = clear_previews(workspace, shown.as_deref());
+        return cancelled(converted_in);
+    }
+    let config = match (&preview.package, &preview.subject) {
+        (Some(package), Ok(_)) => Some(open_package(package).map(Box::new)),
+        _ => None,
+    };
+    let _ = clear_previews(workspace, preview.package.as_deref());
+    shown.clone_from(&preview.package);
+    Finished {
+        id: job.id,
+        outcome: Outcome::Converted { preview, config },
+        converted_in,
+    }
+}
+
+/// The viewport configuration of a folder package, read as the viewer reads one in developer mode, with its runtime
+/// profile loaded (so the viewport's creation reads no profile).
+pub fn open_package(package: &Path) -> Result<ViewportConfig, String> {
+    let opened = cs_viewer::package::open_folder(package, cs_pack::cs_pack_core::Limits::default())
+        .map_err(|error| format!("The preview package does not open: {error}"))?;
+    let mut config = ViewportConfig::new(opened, wgpu::TextureFormat::Rgba8UnormSrgb)
+        .map_err(|error| format!("The viewport settings do not load: {error}"))?;
+    let profile = RuntimeProfile::load(&config.package.resolver, &config.profile_overrides)
+        .map_err(|error| format!("The preview package's profile does not load: {error}"))?;
+    config.profile = Some(profile);
+    Ok(config)
 }

@@ -32,7 +32,7 @@ pub use catalog::{Column, Compression, Flavour, Storage, Table};
 pub use error::{Error, ErrorKind, Refusal, Result};
 pub use mtf::MtfDate;
 pub use page::PageId;
-pub use table::ScanStats;
+pub use table::{FailedRow, ScanStats};
 pub use value::{SqlType, Value};
 pub use version::SQL_SERVER_2000_VERSION;
 
@@ -72,6 +72,12 @@ impl Backup {
     /// The number of data file pages in the backup, and the number written as zeros (never formatted).
     pub fn page_counts(&self) -> (usize, usize) {
         (self.store.page_count(), self.store.empty_pages)
+    }
+
+    /// SVD-143, SVD-144: the file offsets of the 8 KB blocks of the database's data that are not pages (they fail
+    /// the page checks), skipped and never read.
+    pub fn skipped_blocks(&self) -> &[u64] {
+        &self.store.skipped_blocks
     }
 
     /// Reads the catalog, and for SQL Server 2000 the boot page. Refuses releases other than SQL Server 2000 and 2008
@@ -140,7 +146,22 @@ impl Database<'_> {
     /// enters the read trace before any record is decoded.
     pub fn scan(&self, table: &Table, visit: impl FnMut(Vec<Value>) -> Result<()>) -> Result<ScanStats> {
         self.trace.borrow_mut().insert(table.name.clone());
-        table::scan(self.store, table, visit)
+        table::scan(self.store, table, visit, |row| {
+            Err(Error::refused(Refusal::TextTree, row.reason))
+        })
+    }
+
+    /// As [`Database::scan`], except that a row with a text, ntext or image value stored as a text tree the reader
+    /// cannot follow goes to `failed` with its other cells (the value NULL) and the scan goes on (SVD-143, Q-1832,
+    /// Q-1836).
+    pub fn scan_with_failed_rows(
+        &self,
+        table: &Table,
+        visit: impl FnMut(Vec<Value>) -> Result<()>,
+        failed: impl FnMut(FailedRow) -> Result<()>,
+    ) -> Result<ScanStats> {
+        self.trace.borrow_mut().insert(table.name.clone());
+        table::scan(self.store, table, visit, failed)
     }
 
     /// The read trace: the names of the tables whose records [`Database::scan`] was asked to decode, sorted. The

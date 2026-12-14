@@ -1,6 +1,6 @@
 //! MAP-170 sound and music sources for the packer's Opus encoder.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_pack_core::{AssetId, AssetKind, Role};
 use ko_formats::audio::{Sound, SoundTable, read_sound_bytes};
@@ -41,11 +41,11 @@ impl Format for SoundFileFormat {
             .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         self.read_named("", file)
     }
 
-    fn read_named(&self, source: &str, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read_named(&self, source: &str, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let bytes = read_sound_bytes(file)?;
         let mut known_defects = Vec::new();
         let (format, metadata, wav) = match Sound::from_slice(&bytes)? {
@@ -164,6 +164,7 @@ impl MappedSound {
         // CONV-020 (Q-1212): a WAV and an MP3 of one stem would give one asset ID, which fails the conversion.
         if suffix == "mp3"
             && let Some(wav) = index.lookup(&format!("{stem}.wav"))
+            && !index.superseded().contains(wav.key())
         {
             return Err(format!("CONV-020: {source} and {} give one asset ID", wav.key()).into());
         }

@@ -1,9 +1,8 @@
 //! MAP-327 looks table sources and generated character descriptors.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::index::DataFile;
 
 use cs_formats::character::descriptor::{self, Character};
 use cs_pack_core::{AssetId, AssetKind, Role};
@@ -391,11 +390,11 @@ impl Format for LooksFormat {
             .collect()
     }
 
-    fn read(&self, _: File) -> FormatResult<Parsed<LooksTable>> {
+    fn read(&self, _: DataFile) -> FormatResult<Parsed<LooksTable>> {
         Err("looks tables require a source name".into())
     }
 
-    fn read_named(&self, source: &str, file: File) -> FormatResult<Parsed<LooksTable>> {
+    fn read_named(&self, source: &str, file: DataFile) -> FormatResult<Parsed<LooksTable>> {
         let player = match source.rsplit('/').next() {
             Some("upc_defaultlooks.tbl") => true,
             Some("npc_looks.tbl") => false,

@@ -1,6 +1,6 @@
 //! MAP-068 character descriptors and dependency roots.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::character::{
     clips::ClipTable,
@@ -42,7 +42,7 @@ impl Format for CharacterFormat {
         crate::looks::whole_character_references(index)
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<StockCharacter>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<StockCharacter>> {
         let data = StockCharacter::read(file)?;
         let references = std::iter::once(&data.skeleton)
             .chain(&data.parts)
@@ -306,7 +306,7 @@ mod tests {
         std::fs::write(root.join("Rig.N3Joint"), rig()).unwrap();
         std::fs::write(root.join("Rigid.N3Chr"), character()).unwrap();
         let index = ClientIndex::build(directory.path()).unwrap();
-        let open = |path: &str| File::open(directory.path().join(path)).unwrap();
+        let open = |path: &str| DataFile::from(std::fs::File::open(directory.path().join(path)).unwrap());
         let rig = index.lookup("demo\\rig.n3joint").unwrap().key().to_owned();
         let source = index.lookup("demo\\rigid.n3chr").unwrap().key().to_owned();
         let parsed: BTreeMap<String, ErasedParsed> = BTreeMap::from([

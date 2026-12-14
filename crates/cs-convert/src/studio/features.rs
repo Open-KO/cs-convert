@@ -1,6 +1,6 @@
 //! CONV-054: the game features, what each needs, and whether a source or the current choices supply it.
 
-use std::{collections::BTreeSet, fmt};
+use std::{borrow::Borrow, collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +8,7 @@ use super::{
     expand,
     record::{EntryKind, Status},
     scan::SourceScan,
-    source::SourceKind,
+    source::{SourceKind, Version},
 };
 
 const FEATURES: &str = include_str!("features.toml");
@@ -30,9 +30,21 @@ pub struct Need {
     pub target: Target,
     /// Table rows (keys) it requires.
     pub rows: Vec<i64>,
+    /// The client versions it applies to; empty for every version (CONV-062).
+    pub versions: Vec<Version>,
 }
 
 impl Need {
+    /// Whether it applies to a client of `version`; a source of unknown version is judged as ko1534 (CONV-060).
+    pub fn applies_to(&self, version: Version) -> bool {
+        let version = if version == Version::Unknown {
+            Version::Ko1534
+        } else {
+            version
+        };
+        self.versions.is_empty() || self.versions.contains(&version)
+    }
+
     /// The source kind that can supply it.
     pub fn source_kind(&self) -> SourceKind {
         match self.target {
@@ -122,6 +134,8 @@ struct NeedEntry {
     table: Option<String>,
     #[serde(default)]
     rows: Vec<i64>,
+    #[serde(default)]
+    versions: Vec<String>,
 }
 
 impl Features {
@@ -148,6 +162,18 @@ impl Features {
                 let mut rows = need.rows;
                 rows.sort_unstable();
                 rows.dedup();
+                let versions = need
+                    .versions
+                    .iter()
+                    .map(|version| match version.as_str() {
+                        "ko1534" => Ok(Version::Ko1534),
+                        "ko1298" => Ok(Version::Ko1298),
+                        other => Err(bad(format!("unknown version {other:?}"))),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !versions.is_empty() && need.file.is_none() {
+                    return Err(bad("only a client need names versions".into()));
+                }
                 match (need.file, need.table) {
                     (Some(file), None) => {
                         if kind == EntryKind::ServerTable {
@@ -158,6 +184,7 @@ impl Features {
                                 kind,
                                 target: Target::File(file),
                                 rows: rows.clone(),
+                                versions: versions.clone(),
                             });
                         }
                     }
@@ -165,6 +192,7 @@ impl Features {
                         kind,
                         target: Target::Table(table),
                         rows,
+                        versions: Vec::new(),
                     }),
                     (None, Some(table)) => {
                         return Err(bad(format!("{table}: a table need has kind server_table")));
@@ -182,26 +210,33 @@ impl Features {
     }
 
     /// Each feature's state from one source alone, naming for each missing need the other sources that supply it.
-    pub fn for_source(&self, scans: &[SourceScan], source: &str) -> Vec<FeatureState> {
-        let Some(scan) = scans.iter().find(|scan| scan.source.id == source) else {
+    pub fn for_source<S: Borrow<SourceScan>>(&self, scans: &[S], source: &str) -> Vec<FeatureState> {
+        let Some(scan) = scans
+            .iter()
+            .map(Borrow::borrow)
+            .find(|scan| scan.source.id == source)
+        else {
             return Vec::new();
         };
-        self.evaluate(scans, |need| need.met_by(scan), &[source])
+        self.evaluate(scans, scan.version, |need| need.met_by(scan), &[source])
     }
 
     /// Each feature's state from the chosen sources: client needs from the client source, server needs from the
     /// server source (S1: one of each).
-    pub fn for_choices(
+    pub fn for_choices<S: Borrow<SourceScan>>(
         &self,
-        scans: &[SourceScan],
+        scans: &[S],
         client: Option<&str>,
         server: Option<&str>,
     ) -> Vec<FeatureState> {
-        let find = |id: Option<&str>| id.and_then(|id| scans.iter().find(|scan| scan.source.id == id));
+        let find = |id: Option<&str>| {
+            id.and_then(|id| scans.iter().map(Borrow::borrow).find(|scan| scan.source.id == id))
+        };
         let (client_scan, server_scan) = (find(client), find(server));
         let chosen: Vec<&str> = client.into_iter().chain(server).collect();
         self.evaluate(
             scans,
+            client_scan.map_or(Version::Unknown, |scan| scan.version),
             |need| {
                 let scan = match need.source_kind() {
                     SourceKind::Client => client_scan,
@@ -213,23 +248,31 @@ impl Features {
         )
     }
 
-    fn evaluate(
+    /// Each feature's state for a client of `version`: the needs that apply to it (CONV-062).
+    fn evaluate<S: Borrow<SourceScan>>(
         &self,
-        scans: &[SourceScan],
+        scans: &[S],
+        version: Version,
         met: impl Fn(&Need) -> bool,
         evaluated: &[&str],
     ) -> Vec<FeatureState> {
         self.features
             .iter()
             .map(|feature| {
-                let missing: Vec<MissingNeed> = feature
+                let needs: Vec<&Need> = feature
                     .needs
                     .iter()
+                    .filter(|need| need.applies_to(version))
+                    .collect();
+                let missing: Vec<MissingNeed> = needs
+                    .iter()
+                    .copied()
                     .filter(|need| !met(need))
                     .map(|need| MissingNeed {
                         need: need.clone(),
                         suppliers: scans
                             .iter()
+                            .map(Borrow::borrow)
                             .filter(|scan| !evaluated.contains(&scan.source.id.as_str()) && need.met_by(scan))
                             .map(|scan| scan.source.id.clone())
                             .collect(),
@@ -237,7 +280,7 @@ impl Features {
                     .collect();
                 let state = if missing.is_empty() {
                     Completeness::Complete
-                } else if missing.len() == feature.needs.len() {
+                } else if missing.len() == needs.len() {
                     Completeness::Absent
                 } else {
                     Completeness::Partial
@@ -308,6 +351,88 @@ mod tests {
             ]
         );
         assert!(features.features.iter().all(|feature| !feature.needs.is_empty()));
+    }
+
+    /// CONV-062: a need may name the client versions it applies to; a source of unknown version is judged as ko1534.
+    /// The stock set judges a 1.298 client's HUD, items, clans and merchants by its own files.
+    #[test]
+    fn conv_062_needs_per_version() {
+        let features = Features::parse(
+            r#"
+format = 1
+[[feature]]
+id = "f"
+name = "F"
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/a.uif"
+versions = ["ko1534"]
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/b.uif"
+versions = ["ko1298"]
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/c.uif"
+"#,
+        )
+        .unwrap();
+        let applying = |version| -> Vec<String> {
+            features.features[0]
+                .needs
+                .iter()
+                .filter(|need| need.applies_to(version))
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(applying(Version::Ko1534).len(), 2);
+        assert_eq!(applying(Version::Unknown), applying(Version::Ko1534));
+        assert_eq!(applying(Version::Ko1298).len(), 2);
+        assert_ne!(applying(Version::Ko1298), applying(Version::Ko1534));
+        for bad in [
+            "versions = [\"ko1299\"]\nfile = \"ui_us/a.uif\"",
+            "versions = [\"ko1298\"]\ntable = \"ITEM\"",
+        ] {
+            let kind = if bad.contains("table") {
+                "server_table"
+            } else {
+                "layout_window"
+            };
+            let text = format!(
+                "format = 1\n[[feature]]\nid = \"f\"\nname = \"F\"\n[[feature.need]]\nkind = \"{kind}\"\n{bad}\n"
+            );
+            assert!(Features::parse(&text).is_err(), "{bad}");
+        }
+
+        let stock = Features::stock();
+        let needs = |id: &str, version| -> Vec<String> {
+            stock
+                .features
+                .iter()
+                .find(|feature| feature.id == id)
+                .unwrap()
+                .needs
+                .iter()
+                .filter(|need| need.applies_to(version))
+                .map(ToString::to_string)
+                .collect()
+        };
+        let hud = needs("hud", Version::Ko1298);
+        assert!(
+            hud.iter().any(|need| need.contains("ui_us/ka_chat_us.uif")),
+            "{hud:?}"
+        );
+        assert!(!hud.iter().any(|need| need.contains("co_buffer")), "{hud:?}");
+        assert!(
+            needs("hud", Version::Ko1534)
+                .iter()
+                .any(|need| need.contains("co_buffer"))
+        );
+        assert!(
+            needs("items", Version::Ko1298)
+                .iter()
+                .all(|need| !need.contains("item_ext_24"))
+        );
     }
 
     #[test]

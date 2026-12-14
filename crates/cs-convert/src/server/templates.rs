@@ -624,7 +624,8 @@ pub(super) fn write(
         let template =
             integer(spawns, row, "NpcID") as u32 + if act >= 100 { NPC_TEMPLATE_OFFSET } else { 0 };
         used.insert(template);
-        if act % 100 != 0 && zero_speed.contains(&template) {
+        // SVD-112 (Q-1836): ActType 4 and 104 (ko1298) stand, as move type 0 does.
+        if !matches!(act % 100, 0 | 4) && zero_speed.contains(&template) {
             report.immobile_templates.insert(template);
         }
         if !data.template_keys.contains(&template) {

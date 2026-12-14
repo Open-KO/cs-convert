@@ -210,7 +210,8 @@ impl ExtraCollision {
             Layout::Current => (check_name(&mut r, 0)?, field(&mut r, i16::from_le_bytes)?),
             Layout::Legacy => {
                 let version = field(&mut r, i16::from_le_bytes)?;
-                if version != 1 {
+                // 51d §4.3 gives 1. Version 0 (one 1.298 file) has no ordinary face count, as in 4.2.
+                if !matches!(version, 0 | 1) {
                     return Err(invalid("invalid legacy extra collision marker"));
                 }
                 (r.string(255)?, version)

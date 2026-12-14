@@ -75,6 +75,9 @@ pub(super) fn write(
     package: &Package,
 ) -> FormatResult<Vec<ValidatedAsset>> {
     let has_looks = package.asset(&"tables/looks.toml".parse()?).is_some();
+    // MAP-196: the race 4 class 103 line's own look, row 5. A client without that row (the 1.298 client, CONV-062)
+    // gives the line no look of its own.
+    let line_look = has_looks && looks_row(package, 5)?;
     let has_front = front::select_scene(package, 1)?.is_some();
     let mut rows = Vec::new();
     let mut race_names = BTreeMap::new();
@@ -88,7 +91,7 @@ pub(super) fn write(
             class: row.class(),
             base: row.stats,
             points: row.free_points.try_into()?,
-            looks: (has_looks && row.race() == 4 && row.class() == 103).then_some(5),
+            looks: (line_look && row.race() == 4 && row.class() == 103).then_some(5),
             right_hand: row.right_hand,
             left_hand: row.left_hand,
             parts,
@@ -211,7 +214,7 @@ pub(super) fn write(
         table_asset("classes", Role::Both, classes)?,
         table_asset("creation_stats", Role::Both, stats)?,
     ];
-    if has_looks {
+    if line_look {
         assets.push(table_asset(
             "race_looks",
             Role::Both,
@@ -224,6 +227,21 @@ pub(super) fn write(
         )?);
     }
     Ok(assets)
+}
+
+/// Whether the converted looks table has row `id`.
+fn looks_row(package: &Package, id: i64) -> FormatResult<bool> {
+    let Some(asset) = package.asset(&"tables/looks.toml".parse()?) else {
+        return Ok(false);
+    };
+    let doc: toml::Table = toml::from_slice(&asset.bytes)?;
+    Ok(doc
+        .get("row")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("id").and_then(toml::Value::as_integer) == Some(id))
+        }))
 }
 
 fn text_ref(id: u32) -> String {
@@ -293,11 +311,30 @@ mod tests {
                     "tables/looks.toml",
                     AssetKind::Table,
                     Role::Both,
-                    &toml::Table::new(),
+                    &toml::from_str::<toml::Table>("row = [{ id = 5 }]").unwrap(),
                 )
                 .unwrap(),
             ])
             .unwrap();
+        // CONV-062: a looks table without row 5 (the 1.298 client's) gives the line no look and no `race_looks`.
+        let mut without = Package::default();
+        without
+            .add(vec![
+                ValidatedAsset::toml(
+                    "tables/looks.toml",
+                    AssetKind::Table,
+                    Role::Both,
+                    &toml::from_str::<toml::Table>("row = [{ id = 1 }]").unwrap(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let assets = write(&stock, &mut BTreeMap::new(), &without).unwrap();
+        assert!(
+            assets
+                .iter()
+                .all(|asset| asset.asset().id.as_str() != "tables/race_looks.toml")
+        );
         let assets = write(&stock, &mut BTreeMap::new(), &package).unwrap();
         let creation = assets
             .iter()

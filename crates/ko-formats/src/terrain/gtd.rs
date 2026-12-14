@@ -104,6 +104,42 @@ pub fn read(bytes: &[u8]) -> Result<Terrain, Error> {
     Ok(Terrain { name, version, data })
 }
 
+/// Read one old-layout GTD (51c §2.6): an `i32` version (1 or 2) and a plain name, then the current layout's body
+/// whose river and pond sections have no name and no version, and whose version 1 ponds have no wave height. The
+/// water sections read with empty names and version 0.
+pub fn read_old(bytes: &[u8]) -> Result<Terrain, Error> {
+    let mut fields = Fields::new(bytes)?;
+    let version = fields.i32("old terrain version")?;
+    if !matches!(version, 1 | 2) {
+        return Err(fields.invalid("old terrain version", "expected 1 or 2"));
+    }
+    let len = fields.count("old terrain name length")?;
+    if len == 0 || len > 260 {
+        return Err(fields.invalid("old terrain name length", "expected 1 to 260"));
+    }
+    let name = fields.take(len, "old terrain name")?;
+    let name = decode_cp949(name.strip_suffix(&[0]).unwrap_or(name))
+        .map_err(|_| fields.invalid("old terrain name", "not CP949 text"))?
+        .into_owned();
+    let data = read_body(&mut fields, Water::Old { version })?;
+    fields.finish("old terrain")?;
+    Ok(Terrain {
+        name,
+        version,
+        data: Some(data),
+    })
+}
+
+/// How a terrain's water sections are stored.
+#[derive(Clone, Copy)]
+enum Water {
+    Current,
+    /// 51c §2.6: no section names or versions; version 1 ponds have no wave height.
+    Old {
+        version: i32,
+    },
+}
+
 fn grid_size(side: usize) -> Option<usize> {
     let tiles = side.checked_sub(1)?;
     let patches = tiles / TILES_PER_PATCH;
@@ -132,6 +168,10 @@ fn old_header(bytes: &[u8]) -> Option<(i32, usize)> {
 }
 
 fn read_data(fields: &mut Fields<'_>) -> Result<TerrainData, Error> {
+    read_body(fields, Water::Current)
+}
+
+fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error> {
     let samples_per_side = fields.count("samples per side")?;
     let patches = grid_size(samples_per_side)
         .ok_or_else(|| fields.invalid("samples per side", "expected 8k + 1 within grid limit"))?;
@@ -181,8 +221,13 @@ fn read_data(fields: &mut Fields<'_>) -> Result<TerrainData, Error> {
             texture: fields.texture()?,
         });
     }
-    let rivers = water::rivers(fields)?;
-    let ponds = water::ponds(fields)?;
+    let (rivers, ponds) = match water {
+        Water::Current => (water::rivers(fields)?, water::ponds(fields)?),
+        Water::Old { version } => (
+            water::old_rivers(fields)?,
+            water::old_ponds(fields, version >= 2)?,
+        ),
+    };
     Ok(TerrainData {
         samples_per_side,
         samples,

@@ -1,12 +1,7 @@
 #[path = "common/program.rs"]
 mod program;
 
-use std::{
-    fs::{self, File},
-    io::Read,
-    path::Path,
-    process::Command,
-};
+use std::{fs, io::Read, path::Path, process::Command};
 
 use cs_convert::{
     cli,
@@ -412,7 +407,7 @@ impl Format for ReferenceFixture {
         vec!["roots.testlist".into()]
     }
 
-    fn read(&self, mut file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, mut file: cs_convert::index::DataFile) -> FormatResult<Parsed<Self::Data>> {
         let mut text = String::new();
         file.read_to_string(&mut text)?;
         let refs: Vec<_> = text.lines().map(str::to_owned).collect();

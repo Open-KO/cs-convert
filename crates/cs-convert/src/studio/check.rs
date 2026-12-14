@@ -20,7 +20,10 @@ use ko_formats::{
 };
 
 use super::record::{EntryKind, Status, TableRecord};
-use crate::{index::extension, plugin::Registry};
+use crate::{
+    index::{DataFile, extension},
+    plugin::Registry,
+};
 
 /// The zone table (51g §2.5), read by the zone conversion.
 const ZONE_TABLE: &str = "data/zones.tbl";
@@ -51,7 +54,16 @@ pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut File, registry: &R
     let table = (extension(key) == Some("tbl"))
         .then(|| Table::from_slice(bytes).ok())
         .flatten();
-    let status = match read(format, key, bytes, file, registry) {
+    // CONV-061: a table in another version's layout is read as `convert` reads it, rewritten into the 1534 layout.
+    let adapted = crate::version::adapt_any(key, bytes);
+    let read = match &adapted {
+        Some(adapted) => {
+            let mut memory = DataFile::memory(adapted.clone().into());
+            read_data(format, key, adapted, &mut memory, registry)
+        }
+        None => read(format, key, bytes, file, registry),
+    };
+    let status = match read {
         Ok(true) => unused_by_rule(key).map_or(Status::Understood, |why| Status::Unused { why: why.into() }),
         // CONV-032: a tolerated stock defect that leaves the file unavailable to its references.
         Ok(false) => Status::Unused {
@@ -109,13 +121,24 @@ fn format_by_name(key: &str, registry: &Registry) -> Option<&'static str> {
 
 /// Reads the file with its format's reader: `Ok(available)`, or the reader's reason.
 fn read(format: &str, key: &str, bytes: &[u8], file: &mut File, registry: &Registry) -> Result<bool, String> {
+    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
+    let mut file = DataFile::from(file.try_clone().map_err(|error| error.to_string())?);
+    read_data(format, key, bytes, &mut file, registry)
+}
+
+fn read_data(
+    format: &str,
+    key: &str,
+    bytes: &[u8],
+    file: &mut DataFile,
+    registry: &Registry,
+) -> Result<bool, String> {
     fn ok<T, E: ToString>(result: Result<T, E>) -> Result<bool, String> {
         result.map(|_| true).map_err(|error| error.to_string())
     }
     if let Some(reader) = registry.format(format) {
-        file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
         return reader
-            .read(key, file.try_clone().map_err(|error| error.to_string())?)
+            .read(key, file.reopen().map_err(|error| error.to_string())?)
             .map(|parsed| parsed.available)
             .map_err(|error| error.to_string());
     }
@@ -220,7 +243,12 @@ pub(crate) fn server_file(key: &str, bytes: Option<&[u8]>) -> Checked {
             },
         };
         ("manifest", EntryKind::Other, status)
-    } else if let Some(name) = key.strip_prefix("maps/").filter(|name| !name.contains('/')) {
+    } else if let Some(name) = key
+        .strip_prefix("maps/")
+        // SVD-140 (Q-1832): the stock server's `Map/` folder, as copied.
+        .or_else(|| key.strip_prefix("map/"))
+        .filter(|name| !name.contains('/'))
+    {
         let read = match (extension(name), bytes) {
             (Some("smd"), Some(bytes)) => {
                 Some(read_smd(bytes).map(|_| ()).map_err(|error| error.to_string()))

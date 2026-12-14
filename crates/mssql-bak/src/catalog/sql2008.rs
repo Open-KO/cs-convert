@@ -579,7 +579,10 @@ fn user_table(
         catalog_row_count: rowset.rows,
         lob_first_iam: lob.iter().map(|u| u.first_iam).find(|p| !p.is_null()),
         compression: compression(rowset.compression),
-        owner: Owner::Unit(in_row.id),
+        owner: Owner::Table {
+            unit: in_row.id,
+            object: id,
+        },
         off_row_units: lob.iter().chain(&overflow).map(|u| u.id).collect(),
         refusal,
     })

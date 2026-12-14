@@ -384,7 +384,7 @@ mod tests {
     fn stock_table<T>(
         index: &ClientIndex,
         key: &str,
-        read: impl FnOnce(std::fs::File) -> io::Result<T>,
+        read: impl FnOnce(crate::index::DataFile) -> io::Result<T>,
     ) -> T {
         let result = index.open(key).and_then(read);
         result.unwrap_or_else(|error| panic!("stock table read failure ({:?})", error.kind()))

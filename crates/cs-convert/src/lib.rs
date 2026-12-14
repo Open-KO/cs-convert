@@ -52,9 +52,11 @@ mod program_text;
 mod raw_table;
 mod references;
 mod server;
+pub mod sharing;
 #[cfg(test)]
 mod test_support;
 pub mod verify;
+pub mod version;
 mod writer;
 mod zone;
 

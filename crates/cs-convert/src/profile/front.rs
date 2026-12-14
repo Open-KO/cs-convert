@@ -4,9 +4,10 @@ mod scene;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
     io::Read,
 };
+
+use crate::index::DataFile;
 
 use cs_formats::layout::{self, registry};
 use cs_pack_core::{AssetId, AssetKind, Role, folder::AudioSource};
@@ -201,7 +202,43 @@ pub(crate) fn write(
     );
     assets.push(profile_asset(SPLASH_FILE, &splash)?);
 
-    assets.push(profile_asset(LOADING_FILE, &loading_values()?)?);
+    let mut loading = loading_values()?;
+    // CONV-062: for a client of another version, a loading variant keeps only the zones the package has, and a
+    // variant whose window or zones the client lacks is left out.
+    if context.index.version() != crate::version::ClientVersion::Ko1534 {
+        let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+        let zone_ids: BTreeSet<u32> = zones.row.iter().map(|row| row.id).collect();
+        if let Some(Value::Array(variants)) = loading.get_mut("variants") {
+            variants.retain_mut(|variant| {
+                let Some(variant) = variant.as_table_mut() else {
+                    return true;
+                };
+                let window = variant.get("window").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let mut kept = registry.get(&window).is_some_and(|entry| entry.layout.is_some());
+                if let Some(Value::Array(ids)) = variant.get_mut("zones") {
+                    ids.retain(|id| {
+                        id.as_integer()
+                            .and_then(|id| u32::try_from(id).ok())
+                            .is_some_and(|id| zone_ids.contains(&id))
+                    });
+                    kept &= !ids.is_empty();
+                }
+                if !kept {
+                    report.warnings.insert(Warning {
+                        file: LOADING_FILE.to_owned(),
+                        class: WarningClass::Absent,
+                        reason: format!(
+                            "KOP-078: the {} client has no {window} window or none of its zones; the loading variant \
+                             is left out (CONV-062)",
+                            context.index.version()
+                        ),
+                    });
+                }
+                kept
+            });
+        }
+    }
+    assets.push(profile_asset(LOADING_FILE, &loading)?);
     let messages: Table = toml::from_str(include_str!("front/messages.toml"))?;
     assets.push(profile_asset(MESSAGES_FILE, &messages)?);
 
@@ -209,6 +246,24 @@ pub(crate) fn write(
     let loading = table_mut(&mut screens, "loading")?.clone();
     for name in LOADING_WINDOWS {
         screens.insert(name.into(), Value::Table(loading.clone()));
+    }
+    // CONV-062: a client of another version without a screen's window has that screen absent.
+    if context.index.version() != crate::version::ClientVersion::Ko1534 {
+        let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+        screens.retain(|window, _| {
+            let present = registry.get(window).is_some_and(|entry| entry.layout.is_some());
+            if !present {
+                report.warnings.insert(Warning {
+                    file: SCREENS_FILE.to_owned(),
+                    class: WarningClass::Absent,
+                    reason: format!(
+                        "MAP-198: the {} client has no {window} window; the screen is left out (CONV-062)",
+                        context.index.version()
+                    ),
+                });
+            }
+            present
+        });
     }
     check_controls(&screens, &splash, package, report)?;
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
@@ -243,7 +298,7 @@ forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
     )]);
     assets.push(profile_asset("profile/anim.toml", &animation)?);
 
-    check_looks(package, report)?;
+    check_looks(package, report, context.index.version())?;
     report_deviations(report);
     package.add(assets)
 }
@@ -312,7 +367,7 @@ fn required<'a>(package: &'a Package, id: &str) -> FormatResult<&'a crate::asset
 fn read_source<T, E: std::fmt::Display>(
     index: &ClientIndex,
     path: &str,
-    read: impl FnOnce(File) -> Result<T, E>,
+    read: impl FnOnce(DataFile) -> Result<T, E>,
 ) -> FormatResult<T> {
     let input = index.open(path)?;
     read(input).map_err(|error| format!("{path}: {error}").into())
@@ -428,14 +483,27 @@ fn expand_path(window: &str, path: &str) -> Vec<String> {
     vec![path.to_owned()]
 }
 
-fn check_looks(package: &Package, report: &mut Report) -> FormatResult<()> {
+fn check_looks(
+    package: &Package,
+    report: &mut Report,
+    version: crate::version::ClientVersion,
+) -> FormatResult<()> {
     let looks: Rows<Look> = toml::from_slice(&required(package, LOOKS_TABLE)?.bytes)?;
     for race in [1, 2, 3, 4, 5, 11, 12, 13] {
-        let look = looks
-            .row
-            .iter()
-            .find(|look| look.id == race)
-            .ok_or_else(|| format!("MAP-196: missing player looks row {race}"))?;
+        let Some(look) = looks.row.iter().find(|look| look.id == race) else {
+            // CONV-062: a race the client of another version lacks (1.298 has no race 5) is absent.
+            if version != crate::version::ClientVersion::Ko1534 {
+                report.warnings.insert(Warning {
+                    file: LOOKS_TABLE.to_owned(),
+                    class: WarningClass::Absent,
+                    reason: format!(
+                        "MAP-196: the {version} client has no player looks row {race} (CONV-062)"
+                    ),
+                });
+                continue;
+            }
+            return Err(format!("MAP-196: missing player looks row {race}").into());
+        };
         for (slot, count, pattern) in [("face", 4, &look.face_pattern), ("hair", 3, &look.hair_pattern)] {
             if let Some(pattern) = pattern {
                 for n in 0..count {

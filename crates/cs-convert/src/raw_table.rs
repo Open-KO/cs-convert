@@ -30,10 +30,26 @@ pub(crate) const EXTENSIONS: &str = "item_ext";
 pub(crate) const CREATION: &str = "newchrvalue";
 pub(crate) const SET_PIECES: &str = "ko/set_pieces";
 pub(crate) const SET_BONUSES: &str = "ko/set_bonuses";
+/// CONV-062: the client version a package converted from another client version than 1534 records.
+pub(crate) const CLIENT_VERSION: &str = "ko/client";
 
 /// MAP-410: the string id of a set's name.
 pub(crate) fn set_name_id(id: u32) -> String {
     format!("ko.set.{id}.name")
+}
+
+/// KOP-010: the `ko/` column names of the stock table at `file` (51g §2), in stock column order.
+pub(crate) fn column_names(file: &str) -> Option<Vec<String>> {
+    let spec = columns::TABLES
+        .iter()
+        .find(|spec| spec.name != EXTENSIONS && spec.path(0) == file)?;
+    Some(
+        spec.columns()
+            .ok()?
+            .into_iter()
+            .map(|column| column.name)
+            .collect(),
+    )
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -60,11 +76,17 @@ pub(crate) struct Unresolved {
 #[derive(Default)]
 pub(crate) struct Sources {
     tables: BTreeMap<&'static str, Vec<(u8, Table)>>,
+    /// CONV-061: per table, the 1534 columns the client's version lacks; null in its `ko/` table.
+    absent: BTreeMap<&'static str, Vec<usize>>,
+    version: crate::version::ClientVersion,
 }
 
 impl Sources {
     pub(crate) fn load(index: &ClientIndex, report: &mut Report) -> Self {
-        let mut sources = Self::default();
+        let mut sources = Self {
+            version: index.version(),
+            ..Self::default()
+        };
         for spec in columns::TABLES {
             let count = if spec.name == EXTENSIONS {
                 ko_formats::tables::items::EXTENSION_TABLES
@@ -97,7 +119,14 @@ impl Sources {
                     Ok(table)
                 });
                 match loaded {
-                    Ok(table) => sources.tables.entry(spec.name).or_default().push((ext, table)),
+                    Ok(table) => {
+                        if let Some(adapted) = index.adapted().get(&file)
+                            && !adapted.absent.is_empty()
+                        {
+                            sources.absent.insert(spec.name, adapted.absent.clone());
+                        }
+                        sources.tables.entry(spec.name).or_default().push((ext, table));
+                    }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
                     Err(error) => {
                         report.errors.insert(FileError {
@@ -149,7 +178,27 @@ impl Sources {
         }
         self.write_set_pieces(package)?;
         self.write_set_bonuses(package)?;
-        Ok(())
+        self.write_client_version(package)
+    }
+
+    /// CONV-062: `ko/client`, one row (`id` 1) naming the client version, for a client of another version than 1534.
+    fn write_client_version(&self, package: &mut Package) -> FormatResult<()> {
+        if self.version == crate::version::ClientVersion::Ko1534 {
+            return Ok(());
+        }
+        let row = toml::Table::from_iter([
+            ("id".to_owned(), 1.into()),
+            ("client_version".to_owned(), self.version.as_str().into()),
+        ]);
+        self.write_client_table(
+            package,
+            CLIENT_VERSION,
+            vec![
+                Definition::scalar("id", "u32", true),
+                Definition::scalar("client_version", "string", false),
+            ],
+            vec![toml::Value::Table(row)],
+        )
     }
 
     /// KOP-127: index the first base piece at each wear position in stock key order. Rows carry the piece's base
@@ -282,6 +331,7 @@ impl Sources {
             return Err(format!("{name}: no source tables").into());
         };
         let columns = spec.columns()?;
+        let absent = self.absent.get(spec.name).map_or(&[][..], Vec::as_slice);
         let combined = spec.name == EXTENSIONS;
         let mut definitions = Vec::new();
         if combined {
@@ -294,11 +344,9 @@ impl Sources {
             ..Counts::default()
         };
         for (offset, (col, ty)) in columns.iter().zip(&first.columns).enumerate() {
-            definitions.push(Definition::scalar(
-                &col.name,
-                type_name(*ty),
-                offset == 0 && !combined,
-            ));
+            let mut definition = Definition::scalar(&col.name, type_name(*ty), offset == 0 && !combined);
+            definition.nullable = absent.contains(&offset);
+            definitions.push(definition);
             if let Some(reference) = col.reference {
                 definitions.push(Definition {
                     name: format!("{}_ref", col.name),
@@ -334,7 +382,10 @@ impl Sources {
                     row.insert("id".into(), i64::try_from(id)?.into());
                     row.insert("ext_table".into(), i64::from(*ext).into());
                 }
-                for (col, cell) in columns.iter().zip(fields) {
+                for (offset, (col, cell)) in columns.iter().zip(fields).enumerate() {
+                    if absent.contains(&offset) {
+                        continue;
+                    }
                     let value = match cell {
                         Cell::I8(n) => i64::from(*n).into(),
                         Cell::U8(n) => i64::from(*n).into(),

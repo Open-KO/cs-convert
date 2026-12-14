@@ -2,11 +2,7 @@ mod program;
 
 pub use program::write_program;
 
-use std::{
-    fs::{self, File},
-    io::Read,
-    path::Path,
-};
+use std::{fs, io::Read, path::Path};
 
 use cs_convert::{
     asset::{Asset, Target},
@@ -40,7 +36,7 @@ impl Format for Demo {
         vec![r"DATA\START.DEMO".into()]
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<DemoData>> {
+    fn read(&self, file: cs_convert::index::DataFile) -> FormatResult<Parsed<DemoData>> {
         let mut text = String::new();
         file.take(1025).read_to_string(&mut text)?;
         if text.len() > 1024 {

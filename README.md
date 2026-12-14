@@ -30,6 +30,7 @@ program: it reads program files as data, to find the game's own wording (see
 - [Convert on Linux](#convert-on-linux)
 - [Convert on Windows (PowerShell)](#convert-on-windows-powershell)
 - [Convert from your server's database backup](#convert-from-your-servers-database-backup)
+- [Which client versions convert](#which-client-versions-convert)
 - [Build from a recipe](#build-from-a-recipe)
 - [Import studio](#import-studio)
 - [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
@@ -412,6 +413,21 @@ backup's transaction log isn't replayed, so a backup made while the server was b
 The [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)
 has the details.
 
+## Which client versions convert
+
+| Client | Version name | Converts |
+| --- | --- | --- |
+| 1534 | `ko1534` | Fully, with its server data. |
+| 1.298 US | `ko1298` | The client: its models, textures, sounds, interface, texts and front end, under the same rules as 1534. With its server's database backup and `Map` folder: rows whose large text values are stored as text trees are left out and reported. |
+
+`cs-convert` tells the version from the client's own files and records it in the report's `versions` section. A
+1.298 client converts into the same `ko1534.base` package; where 1.298 lacks something 1534 has (a table column, a
+window, the petal weather), that part is left out and the report says so. Its damaged file `fx/ice_target1_1.fxb`
+is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
+version was assumed. To read a client as another version than its files show, give `--client-version ko1298` or
+`--client-version ko1534`; the report warns when the files disagree. The details, table by table, are in
+[docs/versions/ko1298.md](https://github.com/Open-KO/cs-convert/blob/main/docs/versions/ko1298.md).
+
 ## Build from a recipe
 
 A recipe is a small TOML file that names your client folder, your server data and the options of a conversion, so
@@ -512,9 +528,11 @@ window. The studio keeps its scan cache, recipes and previews in its workspace f
 The window has six tabs on the left and the preview on the right:
 
 - **Sources:** add a client folder, a server data folder or a database backup (`.bak`) with the system's folder
-  and file dialog, or type its path. Each source shows its kind, path, detected version, size, file count and scan
-  state. **Scan** reads them, with a progress bar and a **Cancel scan** button; scanning again reads only the files
-  that changed.
+  and file dialog, or type its path and press Enter or an **Add** button. A new source is scanned at once, once the
+  studio has found it exists; a path that does not exist is refused with a message. Each source shows its kind,
+  path, detected version, size, file count and scan state. **Scan** reads them again, with a progress bar and a
+  **Cancel scan** button; scanning again reads only the files that changed. A scan reads several files at a time,
+  using every core of your processor.
 - **Index:** every file and server table of the scanned sources in one list, with filters by kind, source and
   status and a search by name, path or Crescent Siege asset ID. Select an entry and choose **Preview** (or
   double-click it).
@@ -537,8 +555,13 @@ A zone preview converts the zones table with all its zones, since the table conv
 into a temporary package in the workspace's `previews` folder, and the preview shows it with the engine's viewport:
 a layout window or the whole HUD at a resolution you choose, a model, a character in its default pose or in each of
 its clips, or a zone from its start position. Drag to turn the camera, drag with the middle button to move it and
-use the wheel to zoom. While the next preview converts and loads, the one before stays shown. If the conversion
+use the wheel to zoom. While the next preview converts and loads, the one before stays shown. A preview starts at
+once, even during a scan; choosing another preview, or **Cancel**, stops the one still converting. If the conversion
 fails, the preview lists its report lines instead.
+
+The window keeps answering while the dialog is open, a scan runs or a preview converts: scans, previews, builds and
+the dialog all run in the background. While a preview converts, a scan leaves two of your processor's cores to it
+(and keeps at least one).
 
 For now:
 
@@ -841,6 +864,8 @@ cs-convert convert --client <folder> --out <folder> [options]
 | `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
 | `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
+| `--client-version ko1298\|ko1534` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
+| `--server-version ko1298\|ko1534` | With `--server`: read the server data as this version. Only the 1534 server data is read for now; another value is reported as a warning. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
 | `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |
 | `--npc-hostility peaceful\|literal` | With `--server`: `peaceful` (the default) makes NPCs from the NPC table unattackable and ignore players. `literal` keeps the export's own settings. |

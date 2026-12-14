@@ -5,7 +5,7 @@ mod maps;
 #[path = "terrain/water.rs"]
 mod water;
 
-use std::{collections::BTreeMap, fs::File, io::Read};
+use std::{collections::BTreeMap, io::Read};
 
 use cs_formats::terrain::{self, Cell, Header, LayerBlend, Terrain};
 use cs_pack_core::{AssetKind, Role};
@@ -19,16 +19,27 @@ use serde_json::{Value, json};
 
 use crate::{
     asset::{Asset, Target, texture_record_id},
-    index::{ClientIndex, extension, fold},
+    index::{ClientIndex, DataFile, extension, fold},
     plugin::{ConversionContext, Converted, ErasedParsed, Format, FormatResult, Parsed, Registry},
     report::{Report, Warning, WarningClass},
     texture,
+    version::ClientVersion,
 };
 
 pub struct TerrainFormat;
+
+const OLD_LAYOUT_DEFECT: &str = "MAP-118: old terrain layout is unavailable in the stock client";
+
+/// CONV-061: whether a version's client reads the old terrain, placement and extra collision layouts (51c §2.6,
+/// 51d §3.4, §4.3). The 1534 client does not (MAP-118); the 1.298 client's zone table names them.
+pub(crate) fn reads_old_layout(version: ClientVersion) -> bool {
+    version == ClientVersion::Ko1298
+}
 pub struct Source {
     pub(crate) data: Option<gtd::TerrainData>,
     old_layout: bool,
+    /// An old-layout terrain's data (51c §2.6), kept apart until the client's version says it is read (CONV-061).
+    old_data: Option<gtd::TerrainData>,
     maps: [String; 2],
 }
 
@@ -44,11 +55,13 @@ pub(crate) fn read_stock(input: impl Read) -> FormatResult<Source> {
         Ok(file) => Ok(Source {
             data: file.data,
             old_layout: false,
+            old_data: None,
             maps: Default::default(),
         }),
         Err(Error::OldLayout { .. }) => Ok(Source {
             data: None,
             old_layout: true,
+            old_data: gtd::read_old(&bytes).ok().and_then(|terrain| terrain.data),
             maps: Default::default(),
         }),
         Err(error) => Err(error.into()),
@@ -79,7 +92,7 @@ impl Format for TerrainFormat {
         zone_terrains(index)
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Source>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Source>> {
         let stock = read_stock(file)?;
         let mut references = Vec::new();
         if let Some(data) = &stock.data {
@@ -90,7 +103,7 @@ impl Format for TerrainFormat {
             references,
             known_defects: stock
                 .old_layout
-                .then(|| "MAP-118: old terrain layout is unavailable in the stock client".into())
+                .then(|| OLD_LAYOUT_DEFECT.into())
                 .into_iter()
                 .collect(),
             data: stock,
@@ -219,7 +232,7 @@ impl Format for ColourMapFormat {
     fn roots(&self, _: &ClientIndex) -> Vec<String> {
         Vec::new()
     }
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         Ok(sidecar(read_stock_colour(file)?))
     }
     fn convert(&self, _: &str, _: &Self::Data, _: &ConversionContext<'_>) -> FormatResult<Converted> {
@@ -238,7 +251,7 @@ impl Format for LightMapFormat {
     fn roots(&self, _: &ClientIndex) -> Vec<String> {
         Vec::new()
     }
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         Ok(sidecar(read_stock_light(file)?))
     }
     fn convert(&self, _: &str, _: &Self::Data, _: &ConversionContext<'_>) -> FormatResult<Converted> {
@@ -353,10 +366,31 @@ pub(crate) fn load_zone_maps(index: &ClientIndex) -> FormatResult<ZoneMaps> {
     Ok(maps)
 }
 
-pub(crate) fn attach_companions(key: &str, parsed: &mut ErasedParsed, links: &ZoneMaps) -> FormatResult<()> {
+pub(crate) fn attach_companions(
+    key: &str,
+    parsed: &mut ErasedParsed,
+    links: &ZoneMaps,
+    version: ClientVersion,
+) -> FormatResult<()> {
     let Some(stock) = parsed.data.downcast_mut::<Source>() else {
         return Ok(());
     };
+    // CONV-061: a version whose client reads the old terrain layout converts it (MAP-118 applies to ko1534).
+    if stock.old_layout
+        && reads_old_layout(version)
+        && let Some(data) = stock.old_data.take()
+    {
+        stock.data = Some(data);
+        stock.old_layout = false;
+        parsed.known_defects.retain(|reason| reason != OLD_LAYOUT_DEFECT);
+        parsed.available = true;
+        if let Some(data) = &stock.data {
+            parsed
+                .references
+                .extend(data.source_names.iter().filter(|name| !name.is_empty()).cloned());
+            parsed.references.extend(water::texture_references(data));
+        }
+    }
     if stock.old_layout
         && let Some(rows) = links.get(key)
     {

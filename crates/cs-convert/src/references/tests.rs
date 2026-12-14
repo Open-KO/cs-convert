@@ -128,7 +128,7 @@ fn check_kind(
         assert!(report.unused_files.contains(orphan.0), "{kind}, all = {all}");
         if !all {
             // The walk alone, as the import studio's scan runs it, finds the same unused list.
-            let walked = pipeline::unreferenced(index, registry, None).unwrap();
+            let walked = pipeline::unreferenced(index, registry, None, Default::default()).unwrap();
             assert_eq!(walked, report.unused_files, "{kind}");
         }
         assert_eq!(package.asset(&orphan.1).is_some(), all, "{kind}, all = {all}");

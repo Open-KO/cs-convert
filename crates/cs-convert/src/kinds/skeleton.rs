@@ -1,6 +1,6 @@
 //! MAP-060 to MAP-062 skeletons and their timelines.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::character::{
     Channel, ChannelKeys, Joint, JointTransform, Skeleton, Timeline,
@@ -34,7 +34,7 @@ impl Format for SkeletonFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = StockSkeleton::read(file)?;
         let known_defects = if data.layout == Layout::Legacy {
             vec!["legacy skeleton has no orientation track and is unavailable on stock load".into()]

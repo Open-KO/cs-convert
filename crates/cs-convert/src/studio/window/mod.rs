@@ -4,6 +4,19 @@
 //! the right (CONV-056), with a status line along the bottom. Each tab draws itself and returns what the operator
 //! asked for as an [`Action`]; the window carries the actions out on the model, so they can also be run without a
 //! display.
+//!
+//! CONV-050 (Q-1829): the window never waits. Its thread only lays out, draws and handles input; everything that
+//! reads or writes a file, hashes, parses or converts runs on a worker, and the window takes the results in a later
+//! frame:
+//! - the system's dialog, on a thread of its own per dialog ([`PickerWorker`]);
+//! - making a source's or recipe's paths canonical, and saving and loading recipes, on short threads of their own;
+//! - scans on the scan's thread and pool, which also read and save the hash cache and build the catalogue;
+//! - a catalogue rebuilt after a source is removed or a recipe loaded, on a thread of its own;
+//! - previews on the preview worker, which also opens the converted package and reads its runtime profile;
+//! - builds on a thread of their own.
+//!
+//! Each frame's own time (taking results, drawing, carrying out actions) is measured; a frame over
+//! [`FRAME_BUDGET`] is logged on standard error.
 
 mod choices;
 mod features;
@@ -14,12 +27,16 @@ mod report;
 mod sources;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wait_tests;
 
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use cs_tool_shell::{
@@ -28,11 +45,18 @@ use cs_tool_shell::{
 };
 
 use super::{
-    Index, Layer, OptionValue, Output, Progress, Recipe, ScanError, ScanJob, SourceKind, Studio, StudioError,
-    Workspace,
-    preview::{Preview, PreviewJob, PreviewRequest},
+    Index, Layer, OptionValue, Output, Progress, Recipe, ScanError, ScanJob, SourceKind, SourceScan, Studio,
+    StudioError, Workspace,
+    picker::{HostPicker, PickerWorker},
+    preview::{Finished, Outcome, PreviewRequest, PreviewWorker},
 };
-use crate::plugin::Registry;
+use crate::{
+    plugin::Registry,
+    sharing::{Gate, cores},
+};
+
+/// The longest a frame's own work may take (T-CONV-11).
+pub const FRAME_BUDGET: Duration = Duration::from_millis(100);
 
 const TABS: PaneId = PaneId(1);
 const PREVIEW: PaneId = PaneId(2);
@@ -47,6 +71,8 @@ pub fn run(
     servers: &[PathBuf],
 ) -> Result<(), String> {
     let mut window = StudioWindow::new(Studio::open(workspace), Arc::new(registry));
+    window.set_picker(Box::new(super::picker::NativePicker));
+    // The command line's sources are added before the window opens.
     for (kind, paths) in [(SourceKind::Client, clients), (SourceKind::Server, servers)] {
         for path in paths {
             window
@@ -60,7 +86,8 @@ pub fn run(
     }
     let mut config = ShellConfig::new("cs-convert studio");
     config.app_id = Some("cs-convert-studio".into());
-    config.picker = Some(Box::new(super::picker::NativePicker));
+    // The shell's own pick buttons would open the dialog on the window's thread: the window opens it itself.
+    config.picker = None;
     cs_tool_shell::run(config, &mut window).map_err(|error| error.to_string())
 }
 
@@ -71,9 +98,40 @@ fn kind_flag(kind: SourceKind) -> &'static str {
     }
 }
 
+/// What a dialog is opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickPurpose {
+    /// A client folder, added and scanned at once.
+    Client,
+    /// A server folder, added and scanned at once.
+    ServerFolder,
+    /// A server backup file, added and scanned at once.
+    ServerBackup,
+    /// The recipe's output folder.
+    Output,
+    /// Where to save the recipe.
+    SaveRecipe,
+    /// A recipe to load.
+    LoadRecipe,
+}
+
+/// Whether the dialog's buttons may open it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Picking {
+    /// No picker was supplied.
+    Unavailable,
+    Ready,
+    /// A dialog is open.
+    Open,
+}
+
 /// What the operator asked for in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// Opens the system's dialog for this purpose, off the window's thread.
+    Pick(PickPurpose),
+    /// Adds a source by path (typed and confirmed, or chosen in the dialog). The path is checked off the window's
+    /// thread; a source found to exist is added and scanned a few frames later, a missing one is refused.
     AddSource(SourceKind, PathBuf),
     RemoveSource(String),
     Scan,
@@ -84,6 +142,7 @@ pub enum Action {
     /// Preview the index entry at this position of the catalogue.
     PreviewEntry(usize),
     PreviewFeature(String),
+    CancelPreview,
     SaveRecipe(PathBuf),
     LoadRecipe(PathBuf),
     Build,
@@ -114,6 +173,51 @@ impl ScanState {
 struct RunningScan {
     job: ScanJob,
     progress: Arc<Mutex<Option<Progress>>>,
+}
+
+/// A source path being checked and made canonical off the window's thread; the source is then added and scanned.
+struct Adding {
+    kind: SourceKind,
+    path: PathBuf,
+    handle: JoinHandle<io::Result<PathBuf>>,
+}
+
+/// A recipe saved or loaded off the window's thread.
+enum RecipeIo {
+    Saved(PathBuf, Result<(), StudioError>),
+    Loaded(PathBuf, Result<Recipe, StudioError>),
+}
+
+/// The times of the frames drawn so far: each frame's own work on the window's thread.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrameTimes {
+    pub frames: usize,
+    pub worst: Duration,
+    /// Frames over [`FRAME_BUDGET`].
+    pub over_budget: usize,
+    pub last: Duration,
+}
+
+impl FrameTimes {
+    /// Records a frame: `polled` taking the workers' results, `drawn` drawing, `applied` carrying out the actions.
+    fn record(&mut self, polled: Duration, drawn: Duration, applied: Duration) {
+        let took = polled + drawn + applied;
+        self.frames += 1;
+        self.last = took;
+        self.worst = self.worst.max(took);
+        if took > FRAME_BUDGET {
+            self.over_budget += 1;
+            eprintln!(
+                "cs-convert studio: a frame took {} ms (the budget is {} ms): results {} ms, drawing {} ms, \
+                 actions {} ms",
+                took.as_millis(),
+                FRAME_BUDGET.as_millis(),
+                polled.as_millis(),
+                drawn.as_millis(),
+                applied.as_millis()
+            );
+        }
+    }
 }
 
 /// A build on its own thread: the recipe's output folder and the exit code, or why it stopped.
@@ -147,15 +251,38 @@ pub struct StudioWindow {
     pub(crate) catalogue: Index,
     pub(crate) scan_states: BTreeMap<String, ScanState>,
     scan: Option<RunningScan>,
+    /// A source was added while a scan ran: scan again when it ends.
+    scan_again: bool,
+    /// The scan pool's gate (CONV-050): as many threads as the machine has, two fewer while a preview converts.
+    scan_gate: Arc<Gate>,
     build: Option<RunningBuild>,
     pub(crate) last_build: Option<BuildResult>,
-    preview_job: Option<PreviewJob>,
+    preview_worker: PreviewWorker,
+    /// How long the last preview took to convert on the preview worker.
+    pub(crate) last_preview_time: Option<Duration>,
+    picker: Option<PickerWorker<PickPurpose>>,
+    adding: Vec<Adding>,
+    recipe_io: Option<JoinHandle<RecipeIo>>,
+    /// A catalogue rebuilt off the window's thread.
+    indexing: Option<JoinHandle<Index>>,
+    pub(crate) frame_times: FrameTimes,
 }
 
 impl StudioWindow {
     pub fn new(studio: Studio, registry: Arc<Registry>) -> Self {
-        // Previews are temporary: a new window starts without the last one's.
-        let _ = super::preview::clear_previews(studio.workspace(), None);
+        Self::with_cores(studio, registry, cores())
+    }
+
+    /// A window whose scan pool counts `cores` threads (the machine's, outside tests).
+    pub(crate) fn with_cores(studio: Studio, registry: Arc<Registry>, cores: usize) -> Self {
+        let scan_gate = Arc::new(Gate::new(cores));
+        // Previews are temporary: the worker starts by removing the last window's.
+        let preview_worker = PreviewWorker::start(
+            Arc::clone(&registry),
+            studio.workspace().clone(),
+            Arc::clone(&scan_gate),
+            cores,
+        );
         let mut panes = PaneTree::new(TABS);
         panes.split(TABS, Axis::Horizontal, 0.55, PREVIEW);
         panes.split(TABS, Axis::Vertical, 0.96, STATUS);
@@ -180,10 +307,47 @@ impl StudioWindow {
             catalogue: Index::default(),
             scan_states: BTreeMap::new(),
             scan: None,
+            scan_again: false,
+            scan_gate,
             build: None,
             last_build: None,
-            preview_job: None,
+            preview_worker,
+            last_preview_time: None,
+            picker: None,
+            adding: Vec::new(),
+            recipe_io: None,
+            indexing: None,
+            frame_times: FrameTimes::default(),
         }
+    }
+
+    /// Supplies the system's dialog; it runs on a thread of its own.
+    pub fn set_picker(&mut self, picker: HostPicker) {
+        self.picker = Some(PickerWorker::new(picker));
+    }
+
+    /// The times of the frames drawn so far.
+    pub fn frame_times(&self) -> &FrameTimes {
+        &self.frame_times
+    }
+
+    /// The scan pool's gate.
+    pub fn scan_gate(&self) -> &Arc<Gate> {
+        &self.scan_gate
+    }
+
+    fn picking(&self) -> Picking {
+        match &self.picker {
+            None => Picking::Unavailable,
+            Some(picker) if picker.is_open() => Picking::Open,
+            Some(picker) if picker.ready() => Picking::Ready,
+            Some(_) => Picking::Unavailable,
+        }
+    }
+
+    /// Whether the system's dialog is open.
+    pub fn picker_open(&self) -> bool {
+        self.picking() == Picking::Open
     }
 
     pub fn studio(&self) -> &Studio {
@@ -199,7 +363,12 @@ impl StudioWindow {
     }
 
     pub fn previewing(&self) -> bool {
-        self.preview_job.is_some()
+        self.preview_worker.busy()
+    }
+
+    /// Whether a source path, a recipe or a catalogue is still being handled off the window's thread.
+    pub fn busy(&self) -> bool {
+        !self.adding.is_empty() || self.recipe_io.is_some() || self.indexing.is_some()
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -213,16 +382,8 @@ impl StudioWindow {
     /// Carries out one action on the model.
     pub fn apply(&mut self, action: Action) {
         match action {
-            Action::AddSource(kind, path) => match self.studio.add_source(kind, &path) {
-                Ok(id) => {
-                    self.scan_states.insert(id.clone(), ScanState::NotScanned);
-                    self.info(format!(
-                        "Added {kind} source {id}: {}. Scan to index it.",
-                        path.display()
-                    ));
-                }
-                Err(error) => self.error(format!("Cannot add {}: {error}", path.display())),
-            },
+            Action::Pick(purpose) => self.open_picker(purpose),
+            Action::AddSource(kind, path) => self.start_adding(kind, path),
             Action::RemoveSource(id) => {
                 if self.scan.is_some() {
                     self.error("Wait for the scan to finish, or cancel it, before removing a source.");
@@ -262,27 +423,143 @@ impl StudioWindow {
                 let request = PreviewRequest::for_feature(&self.studio, &feature);
                 self.start_preview(request);
             }
-            Action::SaveRecipe(path) => match self.recipe.output() {
-                Ok(output) => {
-                    let options = self.recipe.options();
-                    match self.studio.save_recipe(&path, output, options) {
-                        Ok(_) => self.info(format!("Saved the recipe {}.", path.display())),
-                        Err(error) => self.error(format!("Not saved: {error}")),
-                    }
+            Action::CancelPreview => {
+                if self.preview_worker.busy() {
+                    self.preview_worker.cancel();
+                    self.info("Cancelling the preview...");
                 }
-                Err(error) => self.error(error),
-            },
-            Action::LoadRecipe(path) => match Recipe::load(&path) {
-                Ok(recipe) => match self.studio.load_recipe(&recipe) {
-                    Ok(()) => {
-                        self.scan_states.retain(|id, _| self.studio.source(id).is_some());
+            }
+            Action::SaveRecipe(path) => self.start_saving(path),
+            Action::LoadRecipe(path) => self.start_loading(path),
+            Action::Build => self.start_build(),
+        }
+    }
+
+    /// Opens the system's dialog on its own thread; its path is taken by `poll` once it closes.
+    fn open_picker(&mut self, purpose: PickPurpose) {
+        let Some((kind, request)) =
+            sources::SourcesTab::request(purpose).or_else(|| self.recipe.request(purpose))
+        else {
+            return;
+        };
+        match self
+            .picker
+            .as_mut()
+            .map(|picker| picker.open(purpose, kind, request))
+        {
+            Some(true) => {}
+            Some(false) => self.error("The system's dialog is already open."),
+            None => self.error("No system dialog is available: type the path instead."),
+        }
+    }
+
+    /// Takes a path chosen in the system's dialog.
+    fn picked(&mut self, purpose: PickPurpose, path: Option<PathBuf>) {
+        let Some(path) = path else {
+            return;
+        };
+        match purpose {
+            PickPurpose::Client => self.start_adding(SourceKind::Client, path),
+            PickPurpose::ServerFolder | PickPurpose::ServerBackup => {
+                self.start_adding(SourceKind::Server, path);
+            }
+            PickPurpose::Output | PickPurpose::SaveRecipe | PickPurpose::LoadRecipe => {
+                let mut actions = Vec::new();
+                self.recipe.picked(purpose, path, &mut actions);
+                for action in actions {
+                    self.apply(action);
+                }
+            }
+        }
+    }
+
+    /// Makes a source's path canonical off the window's thread; `poll` adds the source.
+    fn start_adding(&mut self, kind: SourceKind, path: PathBuf) {
+        let resolving = path.clone();
+        let handle = std::thread::spawn(move || super::resolve_source_path(&resolving));
+        self.adding.push(Adding { kind, path, handle });
+    }
+
+    fn finish_adding(&mut self, adding: Adding) {
+        let Adding { kind, path, handle } = adding;
+        let resolved = match handle.join() {
+            Ok(Ok(resolved)) => resolved,
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return self.error(format!(
+                    "Not added: {} does not exist. Check the path and try again.",
+                    path.display()
+                ));
+            }
+            Ok(Err(error)) => return self.error(format!("Cannot add {}: {error}", path.display())),
+            Err(_) => return self.error(format!("Cannot add {}: the path check stopped.", path.display())),
+        };
+        match self.studio.add_resolved(kind, resolved) {
+            Ok(id) => {
+                self.scan_states.insert(id.clone(), ScanState::NotScanned);
+                self.info(format!("Added {kind} source {id}: {}.", path.display()));
+                // CONV-050 (Q-1831): a source found to exist is scanned at once, after a scan still running.
+                if self.scan.is_some() {
+                    self.scan_again = true;
+                } else {
+                    self.start_scan();
+                }
+            }
+            Err(error) => self.error(format!("Cannot add {}: {error}", path.display())),
+        }
+    }
+
+    /// Saves the recipe of the current choices off the window's thread.
+    fn start_saving(&mut self, path: PathBuf) {
+        if self.recipe_io.is_some() {
+            return self.error("A recipe is still being saved or loaded.");
+        }
+        let output = match self.recipe.output() {
+            Ok(output) => output,
+            Err(error) => return self.error(error),
+        };
+        let text = self
+            .studio
+            .recipe(output, self.recipe.options())
+            .and_then(|recipe| recipe.to_toml().map_err(StudioError::Recipe));
+        let text = match text {
+            Ok(text) => text,
+            Err(error) => return self.error(format!("Not saved: {error}")),
+        };
+        let sources = self.studio.sources().to_vec();
+        self.recipe_io = Some(std::thread::spawn(move || {
+            let saved = super::write_recipe(&path, &text, &sources);
+            RecipeIo::Saved(path, saved)
+        }));
+    }
+
+    /// Reads a recipe off the window's thread.
+    fn start_loading(&mut self, path: PathBuf) {
+        if self.recipe_io.is_some() {
+            return self.error("A recipe is still being saved or loaded.");
+        }
+        self.recipe_io = Some(std::thread::spawn(move || {
+            let loaded = super::resolve_recipe(&path);
+            RecipeIo::Loaded(path, loaded)
+        }));
+    }
+
+    fn finish_recipe_io(&mut self, io: RecipeIo) {
+        match io {
+            RecipeIo::Saved(path, Ok(())) => self.info(format!("Saved the recipe {}.", path.display())),
+            RecipeIo::Saved(_, Err(error)) => self.error(format!("Not saved: {error}")),
+            RecipeIo::Loaded(path, loaded) => {
+                match loaded.and_then(|recipe| self.studio.load_resolved_recipe(&recipe).map(|()| recipe)) {
+                    Ok(recipe) => {
+                        // Each loaded source's state is its own: a recipe's source may reuse the id of a source
+                        // it replaces.
+                        self.scan_states.clear();
                         for source in self.studio.sources() {
                             let state = if self.studio.scan_of(&source.id).is_some() {
                                 ScanState::Scanned
                             } else {
                                 ScanState::NotScanned
                             };
-                            self.scan_states.entry(source.id.clone()).or_insert(state);
+                            self.scan_states.insert(source.id.clone(), state);
                         }
                         self.recipe.take(&recipe);
                         self.refresh();
@@ -292,10 +569,8 @@ impl StudioWindow {
                         ));
                     }
                     Err(error) => self.error(format!("Not loaded: {error}")),
-                },
-                Err(error) => self.error(format!("Not loaded: {error}")),
-            },
-            Action::Build => self.start_build(),
+                }
+            }
         }
     }
 
@@ -304,11 +579,21 @@ impl StudioWindow {
         self.features.refresh(&self.studio);
     }
 
-    /// Rebuilds everything derived from the scans and the choices.
+    /// Rebuilds everything derived from the scans and the choices; the catalogue is rebuilt off the window's thread
+    /// and shown once it is done.
     fn refresh(&mut self) {
-        self.catalogue = self.studio.index();
-        self.index.refresh(&self.catalogue, &self.studio);
+        // The scans are shared, not copied.
+        let scans: Vec<Arc<SourceScan>> = self.studio.scans().to_vec();
+        self.indexing = Some(std::thread::spawn(move || {
+            Index::build(scans.iter().map(AsRef::as_ref))
+        }));
         self.choices_changed();
+    }
+
+    /// Shows a catalogue: the index tab and the report.
+    fn show_catalogue(&mut self, catalogue: Index) {
+        self.catalogue = catalogue;
+        self.index.refresh(&self.catalogue, &self.studio);
         self.report
             .refresh(&self.studio, &self.catalogue, self.last_build.as_ref());
     }
@@ -323,11 +608,15 @@ impl StudioWindow {
         }
         let progress = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&progress);
-        let job = self.studio.start_scan(Arc::clone(&self.registry), move |step| {
-            if let Ok(mut slot) = shared.lock() {
-                *slot = Some(step);
-            }
-        });
+        let job = self.studio.start_scan_gated(
+            Arc::clone(&self.registry),
+            Arc::clone(&self.scan_gate),
+            move |step| {
+                if let Ok(mut slot) = shared.lock() {
+                    *slot = Some(step);
+                }
+            },
+        );
         for source in self.studio.sources() {
             self.scan_states
                 .insert(source.id.clone(), ScanState::Scanning { done: 0, total: 0 });
@@ -336,8 +625,37 @@ impl StudioWindow {
         self.info("Scanning. Nothing is written into the sources.");
     }
 
-    /// Takes what finished since the last frame: scan progress and results, a build, a preview.
+    /// Takes what finished since the last frame: a dialog's path, sources and recipes, scan progress and results, a
+    /// catalogue, a build, a preview. Never waits.
     pub fn poll(&mut self) {
+        if let Some((purpose, path)) = self.picker.as_mut().and_then(PickerWorker::poll) {
+            self.picked(purpose, path);
+        }
+        // Sources are added in the order they were asked for, whichever path check finishes first.
+        while self
+            .adding
+            .first()
+            .is_some_and(|adding| adding.handle.is_finished())
+        {
+            let adding = self.adding.remove(0);
+            self.finish_adding(adding);
+        }
+        if self.recipe_io.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.recipe_io.take()
+        {
+            match handle.join() {
+                Ok(io) => self.finish_recipe_io(io),
+                Err(_) => self.error("Saving or loading the recipe stopped unexpectedly."),
+            }
+        }
+        if self.indexing.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.indexing.take()
+        {
+            match handle.join() {
+                Ok(catalogue) => self.show_catalogue(catalogue),
+                Err(_) => self.error("Building the index stopped unexpectedly."),
+            }
+        }
         if let Some(scan) = &self.scan {
             if let Some(step) = scan.progress.lock().ok().and_then(|slot| slot.clone()) {
                 let mut before = true;
@@ -367,8 +685,8 @@ impl StudioWindow {
         {
             self.finish_build();
         }
-        if self.preview_job.as_ref().is_some_and(PreviewJob::is_finished) {
-            self.finish_preview();
+        if let Some(finished) = self.preview_worker.poll() {
+            self.finish_preview(finished);
         }
     }
 
@@ -377,11 +695,25 @@ impl StudioWindow {
             return;
         };
         match self.studio.finish_scan(scan.job) {
-            Ok(()) => {
+            Ok(catalogue) => {
+                // A source added while the scan ran is not in it: it waits for its own scan.
                 for source in self.studio.sources() {
-                    self.scan_states.insert(source.id.clone(), ScanState::Scanned);
+                    let state = if self.studio.scan_of(&source.id).is_some() {
+                        ScanState::Scanned
+                    } else {
+                        ScanState::NotScanned
+                    };
+                    self.scan_states.insert(source.id.clone(), state);
                 }
-                self.refresh();
+                match catalogue {
+                    // The scan's thread built the catalogue; one still building from older scans is dropped.
+                    Some(catalogue) => {
+                        self.indexing = None;
+                        self.choices_changed();
+                        self.show_catalogue(catalogue);
+                    }
+                    None => self.refresh(),
+                }
                 let entries = self.catalogue.entries().len();
                 self.info(format!("Scan finished: {entries} index entries."));
             }
@@ -411,16 +743,30 @@ impl StudioWindow {
                 }
             }
         }
+        if std::mem::take(&mut self.scan_again) {
+            self.start_scan();
+        }
     }
 
-    /// Waits for a running scan (for callers without frames).
+    /// Waits for a running scan, a scan it queued, and the scans of sources still being checked (for callers without
+    /// frames).
     pub fn wait_for_scan(&mut self) {
-        if let Some(scan) = &self.scan {
+        self.wait_for_work();
+        while let Some(scan) = &self.scan {
             while !scan.job.is_finished() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
+            self.poll();
         }
-        self.poll();
+        self.wait_for_work();
+    }
+
+    /// Waits for source paths, recipes and catalogues handled off the window's thread (for callers without frames).
+    pub fn wait_for_work(&mut self) {
+        while self.busy() {
+            std::thread::sleep(Duration::from_millis(2));
+            self.poll();
+        }
     }
 
     fn start_build(&mut self) {
@@ -486,28 +832,26 @@ impl StudioWindow {
         self.poll();
     }
 
+    /// Sends a preview to the preview worker, at once; a preview still converting is cancelled (the newest wins).
     fn start_preview(&mut self, request: Result<PreviewRequest, super::preview::NoPreview>) {
-        if self.preview_job.is_some() {
-            return self.error("A preview is still converting.");
-        }
         let request = match request {
             Ok(request) => request,
             Err(why) => return self.status.set(StatusLevel::Warning, why.to_string()),
         };
         self.info(format!("Converting the preview: {}...", request.title));
         self.preview.converting(&request.title);
-        self.preview_job = Some(PreviewJob::start(
-            Arc::clone(&self.registry),
-            self.studio.workspace().clone(),
-            request,
-        ));
+        self.preview_worker.request(request);
     }
 
-    fn finish_preview(&mut self) {
-        let Some(job) = self.preview_job.take() else {
-            return;
+    fn finish_preview(&mut self, finished: Finished) {
+        self.last_preview_time = Some(finished.converted_in);
+        let (preview, config) = match finished.outcome {
+            Outcome::Converted { preview, config } => (preview, config),
+            Outcome::Cancelled => {
+                self.preview.converting = None;
+                return self.info("Preview cancelled.");
+            }
         };
-        let preview: Preview = job.join();
         if preview.shown() {
             self.info(format!("Preview: {}", preview.title));
         } else {
@@ -516,17 +860,13 @@ impl StudioWindow {
                 preview.subject.as_ref().err().map_or("", String::as_str)
             ));
         }
-        let keep = preview.package.clone();
-        self.preview.show(preview);
-        let _ = super::preview::clear_previews(self.studio.workspace(), keep.as_deref());
+        self.preview.show(preview, config);
     }
 
-    /// Waits for a running preview conversion (for callers without frames).
+    /// Waits for the newest preview (for callers without frames).
     pub fn wait_for_preview(&mut self) {
-        if let Some(job) = &self.preview_job {
-            while !job.is_finished() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+        if let Some(finished) = self.preview_worker.wait() {
+            self.finish_preview(finished);
         }
         self.poll();
     }
@@ -536,6 +876,7 @@ impl StudioWindow {
         let background = ui.theme().colours.background;
         ui.painter().fill(bounds, background);
         let layout = self.panes.show(ui, bounds);
+        let picking = self.picking();
         let mut actions = Vec::new();
         for (pane, rect) in layout.panes {
             match pane {
@@ -550,17 +891,19 @@ impl StudioWindow {
                             body,
                             &self.studio,
                             &self.scan_states,
-                            self.scan.is_some(),
+                            picking,
                             &mut actions,
                         ),
                         1 => self.index.show(ui, body, &self.catalogue, &mut actions),
                         2 => self.features.show(ui, body, &self.studio, &mut actions),
                         3 => self.choices.show(ui, body, &self.studio, &mut actions),
-                        4 => self.recipe.show(ui, body, self.build.is_some(), &mut actions),
+                        4 => self
+                            .recipe
+                            .show(ui, body, self.build.is_some(), picking, &mut actions),
                         _ => self.report.show(ui, body),
                     }
                 }
-                PREVIEW => self.preview.show_pane(ui, rect),
+                PREVIEW => self.preview.show_pane(ui, rect, &mut actions),
                 _ => self.status.show(ui, rect),
             }
         }
@@ -569,11 +912,18 @@ impl StudioWindow {
 }
 
 impl ToolApp for StudioWindow {
+    /// One frame: take what the workers finished, draw, and carry out what the operator asked for. None of it waits.
     fn frame(&mut self, ui: &mut Ui<'_>) {
+        let started = Instant::now();
         self.poll();
-        for action in self.draw(ui) {
+        let polled = started.elapsed();
+        let actions = self.draw(ui);
+        let drawn = started.elapsed() - polled;
+        for action in actions {
             self.apply(action);
         }
+        let applied = started.elapsed() - polled - drawn;
+        self.frame_times.record(polled, drawn, applied);
     }
 }
 

@@ -45,6 +45,17 @@ fn info(file: &std::path::Path, out: &mut impl Write) -> FormatResult<()> {
     writeln!(out, "log: {} bytes (not replayed)", mtf.log_bytes)?;
     let (pages, empty) = backup.page_counts();
     writeln!(out, "pages: {pages} ({empty} never formatted)")?;
+    // SVD-143, SVD-144: blocks of the data that are not pages, skipped; their offsets, never their content.
+    let skipped = backup.skipped_blocks();
+    if !skipped.is_empty() {
+        let offsets: Vec<String> = skipped.iter().map(u64::to_string).collect();
+        writeln!(
+            out,
+            "blocks skipped as not pages: {} (at {})",
+            skipped.len(),
+            offsets.join(", ")
+        )?;
+    }
     let database = backup.database()?;
     let release =
         mssql_bak::version::release_for_software_version(mtf.software_version.0, mtf.software_version.1)
@@ -70,7 +81,11 @@ fn info(file: &std::path::Path, out: &mut impl Write) -> FormatResult<()> {
             Storage::Heap { .. } => "heap",
             Storage::Clustered { .. } => "clustered",
         };
-        let slots = database.header_slot_count(table)?;
+        // A table whose pages cannot be counted (a page missing or damaged) is still listed, with the reason.
+        let slots = match database.header_slot_count(table) {
+            Ok(slots) => format!("{slots} slots by page headers"),
+            Err(error) => format!("slots not counted: {}", error.message()),
+        };
         let status = match table_status(&table.name, table.columns.iter().map(|c| c.name.as_str())) {
             TableStatus::Read => "read by a conversion",
             TableStatus::Personal => "personal: never read",
@@ -78,7 +93,7 @@ fn info(file: &std::path::Path, out: &mut impl Write) -> FormatResult<()> {
         };
         writeln!(
             out,
-            "\n{} ({storage}{}; rows {} by the catalog, {slots} slots by page headers) [{status}]",
+            "\n{} ({storage}{}; rows {} by the catalog, {slots}) [{status}]",
             table.name,
             if table.lob_first_iam.is_some() {
                 ", text/image data"

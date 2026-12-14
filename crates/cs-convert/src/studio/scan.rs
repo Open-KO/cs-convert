@@ -13,17 +13,19 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    check, detect,
+    Index, check, detect,
     record::{FileRecord, Status},
     source::{Source, SourceKind, Version},
 };
 use crate::{
     index::{ClientIndex, FileClass},
     plugin::Registry,
+    sharing::{Gate, Sharing},
 };
 
 /// The largest file a scan reads into memory for its reader; a larger one is hashed only.
@@ -162,35 +164,93 @@ pub fn scan(
     progress: &mut dyn FnMut(Progress),
     cancel: &Cancel,
 ) -> Result<Vec<SourceScan>, ScanError> {
+    scan_shared(sources, cache, registry, progress, cancel, None)
+}
+
+/// As [`scan`], each step of the scan's pool passing `gate` (CONV-050).
+fn scan_shared(
+    sources: &[Source],
+    cache: &mut HashCache,
+    registry: &Registry,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &Cancel,
+    gate: Option<&Arc<Gate>>,
+) -> Result<Vec<SourceScan>, ScanError> {
+    // CONV-050 (Q-1831): the scan's pool. Its steps (reading and hashing a file) pass the scan's gate.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .thread_name(|n| format!("cs-convert scan {n}"))
+        .build()
+        .map_err(|error| ScanError::Source {
+            id: String::new(),
+            reason: format!("the scan's threads did not start: {error}"),
+        })?;
     let mut scans = Vec::new();
     for source in sources {
-        let scan = scan_source(source, cache.get(&source.path), registry, progress, cancel)?;
+        let scan = scan_source(
+            source,
+            cache.get(&source.path),
+            registry,
+            progress,
+            cancel,
+            gate,
+            &pool,
+        )?;
         cache.insert(&scan);
         scans.push(scan);
     }
     Ok(scans)
 }
 
-/// A scan running on its own thread.
+/// What a scan on its own thread gives back.
+pub struct ScanOutcome {
+    /// The scans, or why there are none.
+    pub scans: Result<Vec<SourceScan>, ScanError>,
+    /// The hash cache, updated with every source scanned to the end; `None` if the scan's thread stopped
+    /// unexpectedly (the cache file is then read again).
+    pub cache: Option<HashCache>,
+    /// Whether the updated cache was saved to the workspace (only after a finished scan).
+    pub saved: io::Result<()>,
+    /// The catalogue of the scans (CONV-053), built on the scan's thread.
+    pub index: Option<Index>,
+}
+
+/// A scan running on its own thread (CONV-050, CONV-052). The thread reads the workspace's hash cache when it is not
+/// given one, scans, saves the cache and builds the catalogue, so the caller's thread does none of it. The pool of
+/// the scan's reference walk, and the scan's own steps, pass `gate`.
 pub struct ScanJob {
     cancel: Cancel,
-    handle: JoinHandle<Result<(Vec<SourceScan>, HashCache), ScanError>>,
+    handle: JoinHandle<ScanOutcome>,
 }
 
 impl ScanJob {
     /// Starts scanning `sources` off the caller's thread. `progress` is called from the scan's thread.
     pub fn start(
         sources: Vec<Source>,
-        mut cache: HashCache,
+        cache: Option<HashCache>,
+        cache_path: PathBuf,
         registry: Arc<Registry>,
+        gate: Arc<Gate>,
         mut progress: impl FnMut(Progress) + Send + 'static,
     ) -> Self {
         let cancel = Cancel::default();
         let flag = cancel.clone();
-        let handle = std::thread::spawn(move || {
-            let scans = scan(&sources, &mut cache, &registry, &mut progress, &flag)?;
-            Ok((scans, cache))
-        });
+        let handle = std::thread::Builder::new()
+            .name("cs-convert scan".into())
+            .spawn(move || {
+                let mut cache = cache.unwrap_or_else(|| HashCache::load(&cache_path));
+                let scans = scan_shared(&sources, &mut cache, &registry, &mut progress, &flag, Some(&gate));
+                let (saved, index) = match &scans {
+                    Ok(scans) => (cache.save(&cache_path), Some(Index::build(scans))),
+                    Err(_) => (Ok(()), None),
+                };
+                ScanOutcome {
+                    scans,
+                    cache: Some(cache),
+                    saved,
+                    index,
+                }
+            })
+            .expect("the scan thread starts");
         Self { cancel, handle }
     }
 
@@ -202,13 +262,16 @@ impl ScanJob {
         self.handle.is_finished()
     }
 
-    /// Waits for the scan: the scans and the updated cache.
-    pub fn join(self) -> Result<(Vec<SourceScan>, HashCache), ScanError> {
-        self.handle.join().unwrap_or_else(|_| {
-            Err(ScanError::Source {
+    /// Waits for the scan.
+    pub fn join(self) -> ScanOutcome {
+        self.handle.join().unwrap_or_else(|_| ScanOutcome {
+            scans: Err(ScanError::Source {
                 id: String::new(),
                 reason: "the scan stopped unexpectedly".into(),
-            })
+            }),
+            cache: None,
+            saved: Ok(()),
+            index: None,
         })
     }
 }
@@ -219,6 +282,8 @@ fn scan_source(
     registry: &Registry,
     progress: &mut dyn FnMut(Progress),
     cancel: &Cancel,
+    gate: Option<&Arc<Gate>>,
+    pool: &rayon::ThreadPool,
 ) -> Result<SourceScan, ScanError> {
     let failed = |reason: String| ScanError::Source {
         id: source.id.clone(),
@@ -238,37 +303,37 @@ fn scan_source(
     let mut files = Vec::with_capacity(total);
     let mut files_read = Vec::new();
     let mut changed = cached.is_none_or(|cached| cached.files.len() != total);
-    for (done, file) in walked.into_iter().enumerate() {
+    // The files are read and hashed on the scan's pool, a batch at a time; each batch's records are taken in walk
+    // order, so the scan is the same whatever order its steps finish in.
+    for (batch, files_of_batch) in walked.chunks(SCAN_BATCH).enumerate() {
         if cancel.is_cancelled() {
             return Err(ScanError::Cancelled);
         }
         progress(Progress {
             source: source.id.clone(),
-            done,
+            done: batch * SCAN_BATCH,
             total,
-            path: file.key.clone(),
+            path: files_of_batch[0].key.clone(),
         });
-        let metadata =
-            fs::symlink_metadata(&file.path).map_err(|error| failed(format!("{}: {error}", file.key)))?;
-        let size = metadata.len();
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|time| (time.as_secs(), time.subsec_nanos()));
-        if let Some(record) = cached
-            .and_then(|cached| cached.file(&file.key))
-            .filter(|record| HashCache::still_valid(record, size, modified))
-        {
-            files.push(record.clone());
-            continue;
+        let steps: Vec<Result<Step, ScanError>> = pool.install(|| {
+            files_of_batch
+                .par_iter()
+                .map(|file| {
+                    if cancel.is_cancelled() {
+                        return Err(ScanError::Cancelled);
+                    }
+                    // CONV-050: each step is one of the scan pool's threads at work.
+                    let _permit = gate.map(|gate| gate.enter());
+                    scan_file(source, file, cached, registry).map_err(&failed)
+                })
+                .collect()
+        });
+        for step in steps {
+            let step = step?;
+            changed |= !step.cached;
+            files_read.extend(step.read);
+            files.push(step.record);
         }
-        changed = true;
-        let record = match source.kind {
-            SourceKind::Client => client_record(&file, size, modified, registry, &mut files_read),
-            SourceKind::Server => server_record(&file, size, modified, &mut files_read),
-        };
-        files.push(record);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let mut scan = SourceScan {
@@ -286,11 +351,18 @@ fn scan_source(
             match (cached.filter(|_| !changed), index) {
                 // Nothing in the source changed: the walk's verdicts, kept in the records, still hold.
                 (Some(cached), _) => scan.reference_walk.clone_from(&cached.reference_walk),
-                (None, Some(index)) => {
+                (None, Some(mut index)) => {
                     if cancel.is_cancelled() {
                         return Err(ScanError::Cancelled);
                     }
-                    reference_walk(&mut scan, &index, registry);
+                    // CONV-061: the walk reads the tables in the settled version's layouts, as `convert` does.
+                    if let Some(version) = crate::version::ClientVersion::from_studio(scan.version) {
+                        index.set_version(version);
+                    }
+                    reference_walk(&mut scan, &index, registry, cancel, gate);
+                    if cancel.is_cancelled() {
+                        return Err(ScanError::Cancelled);
+                    }
                 }
                 (None, None) => {}
             }
@@ -308,6 +380,55 @@ fn scan_source(
         },
     }
     Ok(scan)
+}
+
+/// How many files a scan hands its pool at a time, between progress reports and cancel checks.
+pub(crate) const SCAN_BATCH: usize = 64;
+
+/// One file's step of a scan.
+struct Step {
+    record: FileRecord,
+    /// Whether the cached record still holds.
+    cached: bool,
+    /// The file's key when the step opened and read it (programs, logs and settings are never opened).
+    read: Option<String>,
+}
+
+/// Records one file: its cached record when its size and modification time are unchanged, else read, hashed and
+/// checked.
+fn scan_file(
+    source: &Source,
+    file: &Walked,
+    cached: Option<&SourceScan>,
+    registry: &Registry,
+) -> Result<Step, String> {
+    let metadata = fs::symlink_metadata(&file.path).map_err(|error| format!("{}: {error}", file.key))?;
+    let size = metadata.len();
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|time| (time.as_secs(), time.subsec_nanos()));
+    if let Some(record) = cached
+        .and_then(|cached| cached.file(&file.key))
+        .filter(|record| HashCache::still_valid(record, size, modified))
+    {
+        return Ok(Step {
+            record: record.clone(),
+            cached: true,
+            read: None,
+        });
+    }
+    let mut read = Vec::new();
+    let record = match source.kind {
+        SourceKind::Client => client_record(file, size, modified, registry, &mut read),
+        SourceKind::Server => server_record(file, size, modified, &mut read),
+    };
+    Ok(Step {
+        record,
+        cached: false,
+        read: read.pop(),
+    })
 }
 
 /// A file of a source, before it is read.
@@ -334,13 +455,23 @@ fn walk_client(root: &Path) -> io::Result<(ClientIndex, Vec<Walked>)> {
 /// CONV-052: the converter's own reference walk (CONV-012) over a client source, as a default `convert` without a
 /// server export walks it. An understood file it does not reach is understood but unused (not referenced); other
 /// statuses keep their own reason. It runs again whenever a file of the source changed, as references span files.
-fn reference_walk(scan: &mut SourceScan, index: &ClientIndex, registry: &Registry) {
+fn reference_walk(
+    scan: &mut SourceScan,
+    index: &ClientIndex,
+    registry: &Registry,
+    cancel: &Cancel,
+    gate: Option<&Arc<Gate>>,
+) {
     for record in &mut scan.files {
         if record.status.is_not_referenced() {
             record.status = Status::Understood;
         }
     }
-    match crate::pipeline::unreferenced(index, registry, None) {
+    let sharing = Sharing {
+        gate: gate.cloned(),
+        cancel: Some(Arc::clone(&cancel.0)),
+    };
+    match crate::pipeline::unreferenced(index, registry, None, sharing) {
         Ok(unreferenced) => {
             let mut count = 0;
             for record in &mut scan.files {

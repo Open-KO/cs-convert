@@ -46,7 +46,7 @@ pub(crate) fn record_type(page: &Page, offset: usize) -> RecordType {
 }
 
 /// A row address: page and slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Rid {
     pub page: PageId,
     pub slot: u16,

@@ -61,6 +61,8 @@ fn add_and_scan(root: &Path, client: PathBuf, server: PathBuf) -> (StudioWindow,
     let mut window = window(root);
     window.apply(Action::AddSource(SourceKind::Client, client.clone()));
     window.apply(Action::AddSource(SourceKind::Server, server.clone()));
+    // The paths are checked off the window's thread (CONV-050).
+    window.wait_for_work();
     let ids: Vec<String> = window
         .studio
         .sources()
@@ -68,11 +70,7 @@ fn add_and_scan(root: &Path, client: PathBuf, server: PathBuf) -> (StudioWindow,
         .map(|source| source.id.clone())
         .collect();
     assert_eq!(ids.len(), 2, "{}", window.status.text());
-    assert!(
-        ids.iter()
-            .all(|id| window.scan_states[id] == ScanState::NotScanned)
-    );
-    window.apply(Action::Scan);
+    // A source found to exist is scanned at once (Q-1831); the second waits for the first one's scan.
     assert!(window.scanning());
     window.wait_for_scan();
     assert!(!window.scanning());
@@ -162,6 +160,7 @@ fn conv_050_the_window_drives_the_studio_model() {
 
     // CONV-058: the report has each source's scan.
     window.refresh();
+    window.wait_for_work();
     let report = report::lines(&window.studio, &window.catalogue, None);
     assert!(
         report
@@ -205,6 +204,7 @@ fn conv_057_the_recipe_round_trips_through_the_window() {
     window.recipe.channel.set_text("live");
     let path = temp.path().join("recipes/first.toml");
     window.apply(Action::SaveRecipe(path.clone()));
+    window.wait_for_work();
     assert!(path.is_file(), "{}", window.status.text());
     let saved = Recipe::load(&path).unwrap();
     assert_eq!(saved.output.dir, out);
@@ -215,7 +215,9 @@ fn conv_057_the_recipe_round_trips_through_the_window() {
     let other = temp.path().join("other");
     fingerprinted_client(&other);
     loaded.apply(Action::AddSource(SourceKind::Client, other));
+    loaded.wait_for_scan();
     loaded.apply(Action::LoadRecipe(path.clone()));
+    loaded.wait_for_work();
     assert_eq!(
         loaded.studio.sources(),
         window.studio.sources(),
@@ -234,10 +236,12 @@ fn conv_057_the_recipe_round_trips_through_the_window() {
     );
     let again = temp.path().join("recipes/second.toml");
     loaded.apply(Action::SaveRecipe(again.clone()));
+    loaded.wait_for_work();
     assert_eq!(fs::read(&again).unwrap(), fs::read(&path).unwrap());
 
     // A missing recipe is refused and changes nothing.
     loaded.apply(Action::LoadRecipe(temp.path().join("missing.toml")));
+    loaded.wait_for_work();
     assert!(loaded.status.text().starts_with("Not loaded"));
     assert_eq!(loaded.studio.choices(), window.studio.choices());
 }
@@ -259,6 +263,7 @@ fn conv_057_the_window_builds_what_cs_convert_build_builds() {
     fingerprinted_client(&client);
     let mut window = window(temp.path());
     window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_scan();
     let id = window.studio.sources()[0].id.clone();
     window.apply(Action::ChooseClient(id));
 
@@ -370,7 +375,10 @@ fn conv_056_previews_without_a_display() {
         set: None,
         ui_scale: None,
     };
-    pane.open(first.as_deref().unwrap(), hud);
+    pane.open(
+        crate::studio::preview::open_package(first.as_deref().unwrap()).map(Box::new),
+        hud,
+    );
     assert!(pane.loading());
     assert_eq!(pane.problem(), None);
     pane.clear();

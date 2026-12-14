@@ -7,8 +7,8 @@
 mod catalogue;
 mod check;
 mod choices;
-mod detect;
-mod expand;
+pub(crate) mod detect;
+pub(crate) mod expand;
 mod features;
 pub mod picker;
 pub mod preview;
@@ -31,7 +31,7 @@ pub use choices::{ChoiceError, Choices, Layer, Mismatch, NumberCheck, NumberKind
 pub use features::{Completeness, Feature, FeatureState, Features, MissingNeed, Need, Target};
 pub use recipe::{OptionValue, Output, Recipe, RecipeError};
 pub use record::{EntryKind, FileRecord, NOT_REFERENCED, Status, StatusKind, TableRecord};
-pub use scan::{Cancel, HashCache, Progress, ScanError, ScanJob, SourceScan, scan};
+pub use scan::{Cancel, HashCache, Progress, ScanError, ScanJob, ScanOutcome, SourceScan, scan};
 pub use source::{Source, SourceKind, Version, valid_id};
 
 use crate::plugin::Registry;
@@ -110,22 +110,23 @@ impl From<io::Error> for StudioError {
 pub struct Studio {
     workspace: Workspace,
     sources: Vec<Source>,
-    scans: Vec<SourceScan>,
+    /// Shared, so a catalogue can be rebuilt on another thread without copying them (CONV-050).
+    scans: Vec<Arc<SourceScan>>,
     choices: Choices,
-    cache: HashCache,
+    /// The hash cache; `None` until a scan reads it, and while a scan's thread holds it.
+    cache: Option<HashCache>,
     features: Features,
 }
 
 impl Studio {
-    /// Opens a studio on `workspace`, with its hash cache.
+    /// Opens a studio on `workspace`. Its hash cache is read by the first scan, on the scan's thread (CONV-050).
     pub fn open(workspace: Workspace) -> Self {
-        let cache = HashCache::load(&workspace.cache_path());
         Self {
             workspace,
             sources: Vec::new(),
             scans: Vec::new(),
             choices: Choices::default(),
-            cache,
+            cache: None,
             features: Features::stock(),
         }
     }
@@ -141,15 +142,26 @@ impl Studio {
     /// Adds a source under a new id (`client-1`, `server-1`, …). A source may not hold the workspace, nor the
     /// workspace the source.
     pub fn add_source(&mut self, kind: SourceKind, path: &Path) -> Result<String, StudioError> {
-        let id = (1..)
-            .map(|n| format!("{kind}-{n}"))
-            .find(|id| self.source(id).is_none())
-            .expect("an unused id");
+        let id = self.new_id(kind);
         self.add_source_with_id(&id, kind, path)?;
         Ok(id)
     }
 
-    pub fn add_source_with_id(&mut self, id: &str, kind: SourceKind, path: &Path) -> Result<(), StudioError> {
+    /// As [`Self::add_source`], for a path already made canonical by [`resolve_source_path`] on another thread.
+    pub fn add_resolved(&mut self, kind: SourceKind, path: PathBuf) -> Result<String, StudioError> {
+        let id = self.new_id(kind);
+        self.add_resolved_source(&id, kind, path)?;
+        Ok(id)
+    }
+
+    fn new_id(&self, kind: SourceKind) -> String {
+        (1..)
+            .map(|n| format!("{kind}-{n}"))
+            .find(|id| self.source(id).is_none())
+            .expect("an unused id")
+    }
+
+    fn check_new_id(&self, id: &str) -> Result<(), StudioError> {
         if !valid_id(id) {
             return Err(StudioError::Recipe(RecipeError(format!(
                 "source id {id:?}: use 1 to 64 lower-case letters, digits, - or _"
@@ -158,7 +170,24 @@ impl Studio {
         if self.source(id).is_some() {
             return Err(StudioError::DuplicateId(id.to_owned()));
         }
+        Ok(())
+    }
+
+    pub fn add_source_with_id(&mut self, id: &str, kind: SourceKind, path: &Path) -> Result<(), StudioError> {
+        self.check_new_id(id)?;
         let path = fs::canonicalize(path)?;
+        self.add_resolved_source(id, kind, path)
+    }
+
+    /// Adds a source whose path is already canonical (from [`resolve_source_path`], on another thread): no file is
+    /// read (CONV-050).
+    pub fn add_resolved_source(
+        &mut self,
+        id: &str,
+        kind: SourceKind,
+        path: PathBuf,
+    ) -> Result<(), StudioError> {
+        self.check_new_id(id)?;
         let workspace = self.workspace.dir();
         if workspace.starts_with(&path) || path.starts_with(workspace) {
             return Err(StudioError::InsideSource(format!(
@@ -195,46 +224,80 @@ impl Studio {
         progress: &mut dyn FnMut(Progress),
         cancel: &Cancel,
     ) -> Result<(), StudioError> {
-        let scans =
-            scan(&self.sources, &mut self.cache, registry, progress, cancel).map_err(StudioError::Scan)?;
-        self.scans = scans;
-        self.cache.save(&self.workspace.cache_path())?;
+        let cache = self
+            .cache
+            .get_or_insert_with(|| HashCache::load(&self.workspace.cache_path()));
+        let scans = scan(&self.sources, cache, registry, progress, cancel).map_err(StudioError::Scan)?;
+        self.scans = scans.into_iter().map(Arc::new).collect();
+        cache.save(&self.workspace.cache_path())?;
         Ok(())
     }
 
-    /// Starts scanning every source on a thread of its own; give the result to `finish_scan`.
+    /// Starts scanning every source on a thread of its own, with a pool as wide as the machine; give the result to
+    /// `finish_scan`.
     pub fn start_scan(
-        &self,
+        &mut self,
         registry: Arc<Registry>,
         progress: impl FnMut(Progress) + Send + 'static,
     ) -> ScanJob {
-        ScanJob::start(self.sources.clone(), self.cache.clone(), registry, progress)
+        let gate = Arc::new(crate::sharing::Gate::new(crate::sharing::cores()));
+        self.start_scan_gated(registry, gate, progress)
     }
 
-    /// Takes a finished scan's result (sources removed meanwhile are dropped) and saves the hash cache.
-    pub fn finish_scan(&mut self, job: ScanJob) -> Result<(), StudioError> {
-        let (scans, cache) = job.join().map_err(StudioError::Scan)?;
+    /// As [`Self::start_scan`], each step of the scan's pool passing `gate` (CONV-050). The scan's thread takes the
+    /// hash cache until `finish_scan`.
+    pub fn start_scan_gated(
+        &mut self,
+        registry: Arc<Registry>,
+        gate: Arc<crate::sharing::Gate>,
+        progress: impl FnMut(Progress) + Send + 'static,
+    ) -> ScanJob {
+        ScanJob::start(
+            self.sources.clone(),
+            self.cache.take(),
+            self.workspace.cache_path(),
+            registry,
+            gate,
+            progress,
+        )
+    }
+
+    /// Takes a finished scan's result (sources removed meanwhile are dropped). The scan's thread saved the hash cache
+    /// and built the catalogue: the catalogue is returned when it still describes the scans kept, else `None`
+    /// (build it with [`Self::index`]).
+    pub fn finish_scan(&mut self, job: ScanJob) -> Result<Option<Index>, StudioError> {
+        self.finish_scan_outcome(job.join())
+    }
+
+    /// As [`Self::finish_scan`], with the outcome of a joined scan.
+    pub fn finish_scan_outcome(&mut self, outcome: ScanOutcome) -> Result<Option<Index>, StudioError> {
+        self.cache = outcome.cache;
+        let scans = outcome.scans.map_err(StudioError::Scan)?;
+        let scanned = scans.len();
         self.scans = scans
             .into_iter()
             .filter(|scan| self.sources.contains(&scan.source))
+            .map(Arc::new)
             .collect();
-        self.cache = cache;
-        self.cache.save(&self.workspace.cache_path())?;
-        Ok(())
+        outcome.saved?;
+        Ok(outcome.index.filter(|_| self.scans.len() == scanned))
     }
 
     /// The last scans, in source order.
-    pub fn scans(&self) -> &[SourceScan] {
+    pub fn scans(&self) -> &[Arc<SourceScan>] {
         &self.scans
     }
 
     pub fn scan_of(&self, id: &str) -> Option<&SourceScan> {
-        self.scans.iter().find(|scan| scan.source.id == id)
+        self.scans
+            .iter()
+            .find(|scan| scan.source.id == id)
+            .map(AsRef::as_ref)
     }
 
     /// The catalogue of every scanned source (CONV-053).
     pub fn index(&self) -> Index {
-        Index::build(&self.scans)
+        Index::build(self.scans.iter().map(AsRef::as_ref))
     }
 
     pub fn features(&self) -> &Features {
@@ -285,16 +348,34 @@ impl Studio {
     /// scans, and the recipe's are added under its ids. A source whose folder or file is missing is refused, and
     /// the studio is left as it was.
     pub fn load_recipe(&mut self, recipe: &Recipe) -> Result<(), StudioError> {
+        self.load_recipe_with(recipe, |loaded, id, kind, path| {
+            loaded.add_source_with_id(id, kind, path)
+        })
+    }
+
+    /// As [`Self::load_recipe`], for a recipe whose source paths are already canonical (from
+    /// [`resolve_recipe`], on another thread): no file is read (CONV-050).
+    pub fn load_resolved_recipe(&mut self, recipe: &Recipe) -> Result<(), StudioError> {
+        self.load_recipe_with(recipe, |loaded, id, kind, path| {
+            loaded.add_resolved_source(id, kind, path.to_owned())
+        })
+    }
+
+    fn load_recipe_with(
+        &mut self,
+        recipe: &Recipe,
+        add: impl Fn(&mut Self, &str, SourceKind, &Path) -> Result<(), StudioError>,
+    ) -> Result<(), StudioError> {
         let mut loaded = Self {
             workspace: self.workspace.clone(),
             sources: Vec::new(),
             scans: Vec::new(),
             choices: Choices::default(),
-            cache: self.cache.clone(),
+            cache: None,
             features: self.features.clone(),
         };
         for source in &recipe.sources {
-            loaded.add_source_with_id(&source.id, source.kind, &source.path)?;
+            add(&mut loaded, &source.id, source.kind, &source.path)?;
         }
         for (layer, source) in recipe.layers.iter() {
             loaded.choose(layer, source)?;
@@ -305,6 +386,7 @@ impl Studio {
             .filter(|scan| loaded.sources.contains(&scan.source))
             .cloned()
             .collect();
+        loaded.cache = self.cache.take();
         *self = loaded;
         Ok(())
     }
@@ -358,24 +440,41 @@ impl Studio {
     ) -> Result<Recipe, StudioError> {
         let recipe = self.recipe(output, options)?;
         let text = recipe.to_toml().map_err(StudioError::Recipe)?;
-        let folder = path
-            .parent()
-            .filter(|folder| !folder.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::create_dir_all(folder)?;
-        let folder = fs::canonicalize(folder)?;
-        if let Some(source) = self
-            .sources
-            .iter()
-            .find(|source| folder.starts_with(&source.path))
-        {
-            return Err(StudioError::InsideSource(format!(
-                "{}: a recipe may not be saved inside the source {}",
-                path.display(),
-                source.id
-            )));
-        }
-        fs::write(path, text)?;
+        write_recipe(path, &text, &self.sources)?;
         Ok(recipe)
     }
+}
+
+/// A source's path made canonical, for [`Studio::add_resolved_source`]; run off the window's thread (CONV-050).
+pub fn resolve_source_path(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+/// Reads the recipe at `path` and makes its source paths canonical, for [`Studio::load_resolved_recipe`]; run off
+/// the window's thread (CONV-050). A missing source is refused as [`Studio::load_recipe`] refuses it.
+pub fn resolve_recipe(path: &Path) -> Result<Recipe, StudioError> {
+    let mut recipe = Recipe::load(path).map_err(StudioError::Recipe)?;
+    for source in &mut recipe.sources {
+        source.path = fs::canonicalize(&source.path)?;
+    }
+    Ok(recipe)
+}
+
+/// Writes a recipe's text at `path`, which may not be inside any of `sources` (CONV-057).
+pub fn write_recipe(path: &Path, text: &str, sources: &[Source]) -> Result<(), StudioError> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(folder)?;
+    let folder = fs::canonicalize(folder)?;
+    if let Some(source) = sources.iter().find(|source| folder.starts_with(&source.path)) {
+        return Err(StudioError::InsideSource(format!(
+            "{}: a recipe may not be saved inside the source {}",
+            path.display(),
+            source.id
+        )));
+    }
+    fs::write(path, text)?;
+    Ok(())
 }

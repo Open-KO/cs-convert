@@ -96,12 +96,19 @@ weather = 1
   a blank line is a row with the wrong number of cells. A line break after the last row is fine.
 - **Separator and line ends.** Cells are separated by commas. Lines end with LF or CR LF.
 - **Quoting.** A cell may be quoted with `"`. A quoted cell may hold commas and line breaks; a `"` inside it is
-  written `""`. An unquoted cell can't hold `"`, CR or LF. Spaces are part of the cell: they are not trimmed.
+  written `""`. An unquoted cell can't hold `"`, CR or LF. Spaces are part of the cell: they are not trimmed,
+  except for padding (below).
 - **Encoding.** All CSV files use the manifest's `encoding`. A UTF-8 byte order mark at the start of a file is
   allowed only with `utf-8`. With `windows-1252`, the bytes 0x81, 0x8D, 0x8F, 0x90 and 0x9D are refused.
 - **Null.** A cell whose text equals the manifest's `null` is null. A null cell takes the column's default; a null
   text cell without a default is empty; a null number cell without a default is an error.
 - **Sizes.** A row may take at most 64 KiB, and a text cell at most 4096 bytes once decoded to UTF-8.
+- **Padding.** The stock database stores some text columns at a fixed width (`char`), padded with spaces, and an
+  export keeps the padding. The trailing spaces of these columns are removed before any check, as the stock server
+  ignores them: `EVENT` `Cond1` to `Cond5` and `Exec1` to `Exec5`; `ITEM_GROUP.name`; `ITEM_UPGRADE.strName`;
+  `KNIGHTS_CAPE.strName`; `MAGIC` `EnName`, `KrName` and `Description`; `Name` and `Description` of `MAGIC_TYPE1`,
+  `MAGIC_TYPE2`, `MAGIC_TYPE5`, `MAGIC_TYPE6`, `MAGIC_TYPE8` and `MAGIC_TYPE9`; `MAGIC_TYPE7` `strName` and
+  `strNote`; `MAKE_ITEM.strItemInfo`; `SERVER_RESOURCE` `strName` and `strResource`. Other text keeps its spaces.
 
 The column types:
 
@@ -208,8 +215,10 @@ my-export/
 Each table of [Tables](#tables) is read from the backup and checked exactly as its CSV file would be. Rows come in
 the database's own order. Columns are matched by name in any letter case. Text is the stored bytes, decoded with the
 manifest's `encoding` (the database's collation is not trusted: stock databases declare code page 1252 and hold
-cp949 text). Findings name a table of a backup as `<backup>:<TABLE>`, and a row's line is its position in the table
-plus one, as in a CSV file with a header line; `--server-choices` uses these lines.
+cp949 text). The trailing spaces of a fixed-width (`char` or `nchar`) column, as the backup's own list of columns
+declares them, are padding and are removed before any check. Findings name a table of a backup as
+`<backup>:<TABLE>`, and a row's line is its position in the table plus one, as in a CSV file with a header line;
+`--server-choices` uses these lines.
 
 **Personal data stays in the backup.** The converter decodes records only of the tables this page lists (in
 [Tables](#tables) and [Tables that are accepted but not read](#tables-that-are-accepted-but-not-read)). For every
@@ -233,8 +242,14 @@ or copies its rows.
 A table that this version can't read is refused as a missing table is: a required table stops the run; an optional
 one is left out with a warning, and the report lists it. That covers a table that uses page or row compression or is a
 columnstore (rebuild it without compression and make a new full backup, or make the CSV export), a table split into
-several partitions, and a table holding a value this version can't read (for example a long text value stored as a
-tree of pages, or a text or `max` value whose pointer structure stays in its row).
+several partitions, and a table holding a value this version can't read (for example a text or `max` value whose
+pointer structure stays in its row).
+
+**Long text values.** A long text value is stored as a tree of text records. This version follows such a tree when
+its root has the layout published descriptions give (the root SQL Server 2005 and later write). A value whose root
+has another layout, or whose tree can't be followed, leaves its row out: the report names the row (its line, and its
+key where the table has one) with a warning, counts such rows per table (`rows_failed`), and reads the rest of the
+table. To keep every row, restore the backup on a SQL Server and make the CSV export.
 
 **Page checksums are not verified.** SQL Server 2005 and later can protect each page with a checksum. This version
 can't verify those checksums: pages that carry one get the same structural checks as every other page, and the report
@@ -398,7 +413,7 @@ valid row is a spawn.
 | --- | --- | --- | --- |
 | `ZoneID` | u8 | required | Zone, a `ZONE_INFO.ZoneNo`. A zone missing from `ZONE_INFO` is an error and the row is skipped. |
 | `NpcID` | i16 | required | Template: a `K_MONSTER.sSid` when `ActType` is below 100, a `K_NPC.sSid` from 100 up. A missing template is an error and the row is skipped. |
-| `ActType` | u8 | required | Movement, 0–3 or 100–103 (100 added for NPC templates): 0 stands, 1 wanders, 2 walks its path in a loop, 3 walks its path once. |
+| `ActType` | u8 | required | Movement, 0–3 or 100–103 (100 added for NPC templates): 0 stands, 1 wanders, 2 walks its path in a loop, 3 walks its path once. In 1.298 server data, 4 and 104 stand too, each with a warning: the 1.298 server has no movement for them. |
 | `RegenType` | u8 | required | Respawn: 0 always, 1 once, 2 never. 0–2. |
 | `DungeonFamily` | u8 | required | Room number. When not 0, the spawn stays inside the `Limit…` rectangle. |
 | `SpecialType` | u8 | `0` | Special mark, copied to the spawn when not 0. |
@@ -1043,6 +1058,7 @@ Warning findings from the reader:
 | `duplicate key [...]: ...` | See [Duplicate rows](#duplicate-rows-and---server-choices). |
 | `unknown act type is aggressive` | `byActType` above 7. |
 | `invalid path ignored` | A `path` on a spawn that doesn't walk a path, in the wrong form. |
+| `move type 4 has no movement in the 1.298 server; the spawn is placed as stationary` | A `K_NPCPOS` row of 1.298 server data with `ActType` 4 or 104. |
 | `trap event type 3; row skipped`, `unsupported event type; row skipped` | An `EVENT` row whose `Type` is not 1. |
 | `event zone is absent from ZONE_INFO; row skipped`, `destination is absent from ZONE_INFO; row skipped` | An `EVENT` row with a missing zone. |
 | `weapon is absent from ITEM; template and weapon number kept` | A template weapon that is not an item. |

@@ -179,7 +179,8 @@ impl Sources {
                 .insert(files.placement.clone(), Placement { data, bytes });
         }
         let placement = &self.placements[&files.placement].data;
-        check_header(&placement.header, &check)?;
+        let old_layouts = crate::terrain::reads_old_layout(index.version());
+        check_header(&placement.header, &check, old_layouts)?;
         if placement.grid.is_none() {
             return Err("placement has no grid".into());
         }
@@ -192,9 +193,14 @@ impl Sources {
         }
 
         let bytes = self.read(index, &files.terrain, terrain::MAX_FILE_BYTES, report)?;
-        let parsed = gtd::read(&bytes);
-        if matches!(parsed, Err(terrain::Error::OldLayout { .. })) {
-            return Err("legacy terrain layout".into());
+        let mut parsed = gtd::read(&bytes);
+        // CONV-061: the old layout (51c §2.6) for a version whose client reads it; its water sections have no names.
+        let old_terrain = matches!(parsed, Err(terrain::Error::OldLayout { .. }));
+        if old_terrain {
+            if !old_layouts {
+                return Err("legacy terrain layout".into());
+            }
+            parsed = gtd::read_old(&bytes);
         }
         let terrain = self.parsed(&files.terrain, parsed, report)?;
         let data = terrain.data.ok_or("terrain has no outdoor world data")?;
@@ -203,6 +209,9 @@ impl Sources {
             ("river", &data.rivers.name),
             ("pond", &data.ponds.name),
         ] {
+            if old_terrain && section != "terrain" {
+                continue;
+            }
             if name.to_lowercase() != check {
                 return Err(format!("{section} check name differs from the table").into());
             }
@@ -212,8 +221,13 @@ impl Sources {
             None
         } else {
             let bytes = self.read(index, &files.extra, 64 * 1024 * 1024, report)?;
-            let extra = self.parsed(&files.extra, ExtraCollision::from_slice(&bytes), report)?;
-            check_header(&extra.header, &check)?;
+            let mut parsed = ExtraCollision::from_slice(&bytes);
+            // CONV-061: the legacy layout (51d §4.3) for a version whose client reads it.
+            if old_layouts && parsed.is_err() {
+                parsed = ExtraCollision::read_layout(&bytes, Layout::Legacy).or(parsed);
+            }
+            let extra = self.parsed(&files.extra, parsed, report)?;
+            check_header(&extra.header, &check, old_layouts)?;
             let placement = self.placements[&files.placement].data.grid.as_ref();
             if let Some(grid) = &extra.grid
                 && !placement.is_some_and(|placement| placement.size == grid.size)
@@ -224,9 +238,18 @@ impl Sources {
         };
 
         let effects = self
-            .optional(index, report, STOCK_TABLE, &files.effects, |bytes| {
-                ObjectEffects::read_layout(bytes, Layout::Current)
-            })
+            .optional(
+                index,
+                report,
+                STOCK_TABLE,
+                &files.effects,
+                // CONV-061: the legacy layout (51d §5.2) for a version whose client reads it.
+                if old_layouts {
+                    |bytes| ObjectEffects::read_layout(bytes, Layout::Legacy)
+                } else {
+                    |bytes| ObjectEffects::read_layout(bytes, Layout::Current)
+                },
+            )
             .filter(|(file, effects)| {
                 if effects.version.is_some_and(|version| version < 0) {
                     warn(report, file, "ignored object effects with a negative version");
@@ -604,12 +627,15 @@ fn zone_source_extension(file: &str) -> Option<&str> {
         .or((file == STOCK_TABLE).then_some("zones.tbl"))
 }
 
-fn check_header<V>(header: &MapHeader<V>, check: &str) -> FormatResult<()> {
+/// The placement and extra collision headers' check (51d §3.3, §4.2). The legacy layout (51d §3.4, §4.3) has no
+/// check name; it is read only for a version whose client reads it (CONV-061).
+fn check_header<V>(header: &MapHeader<V>, check: &str, legacy: bool) -> FormatResult<()> {
     match header {
         MapHeader::Current { names, .. } if names.matches(check) => Ok(()),
         MapHeader::Current { .. } => {
             Err("placement or extra collision check name differs from the table".into())
         }
+        MapHeader::Legacy { .. } if legacy => Ok(()),
         MapHeader::Legacy { .. } => Err("legacy placement or extra collision layout".into()),
     }
 }

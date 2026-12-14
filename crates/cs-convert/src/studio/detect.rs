@@ -57,6 +57,7 @@ pub(crate) fn parse_fingerprints(text: &str) -> Result<Vec<Fingerprint>, String>
         .map(|entry| {
             let version = match entry.id.as_str() {
                 "ko1534" => Version::Ko1534,
+                "ko1298" => Version::Ko1298,
                 other => return Err(format!("unknown version {other:?}")),
             };
             let mut tables = BTreeMap::new();
@@ -213,11 +214,26 @@ pub(crate) fn server(scan: &mut SourceScan) {
                     }
                 }
             }
-            scan.version = Version::Ko1534;
-            scan.version_detail = if export.backup.is_some() {
-                "the backup's tables match the stock schema (SVD-140, SVD-103)".into()
+            // CONV-060, CONV-064: a backup's catalog also shows which server's schema it has.
+            let shape = export.backup.as_ref().map(|backup| {
+                crate::version::server_version(backup.tables.iter().map(|table| {
+                    (
+                        table.name.as_str(),
+                        table.columns.iter().map(|(name, _)| name.as_str()),
+                    )
+                }))
+            });
+            scan.version = if shape == Some(crate::version::ClientVersion::Ko1298) {
+                Version::Ko1298
             } else {
-                "the export's tables match the stock schema (SVD-100, SVD-103)".into()
+                Version::Ko1534
+            };
+            scan.version_detail = match (&export.backup, scan.version) {
+                (Some(_), Version::Ko1298) => {
+                    "the backup's tables match the stock schema (SVD-140, SVD-103), in the 1.298 server's shape".into()
+                }
+                (Some(_), _) => "the backup's tables match the stock schema (SVD-140, SVD-103)".into(),
+                (None, _) => "the export's tables match the stock schema (SVD-100, SVD-103)".into(),
             };
         }
         Err(error) => {
@@ -256,6 +272,18 @@ fn lone_backup(scan: &mut SourceScan) {
         return;
     }
     scan.version_detail = match backup_miss(record) {
+        None if crate::version::server_version(
+            record
+                .tables
+                .iter()
+                .map(|table| (table.name.as_str(), table.columns.iter().map(String::as_str))),
+        ) == crate::version::ClientVersion::Ko1298 =>
+        {
+            scan.version = Version::Ko1298;
+            "the backup's catalog holds every table and column the stock schema requires (SVD-103), in the 1.298 \
+             server's shape"
+                .into()
+        }
         None => {
             scan.version = Version::Ko1534;
             "the backup's catalog holds every table and column the stock schema requires (SVD-103)".into()
@@ -294,16 +322,41 @@ fn backup_miss(record: &FileRecord) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The shipped fingerprint holds every start-up table of 51g §2.1: 42 names and the 43 extension tables.
+    /// The shipped fingerprints: ko1534 holds every start-up table of 51g §2.1 (42 names and the 43 extension
+    /// tables); ko1298 the 17 of them in the 1.298 client and its 24 extension tables, in their 1.298 layouts
+    /// (CONV-060).
     #[test]
-    fn the_ko1534_fingerprint_parses() {
-        let [fingerprint] = fingerprints() else {
-            panic!("one version");
+    fn the_shipped_fingerprints_parse() {
+        let [ko1534, ko1298] = fingerprints() else {
+            panic!("two versions");
         };
-        assert_eq!(fingerprint.version, Version::Ko1534);
-        assert_eq!(fingerprint.tables.len(), 43 + 42);
-        assert_eq!(fingerprint.tables["data/item_org_us.tbl"].len(), 39);
-        assert_eq!(fingerprint.tables["data/item_ext_42_us.tbl"].len(), 53);
-        assert_eq!(fingerprint.tables["data/item_exchange_us.tbl"].len(), 26);
+        assert_eq!(ko1534.version, Version::Ko1534);
+        assert_eq!(ko1534.tables.len(), 43 + 42);
+        assert_eq!(ko1534.tables["data/item_org_us.tbl"].len(), 39);
+        assert_eq!(ko1534.tables["data/item_ext_42_us.tbl"].len(), 53);
+        assert_eq!(ko1534.tables["data/item_exchange_us.tbl"].len(), 26);
+        assert_eq!(ko1298.version, Version::Ko1298);
+        assert_eq!(ko1298.tables.len(), 24 + 17);
+        assert_eq!(ko1298.tables["data/uis_us.tbl"].len(), 145);
+        assert_eq!(ko1298.tables["data/zones.tbl"].len(), 24);
+        // CONV-061: each table whose layout differs from 1534 carries its 1.298 layout in the converter too.
+        for table in crate::version::ClientVersion::Ko1298.tables() {
+            let layout: Vec<u32> = expand::layout(table.layout)
+                .unwrap()
+                .into_iter()
+                .map(|column| column as u32)
+                .collect();
+            // A table outside the start-up set (51g §2.13) is in neither fingerprint and names its 1534 layout.
+            let Some(found) = ko1298.tables.get(table.file) else {
+                assert!(
+                    table.target.is_some() && !ko1534.tables.contains_key(table.file),
+                    "{}",
+                    table.file
+                );
+                continue;
+            };
+            assert_eq!(*found, layout, "{}", table.file);
+            assert_ne!(ko1534.tables[table.file], layout, "{}", table.file);
+        }
     }
 }

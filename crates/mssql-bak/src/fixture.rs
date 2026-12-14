@@ -63,6 +63,9 @@ pub struct PageSpec {
     pub torn: bool,
     /// Mark the page as carrying a page checksum (flag bit 0x200, an arbitrary value in the torn-bits field).
     pub checksum: bool,
+    /// Keep SQL Server 2000's header ids (object id, index id) in a later release's database, as a database upgraded
+    /// from SQL Server 2000 does, instead of the allocation unit's.
+    pub upgraded: bool,
 }
 
 impl PageSpec {
@@ -78,6 +81,7 @@ impl PageSpec {
             records: Vec::new(),
             torn: false,
             checksum: false,
+            upgraded: false,
         }
     }
 
@@ -201,6 +205,51 @@ pub fn data_fragment(id: u64, data: &[u8]) -> Vec<u8> {
     r[4..12].copy_from_slice(&id.to_le_bytes());
     put16(&mut r, 12, 3);
     r[14..].copy_from_slice(data);
+    r
+}
+
+/// A text tree's root record (structure type 5) with value id `id`: room for `max_links` links of 12 bytes after a
+/// 24-byte header (link counts, `level`), holding `links` as (size or offset, page, slot).
+pub fn large_root(id: u64, level: u16, max_links: u16, links: &[(u32, PageId, u16)]) -> Vec<u8> {
+    let mut r = tree_node(id, 5, 24, 12, level, max_links, links, 4);
+    r.resize(24 + 12 * usize::from(max_links).max(links.len()), 0);
+    let len = r.len() as u16;
+    put16(&mut r, 2, len);
+    r
+}
+
+/// An intermediate text tree record (structure type 2) with value id `id`: a 20-byte header (link counts, `level`),
+/// then `links` as (size or offset, page, slot), 16 bytes each.
+pub fn internal_node(id: u64, level: u16, max_links: u16, links: &[(u32, PageId, u16)]) -> Vec<u8> {
+    tree_node(id, 2, 20, 16, level, max_links, links, 8)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tree_node(
+    id: u64,
+    structure: u16,
+    header: usize,
+    link: usize,
+    level: u16,
+    max_links: u16,
+    links: &[(u32, PageId, u16)],
+    address: usize,
+) -> Vec<u8> {
+    let mut r = vec![0u8; header + link * links.len()];
+    r[0] = 4 << 1;
+    let len = r.len() as u16;
+    put16(&mut r, 2, len);
+    r[4..12].copy_from_slice(&id.to_le_bytes());
+    put16(&mut r, 12, structure);
+    put16(&mut r, 14, max_links);
+    put16(&mut r, 16, links.len() as u16);
+    put16(&mut r, 18, level);
+    for (i, &(field, page, slot)) in links.iter().enumerate() {
+        let at = header + i * link;
+        put32(&mut r, at, field);
+        put_page_id(&mut r, at + address, page);
+        put16(&mut r, at + address + 6, slot);
+    }
     r
 }
 
@@ -799,6 +848,7 @@ impl DatabaseSpec {
         pages.extend(self.pages.iter().map(|page| {
             let mut page = page.clone();
             if self.version != 539
+                && !page.upgraded
                 && let Some((object, index)) = self
                     .tables
                     .iter()
@@ -992,17 +1042,45 @@ impl DatabaseSpec {
         }
     }
 
-    /// The data file as the backup stream carries it: pages in page order, zero pages for gaps inside an extent.
+    /// The data file as the backup stream carries it: [`stream_of`] the built pages, then two never-formatted pages.
     pub fn data_stream(&self) -> Vec<u8> {
-        let pages = self.build_pages();
-        let mut out = Vec::new();
-        for p in pages {
-            out.extend_from_slice(&p);
-        }
+        let mut out = stream_of(&self.build_pages());
         // Two never-formatted pages, as a backup writes them.
         out.extend(std::iter::repeat_n(0u8, 2 * PAGE_SIZE));
         out
     }
+}
+
+/// Pages as a backup's data stream carries them: the extents that hold pages, in page order, each whole (zero pages
+/// for the gaps inside an extent), so every page keeps its place within its extent (SVD-143). `pages` are in page
+/// order.
+pub fn stream_of(pages: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut extent = None;
+    let mut next = 0;
+    for p in pages {
+        let id = u32::from_le_bytes([p[32], p[33], p[34], p[35]]);
+        if extent != Some(id / 8) {
+            // Close the previous extent, then start this page's.
+            while extent.is_some() && next % 8 != 0 {
+                out.extend(std::iter::repeat_n(0u8, PAGE_SIZE));
+                next += 1;
+            }
+            extent = Some(id / 8);
+            next = id / 8 * 8;
+        }
+        while next < id {
+            out.extend(std::iter::repeat_n(0u8, PAGE_SIZE));
+            next += 1;
+        }
+        out.extend_from_slice(p);
+        next += 1;
+    }
+    while next % 8 != 0 {
+        out.extend(std::iter::repeat_n(0u8, PAGE_SIZE));
+        next += 1;
+    }
+    out
 }
 
 /// Options for the container.

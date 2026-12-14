@@ -318,6 +318,13 @@ pub(crate) fn write(
         .cloned()
         .collect();
     tables.push(constants.to_owned());
+    // CONV-062: the client version of a package converted from another version than 1534.
+    if package
+        .asset(&cs_profile::schema_file_id(crate::raw_table::CLIENT_VERSION).parse()?)
+        .is_some()
+    {
+        tables.push(crate::raw_table::CLIENT_VERSION.to_owned());
+    }
     // KOP-193: the stat reset rules read each race's start allocations.
     {
         use cs_formats::table::{ColumnDef, IntType, ScalarType};
@@ -432,10 +439,14 @@ pub(crate) fn write(
     if let Some(server) = report.and_then(|report| report.server.as_ref()) {
         values.extend(server.value_groups.iter().map(String::as_str));
     }
+    let client_version = report
+        .and_then(|report| report.versions.as_ref())
+        .map_or_else(Default::default, |versions| versions.client);
     let item_groups = item_values::write(
         package,
         has_items,
         report.and_then(|report| report.server.as_ref()),
+        client_version,
     )?;
     values.extend(item_groups.iter().map(String::as_str));
     let has_entities = package

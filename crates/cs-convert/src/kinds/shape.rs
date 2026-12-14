@@ -1,6 +1,6 @@
 //! MAP-050 to MAP-054 shape conversion.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::{
     gltf::{
@@ -101,11 +101,11 @@ impl Format for ShapeFormat {
         .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         self.read_named("", file)
     }
 
-    fn read_named(&self, source: &str, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read_named(&self, source: &str, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = Shape::read(file)?;
         let mut references = vec![data.collision_mesh.clone(), data.climb_mesh.clone()];
         for part in &data.parts {

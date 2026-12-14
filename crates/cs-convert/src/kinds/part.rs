@@ -1,6 +1,6 @@
 //! MAP-064 character parts and their classic materials.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::mesh::Material;
 use ko_formats::{
@@ -28,7 +28,7 @@ impl Format for PartFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Part>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Part>> {
         let data = Part::read(file)?;
         let references = std::iter::once(&data.texture)
             .chain(&data.alternate_texture)

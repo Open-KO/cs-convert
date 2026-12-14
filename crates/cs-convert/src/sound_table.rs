@@ -1,9 +1,8 @@
 //! MAP-171 and KOP-011 sound rows for the folder package.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs::File,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::index::DataFile;
 
 use cs_formats::table::{self, NoResolver, SourceOptions};
 use cs_pack_core::{AssetId, AssetKind, Role, folder::AudioSource};
@@ -43,7 +42,7 @@ impl Format for SoundTableFormat {
             .collect()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = SoundTable::read(file)?;
         let references = data
             .rows

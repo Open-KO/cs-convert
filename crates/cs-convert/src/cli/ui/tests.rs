@@ -243,7 +243,11 @@ fn data_keys(index: &ClientIndex) -> impl Iterator<Item = &str> {
         .map(|file| file.key())
 }
 
-fn stock_read<T>(index: &ClientIndex, key: &str, read: impl FnOnce(std::fs::File) -> io::Result<T>) -> T {
+fn stock_read<T>(
+    index: &ClientIndex,
+    key: &str,
+    read: impl FnOnce(crate::index::DataFile) -> io::Result<T>,
+) -> T {
     index
         .open(key)
         .and_then(read)

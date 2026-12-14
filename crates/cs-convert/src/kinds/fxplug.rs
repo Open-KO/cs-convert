@@ -1,6 +1,8 @@
 //! Stock joint-attached effect plugs (MAP-160).
 
-use std::{fs::File, io};
+use std::io;
+
+use crate::index::DataFile;
 
 use cs_pack_core::{AssetId, AssetKind, Role};
 use ko_formats::{
@@ -45,7 +47,7 @@ impl Format for FxPlugFormat {
         crate::looks::effect_plug_references(index)
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<FxPlug>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<FxPlug>> {
         let data = FxPlug::read(file)?;
         let references = data.entries.iter().map(|entry| entry.bundle.clone()).collect();
         let mut known_defects = Vec::new();

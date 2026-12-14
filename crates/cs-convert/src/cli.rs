@@ -105,12 +105,21 @@ struct ConvertArgs {
     /// A studio preview's per-entry scope (CONV-056); not on the command line.
     #[arg(skip)]
     scope: Option<crate::pipeline::Scope>,
+    /// A studio preview's cancel flag (CONV-050); not on the command line.
+    #[arg(skip)]
+    sharing: crate::sharing::Sharing,
     #[arg(long)]
     client: PathBuf,
     #[arg(long)]
     server: Option<PathBuf>,
     #[arg(long, requires = "server")]
     server_choices: Option<PathBuf>,
+    /// Read the client as this version instead of the version its files show (CONV-060).
+    #[arg(long, value_enum, value_name = "VERSION")]
+    client_version: Option<crate::version::ClientVersion>,
+    /// Read the server data as this version instead of the version its schema shows (CONV-060).
+    #[arg(long, value_enum, requires = "server", value_name = "VERSION")]
+    server_version: Option<crate::version::ClientVersion>,
     /// The realm owner's rates file (SVD-117): experience per template, replacing MAP-252's.
     #[arg(long, requires = "server")]
     server_rates: Option<PathBuf>,
@@ -328,11 +337,13 @@ where
 type CommandError = (u8, Box<dyn std::error::Error + Send + Sync>);
 type CommandResult = Result<u8, CommandError>;
 
-/// A studio preview's conversion (CONV-056): `convert` with these arguments, within `scope`. Returns the exit code.
+/// A studio preview's conversion (CONV-056): `convert` with these arguments, within `scope`, sharing the machine as
+/// `sharing` says (CONV-050). Returns the exit code.
 pub(crate) fn convert_scoped<I, T>(
     registry: &Registry,
     args: I,
     scope: Option<crate::pipeline::Scope>,
+    sharing: crate::sharing::Sharing,
 ) -> Result<u8, CommandError>
 where
     I: IntoIterator<Item = T>,
@@ -344,6 +355,7 @@ where
         return Err((2, "not a conversion".into()));
     };
     args.scope = scope;
+    args.sharing = sharing;
     convert_package(registry, *args).map(|converted| converted.code)
 }
 
@@ -403,7 +415,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
             let dir = args.server_programs.as_deref().unwrap_or(Path::new("")).display();
             (2, format!("--server-programs {dir}: {error}").into())
         })?;
-    let index = client_index(&args.client)?;
+    let mut index = client_index(&args.client)?;
     let out = writer::output_path(&args.out, index.root()).map_err(|error| (2, error))?;
     if let Some((root, _)) = &server_programs {
         writer::check_input_overlap(&out, root, "server programs").map_err(|error| (2, error))?;
@@ -424,8 +436,17 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         .map(|dir| {
             let root = fs::canonicalize(dir)?;
             writer::check_input_overlap(&out, &root, "server")?;
-            let export =
-                ko_formats::server_export::ServerExport::open(&root, args.server_choices.as_deref())?;
+            // SVD-112 (Q-1836): whether the source is ko1298, as CONV-064 settles it below, decides how its
+            // `K_NPCPOS` rows are read.
+            let server_version = args.server_version;
+            let export = ko_formats::server_export::ServerExport::open_with(
+                &root,
+                args.server_choices.as_deref(),
+                &|backup| {
+                    server_version.unwrap_or_else(|| detected_server_version(backup))
+                        == crate::version::ClientVersion::Ko1298
+                },
+            )?;
             // SVD-117: without the option no rates file is read.
             let rates = args
                 .server_rates
@@ -448,6 +469,21 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         })
         .transpose()
         .map_err(|error| (2, error))?;
+    // CONV-060: the stock profile reads the client in its version's table layouts, and the report names the server
+    // data's version by its schema.
+    let versions = if registry.cover_all_by_default {
+        let server_detected = server
+            .as_ref()
+            .map(|server| detected_server_version(server.export.backup.as_ref()));
+        crate::version::settle(
+            &mut index,
+            args.client_version,
+            args.server_version,
+            server_detected,
+        )
+    } else {
+        None
+    };
     let options = RunOptions {
         all: args.all,
         strict: args.strict,
@@ -459,6 +495,8 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         name_filter,
         program_texts,
         scope: args.scope,
+        versions,
+        sharing: args.sharing,
     };
     let (package, report) =
         pipeline::run(&index, registry, args.jobs, options, server).map_err(|error| (1, error))?;
@@ -470,6 +508,21 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         ),
         out,
         wrote_package: !report.stopped_early,
+    })
+}
+
+/// CONV-064: the version a server source's schema shows: a backup's from its catalog's tables and columns, a CSV
+/// export's `ko1534`.
+fn detected_server_version(
+    backup: Option<&ko_formats::server_export::BackupInventory>,
+) -> crate::version::ClientVersion {
+    backup.map_or(crate::version::ClientVersion::Ko1534, |backup| {
+        crate::version::server_version(backup.tables.iter().map(|table| {
+            (
+                table.name.as_str(),
+                table.columns.iter().map(|(name, _)| name.as_str()),
+            )
+        }))
     })
 }
 
@@ -549,7 +602,7 @@ fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatR
         let format = registry
             .for_inspection(&key)
             .ok_or("no stock format registered for this file")?;
-        format.inspect(&key, open_data_file(path)?)?
+        format.inspect(&key, open_data_file(path)?.into())?
     };
     serde_json::to_writer_pretty(&mut *stdout, &value)?;
     writeln!(stdout)?;

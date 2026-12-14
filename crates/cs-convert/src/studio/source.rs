@@ -50,6 +50,7 @@ pub fn valid_id(id: &str) -> bool {
 #[serde(rename_all = "lowercase")]
 pub enum Version {
     Ko1534,
+    Ko1298,
     #[default]
     Unknown,
 }
@@ -58,6 +59,7 @@ impl Version {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ko1534 => "ko1534",
+            Self::Ko1298 => "ko1298",
             Self::Unknown => "unknown",
         }
     }

@@ -1383,12 +1383,25 @@ fn check_windows(context: &ConversionContext<'_>, report: &mut Report) -> Format
     let class_ids = skills["class_window"]["ids"]
         .as_table()
         .expect("class control IDs");
+    // CONV-062: a window of another client version that lacks a control has that feature absent: a warning.
+    let other_version = context.index.version() != crate::version::ClientVersion::Ko1534;
     let mut check = |file: &str, requirement: &str, id: &str, found: bool| {
-        if !found {
+        if found {
+            return;
+        }
+        let file = crate::index::fold(file);
+        let reason = format!("MAP-507: {requirement} control {id} does not resolve");
+        if other_version {
+            report.warnings.insert(crate::report::Warning {
+                file,
+                class: crate::report::WarningClass::Absent,
+                reason: format!("{reason} in the {} window (CONV-062)", context.index.version()),
+            });
+        } else {
             report.errors.insert(FileError {
-                file: crate::index::fold(file),
+                file,
                 stage: ErrorStage::Validate,
-                reason: format!("MAP-507: {requirement} control {id} does not resolve"),
+                reason,
             });
         }
     };
@@ -1422,7 +1435,42 @@ fn check_windows(context: &ConversionContext<'_>, report: &mut Report) -> Format
                 );
             }
         }
-        if let Some((path, root)) = layout(18) {
+        if let Some((path, root)) = layout(18)
+            && context.index.version() == crate::version::ClientVersion::Ko1298
+        {
+            // CONV-062: the 1.298 bar's own controls, mapped onto the 1534 bindings; the unmapped ones warn.
+            use crate::version::{KO1298_HOTKEY_NAMES, KO1298_HOTKEY_SLOTS, KO1298_HOTKEY_UNMAPPED};
+            let has = |id: &str, kind: fn(&Control) -> bool| {
+                root.preorder().any(|node| node.id == id && kind(&node.control))
+            };
+            for id in ["btn_up", "btn_down"] {
+                check(
+                    path,
+                    "MAP-502",
+                    id,
+                    has(id, |control| matches!(control, Control::Button { .. })),
+                );
+            }
+            for id in KO1298_HOTKEY_SLOTS {
+                check(
+                    path,
+                    "MAP-502",
+                    id,
+                    has(id, |control| matches!(control, Control::HotArea { .. })),
+                );
+            }
+            for id in KO1298_HOTKEY_SLOTS.iter().chain(&KO1298_HOTKEY_NAMES) {
+                check(
+                    path,
+                    "MAP-502",
+                    id,
+                    has(id, |control| matches!(control, Control::Text { .. })),
+                );
+            }
+            for id in KO1298_HOTKEY_UNMAPPED {
+                check(path, "MAP-502", id, false);
+            }
+        } else if let Some((path, root)) = layout(18) {
             for id in ["btn_change", "btn_up", "btn_down"] {
                 check(
                     path,

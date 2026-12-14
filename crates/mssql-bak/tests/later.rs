@@ -6,8 +6,8 @@ use mssql_bak::{
     Backup, Compression, Database, ErrorKind, Flavour, Refusal, SqlType, Storage, Value,
     fixture::{
         ColumnSpec, ContainerOptions, DatabaseSpec, PageSpec, TableSpec, TableStorage, allocation_unit,
-        container, data_fragment, data_record, inline_root, pid, small_lob_record, software_major_for,
-        text_pointer, utf16,
+        container, data_fragment, data_record, inline_root, internal_node, large_root, pid, small_lob_record,
+        software_major_for, stream_of, text_pointer, utf16,
     },
 };
 
@@ -242,6 +242,246 @@ fn checks_page_owners() {
 }
 
 /// Replaces BIG's second row with one whose `m` column holds `root`, and returns the scan's error.
+/// SVD-143 (Q-1832): in a database upgraded from SQL Server 2000, a page may still name its table by SQL Server 2000's
+/// object and index ids; it belongs to the table, and the scan counts it. A page naming neither is damaged.
+#[test]
+fn reads_pages_an_upgraded_database_names_by_object_id() {
+    let mut db = later_db();
+    with_page(&mut db, 70, |p| {
+        (p.object, p.index, p.upgraded) = (201, 0, true);
+    });
+    with_page(&mut db, 73, |p| {
+        (p.object, p.index, p.upgraded) = (201, 255, true);
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let database = backup.database().unwrap();
+    let (read, stats) = rows(&database, "BIG").unwrap();
+    let (reference, _) = rows(
+        &Backup::from_bytes(build(&later_db()))
+            .unwrap()
+            .database()
+            .unwrap(),
+        "BIG",
+    )
+    .unwrap();
+    assert_eq!(read, reference);
+    assert_eq!(stats.upgraded_pages, 1);
+    assert_eq!(
+        database
+            .header_slot_count(database.table("BIG").unwrap())
+            .unwrap(),
+        2
+    );
+
+    // Another object's id, kept as an upgraded database keeps it, is not the table's.
+    let mut db = later_db();
+    with_page(&mut db, 70, |p| {
+        (p.object, p.index, p.upgraded) = (202, 0, true);
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Malformed);
+}
+
+/// The four made-up pieces of the text tree value, 2,000 bytes each but the last.
+fn tree_pieces() -> Vec<Vec<u8>> {
+    vec![
+        vec![b'p'; 2000],
+        vec![b'q'; 2000],
+        vec![b'r'; 2000],
+        b"tail".to_vec(),
+    ]
+}
+
+/// `later_db` with BIG's `b` value of row 1 stored as a text tree, laid out as the published descriptions give it:
+/// the root (structure type 5) on page 73 links to two intermediate nodes (type 2) on page 77, a text tree page,
+/// each linking to two DATA fragments on page 76. `root_fields` and `node_fields` give each link's 4-byte field.
+fn tree_db(root_fields: [u32; 2], node_fields: [[u32; 2]; 2]) -> DatabaseSpec {
+    let mut db = later_db();
+    let lob = db.tables[0].unit_headers()[1];
+    let pieces = tree_pieces();
+    with_page(&mut db, 73, |p| {
+        p.records[0] = Some(large_root(
+            0x99,
+            1,
+            5,
+            &[(root_fields[0], pid(77), 0), (root_fields[1], pid(77), 1)],
+        ));
+    });
+    let mut p76 = PageSpec::new(pid(76), 3, lob.0, lob.1);
+    for piece in &pieces {
+        p76 = p76.record(data_fragment(0x99, piece));
+    }
+    let p77 = PageSpec::new(pid(77), 4, lob.0, lob.1)
+        .record(internal_node(
+            0x99,
+            0,
+            501,
+            &[(node_fields[0][0], pid(76), 0), (node_fields[0][1], pid(76), 1)],
+        ))
+        .record(internal_node(
+            0x99,
+            0,
+            501,
+            &[(node_fields[1][0], pid(76), 2), (node_fields[1][1], pid(76), 3)],
+        ));
+    db.pages.extend([p76, p77]);
+    db
+}
+
+/// Scans BIG with failed rows: the rows read, and the rows failed.
+fn scan_big(db: &DatabaseSpec) -> (Vec<Vec<Value>>, Vec<mssql_bak::FailedRow>) {
+    let backup = Backup::from_bytes(build(db)).unwrap();
+    let database = backup.database().unwrap();
+    let (mut read, mut failed) = (Vec::new(), Vec::new());
+    database
+        .scan_with_failed_rows(
+            database.table("BIG").unwrap(),
+            |row| {
+                read.push(row);
+                Ok(())
+            },
+            |row| {
+                failed.push(row);
+                Ok(())
+            },
+        )
+        .unwrap();
+    (read, failed)
+}
+
+/// SVD-143 (Q-1836): a text value stored as a tree of text records is followed from its root through intermediate
+/// nodes to its DATA fragments, whatever the published reading of the links' 4-byte fields (each child's size, or
+/// the running offset of its end, from the node's first byte or the value's).
+#[test]
+fn reads_a_text_tree() {
+    let whole: Vec<u8> = tree_pieces().concat();
+    for (root, nodes) in [
+        // Offsets from the value's first byte.
+        ([4000, 6004], [[2000, 4000], [6000, 6004]]),
+        // Sizes.
+        ([4000, 2004], [[2000, 2000], [2000, 4]]),
+        // Offsets from each node's first byte.
+        ([4000, 6004], [[2000, 4000], [2000, 2004]]),
+    ] {
+        let db = tree_db(root, nodes);
+        let backup = Backup::from_bytes(build(&db)).unwrap();
+        let (read, stats) = rows(&backup.database().unwrap(), "BIG").unwrap();
+        assert_eq!(read[0][4], Value::Binary(whole.clone()), "{root:?} {nodes:?}");
+        assert_eq!(stats.rows_failed, 0);
+    }
+
+    // A root linking straight to DATA fragments (a value under 32 KB), with room for five links.
+    let mut db = tree_db([4000, 6004], [[2000, 4000], [6000, 6004]]);
+    with_page(&mut db, 73, |p| {
+        p.records[0] = Some(large_root(0x99, 0, 5, &[(2000, pid(76), 1), (2004, pid(76), 3)]));
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let (read, _) = rows(&backup.database().unwrap(), "BIG").unwrap();
+    let pieces = tree_pieces();
+    assert_eq!(
+        read[0][4],
+        Value::Binary([pieces[1].clone(), pieces[3].clone()].concat())
+    );
+}
+
+/// SVD-143: a text tree that cannot be followed fails its row: links that disagree with the data below them, a
+/// link to a record of another structure type, two links to one record, or more links than the node holds.
+#[test]
+fn a_text_tree_that_cannot_be_followed_fails_its_row() {
+    let cases: Vec<(DatabaseSpec, &str)> = vec![
+        (
+            tree_db([4000, 6004], [[2000, 4000], [6000, 6005]]),
+            "do not match the 2004 bytes",
+        ),
+        (
+            tree_db([4000, 6000], [[2000, 4000], [6000, 6004]]),
+            "do not match the 6004 bytes",
+        ),
+        (
+            {
+                let mut db = tree_db([4000, 6004], [[2000, 4000], [6000, 6004]]);
+                with_page(&mut db, 76, |p| {
+                    p.records[3] = Some(small_lob_record(0x99, b"tail", 0))
+                });
+                db
+            },
+            "structure type 0",
+        ),
+        (
+            {
+                let mut db = tree_db([4000, 6004], [[2000, 4000], [6000, 6004]]);
+                with_page(&mut db, 73, |p| {
+                    p.records[0] = Some(large_root(0x99, 1, 5, &[(4000, pid(77), 0), (8000, pid(77), 0)]));
+                });
+                db
+            },
+            "two links lead to slot 0 of page (1:77)",
+        ),
+        (
+            {
+                let mut db = tree_db([4000, 6004], [[2000, 4000], [6000, 6004]]);
+                with_page(&mut db, 73, |p| {
+                    let mut root = large_root(0x99, 1, 5, &[(4000, pid(77), 0), (6004, pid(77), 1)]);
+                    root[16] = 6;
+                    p.records[0] = Some(root);
+                });
+                db
+            },
+            "holds 6 of at most 5 links",
+        ),
+    ];
+    for (db, reason) in cases {
+        let (read, failed) = scan_big(&db);
+        assert_eq!((read.len(), failed.len()), (1, 1), "{reason}");
+        assert_eq!(failed[0].values[0], Value::Int(1));
+        assert_eq!(failed[0].values[4], Value::Null);
+        assert!(failed[0].reason.contains(reason), "{}", failed[0].reason);
+    }
+}
+
+/// SVD-143 (Q-1832, Q-1836): a text value whose tree root is of a structure type no published description gives
+/// (type 4 here) fails its row, not the table: the scan with failed rows gives the row (the value NULL) and its
+/// reason, and reads the other rows; the plain scan refuses.
+#[test]
+fn a_text_tree_fails_its_row() {
+    let mut db = later_db();
+    with_page(&mut db, 73, |p| {
+        p.records[0] = Some(small_lob_record(0x99, &[0xca, 0xfe], 4));
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let database = backup.database().unwrap();
+    let table = database.table("BIG").unwrap();
+    let mut read = Vec::new();
+    let mut failed = Vec::new();
+    let stats = database
+        .scan_with_failed_rows(
+            table,
+            |row| {
+                read.push(row);
+                Ok(())
+            },
+            |row| {
+                failed.push(row);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!((stats.rows, stats.rows_failed), (1, 1));
+    assert_eq!(read[0][0], Value::Int(2));
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].values[0], Value::Int(1));
+    assert_eq!(failed[0].values[4], Value::Null);
+    assert!(failed[0].reason.contains("column b"), "{}", failed[0].reason);
+    assert!(
+        failed[0].reason.contains("structure type 4"),
+        "{}",
+        failed[0].reason
+    );
+    let error = rows(&database, "BIG").unwrap_err();
+    assert_eq!(error.refusal(), Some(Refusal::TextTree));
+}
+
 fn with_root(root: Vec<u8>) -> mssql_bak::Error {
     let mut db = later_db();
     with_page(&mut db, 70, |p| {
@@ -348,7 +588,7 @@ fn refuses_a_catalog_whose_layout_differs() {
         let mut pages = later_db().build_pages();
         patch_rscols(&mut pages, object, colid, 1000);
         let bytes = container(
-            &pages.concat(),
+            &stream_of(&pages),
             ContainerOptions {
                 software_major: Some(16),
                 ..Default::default()
@@ -369,7 +609,7 @@ fn refuses_a_catalog_whose_layout_differs() {
         .filter(|p| p[32..36] != 16u32.to_le_bytes())
         .collect();
     let bytes = container(
-        &pages.concat(),
+        &stream_of(&pages),
         ContainerOptions {
             software_major: Some(16),
             ..Default::default()
@@ -437,6 +677,10 @@ fn a_later_data_block_repeats_pages() {
     // Within one data stream, a page appearing twice is damage.
     let mut stream = db.data_stream();
     let first = stream[..8192].to_vec();
+    // At the first place of an extent, as page 0 is in its own.
+    while !(stream.len() / 8192).is_multiple_of(8) {
+        stream.extend([0; 8192]);
+    }
     stream.extend(first);
     let error = Backup::from_bytes(container(
         &stream,

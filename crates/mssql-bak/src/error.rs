@@ -41,6 +41,10 @@ pub enum Refusal {
     Striped,
     /// A table stored with page or row compression (refused per table).
     TableCompression,
+    /// A text, ntext or image value stored as a tree of text records that the reader cannot follow: a root whose
+    /// layout no source this reader uses publishes, or a tree that does not agree with the published layout. The
+    /// value's row is not read (SVD-143, Q-1832, Q-1836).
+    TextTree,
 }
 
 /// An error with its kind and a message that names the structure and the offset or page involved.

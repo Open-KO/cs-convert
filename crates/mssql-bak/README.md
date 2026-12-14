@@ -55,7 +55,10 @@ Bottom up:
   section (the streams of the `MSTL` blocks).
 - `page`: 8 KB pages in the data stream. It handles the page header, the slot array and torn-page bits. From SQL
   Server 2005 on, the header's object id and index id fields name the page's allocation unit (index id field << 48 |
-  object id field << 16), and flag bit 0x200 marks a page checksum in the torn-bits field.
+  object id field << 16), and flag bit 0x200 marks a page checksum in the torn-bits field. A block of the data
+  stream that is not a page (a header version other than 1, a page type the page anatomy does not name, or a page id
+  out of its place within its 8-page extent, as a backup copies whole extents) is skipped and counted with its file
+  offset (`Backup::skipped_blocks`), never read; pages are found by their own page ids.
 - `record`: data records. It handles the fixed part, the null bitmap, variable-length columns, and forwarding
   stubs.
 - `catalog`: the tables and columns, in types shared by both catalog flavours, and the branch that chooses the
@@ -77,11 +80,29 @@ Bottom up:
 - `version`: SQL Server releases by internal database version and by backup software version.
 - `table`: heap scans (IAM chains filtered by PFS allocation, pages in file and page order, with forwarded rows
   followed) and clustered scans (the leaf-page chain); each page's owner is checked (its object id, or from SQL
-  Server 2005 on its allocation unit). It reads text, ntext and image values stored in small text roots, and from
-  SQL Server 2008 on values moved to row-overflow pages (behind their 24-byte row-overflow pointer, `max` values
-  of up to 8,000 bytes included) and `max` values behind a 16-byte text pointer to a small root. `max` values stored
-  in the row are read as any variable-length value. Other in-row roots, among them those of LOB values kept in the
-  row, are refused per table.
+  Server 2005 on its allocation unit). In a database upgraded from SQL Server 2000, a user table's pages may still
+  carry the table's object id and index id as SQL Server 2000 wrote them, not its allocation unit ("for databases
+  upgraded from SQL Server 2000, they will still be the actual object ID and index ID", Anatomy of a page): such a
+  data page belongs to the table when its object id is the table's (index id 0 for a heap), and such a text page
+  when its index id is 255, SQL Server 2000's index id of a table's text b-tree (Text in Row table option). A scan
+  counts these data pages (`ScanStats::upgraded_pages`). It reads text, ntext and image values stored in small text
+  roots or in text trees (below), and from SQL Server 2008 on values moved to row-overflow pages (behind their
+  24-byte row-overflow pointer, `max` values of up to 8,000 bytes included) and `max` values behind a 16-byte text
+  pointer to a small root or a text tree.
+  `max` values stored in the row are read as any variable-length value. Other in-row roots, among them those of LOB
+  values kept in the row, are refused per table.
+
+  A text tree's root is a text record of structure type 5 (`LARGE_ROOT_YUKON`). After the 14-byte text record
+  header come its maximum and current link counts (2 bytes each), its level (2) and 4 unused bytes, then its links
+  from byte 24, 12 bytes each: a 4-byte size or offset and the child's address (page 4, file 2, slot 2). With five
+  links it is 84 bytes long. An intermediate node is of structure type 2 (`INTERNAL`): the same counts and level,
+  then links from byte 20, 16 bytes each: a 4-byte size or offset, 4 unused bytes and the child's address. Its length
+  follows its current link count. The leaves are DATA records (type 3), whose bytes follow their 14-byte header; the
+  value is the leaves' bytes in link order. A child's structure type says whether it is a node or a leaf. Each
+  node's link fields must agree with the data below them, read either as each child's size or as the running offset
+  of its end (from the node's first byte or the value's): the published dumps show both a size and an offset for
+  each child, and none says which the field holds. A tree that does not agree, links that loop or join, a child of
+  another structure type and a root of another structure type fail the value's row.
 - `value`: typed values. Supported types: integers, bit, char, varchar, nchar, nvarchar, text, ntext, binary,
   varbinary, image, the `max` types, datetime, smalldatetime, float, real, decimal, numeric, money and smallmoney.
 
@@ -107,7 +128,11 @@ caller can tell the operator what to do:
 - per table: row, page and columnstore compression (`TableCompression`), a table with more than one partition, a
   computed column, and a column whose type in its rowset differs from the catalog's;
 - catalogs whose layout differs from the expected one;
-- per table: text structures other than the small root; in-row roots other than the 24-byte row-overflow pointer,
+- per row: a text, ntext or image value whose root is of a structure type other than 0 (a small root) and 5 (a
+  text tree's root), such as type 4, and a text tree that cannot be followed (`TextTree`): no published source this
+  reader uses gives the layout of those roots. `Database::scan_with_failed_rows` gives such a row to its caller with
+  its other cells (the value NULL) and reads on, counting it (`ScanStats::rows_failed`); `Database::scan` refuses it;
+- per table: in-row roots other than the 24-byte row-overflow pointer,
   among them the in-row root of a LOB value (`text`, `ntext`, `image` and the `max` types kept in the row), whose
   layout no published source this reader uses gives; row-overflow pointers of a level above 0; and links that lead
   to anything other than a data fragment;
@@ -130,9 +155,8 @@ are checked for loops, and nothing is allocated from an unchecked length.
   positions no published document gives; they are not read for any release.
 - From SQL Server 2008 on, the catalog's nullability bit is not published, so every column is taken as nullable;
   NULL comes from the record's null bitmap alone, and a NULL in a NOT NULL column is not detected.
-- Large text values (text trees, multi-page values) are refused per table. No published document describes the
-  layout of SQL Server 2000's text tree records (its large root and internal records), nor that of the large roots
-  (`LARGE_ROOT_YUKON`) and internal records of later releases.
+- Text trees are read only from a root of structure type 5 (`LARGE_ROOT_YUKON`). A root of another structure type,
+  such as type 4, fails its row: no published document read for this reader describes its layout.
 - From SQL Server 2008 on, a LOB value whose root stays in its row (an in-row root of 24 to 72 bytes) is refused per
   table: published sources give the root's size but not its layout. Values of `text`, `ntext`, `image` and the `max`
   types are read only when stored in the row as plain bytes (`max` types), on a row-overflow page, or behind a 16-byte
@@ -218,9 +242,35 @@ Off-row values (SQL Server 2008 and later):
   pointer's DBCC PAGE output (level, update sequence, value id, one link of a size and a row id) with the record's
   bytes, which show its type as 2; and a row-overflow data record of the data's length plus 14 bytes.
   <https://sqlity.net/en/1051/blob-and-row-overflow-storage-internals-row-overflow-data/>
-- kazamiya, *MSSQL forensics (4) – LOB data structure*, kazamiya.net: the text page record header (record length at
-  2, value id at 4, structure type at 12), the DATA record (type 3) with its data after 14 bytes, and links as a
-  size followed by a row id (page, file, slot). <https://www.kazamiya.net/en/mssql_4n6-04>
+- kazamiya, *MSSQL forensics (4) – LOB data structure*, kazamiya.net (2020): the text page record header (record
+  length at 2, value id at 4, structure type at 12), the DATA record (type 3) with its data after 14 bytes, and links
+  as a size followed by a row id (page, file, slot). Its section "LOB Structure" gives, in tables, the root record of
+  type 5 (`LARGE_ROOT_YUKON`: maximum and current link counts, level, 4 unused bytes; links of a 4-byte "Size
+  (Offset)" field, page, file and slot) and the intermediate record of type 2 (`INTERNAL`: the counts and level;
+  links of the same field, 4 unused bytes, page, file and slot), a root linking to an intermediate record that links
+  to DATA records. <https://www.kazamiya.net/en/mssql_4n6-04>
+
+Text trees (all releases that write them):
+
+- Dmitri Korotkevitch, *SQL Server Storage Engine: LOB Storage*, aboutsqlserver.com (2013): a `LARGE_ROOT_YUKON`
+  root's dump, "Length: 84", "Level: 0 MaxLinks: 5 CurLinks: 2", its two children as DATA records with a size and an
+  offset each (8,040 and 8,040; 7,960 and 16,000), which gives the root's 24-byte header and 12-byte links; under
+  32 KB the root links to the DATA records, above it intermediate levels are added.
+  <https://aboutsqlserver.com/2013/11/05/sql-server-storage-engine-lob-storage/>
+- 桦仔 (lyhabc), *SQLSERVER中的LOB页面简单研究* ("A simple study of LOB pages in SQL Server"), cnblogs (2013): the dump
+  of page 408, an `INTERNAL` record of "Length: 196" with "Level: 0 MaxLinks: 501 CurLinks: 11" and eleven DATA
+  children, each with a size and a running offset (the last "Size: 312 Offset: 80712"), which gives the intermediate
+  record's 20-byte header and 16-byte links and shows that its length follows its current link count; and the dump
+  of page 409, a DATA record of "Length: 8054" holding 8,040 bytes, with the same value id.
+  <https://www.cnblogs.com/lyhabc/p/3268823.html>
+- Kalen Delaney et al., *Microsoft SQL Server 2012 Internals* (Microsoft Press), chapter 8 "Special storage", section
+  "Unrestricted-length large object data", the publisher's sample chapter: a value under 32 KB has an 84-byte root
+  that links to its blocks of data; above 32 KB intermediate nodes are built between them, on pages not shared
+  with other values. <https://www.microsoftpressstore.com/articles/article.aspx?p=2225060> (archived copy:
+  <http://web.archive.org/web/20250316165100/https://www.microsoftpressstore.com/articles/article.aspx?p=2225060>)
+- Paul S. Randal, *Why LOB data makes shrink run slooooowly*, SQLskills: the text pointer holds the address of the
+  tree's top record and a timestamp that the record it points to holds too.
+  <https://www.sqlskills.com/blogs/paul/why-lob-data-makes-shrink-run-slooooowly-t-sql-tuesday-006/>
 
 The SQL Server 2000 catalog:
 
@@ -348,7 +398,12 @@ SQL Server 2008 to 2022, still inferred (the fixtures do not exercise them):
   forensic write-up and from the 8-byte address that ends the pointer. The link's size must equal the length of the
   data read.
 - A `max` column's 16-byte complex value is a text pointer (large value types stored out of row); its root must
-  be a small root.
+  be a small root or a text tree's root.
+- Text trees (all releases): which value a link's 4-byte field holds (the child's size, or the running offset of
+  its end from the node's or the value's first byte), so any of these is accepted when it agrees with the data
+  read. The node's level is not used: a child's own structure type tells a node from a leaf. Only the root's value
+  id is checked against the text pointer; no source says whether the nodes and leaves below carry it too. No text
+  tree with a root of type 5 has been read from a real backup.
 - Compressed and encrypted backups of SQL Server 2008 to 2019, and the tape format's own compression and encryption
   bits: no fixture has them; the bits are refused when set.
 

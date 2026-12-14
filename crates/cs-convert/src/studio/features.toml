@@ -5,7 +5,9 @@
 # - `file`: a client file, by its client-relative path in lower case with `/` separators. `{a,b}` and `{0..42}` in
 #   the path stand for one need per name;
 # - `table`: a server table, by its SVD-103 name.
-# `kind` is the index kind the entry must have. `rows` lists table rows (keys) the need requires.
+# `kind` is the index kind the entry must have. `rows` lists table rows (keys) the need requires. `versions`, when
+# given, limits a client need to sources of those client versions (CONV-062): a 1.298 client is judged by its own
+# files. A source of unknown version is judged as ko1534 (CONV-060).
 
 format = 1
 
@@ -133,6 +135,19 @@ rows = [1, 2]
 [[feature.need]]
 kind = "layout_window"
 file = "ui_us/co_{chatting_box,information_box,various_frame,inventory,targetbar,messagebox,exitmenu,resurrection,buffer,taskbar_main,taskbar_sub,hpbar,minimap,maintopnotice}_us.uif"
+versions = ["ko1534"]
+
+# CONV-062: the 1.298 HUD layouts. Columns 4, 5, 7, 12 and 27 are per nation in 1.298; columns 156 to 160 and 177
+# do not exist in 1.298 (docs/versions/ko1298.md).
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_{chat,msgoutput,various_frame,inventory,messagebox}_us.uif"
+versions = ["ko1298"]
+
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{targetbar,exitmenu,resurrection}_us.uif"
+versions = ["ko1298"]
 
 # MAP-210: the per-nation layouts of columns 17, 23 and 76.
 [[feature.need]]
@@ -152,6 +167,13 @@ file = "data/item_org_us.tbl"
 [[feature.need]]
 kind = "item_table_row_group"
 file = "data/item_ext_{0..42}_us.tbl"
+versions = ["ko1534"]
+
+# CONV-062: the 1.298 client has 24 extension tables.
+[[feature.need]]
+kind = "item_table_row_group"
+file = "data/item_ext_{0..23}_us.tbl"
+versions = ["ko1298"]
 
 # MAP-261: the server's item columns.
 [[feature.need]]
@@ -219,6 +241,18 @@ name = "Clans"
 [[feature.need]]
 kind = "layout_window"
 file = "ui_us/co_{page_clan,creat_clan,page_knights,knights_crest}_us.uif"
+versions = ["ko1534"]
+
+# CONV-062: in 1.298 the clan pages (columns 9 and 73) are per nation.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_{page_clan,page_knights}_us.uif"
+versions = ["ko1298"]
+
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{creat_clan,knights_crest}_us.uif"
+versions = ["ko1298"]
 
 # MAP-722: the clan cloaks.
 [[feature.need]]
@@ -242,6 +276,18 @@ name = "Merchants"
 [[feature.need]]
 kind = "layout_window"
 file = "ui_us/co_{transaction,tradeinventory,tradebuyinventory,tradeitemdisplay,tradeprice,tradecount,trademessagebox}_us.uif"
+versions = ["ko1534"]
+
+# CONV-062: in 1.298 the shop window (column 13) is per nation.
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/{ka,el}_transaction_us.uif"
+versions = ["ko1298"]
+
+[[feature.need]]
+kind = "layout_window"
+file = "ui_us/co_{tradeinventory,tradebuyinventory,tradeitemdisplay,tradeprice,tradecount,trademessagebox}_us.uif"
+versions = ["ko1298"]
 
 # 52 §31 sources, MAP-784: the two counter models.
 [[feature.need]]

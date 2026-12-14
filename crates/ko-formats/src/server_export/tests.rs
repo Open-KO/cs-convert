@@ -90,6 +90,27 @@ impl Drop for Fixture {
     }
 }
 
+/// SVD-140 (Q-1832): the map folder and file names match ignoring case, and the stock server's `Map/` folder, as
+/// copied, holds the map files as `maps/` does.
+#[test]
+fn svd_140_the_stock_map_folder_is_the_maps_folder() {
+    let fixture = Fixture::minimal();
+    fs::remove_dir_all(fixture.0.join("maps")).unwrap();
+    fs::create_dir(fixture.0.join("Map")).unwrap();
+    fixture.write("Map/Test.SMD", [0xff]);
+    let export = fixture.open().unwrap();
+    let names: Vec<_> = export
+        .maps
+        .iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(names, ["Map/Test.SMD"]);
+    // Another folder name is still unrecognized.
+    fs::create_dir(fixture.0.join("Mapz")).unwrap();
+    fixture.write("Mapz/other.smd", [0xff]);
+    assert!(fixture.open().is_err());
+}
+
 #[test]
 fn t_svd_05_classification_and_header_refusal() {
     let fixture = Fixture::minimal();
@@ -320,6 +341,106 @@ fn t_svd_07_structure() {
         assert_eq!(fixture.open().unwrap_err().reason, reason);
         fixture.write(file, original);
     }
+}
+
+/// SVD-112 (Q-1836): for a ko1298 source, `K_NPCPOS` rows of ActType 4 and 104 are kept, each with a warning, to
+/// place stationary spawns; their path is not required. Any other source, and other act types, skip them.
+#[test]
+fn svd_112_ko1298_act_types_4_and_104_stand() {
+    use Severity::{Error, Warning};
+    let fixture = Fixture::minimal();
+    fixture.table("K_MONSTER", &[&[]]);
+    fixture.table("K_NPC", &[&[]]);
+    fixture.table(
+        "K_NPCPOS",
+        &[
+            &[("ActType", "4")],
+            &[("ActType", "104"), ("DotCnt", "1"), ("path", "bad")],
+            &[("ActType", "5")],
+            &[("ActType", "105")],
+            &[("ActType", "1")],
+        ],
+    );
+    let npcpos = |export: &ServerExport| {
+        let lines: Vec<usize> = export.tables["K_NPCPOS"]
+            .rows
+            .iter()
+            .map(|row| row.line)
+            .collect();
+        let findings: Vec<(usize, String, Severity, String)> = export
+            .findings
+            .iter()
+            .filter(|f| f.line > 1 && f.file.file_stem().unwrap() == "K_NPCPOS")
+            .map(|f| {
+                (
+                    f.line,
+                    f.column.clone().unwrap_or_default(),
+                    f.severity,
+                    f.reason.clone(),
+                )
+            })
+            .collect();
+        (lines, findings)
+    };
+    let range = "must be 0–3 or 100–103".to_owned();
+    let stationary = validate::STATIONARY_ACT_TYPE.to_owned();
+    let act = "ActType".to_owned();
+
+    let export = ServerExport::open_with(&fixture.0, None, &|backup| backup.is_none()).unwrap();
+    let (lines, findings) = npcpos(&export);
+    assert_eq!(lines, [2, 3, 6]);
+    assert_eq!(
+        findings,
+        [
+            (2, act.clone(), Warning, stationary.clone()),
+            (3, act.clone(), Warning, stationary),
+            (3, "path".to_owned(), Warning, "invalid path ignored".to_owned()),
+            (4, act.clone(), Error, range.clone()),
+            (5, act.clone(), Error, range.clone()),
+        ]
+    );
+
+    let (lines, findings) = npcpos(&fixture.open().unwrap());
+    assert_eq!(lines, [6]);
+    let expected: Vec<_> = (2..=5)
+        .map(|line| (line, act.clone(), Error, range.clone()))
+        .collect();
+    assert_eq!(findings, expected);
+}
+
+/// SVD-102 (Q-1836): in a CSV export, the padding of a column the stock database stores as fixed-width (`char`) is
+/// removed before any check; other text keeps its trailing spaces.
+#[test]
+fn svd_102_fixed_width_padding_is_removed() {
+    let fixture = Fixture::minimal();
+    fixture.table(
+        "EVENT",
+        &[&[
+            ("Exec1", "1   "),
+            ("Exec2", "1 "),
+            ("Exec3", "1  "),
+            ("Cond1", "0   "),
+        ]],
+    );
+    fixture.table("K_MONSTER", &[&[("strName", "ab  ")]]);
+    let export = fixture.open().unwrap();
+    assert!(
+        !export.findings.iter().any(|f| f.severity == Severity::Error),
+        "{:?}",
+        export.findings
+    );
+    let event = &export.tables["EVENT"];
+    for (column, value) in [("Exec1", "1"), ("Exec2", "1"), ("Exec3", "1"), ("Cond1", "0")] {
+        assert_eq!(
+            event.cell(&event.rows[0], column),
+            Some(&Cell::Text(value.into()))
+        );
+    }
+    let monster = &export.tables["K_MONSTER"];
+    assert_eq!(
+        monster.cell(&monster.rows[0], "strName"),
+        Some(&Cell::Text("ab  ".into()))
+    );
 }
 
 #[test]

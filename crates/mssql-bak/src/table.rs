@@ -10,7 +10,17 @@
 //! A text pointer (16 bytes, a complex variable-length column) holds an 8-byte value id and the address of the
 //! value's root record: page (6 bytes) and slot (2). The root is a blob fragment record: record length at 2, the
 //! value id at 4, the structure type at 12; type 0 (a small value) keeps the value's length at 14 and its bytes from
-//! 20. Larger structures are refused.
+//! 20.
+//!
+//! A larger value is a tree of text records (SVD-143, Q-1836). Its root is of structure type 5 (`LARGE_ROOT_YUKON`):
+//! after the 14-byte header, the maximum and current link counts (2 bytes each), the level (2) and 4 unused bytes,
+//! then the links from byte 24, 12 bytes each: a 4-byte size or offset, then the child's address (page 4, file 2,
+//! slot 2). An intermediate node is of structure type 2 (`INTERNAL`): the same counts and level, then links from
+//! byte 20, 16 bytes each: a 4-byte size or offset, 4 unused bytes and the child's address. The leaves are DATA
+//! fragments (type 3); the value is their bytes in link order. Each link's 4-byte field must agree with the data
+//! below it, read as the child's size or as the running offset of its end (the published record dumps show both);
+//! a node whose fields agree with neither, a child of another structure type, and roots of other structure types
+//! fail the value's row.
 //!
 //! From SQL Server 2005 on, a variable-length column moved to row-overflow pages leaves a 24-byte pointer in the row
 //! (a complex column): its type in bytes 0–1 (2), its level in byte 2, an update sequence in bytes 4–7 and a value id
@@ -33,10 +43,22 @@ const PFS_INTERVAL: u32 = 8088;
 const PFS_ALLOCATED: u8 = 0x40;
 const PFS_IAM: u8 = 0x10;
 const TEXT_POINTER_LEN: usize = 16;
+/// SQL Server 2000's index id of a table's text and image b-tree.
+const TEXT_INDEX_2000: u16 = 255;
 const SMALL_ROOT: u16 = 0;
 /// A blob fragment holding a piece of a value (structure type 3); its bytes follow a 14-byte header.
 const DATA_FRAGMENT: u16 = 3;
 const DATA_FRAGMENT_HEADER: usize = 14;
+/// The root of a text tree (structure type 5, `LARGE_ROOT_YUKON`): a 24-byte header, then 12-byte links.
+const LARGE_ROOT: u16 = 5;
+const LARGE_ROOT_HEADER: usize = 24;
+const LARGE_ROOT_LINK: usize = 12;
+/// An intermediate node of a text tree (structure type 2, `INTERNAL`): a 20-byte header, then 16-byte links.
+const INTERNAL_NODE: u16 = 2;
+const INTERNAL_HEADER: usize = 20;
+const INTERNAL_LINK: usize = 16;
+/// Upper bound on the nodes from a text tree's root to its data, to stop a cyclic tree.
+const MAX_TREE_DEPTH: usize = 16;
 /// The row-overflow pointer (SQL Server 2005 and later): 24 bytes, a 12-byte header then one 12-byte link.
 const ROW_OVERFLOW_POINTER: usize = 24;
 const ROW_OVERFLOW_LINK: usize = 12;
@@ -64,6 +86,19 @@ pub struct ScanStats {
     /// Data pages carrying a page checksum. This reader cannot verify page checksums (no published document gives
     /// the algorithm), so these pages were checked for their structure only.
     pub unverified_checksums: u64,
+    /// Data pages that name the table as a database upgraded from SQL Server 2000 does, by object and index id, not
+    /// by allocation unit (SVD-143, Q-1832).
+    pub upgraded_pages: u64,
+    /// Rows not read because a text, ntext or image value of theirs is stored in a structure the reader does not
+    /// follow (SVD-143, Q-1832); each was given to the scan's `failed` callback.
+    pub rows_failed: u64,
+}
+
+/// A row the scan could not read whole: its other cells (the unreadable ones NULL) and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedRow {
+    pub values: Vec<Value>,
+    pub reason: String,
 }
 
 /// Calls `visit` with each live data record of a clustered table's leaf chain, in order.
@@ -151,7 +186,7 @@ pub(crate) fn allocation_pages(
             )));
         }
         // SQL Server 2000's IAM pages are not checked for their owner, as before; later releases' name the unit.
-        if matches!(owner, Owner::Unit(_)) && !owner.owns(iam.bytes(), true) {
+        if owner.later() && !owner.owns(iam.bytes(), true) {
             return Err(Error::malformed(format!(
                 "IAM page {iam_id} belongs to another allocation unit than {owner}"
             )));
@@ -258,7 +293,16 @@ fn text_page(store: &PageStore, table: &Table, id: PageId) -> Result<Page> {
     }
     // Unsupported rather than damaged: the reader finds a table's LOB unit by taking the rowset id as its partition
     // id, which no published document confirms.
-    if matches!(table.owner, Owner::Unit(_)) && !table.off_row_units.contains(&page.allocation_unit()) {
+    // SVD-143 (Q-1832): in a database upgraded from SQL Server 2000 a text page may still name the table's object id
+    // and index id 255, the index id of a table's text and image b-tree in SQL Server 2000 (Kimberly Tripp, "Text in
+    // Row table option", see the README).
+    let upgraded = match table.owner {
+        Owner::Table { object, .. } => {
+            le32(page.bytes(), 24) == object as u32 && le16(page.bytes(), 6) == TEXT_INDEX_2000
+        }
+        Owner::Object(_) | Owner::Unit(_) => false,
+    };
+    if table.owner.later() && !upgraded && !table.off_row_units.contains(&page.allocation_unit()) {
         return Err(Error::unsupported(format!(
             "off-row pointer to page {id}, which belongs to another allocation unit than the table's row-overflow \
              and LOB units"
@@ -304,12 +348,29 @@ fn read_lob(store: &PageStore, table: &Table, pointer: &[u8]) -> Result<Vec<u8>>
         )));
     }
     let structure = le16(bytes, start + 12);
+    if structure == LARGE_ROOT {
+        if len < LARGE_ROOT_HEADER || start + len > page.record_limit() {
+            return Err(tree_refusal(rid, "its root record has a bad length"));
+        }
+        let mut tree = Tree {
+            store,
+            table,
+            root: rid,
+            seen: HashSet::from([rid]),
+            value: Vec::new(),
+        };
+        tree.node(&page, start, len, ROOT_LINKS, 0)?;
+        return Ok(tree.value);
+    }
     if structure != SMALL_ROOT {
-        return Err(Error::unsupported(format!(
-            "a text or image value stored as a tree (structure type {structure}, root on page {}); only values \
-             stored whole in one small root record are read",
-            rid.page
-        )));
+        return Err(Error::refused(
+            Refusal::TextTree,
+            format!(
+                "a text or image value stored as a tree whose root is of structure type {structure} (root on page \
+                 {}); no published description of that root's layout is known, so the value is not read",
+                rid.page
+            ),
+        ));
     }
     let data_len = usize::from(le16(bytes, start + 14));
     if len < 20 || start + len > page.record_limit() || 20 + data_len > len {
@@ -319,6 +380,156 @@ fn read_lob(store: &PageStore, table: &Table, pointer: &[u8]) -> Result<Vec<u8>>
         )));
     }
     Ok(bytes[start + 20..start + 20 + data_len].to_vec())
+}
+
+/// A text tree the reader cannot follow: the value's row fails, not its table (SVD-143).
+fn tree_refusal(root: Rid, what: &str) -> Error {
+    Error::refused(
+        Refusal::TextTree,
+        format!(
+            "a text or image value stored as a tree (root on page {}, slot {}) that cannot be followed: {what}",
+            root.page, root.slot
+        ),
+    )
+}
+
+/// Follows a text tree (SVD-143, Q-1836) from its root down to its DATA fragments, gathering the value.
+struct Tree<'a> {
+    store: &'a PageStore,
+    table: &'a Table,
+    root: Rid,
+    /// Every record visited, so that a tree whose links loop or join is refused.
+    seen: HashSet<Rid>,
+    value: Vec<u8>,
+}
+
+/// Where a node's links are: the first at `header` bytes into the record, `size` bytes each, the child's address
+/// `address` bytes into a link.
+#[derive(Clone, Copy)]
+struct Links {
+    header: usize,
+    size: usize,
+    address: usize,
+}
+
+const ROOT_LINKS: Links = Links {
+    header: LARGE_ROOT_HEADER,
+    size: LARGE_ROOT_LINK,
+    address: 4,
+};
+const INTERNAL_LINKS: Links = Links {
+    header: INTERNAL_HEADER,
+    size: INTERNAL_LINK,
+    address: 8,
+};
+
+impl Tree<'_> {
+    /// Reads the root or intermediate node at `start` of `page` (`len` bytes) and appends the data below it.
+    fn node(&mut self, page: &Page, start: usize, len: usize, links: Links, depth: usize) -> Result<()> {
+        let bytes = page.bytes();
+        let maximum = usize::from(le16(bytes, start + 14));
+        let current = usize::from(le16(bytes, start + 16));
+        if current == 0 || current > maximum || links.header + current * links.size > len {
+            return Err(tree_refusal(
+                self.root,
+                &format!(
+                    "a node on page {} holds {current} of at most {maximum} links in {len} bytes",
+                    page.id
+                ),
+            ));
+        }
+        let base = self.value.len();
+        let mut fields = Vec::with_capacity(current);
+        let mut ends = Vec::with_capacity(current);
+        for i in 0..current {
+            let at = start + links.header + i * links.size;
+            fields.push(u64::from(le32(bytes, at)));
+            let child = Rid::from_bytes(&bytes[at + links.address..at + links.address + 8]);
+            self.child(child, depth + 1)?;
+            ends.push(self.value.len() - base);
+        }
+        // Each link's field is the child's size or the running offset of its end, counted from this node's first
+        // byte or from the value's; the published dumps show a size and an offset per child.
+        let sizes = ends.iter().scan(0, |previous, &end| {
+            let size = end - *previous;
+            *previous = end;
+            Some(size as u64)
+        });
+        let readings = [
+            sizes.collect::<Vec<_>>(),
+            ends.iter().map(|&end| end as u64).collect(),
+            ends.iter().map(|&end| (base + end) as u64).collect(),
+        ];
+        if !readings.contains(&fields) {
+            return Err(tree_refusal(
+                self.root,
+                &format!(
+                    "the links of the node on page {} do not match the {} bytes of data below them",
+                    page.id,
+                    self.value.len() - base
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reads the record at `rid`: an intermediate node (structure type 2) or a DATA fragment (type 3).
+    fn child(&mut self, rid: Rid, depth: usize) -> Result<()> {
+        if depth > MAX_TREE_DEPTH {
+            return Err(tree_refusal(
+                self.root,
+                &format!("more than {MAX_TREE_DEPTH} levels"),
+            ));
+        }
+        if !self.seen.insert(rid) {
+            return Err(tree_refusal(
+                self.root,
+                &format!("two links lead to slot {} of page {}", rid.slot, rid.page),
+            ));
+        }
+        let page = text_page(self.store, self.table, rid.page)?;
+        let start = (usize::from(rid.slot) < page.slot_count())
+            .then(|| page.slot(usize::from(rid.slot)))
+            .transpose()?
+            .flatten()
+            .filter(|&start| record_type(&page, start) == RecordType::BlobFragment)
+            .filter(|&start| start + DATA_FRAGMENT_HEADER <= page.record_limit())
+            .ok_or_else(|| {
+                tree_refusal(
+                    self.root,
+                    &format!(
+                        "a link to slot {} of page {}, which holds no text record",
+                        rid.slot, rid.page
+                    ),
+                )
+            })?;
+        let bytes = page.bytes();
+        let len = usize::from(le16(bytes, start + 2));
+        if len < DATA_FRAGMENT_HEADER || start + len > page.record_limit() {
+            return Err(tree_refusal(
+                self.root,
+                &format!(
+                    "the text record at slot {} of page {} has a bad length",
+                    rid.slot, rid.page
+                ),
+            ));
+        }
+        match le16(bytes, start + 12) {
+            DATA_FRAGMENT => {
+                self.value
+                    .extend_from_slice(&bytes[start + DATA_FRAGMENT_HEADER..start + len]);
+                Ok(())
+            }
+            INTERNAL_NODE if len >= INTERNAL_HEADER => self.node(&page, start, len, INTERNAL_LINKS, depth),
+            structure => Err(tree_refusal(
+                self.root,
+                &format!(
+                    "a link to a text record of structure type {structure} (slot {} of page {})",
+                    rid.slot, rid.page
+                ),
+            )),
+        }
+    }
 }
 
 /// Reads the bytes of a DATA fragment record (structure type 3) at `rid`.
@@ -471,7 +682,7 @@ fn column_value(
         stats.null_cells += 1;
         return Ok(Value::Null);
     };
-    let later = matches!(table.owner, Owner::Unit(_));
+    let later = table.owner.later();
     let variable = matches!(ty, SqlType::VarChar | SqlType::NVarChar | SqlType::VarBinary);
     if complex && bytes.len() == TEXT_POINTER_LEN && (ty.is_lob() || (later && column.is_max)) {
         stats.lob_values += 1;
@@ -526,12 +737,14 @@ fn column_value(
     decode(ty, column.scale, bytes)
 }
 
+/// Decodes a record's columns. A value stored as a text tree the reader cannot follow (SVD-143, Q-1832) does not fail
+/// the scan: its cell is NULL and the row comes back with the reason, to be skipped by the caller.
 fn decode_row(
     store: &PageStore,
     table: &Table,
     record: &DataRecord<'_>,
     stats: &mut ScanStats,
-) -> Result<Vec<Value>> {
+) -> Result<(Vec<Value>, Option<String>)> {
     let max_nullbit = table
         .columns
         .iter()
@@ -541,11 +754,38 @@ fn decode_row(
     if record.column_count() > max_nullbit {
         stats.records_with_dropped_columns += 1;
     }
-    table
-        .columns
-        .iter()
-        .map(|c| column_value(store, table, record, c, stats))
-        .collect()
+    let mut failure = None;
+    let mut values = Vec::with_capacity(table.columns.len());
+    for column in &table.columns {
+        match column_value(store, table, record, column, stats) {
+            Ok(value) => values.push(value),
+            Err(error) if error.refusal() == Some(Refusal::TextTree) => {
+                failure.get_or_insert_with(|| format!("column {}: {}", column.name, error.message()));
+                values.push(Value::Null);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((values, failure))
+}
+
+/// Hands a decoded row to `visit`, or a row with an unreadable value to `failed`.
+fn deliver(
+    (values, failure): (Vec<Value>, Option<String>),
+    stats: &mut ScanStats,
+    visit: &mut impl FnMut(Vec<Value>) -> Result<()>,
+    failed: &mut impl FnMut(FailedRow) -> Result<()>,
+) -> Result<()> {
+    match failure {
+        None => {
+            stats.rows += 1;
+            visit(values)
+        }
+        Some(reason) => {
+            stats.rows_failed += 1;
+            failed(FailedRow { values, reason })
+        }
+    }
 }
 
 /// Calls `visit` with every row of `table` in storage order: heap pages by file and page number, slots in order, a
@@ -554,6 +794,7 @@ pub(crate) fn scan(
     store: &PageStore,
     table: &Table,
     mut visit: impl FnMut(Vec<Value>) -> Result<()>,
+    mut failed: impl FnMut(FailedRow) -> Result<()>,
 ) -> Result<ScanStats> {
     if let Some(reason) = &table.refusal {
         return Err(Error::unsupported(reason.clone()));
@@ -581,18 +822,18 @@ pub(crate) fn scan(
     let mut stats = ScanStats::default();
     match table.storage {
         Storage::Clustered { first, .. } => {
-            let mut rows = 0;
             let mut checksums = 0;
+            let mut upgraded = 0;
             let pages = walk_leaf_pages(store, table.owner, first, |page| {
                 checksums += u64::from(page.has_checksum());
+                upgraded += u64::from(table.owner.upgraded(page.bytes(), false));
                 for slot in 0..page.slot_count() {
                     let Some(offset) = page.slot(slot)? else { continue };
                     match record_type(page, offset) {
                         RecordType::Primary => {
                             let row =
                                 decode_row(store, table, &DataRecord::parse(page, offset)?, &mut stats)?;
-                            rows += 1;
-                            visit(row)?;
+                            deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         RecordType::GhostData | RecordType::GhostVersion => stats.ghost_records += 1,
                         other => {
@@ -606,8 +847,8 @@ pub(crate) fn scan(
                 Ok(())
             })?;
             stats.pages = pages;
-            stats.rows = rows;
             stats.unverified_checksums = checksums;
+            stats.upgraded_pages = upgraded;
         }
         Storage::Heap { first_iam } => {
             let (pages, skipped) = allocation_pages(store, table.owner, first_iam)?;
@@ -623,14 +864,14 @@ pub(crate) fn scan(
                 }
                 stats.pages += 1;
                 stats.unverified_checksums += u64::from(page.has_checksum());
+                stats.upgraded_pages += u64::from(table.owner.upgraded(page.bytes(), true));
                 for slot in 0..page.slot_count() {
                     let Some(offset) = page.slot(slot)? else { continue };
                     match record_type(&page, offset) {
                         RecordType::Primary => {
                             let row =
                                 decode_row(store, table, &DataRecord::parse(&page, offset)?, &mut stats)?;
-                            stats.rows += 1;
-                            visit(row)?;
+                            deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         RecordType::ForwardingStub => {
                             let target = forwarding_target(&page, offset)?;
@@ -656,8 +897,7 @@ pub(crate) fn scan(
                             stats.forwarding_stubs += 1;
                             let row =
                                 decode_row(store, table, &DataRecord::parse(&forwarded, at)?, &mut stats)?;
-                            stats.rows += 1;
-                            visit(row)?;
+                            deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         // Reached through their stubs.
                         RecordType::Forwarded => {}

@@ -64,7 +64,7 @@ pub(super) fn check(index: &ClientIndex, package: &Package, result: &mut Verific
                 }
             };
             let file = index.open(stock.minimap_file.trim_end_matches(' '))?;
-            let len = file.metadata()?.len();
+            let len = file.len()?;
             let stock_picture = dxt::read(file, len)?
                 .levels
                 .first()

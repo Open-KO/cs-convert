@@ -122,6 +122,19 @@ impl DataStream {
         self.segments.iter().map(|s| s.len).sum()
     }
 
+    /// The file offset of logical offset `offset`.
+    pub fn file_offset(&self, mut offset: u64) -> u64 {
+        for segment in &self.segments {
+            if offset < segment.len {
+                return segment.offset + offset;
+            }
+            offset -= segment.len;
+        }
+        self.segments
+            .last()
+            .map_or(offset, |segment| segment.offset + segment.len + offset)
+    }
+
     /// Reads `buf.len()` bytes at logical offset `offset`, across segment boundaries.
     pub fn read_at(&self, source: &Source, mut offset: u64, mut buf: &mut [u8]) -> Result<()> {
         for segment in &self.segments {

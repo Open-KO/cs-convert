@@ -1,6 +1,6 @@
 //! MAP-063 animation clips. The stock slot stays the clip index.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::character::{Clip, ClipEvent, ClipTable, EventKind, LoopMode, clips::MAX_LABEL_BYTES};
 use cs_pack_core::{AssetKind, Role};
@@ -24,7 +24,7 @@ impl Format for AnimationFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = AnimationTable::read(file)?;
         let mut known_defects = Vec::new();
         if data.clips.iter().any(|clip| clip.blend_flags & !1 != 0) {

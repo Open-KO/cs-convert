@@ -2,9 +2,10 @@
 
 use std::{
     borrow::Cow,
-    fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
 };
+
+use crate::index::DataFile;
 
 use cs_formats::texture::{
     self, AlphaHint, ColorSpace, Metadata, Packed16, Payload, PixelFormat, Supercompression, TextureInfo,
@@ -49,12 +50,12 @@ impl Format for TextureFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         self.read_named("texture.dxt", file)
     }
 
-    fn read_named(&self, source: &str, mut file: File) -> FormatResult<Parsed<Self::Data>> {
-        let len = file.metadata()?.len();
+    fn read_named(&self, source: &str, mut file: DataFile) -> FormatResult<Parsed<Self::Data>> {
+        let len = file.len()?;
         let data = match extension(source) {
             Some("dxt") => match dxt::read(BufReader::new(&mut file), len) {
                 Ok(record) => TextureInput::Dxt(record),
@@ -290,7 +291,7 @@ impl MappedSource {
     }
 }
 
-fn read_image_bytes(file: File, len: u64) -> FormatResult<Vec<u8>> {
+fn read_image_bytes(file: DataFile, len: u64) -> FormatResult<Vec<u8>> {
     // Direct images are expanded to RGBA8. Bound the encoded allocation independently.
     if len > MAX_DIRECT_FILE_BYTES {
         return Err("encoded direct image exceeds size limit".into());

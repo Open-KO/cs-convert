@@ -547,7 +547,7 @@ mod tests {
             crate::plugin::RegisteredFormat::read(
                 &crate::strings::StringsFormat,
                 texts,
-                std::fs::File::open(path).unwrap(),
+                std::fs::File::open(path).unwrap().into(),
             )
             .unwrap(),
         )]);

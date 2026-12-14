@@ -82,6 +82,8 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
             files.backups.push(path);
         } else if name
             .strip_prefix("MAPS/")
+            // SVD-140 (Q-1832): the stock server's `Map/` folder, copied as is, holds the map files too.
+            .or_else(|| name.strip_prefix("MAP/"))
             .is_some_and(|file| !file.contains('/') && (file.ends_with(".SMD") || file.ends_with(".EVT")))
         {
             files.maps.push(path);

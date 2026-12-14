@@ -101,7 +101,16 @@ fn skeleton_t_conv_01_02_03_map_060_061_062_preorder_bind_runtime_and_deviations
         serde_json::from_slice(&fs::read(output.path().join("report.json")).unwrap()).unwrap();
     assert_eq!(report["kinds"]["n3joint"]["converted"], 1);
     assert_eq!(report["kinds"]["n3joint"]["skipped"], 1);
-    assert_eq!(report["warnings"].as_array().unwrap().len(), 1);
+    // The skeleton's warning, and that ko1534 was assumed for the synthetic client (CONV-060).
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|warning| warning["class"] == "version")
+            .count(),
+        1
+    );
 
     let stock = StockSkeleton::from_slice(&bytes).unwrap();
     let skeleton = Skeleton::from_slice(&fs::read(skeleton_path).unwrap()).unwrap();
@@ -223,7 +232,9 @@ fn skeleton_51b_track_read_sampling_hold_and_deviation_flags() {
 
 #[test]
 fn skeleton_animation_conv_012_resolve_through_registered_owner() {
-    use std::{fs::File, io::Read};
+    use std::io::Read;
+
+    use cs_convert::index::DataFile;
 
     use cs_convert::{
         animation::AnimationFormat,
@@ -243,7 +254,7 @@ fn skeleton_animation_conv_012_resolve_through_registered_owner() {
             vec!["root.owner".into()]
         }
 
-        fn read(&self, mut file: File) -> FormatResult<Parsed<Self::Data>> {
+        fn read(&self, mut file: DataFile) -> FormatResult<Parsed<Self::Data>> {
             let mut paths = String::new();
             file.read_to_string(&mut paths)?;
             let paths: Vec<_> = paths.lines().map(str::to_owned).collect();

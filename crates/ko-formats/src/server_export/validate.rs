@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Cell, Finding, LEVEL_TABLE_EDITED, Row, Severity, Table, finding};
 
+/// SVD-112 (Q-1836): the warning for a ko1298 `K_NPCPOS` row of ActType 4 or 104.
+pub(super) const STATIONARY_ACT_TYPE: &str =
+    "move type 4 has no movement in the 1.298 server; the spawn is placed as stationary";
+
 fn integer(table: &Table, row: &Row, column: &str) -> i32 {
     match table.cell(row, column) {
         Some(Cell::Integer(value)) => *value,
@@ -21,6 +25,7 @@ pub(super) fn domains(
     table: &Table,
     row: &mut Row,
     maps: &BTreeSet<String>,
+    ko1298: bool,
     findings: &mut Vec<Finding>,
 ) -> bool {
     let mut keep = true;
@@ -48,8 +53,12 @@ pub(super) fn domains(
         }
         "K_NPCPOS" => {
             let act = num("ActType");
-            let valid_act = matches!(act, 0..=3 | 100..=103);
+            // SVD-112 (Q-1836): for a ko1298 source, ActType 4 and 104 place a stationary spawn: the stock server
+            // takes them as move type 4, for which it has no movement.
+            let stationary = ko1298 && matches!(act, 4 | 104);
+            let valid_act = matches!(act, 0..=3 | 100..=103) || stationary;
             check("ActType", valid_act, Error, "must be 0–3 or 100–103");
+            check("ActType", !stationary, Warning, STATIONARY_ACT_TYPE);
             check("RegenType", num("RegenType") <= 2, Error, "must be 0–2");
             check("NumNPC", num("NumNPC") >= 1, Error, "must be at least 1");
             check("RegTime", num("RegTime") >= 0, Error, "must be nonnegative");
@@ -59,7 +68,7 @@ pub(super) fn domains(
                 let valid = !absent
                     && path.len() == 8 * num("DotCnt") as usize
                     && path.bytes().all(|byte| byte.is_ascii_digit());
-                if act % 100 >= 2 {
+                if matches!(act % 100, 2 | 3) {
                     check(
                         "path",
                         valid,

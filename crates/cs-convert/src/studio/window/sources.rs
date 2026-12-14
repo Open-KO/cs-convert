@@ -1,19 +1,20 @@
 //! CONV-051: the sources tab. Add client folders and server sources (a folder, or a `.bak` file) with the system's
-//! dialog or by path, remove them, and scan them with progress and a cancel button.
+//! dialog or by path, remove them, and scan them with progress and a cancel button. The dialog runs off the window's
+//! thread (CONV-050): its buttons ask the window to open it, and a chosen source is scanned at once.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
 use cs_tool_shell::{
-    Button, FileFilter, PickButton, PickKind, PickRequest, ProgressBar, Rect, Table, TextField, Ui, VecRows,
+    Button, FileFilter, PickKind, PickRequest, ProgressBar, Rect, Table, TextField, Ui, VecRows,
 };
 
-use super::{Action, Rows, ScanState, cells, columns, note, right_cells, size};
+use super::{Action, PickPurpose, Picking, Rows, ScanState, cells, columns, note, right_cells, size};
 use crate::studio::{SourceKind, Studio};
 
 pub(crate) struct SourcesTab {
-    add_client: PickButton,
-    add_server_folder: PickButton,
-    add_backup: PickButton,
+    add_client: Button,
+    add_server_folder: Button,
+    add_backup: Button,
     path: TextField,
     add_client_path: Button,
     add_server_path: Button,
@@ -28,32 +29,10 @@ impl SourcesTab {
     pub(crate) fn new() -> Self {
         let mut path = TextField::new("");
         path.placeholder = "Or type a folder or backup file path".into();
-        let request = |title: &str| PickRequest {
-            title: title.into(),
-            ..PickRequest::default()
-        };
         Self {
-            add_client: PickButton::new(
-                "Add client folder...",
-                PickKind::Folder,
-                request("Choose a client folder (the folder holding KnightOnLine.exe)"),
-            ),
-            add_server_folder: PickButton::new(
-                "Add server folder...",
-                PickKind::Folder,
-                request("Choose a server data folder (the CSV export, or the folder holding the backup)"),
-            ),
-            add_backup: PickButton::new(
-                "Add server backup...",
-                PickKind::File,
-                PickRequest {
-                    filters: vec![FileFilter {
-                        name: "Database backups".into(),
-                        extensions: vec!["bak".into()],
-                    }],
-                    ..request("Choose a full database backup (.bak)")
-                },
-            ),
+            add_client: Button::new("Add client folder..."),
+            add_server_folder: Button::new("Add server folder..."),
+            add_backup: Button::new("Add server backup..."),
             path,
             add_client_path: Button::new("Add as client"),
             add_server_path: Button::new("Add as server"),
@@ -71,6 +50,35 @@ impl SourcesTab {
                 ("Scan", 160.0),
             ])),
         }
+    }
+
+    /// What the dialog of a source button shows.
+    pub(crate) fn request(purpose: PickPurpose) -> Option<(PickKind, PickRequest)> {
+        let request = |title: &str| PickRequest {
+            title: title.into(),
+            ..PickRequest::default()
+        };
+        Some(match purpose {
+            PickPurpose::Client => (
+                PickKind::Folder,
+                request("Choose a client folder (the folder holding KnightOnLine.exe)"),
+            ),
+            PickPurpose::ServerFolder => (
+                PickKind::Folder,
+                request("Choose a server data folder (the CSV export, or the folder holding the backup)"),
+            ),
+            PickPurpose::ServerBackup => (
+                PickKind::File,
+                PickRequest {
+                    filters: vec![FileFilter {
+                        name: "Database backups".into(),
+                        extensions: vec!["bak".into()],
+                    }],
+                    ..request("Choose a full database backup (.bak)")
+                },
+            ),
+            _ => return None,
+        })
     }
 
     /// The table's rows: each source with its kind, path, version, size, file count and scan state.
@@ -101,19 +109,26 @@ impl SourcesTab {
         rect: Rect,
         studio: &Studio,
         states: &BTreeMap<String, ScanState>,
-        scanning: bool,
+        picking: Picking,
         actions: &mut Vec<Action>,
     ) {
+        let scanning = states
+            .values()
+            .any(|state| matches!(state, ScanState::Scanning { .. }));
         let mut rows = Rows::new(ui, rect);
-        let [client, server, backup, _] = cells(ui, rows.next(), [160.0, 160.0, 160.0, 0.0]);
-        if let Some(path) = self.add_client.show(ui, client) {
-            actions.push(Action::AddSource(SourceKind::Client, path));
+        let [client, server, backup, picker] = cells(ui, rows.next(), [160.0, 160.0, 160.0, 0.0]);
+        for (button, cell, purpose) in [
+            (&mut self.add_client, client, PickPurpose::Client),
+            (&mut self.add_server_folder, server, PickPurpose::ServerFolder),
+            (&mut self.add_backup, backup, PickPurpose::ServerBackup),
+        ] {
+            button.enabled = picking == Picking::Ready;
+            if button.show(ui, cell) {
+                actions.push(Action::Pick(purpose));
+            }
         }
-        if let Some(path) = self.add_server_folder.show(ui, server) {
-            actions.push(Action::AddSource(SourceKind::Server, path));
-        }
-        if let Some(path) = self.add_backup.show(ui, backup) {
-            actions.push(Action::AddSource(SourceKind::Server, path));
+        if picking == Picking::Open {
+            note(ui, picker, "The system's dialog is open.");
         }
         let (field, [as_client, as_server]) = right_cells(ui, rows.next(), [110.0, 110.0]);
         let response = self.path.show(ui, field);

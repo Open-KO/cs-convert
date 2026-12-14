@@ -42,6 +42,8 @@ pub struct BackupInventory {
     pub read_trace: Vec<String>,
     /// Other backups in the folder (an account or log database): read up to their catalog, never further.
     pub other_backups: Vec<OtherBackup>,
+    /// SVD-144: the file offsets of the data blocks skipped as not pages (SVD-143).
+    pub skipped_blocks: Vec<u64>,
 }
 
 /// Another backup in the folder, noted by its file name.
@@ -87,6 +89,12 @@ pub struct CatalogTable {
     /// For a read table: its data pages that carry a page checksum, which the reader cannot verify (their structure
     /// is checked); absent when there are none.
     pub unverified_checksums: Option<u64>,
+    /// For a read table: its data pages that name it as a database upgraded from SQL Server 2000 does (SVD-143);
+    /// absent when there are none.
+    pub upgraded_pages: Option<u64>,
+    /// For a read table: rows left out because a large text value of theirs could not be followed (SVD-143);
+    /// absent when there are none.
+    pub rows_failed: Option<u64>,
 }
 
 /// SVD-144's rule for a table outside SVD-103 and SVD-104: it is `personal` when its name holds one of these parts
@@ -181,6 +189,9 @@ fn advice(refusal: Option<Refusal>) -> &'static str {
         Some(Refusal::TableCompression) => {
             "rebuild the table without compression and make a new full backup, or make the CSV export instead"
         }
+        Some(Refusal::TextTree) => {
+            "the row is left out; restore the backup on a SQL Server and make the CSV export to keep every row"
+        }
         None => "make a new full backup with the server's own backup tool, or make the CSV export instead",
     }
 }
@@ -232,6 +243,7 @@ pub(super) fn read(
     manifest: &Manifest,
     maps: &BTreeSet<String>,
     choices: Option<&Path>,
+    ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     findings: &mut Vec<Finding>,
 ) -> Result<Read, ExportError> {
     let opened = backups
@@ -290,6 +302,8 @@ pub(super) fn read(
             file: backups[i].clone(),
         })
         .collect();
+    // SVD-112 (Q-1836): whether the database is ko1298's, from its catalog, before any row is read.
+    let ko1298 = ko1298(Some(&inventory));
 
     // Every header first (SVD-105's column check before any row), as for CSV files.
     let mut inputs = Vec::new();
@@ -332,12 +346,19 @@ pub(super) fn read(
             continue;
         }
         let header = table.columns.iter().map(|c| c.name.clone()).collect();
-        inputs.push((
-            schema.name,
-            path.clone(),
-            table,
-            Input::bind(&path, schema, header, findings)?,
-        ));
+        let mut input = Input::bind(&path, schema, header, findings)?;
+        input.ko1298 = ko1298;
+        // SVD-102 (Q-1836): the catalog says which columns are fixed-width.
+        input.fixed_width = input
+            .indices
+            .iter()
+            .map(|index| {
+                index.is_some_and(|index| {
+                    matches!(table.columns[index].sql_type, SqlType::Char | SqlType::NChar)
+                })
+            })
+            .collect();
+        inputs.push((schema.name, path.clone(), table, input));
     }
     let selections = super::load_choices(choices)?;
     let mut selections = selections;
@@ -345,19 +366,61 @@ pub(super) fn read(
     for (name, path, table, mut input) in inputs {
         let required = TABLES.iter().any(|s| s.name == name && s.required);
         let mut failure = None;
-        let mut line = 1;
-        let scanned = database.scan(table, |values| {
-            line += 1;
-            input.table.input_rows += 1;
-            let fields: Vec<Field<'_>> = values.into_iter().map(field).collect();
-            match input.row(name, line, &fields, manifest, maps, findings) {
-                Ok(()) => Ok(()),
-                Err(error) => {
-                    failure = Some(error);
-                    Err(mssql_bak::Error::interrupted())
+        // SVD-143 (Q-1832): a row whose large text value cannot be followed is left out, named by its line and key,
+        // and counted; the table is read on.
+        let key = TABLES.iter().find(|s| s.name == name).map_or(&[][..], |s| s.key);
+        let key_columns: Vec<(&str, usize)> = key
+            .iter()
+            .filter_map(|k| {
+                table
+                    .columns
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case(k))
+                    .map(|i| (*k, i))
+            })
+            .collect();
+        let mut left_out = Vec::new();
+        let line_cell = std::cell::Cell::new(1usize);
+        let scanned = database.scan_with_failed_rows(
+            table,
+            |values| {
+                line_cell.set(line_cell.get() + 1);
+                let line = line_cell.get();
+                input.table.input_rows += 1;
+                let fields: Vec<Field<'_>> = values.into_iter().map(field).collect();
+                match input.row(name, line, &fields, manifest, maps, findings) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        failure = Some(error);
+                        Err(mssql_bak::Error::interrupted())
+                    }
                 }
-            }
-        });
+            },
+            |row| {
+                line_cell.set(line_cell.get() + 1);
+                let key: Vec<String> = key_columns
+                    .iter()
+                    .map(|(k, i)| format!("{k} {}", row.values[*i]))
+                    .collect();
+                left_out.push((line_cell.get(), key, row.reason));
+                Ok(())
+            },
+        );
+        for (line, key, reason) in left_out {
+            let named = if key.is_empty() {
+                format!("row {}", line - 1)
+            } else {
+                format!("row {} ({})", line - 1, key.join(", "))
+            };
+            finding(
+                findings,
+                Severity::Warning,
+                &path,
+                line,
+                None,
+                format!("{named} left out: {reason}; {}", advice(Some(Refusal::TextTree))),
+            );
+        }
         if let Some(error) = failure {
             return Err(error);
         }
@@ -472,6 +535,8 @@ fn note_read(inventory: &mut BackupInventory, table: &str, stats: &ScanStats) {
         entry.rows_read = Some(stats.rows);
         entry.pages_skipped = Some(stats.pages_skipped);
         entry.unverified_checksums = (stats.unverified_checksums > 0).then_some(stats.unverified_checksums);
+        entry.upgraded_pages = (stats.upgraded_pages > 0).then_some(stats.upgraded_pages);
+        entry.rows_failed = (stats.rows_failed > 0).then_some(stats.rows_failed);
     }
 }
 
@@ -494,6 +559,8 @@ fn inventory(file: &Path, backup: &Backup, database: &Database<'_>) -> BackupInv
             rows_read: None,
             pages_skipped: None,
             unverified_checksums: None,
+            upgraded_pages: None,
+            rows_failed: None,
         })
         .collect();
     BackupInventory {
@@ -511,6 +578,7 @@ fn inventory(file: &Path, backup: &Backup, database: &Database<'_>) -> BackupInv
         refused: Vec::new(),
         read_trace: Vec::new(),
         other_backups: Vec::new(),
+        skipped_blocks: backup.skipped_blocks().to_vec(),
     }
 }
 
@@ -521,7 +589,7 @@ mod tests {
     use mssql_bak::fixture::{ContainerOptions, DatabaseSpec, HeapColumn, container};
 
     use super::*;
-    use crate::server_export::{Encoding, ServerExport, schema::Storage};
+    use crate::server_export::{Cell, Encoding, ServerExport, schema::Storage};
 
     /// A fresh folder under the system's temporary folder, removed on drop.
     struct TempDir(PathBuf);
@@ -555,6 +623,13 @@ mod tests {
     }
 
     fn game_backup_without(missing: &str) -> Vec<u8> {
+        game_backup_of(missing, &|_, _| None)
+    }
+
+    /// A column whose type and value `cell` gives (table and column name) in place of the plain ones.
+    type Override<'a> = &'a dyn Fn(&str, &str) -> Option<(HeapColumn, Vec<u8>)>;
+
+    fn game_backup_of(missing: &str, cell: Override<'_>) -> Vec<u8> {
         let mut db = DatabaseSpec::new("unit_game");
         let mut page = 64;
         for (i, schema) in TABLES
@@ -565,19 +640,21 @@ mod tests {
             let columns: Vec<HeapColumn> = schema
                 .columns
                 .iter()
-                .map(|c| match c.storage {
-                    Storage::Text => HeapColumn::varchar(&c.name, 32),
-                    Storage::Float64 => HeapColumn::float(&c.name),
-                    _ => HeapColumn::int(&c.name),
+                .map(|c| match (cell(schema.name, &c.name), c.storage) {
+                    (Some((column, _)), _) => column,
+                    (None, Storage::Text) => HeapColumn::varchar(&c.name, 32),
+                    (None, Storage::Float64) => HeapColumn::float(&c.name),
+                    (None, _) => HeapColumn::int(&c.name),
                 })
                 .collect();
             let row: Vec<Option<Vec<u8>>> = schema
                 .columns
                 .iter()
-                .map(|c| match c.storage {
-                    Storage::Text => Some(b"a.smd".to_vec()),
-                    Storage::Float64 => Some(1.5f64.to_le_bytes().to_vec()),
-                    _ => Some(1i32.to_le_bytes().to_vec()),
+                .map(|c| match (cell(schema.name, &c.name), c.storage) {
+                    (Some((_, value)), _) => Some(value),
+                    (None, Storage::Text) => Some(b"a.smd".to_vec()),
+                    (None, Storage::Float64) => Some(1.5f64.to_le_bytes().to_vec()),
+                    (None, _) => Some(1i32.to_le_bytes().to_vec()),
                 })
                 .collect();
             page = db.add_heap(100 + i as i32, schema.name, &columns, &[row], page);
@@ -628,6 +705,34 @@ mod tests {
         assert_eq!(
             (export.manifest.encoding, export.manifest.row_order),
             (Encoding::Cp949, crate::server_export::RowOrder::Database)
+        );
+    }
+
+    /// SVD-102 (Q-1836): a backup's fixed-width (`char`) values lose their padding before any check; the backup's
+    /// catalog says which columns are fixed-width, so a `varchar` value keeps its trailing spaces.
+    #[test]
+    fn removes_the_padding_of_fixed_width_values() {
+        let dir = TempDir::new();
+        let backup = game_backup_of("", &|table, column| match (table, column) {
+            ("EVENT", "Exec1" | "Exec2" | "Exec3") => {
+                Some((HeapColumn::char(column, 8), b"1       ".to_vec()))
+            }
+            ("EVENT", "Cond1") => Some((HeapColumn::varchar(column, 8), b"0  ".to_vec())),
+            _ => None,
+        });
+        fs::write(dir.path().join("game.bak"), backup).unwrap();
+        // The zone the event row names, so that the row is kept.
+        fs::create_dir(dir.path().join("maps")).unwrap();
+        fs::write(dir.path().join("maps/a.smd"), [0xff]).unwrap();
+        let export = ServerExport::open(dir.path(), None).unwrap();
+        let event = &export.tables["EVENT"];
+        assert_eq!(event.rows.len(), 1, "{:?}", export.findings);
+        for column in ["Exec1", "Exec2", "Exec3"] {
+            assert_eq!(event.cell(&event.rows[0], column), Some(&Cell::Text("1".into())));
+        }
+        assert_eq!(
+            event.cell(&event.rows[0], "Cond1"),
+            Some(&Cell::Text("0  ".into()))
         );
     }
 
@@ -751,6 +856,7 @@ mod tests {
             refused: Vec::new(),
             read_trace: Vec::new(),
             other_backups: Vec::new(),
+            skipped_blocks: Vec::new(),
         }
     }
 }

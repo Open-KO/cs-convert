@@ -1,6 +1,6 @@
 //! MAP-031 and MAP-052 collision geometry.
 
-use std::fs::File;
+use crate::index::DataFile;
 
 use cs_formats::{
     gltf::{self, AccessorData, AccessorSpec, CS_COLLISION, ElementType, GlbBuilder},
@@ -43,7 +43,7 @@ impl Format for CollisionFormat {
         Vec::new()
     }
 
-    fn read(&self, file: File) -> FormatResult<Parsed<Self::Data>> {
+    fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let data = CollisionMesh::read(file)?;
         let mut parsed = Parsed {
             data,
