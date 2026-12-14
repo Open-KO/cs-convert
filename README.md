@@ -421,13 +421,21 @@ has the details.
 | 1.298 US | `ko1298` | The client: its models, textures, sounds, interface, texts and front end, under the same rules as 1534. With its server's database backup and `Map` folder: rows whose large text values are stored as text trees are left out and reported. |
 
 `cs-convert` tells the version from the client's own files and records it in the report's `versions` section. A
-1.298 client converts into the same `ko1534.base` package; where 1.298 lacks something 1534 has (a table column, a
-window, the petal weather), that part is left out and the report says so. Its damaged file `fx/ice_target1_1.fxb`
-is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
+client's own build number, the `Files` value under `[Version]` in its `Server.ini`, is shown beside the version as
+what the client says (`client_says` in the report's `versions` section), for example `ko1298 (client says 1299)`. It
+is only shown: the version always comes from the files, since a client's build number does not always match its
+data. A 1.298 client converts into the same `ko1534.base` package; where 1.298 lacks something 1534 has (a table
+column, a window, the petal weather), that part is left out and the report says so. Its damaged file
+`fx/ice_target1_1.fxb` is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
 version was assumed and lists the formats it found. A later client's packs are read in place; its version 7 textures
 and the tables in its later table container are reported as found and not decoded. To read a client as another version than its files show, give `--client-version ko1298` or
 `--client-version ko1534`; the report warns when the files disagree. The details, table by table, are in
 [docs/versions/ko1298.md](https://github.com/Open-KO/cs-convert/blob/main/docs/versions/ko1298.md).
+
+Tables that hold displayed text carry a language tail in their file names: `_us` in the 1534 client
+(`Data\Texts_us.tbl`), other tails or none in other clients. A client is read with its own tail, taken from its
+`UIs` table: `_us` if it has one, else its only tail, else `_en`, then no tail, then the first by name. The report's
+`client_tail` and the studio's sources name the tail used; `--client-tail` reads another.
 
 ## Build from a recipe
 
@@ -531,9 +539,10 @@ The window has six tabs on the left and the preview on the right:
 - **Sources:** add a client folder, a server data folder or a database backup (`.bak`) with the system's folder
   and file dialog, or type its path and press Enter or an **Add** button. A new source is scanned at once, once the
   studio has found it exists; a path that does not exist is refused with a message. Each source shows its kind,
-  path, detected version, size, file count and scan state. **Scan** reads them again, with a progress bar and a
-  **Cancel scan** button; scanning again reads only the files that changed. A scan reads several files at a time,
-  using every core of your processor.
+  path, detected version, language tail, size, file count and scan state. Beside the version is the build the client's
+  `Server.ini` gives, for example `unknown (client says 1861), converts as ko1534`. **Scan** reads them again,
+  with a progress bar and a **Cancel scan** button; scanning again reads only the files that changed. A scan reads
+  several files at a time, using every core of your processor.
 - **Index:** every file and server table of the scanned sources in one list, with filters by kind, source and
   status and a search by name, path or Crescent Siege asset ID. Select an entry and choose **Preview** (or
   double-click it).
@@ -558,11 +567,20 @@ a layout window or the whole HUD at a resolution you choose, a model, a characte
 its clips, or a zone from its start position. Drag to turn the camera, drag with the middle button to move it and
 use the wheel to zoom. While the next preview converts and loads, the one before stays shown. A preview starts at
 once, even during a scan; choosing another preview, or **Cancel**, stops the one still converting. If the conversion
-fails, the preview lists its report lines instead.
+fails, the preview lists its report lines instead. When a layout's conversion writes no window registry (the client
+has no UI table, or one in another version's layout), the layout is shown alone, in its own place, and the status
+line says why; the HUD preview then fails, with the same reason. Either way the report names the UI table looked for
+and what the client has instead.
 
 The window keeps answering while the dialog is open, a scan runs or a preview converts: scans, previews, builds and
 the dialog all run in the background. While a preview converts, a scan leaves two of your processor's cores to it
 (and keeps at least one).
+
+Drag the edge of a column's header to make the column wider or narrower, or double-click the edge to fit the column
+to its widest visible cell. The studio keeps each table's widths in its workspace for the next start. A table
+wider than its panel scrolls sideways with its bar at the bottom, a sideways wheel, or the wheel with Shift held. A
+path or name too wide for its column is shortened in the middle with `…`, keeping its start and its file or folder
+name; hold the pointer over it to see the whole text.
 
 For now:
 
@@ -866,6 +884,7 @@ cs-convert convert --client <folder> --out <folder> [options]
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
 | `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
 | `--client-version ko1298\|ko1534` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
+| `--client-tail <tail>` | Read the client's tables that hold displayed text with this language tail (such as `_en`, or `none` for no tail) instead of the client's own ([which versions convert](#which-client-versions-convert)). |
 | `--server-version ko1298\|ko1534` | With `--server`: read the server data as this version. Only the 1534 server data is read for now; another value is reported as a warning. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
 | `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |

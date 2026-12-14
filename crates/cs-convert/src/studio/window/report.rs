@@ -1,25 +1,30 @@
 //! CONV-058: the report tab. What each source's scan found, the last build's `report.json` (errors, warnings and
 //! missing references), and the index's unknown and damaged entries.
 
-use cs_tool_shell::{List, Rect, Ui};
+use cs_tool_shell::{Rect, Ui};
 
-use super::BuildResult;
+use super::{BuildResult, grid::LineList};
 use crate::studio::{Index, StatusKind, Studio, preview::read_report};
 
 pub(crate) struct ReportTab {
-    pub(crate) list: List,
+    pub(crate) list: LineList,
 }
 
 impl ReportTab {
     pub(crate) fn new() -> Self {
         Self {
-            list: List::new(vec!["Scan a source or build to see a report.".into()]),
+            list: LineList::new(
+                "report",
+                "Report",
+                640.0,
+                vec!["Scan a source or build to see a report.".into()],
+            ),
         }
     }
 
     pub(crate) fn refresh(&mut self, studio: &Studio, index: &Index, build: Option<&BuildResult>) {
         self.list.items = lines(studio, index, build);
-        self.list.selected = None;
+        self.list.grid.selected = None;
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, rect: Rect) {
@@ -41,7 +46,11 @@ pub(crate) fn lines(studio: &Studio, index: &Index, build: Option<&BuildResult>)
             lines.push("  not scanned".into());
             continue;
         };
-        lines.push(format!("  version {}: {}", scan.version, scan.version_detail));
+        lines.push(format!(
+            "  version {}: {}",
+            scan.version_line(),
+            scan.version_detail
+        ));
         let count = |kind: StatusKind| {
             scan.files
                 .iter()

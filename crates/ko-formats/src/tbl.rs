@@ -9,10 +9,11 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CELLS: usize = 1_000_000;
 const MAX_COLUMNS: usize = 1024;
 
-/// How a table in the later container (51g §1.5) is reported: recognised by its magic and length, not decoded.
-pub const LATER_CONTAINER: &str = "table in the later container (51g §1.5): found, not decoded";
-/// How a table in neither the later container nor a 51g §1.2 container that parses is reported (CONV-065): the
-/// later stream alone (the 1705 client's tables, a few in later clients) or anything else.
+/// How a table in the later container (51g §1.5) that does not decode is reported: recognised by its magic and
+/// length, and its blocks or layout do not read.
+pub const LATER_CONTAINER: &str = "table in the later container (51g §1.5) that does not decode";
+/// How a table in no container this reader decodes is reported (CONV-065): neither the later container, nor a 51g
+/// §1.2 container that parses, nor the later stream alone that parses.
 pub const CONTAINER_NOT_DECODED: &str = "table container not decoded";
 /// The later container's 16-byte magic (51g §1.5).
 pub const LATER_MAGIC: [u8; 16] = [
@@ -22,15 +23,18 @@ pub const LATER_MAGIC: [u8; 16] = [
 const LATER_HEADER: usize = LATER_MAGIC.len() + 4;
 const LATER_BLOCK: u64 = 8;
 
-/// A table file's container (51g §1.2, §1.5), tried in 51g §1.5's order: the later container's magic, then 1.2.
+/// A table file's container (51g §1.2, §1.5), tried in 51g §1.5's order: the later container's magic, then 1.2, then
+/// the later stream alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Container {
     /// 51g §1.5 (1861 and later): the magic, the plain length, then whole 8-byte blocks at most 7 bytes longer than
-    /// it. It is not decoded.
+    /// it.
     Later,
     /// 51g §1.2: the stream obfuscation over 1.3's layout, which parses.
     Stock,
-    /// Neither: the later stream alone (51g §1.5), or no table container this reader knows. It is not decoded.
+    /// 51g §1.5: the later stream alone over 1.3's layout, which parses (the 1705 client, a few later tables).
+    LaterStream,
+    /// None of these: no table container this reader knows. It is not decoded.
     NotDecoded,
 }
 
@@ -39,8 +43,10 @@ impl Container {
     pub fn of(bytes: &[u8]) -> Self {
         if is_later(bytes) {
             Self::Later
-        } else if Table::from_slice(bytes).is_ok() {
+        } else if bytes.len() <= MAX_BYTES && Table::decode_stock(bytes.to_vec()).is_ok() {
             Self::Stock
+        } else if bytes.len() <= MAX_BYTES && Table::parse(&crate::later::later_stream(bytes)).is_ok() {
+            Self::LaterStream
         } else {
             Self::NotDecoded
         }
@@ -50,6 +56,7 @@ impl Container {
         match self {
             Self::Later => "51g §1.5",
             Self::Stock => "51g §1.2",
+            Self::LaterStream => "51g §1.5 stream",
             Self::NotDecoded => "not decoded",
         }
     }
@@ -81,6 +88,8 @@ pub enum Column {
     String = 7,
     F32 = 8,
     F64 = 9,
+    /// 51g §1.5: later clients only, 8 bytes, read signed.
+    I64 = 10,
 }
 
 #[derive(Debug, PartialEq)]
@@ -95,6 +104,7 @@ pub enum Cell {
     String(Vec<u8>),
     F32(f32),
     F64(f64),
+    I64(i64),
 }
 
 impl Cell {
@@ -135,17 +145,27 @@ impl Table {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("table exceeds the reader size limit"));
         }
-        // CONV-065, 51g §1.5: the later container's magic is tried first; such a table is found, and not decoded.
+        // CONV-065, 51g §1.5: the later container when its magic and length rule hold; else 1.2's stream, then the
+        // later stream alone.
         if is_later(&bytes) {
-            return Err(invalid(LATER_CONTAINER));
+            let plain = crate::later::unwrap_table(&bytes).map_err(later_failure)?;
+            let fields = plain
+                .get(crate::later::TABLE_HEADER..)
+                .ok_or_else(|| later_failure("truncated"))?;
+            return Self::parse(fields).map_err(|error| later_failure(&error.to_string()));
         }
-        Self::decode_stock(bytes)
+        match Self::decode_stock(bytes.clone()) {
+            Ok(table) => Ok(table),
+            Err(error) => Self::parse(&crate::later::later_stream(&bytes)).map_err(|_| error),
+        }
     }
 
+    /// 51g §1.2's container alone.
     fn decode_stock(bytes: Vec<u8>) -> io::Result<Self> {
-        let bytes = deobfuscate(bytes);
+        Self::parse(&deobfuscate(bytes))
+    }
 
-        let mut fields = bytes.as_slice();
+    fn parse(mut fields: &[u8]) -> io::Result<Self> {
         let column_count = count(&mut fields)?;
         if !(1..=MAX_COLUMNS).contains(&column_count) || column_count > fields.len() / 4 {
             return Err(invalid("invalid table column count"));
@@ -197,6 +217,7 @@ impl Column {
             7 => Ok(Self::String),
             8 => Ok(Self::F32),
             9 => Ok(Self::F64),
+            10 => Ok(Self::I64),
             _ => Err(invalid("invalid table column type")),
         }
     }
@@ -206,7 +227,7 @@ impl Column {
             Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
             Self::I32 | Self::U32 | Self::String | Self::F32 => 4,
-            Self::F64 => 8,
+            Self::F64 | Self::I64 => 8,
         }
     }
 
@@ -228,6 +249,7 @@ impl Column {
             }
             Self::F32 => Cell::F32(f32::from_le_bytes(array(fields)?)),
             Self::F64 => Cell::F64(f64::from_le_bytes(array(fields)?)),
+            Self::I64 => Cell::I64(i64::from_le_bytes(array(fields)?)),
         })
     }
 }
@@ -329,9 +351,22 @@ fn deobfuscate(mut bytes: Vec<u8>) -> Vec<u8> {
 
 /// The column types of a stock table (51g §1), from its header alone.
 pub fn columns(bytes: &[u8]) -> io::Result<Vec<Column>> {
+    // 51g §1.5: a later container is unwrapped whole (its blocks hide the header).
+    if crate::later::is_table_container(bytes) {
+        let plain = crate::later::unwrap_table(bytes).map_err(invalid)?;
+        return header_columns(
+            plain
+                .get(crate::later::TABLE_HEADER..)
+                .ok_or_else(|| invalid("truncated later table"))?,
+        );
+    }
     // The header is at most 4 + 4 × MAX_COLUMNS bytes; the obfuscation runs from the first byte.
-    let plain = deobfuscate(bytes[..bytes.len().min(4 + 4 * MAX_COLUMNS)].to_vec());
-    let mut fields = plain.as_slice();
+    let head = &bytes[..bytes.len().min(4 + 4 * MAX_COLUMNS)];
+    header_columns(&deobfuscate(head.to_vec()))
+        .or_else(|error| header_columns(&crate::later::later_stream(head)).map_err(|_| error))
+}
+
+fn header_columns(mut fields: &[u8]) -> io::Result<Vec<Column>> {
     let column_count = count(&mut fields)?;
     if !(1..=MAX_COLUMNS).contains(&column_count) || column_count > fields.len() / 4 {
         return Err(invalid("invalid table column count"));
@@ -347,6 +382,11 @@ fn array<const N: usize>(fields: &mut &[u8]) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     fields.read_exact(&mut bytes)?;
     Ok(bytes)
+}
+
+/// A later container whose blocks or layout do not read.
+fn later_failure(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{LATER_CONTAINER}: {reason}"))
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -454,7 +494,7 @@ mod tests {
             let bytes = later(plain);
             assert_eq!(Container::of(&bytes), Container::Later, "{plain}");
             let error = Table::from_slice(&bytes).unwrap_err();
-            assert_eq!(error.to_string(), LATER_CONTAINER);
+            assert!(error.to_string().starts_with(LATER_CONTAINER), "{error}");
         }
         // A length the blocks do not hold, more than 7 bytes to spare, a partial block, another magic or a short
         // file is no later container.
@@ -469,10 +509,31 @@ mod tests {
         let cut = stock[..stock.len() - 1].to_vec();
         for bytes in [long, spare, partial, magic, LATER_MAGIC.to_vec(), cut] {
             assert_eq!(Container::of(&bytes), Container::NotDecoded);
-            assert_ne!(
-                Table::from_slice(&bytes).unwrap_err().to_string(),
-                LATER_CONTAINER
+            assert!(
+                !Table::from_slice(&bytes)
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with(LATER_CONTAINER)
             );
+        }
+    }
+
+    // 51g §1.5: a table in the later container and one in the later stream alone both decode.
+    #[test]
+    fn the_later_container_and_the_later_stream_decode() {
+        let stock = table(&[Column::U32, Column::I64], &[], &[]);
+        let plain = deobfuscate(stock.clone());
+        let mut framed = vec![0; crate::later::TABLE_HEADER];
+        framed.extend_from_slice(&plain);
+        let wrapped = crate::later::wrap_table(&framed);
+        assert_eq!(Container::of(&wrapped), Container::Later);
+        let streamed = crate::later::later_stream_encode(&plain);
+        assert_eq!(Container::of(&streamed), Container::LaterStream);
+        let expected = Table::from_slice(&stock).unwrap();
+        for bytes in [wrapped, streamed] {
+            let decoded = Table::from_slice(&bytes).unwrap();
+            assert_eq!(decoded.columns, expected.columns);
+            assert_eq!(decoded.rows, expected.rows);
         }
     }
 

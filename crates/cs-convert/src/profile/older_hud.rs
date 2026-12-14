@@ -1191,6 +1191,7 @@ control = "fixture_two"
             client,
             client_detected: client.as_str().to_owned(),
             client_detail: None,
+            client_says: None,
             server: None,
             server_detected: None,
             columns_absent: BTreeMap::new(),

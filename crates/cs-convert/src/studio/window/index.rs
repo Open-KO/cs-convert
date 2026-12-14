@@ -2,9 +2,9 @@
 //! status, and searched by name, path or CS ID. Selecting an entry and choosing Preview converts what it needs
 //! (CONV-056).
 
-use cs_tool_shell::{Button, Column, Rect, RowSource, SortOrder, Table, TextField, Ui};
+use cs_tool_shell::{Button, Column, Rect, RowSource, SortOrder, TextField, Ui};
 
-use super::{Action, Rows, cells, label, right_cells, size};
+use super::{Action, Rows, cells, grid::Grid, label, right_cells, size};
 use crate::studio::{EntryKind, Filter, Index, StatusKind, Studio};
 
 const COLUMNS: usize = 6;
@@ -141,7 +141,7 @@ pub(crate) struct IndexTab {
     status: Cycle<StatusKind>,
     pub(crate) search: TextField,
     preview: Button,
-    pub(crate) table: Table,
+    pub(crate) table: Grid,
     pub(crate) rows: IndexRows,
     /// Entries shown, of the catalogue's.
     shown: (usize, usize),
@@ -168,7 +168,8 @@ impl IndexTab {
             status,
             search,
             preview: Button::new("Preview"),
-            table: Table::new(
+            table: Grid::new(
+                "index",
                 [
                     ("Name", 260.0),
                     ("Kind", 110.0),

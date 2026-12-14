@@ -761,10 +761,10 @@ mod windows;
 
 /// CONV-056: the layouts the UI table names for the HUD's windows (the engine's HUD roles), for a preview of the HUD.
 pub(crate) fn hud_layouts(index: &ClientIndex) -> FormatResult<Vec<String>> {
-    let Ok(file) = index.open(UI_TABLE) else {
+    // A UI table that is missing or does not read gives no HUD; the run's report says why (CONV-056, Q-1853).
+    let Ok(table) = index.open(UI_TABLE).and_then(UiTable::read) else {
         return Ok(Vec::new());
     };
-    let table = UiTable::read(file)?;
     let roles: BTreeSet<&str> = cs_profile::engine::hud::WindowRole::ALL
         .iter()
         .map(|role| role.name())
@@ -781,6 +781,83 @@ pub(crate) fn hud_layouts(index: &ClientIndex) -> FormatResult<Vec<String>> {
         .map(str::to_owned)
         .collect();
     Ok(paths.into_iter().collect())
+}
+
+/// CONV-056 (Q-1853): the words that open the report line of a run that converts the UI table and wrote no window
+/// registry.
+pub(crate) const NO_REGISTRY: &str = "no window registry";
+
+/// The general reason a stock table in another column layout does not read (ko-formats' column check).
+const COLUMN_CHECK: &str = "unexpected stock table columns";
+
+/// CONV-056 (Q-1853): the report line of a run that converts the UI table and wrote no window registry: the UI table
+/// looked for, and what the client has instead (its other `UIs` tables, or the table's own column count). One line
+/// per cause (Q-1855): for a UI table in another column layout it takes the place of the column check's line.
+pub(crate) fn report_no_registry(index: &ClientIndex, report: &mut crate::report::Report) {
+    let (line, other_layout) = no_registry(index);
+    if other_layout {
+        report
+            .errors
+            .retain(|error| !(error.file == line.file && error.reason.contains(COLUMN_CHECK)));
+    }
+    report.errors.insert(line);
+}
+
+/// The CONV-056 line, and whether it names a UI table in another column layout.
+fn no_registry(index: &ClientIndex) -> (crate::report::FileError, bool) {
+    use std::io::Read;
+    let tail = |tail: &str| {
+        if tail.is_empty() {
+            "no language tail".to_owned()
+        } else {
+            format!("language tail {tail}")
+        }
+    };
+    let mut other_layout = false;
+    let (file, why) = match index.lookup(UI_TABLE) {
+        Some(file) => {
+            let mut header = Vec::new();
+            let columns = index
+                .open(file.key())
+                .and_then(|opened| opened.take(1 << 20).read_to_end(&mut header))
+                .and_then(|_| ko_formats::tbl::columns(&header));
+            let why = match columns {
+                Ok(columns) if columns.len() != COLUMN_COUNT => {
+                    other_layout = true;
+                    format!(
+                        "the UI table has {} columns, not the {COLUMN_COUNT} of the {} layout it is read in",
+                        columns.len(),
+                        index.version()
+                    )
+                }
+                Ok(_) => "the UI table did not convert: see its other lines".to_owned(),
+                Err(error) => format!("the UI table does not read as a table: {error}"),
+            };
+            (file.key().to_owned(), why)
+        }
+        None => {
+            let found: Vec<String> = index
+                .tails_found()
+                .iter()
+                .map(|found| format!("data/uis{found}.tbl"))
+                .collect();
+            let has = if found.is_empty() {
+                "the client has no UIs table".to_owned()
+            } else {
+                format!("the client has {}", found.join(", "))
+            };
+            (
+                format!("data/uis{}.tbl", index.tail()),
+                format!("the UI table is missing ({}); {has}", tail(index.tail())),
+            )
+        }
+    };
+    let line = crate::report::FileError {
+        file,
+        stage: crate::report::ErrorStage::Read,
+        reason: format!("CONV-056: {NO_REGISTRY}: {why}"),
+    };
+    (line, other_layout)
 }
 
 pub(crate) use windows::unconverted_file;

@@ -256,6 +256,13 @@ impl Registry {
         self.formats.get(kind).map(Box::as_ref)
     }
 
+    /// The format of a client file: by its key, else by the stock name of the tailed table it is under the tail
+    /// the index reads (CONV-060, Q-1853).
+    pub(crate) fn for_client_file(&self, index: &ClientIndex, key: &str) -> Option<&dyn RegisteredFormat> {
+        self.for_file(key)
+            .or_else(|| self.for_file(&index.stock_name(key)?))
+    }
+
     pub(crate) fn for_inspection(&self, name: &str) -> Option<&dyn RegisteredFormat> {
         let mut matches = self
             .paths

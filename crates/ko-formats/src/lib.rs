@@ -8,6 +8,7 @@ pub mod characters;
 pub mod coordinates;
 pub mod cursors;
 pub mod effects;
+pub mod later;
 pub mod light;
 pub mod meshes;
 pub mod n3anim;

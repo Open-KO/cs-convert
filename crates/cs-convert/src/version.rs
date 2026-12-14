@@ -13,7 +13,10 @@ use std::{
     io::Read,
 };
 
-use ko_formats::tbl::{self, Column, Fill};
+use ko_formats::{
+    server_ini::{MAX_BYTES, version_files_text},
+    tbl::{self, Column, Fill},
+};
 use serde::Serialize;
 
 use crate::{index::ClientIndex, studio::Version};
@@ -146,6 +149,7 @@ fn column(code: u32) -> Result<Column, String> {
         7 => Column::String,
         8 => Column::F32,
         9 => Column::F64,
+        10 => Column::I64,
         _ => return Err(format!("unknown column type {code}")),
     })
 }
@@ -333,6 +337,36 @@ pub(crate) fn server_version<'a, C: IntoIterator<Item = &'a str>>(
     }
 }
 
+/// CONV-060 (Q-1852): the client's own build, the `Files` value under `[Version]` in its root `Server.ini`, read as
+/// text. It is the client's claim: it is shown beside the version and never decides anything. `None` without the file
+/// or the value; nothing else of the file is kept.
+pub(crate) fn client_says(index: &ClientIndex) -> Option<String> {
+    let mut bytes = Vec::new();
+    index
+        .open_server_version()
+        .ok()?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    version_files_text(&bytes).ok().flatten()
+}
+
+/// CONV-060 (Q-1852): a client's version as the studio shows it: the detected version with the client's own build
+/// beside it, and for an unknown client the version it converts as: `unknown (client says 1861), converts as
+/// ko1534`, `ko1298 (client says 1299)`. Without a build, the version alone.
+pub(crate) fn version_line(detected: Version, says: Option<&str>) -> String {
+    match (detected, says) {
+        (version, None) => version.to_string(),
+        (Version::Unknown, Some(says)) => {
+            format!(
+                "unknown (client says {says}), converts as {}",
+                ClientVersion::Ko1534
+            )
+        }
+        (version, Some(says)) => format!("{version} (client says {says})"),
+    }
+}
+
 /// CONV-060: the version the fingerprints settle for a client, or why none matches.
 pub(crate) fn detect(index: &ClientIndex) -> Result<ClientVersion, String> {
     let mut first_miss = None;
@@ -399,7 +433,7 @@ pub(crate) fn settle(
     }
     let server_used = server_detected.map(|found| server.unwrap_or(found));
     let names = |table: &VersionTable, columns: &dyn Fn(&crate::index::AdaptedTable) -> &Vec<usize>| {
-        let adapted = index.adapted().get(table.file)?;
+        let adapted = index.adapted(table.file)?;
         let names = crate::raw_table::column_names(table.file)?;
         let list: Vec<String> = columns(adapted)
             .iter()
@@ -435,6 +469,7 @@ pub(crate) fn settle(
             .map_or("unknown", |version| version.as_str())
             .to_owned(),
         client_detail: detected.err(),
+        client_says: client_says(index),
         server: server_used,
         server_detected: server_detected.map(|version| version.as_str().to_owned()),
         columns_absent,
@@ -489,6 +524,9 @@ pub(crate) struct VersionReport {
     /// Why no fingerprint matched, when none did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) client_detail: Option<String>,
+    /// CONV-060 (Q-1852): the client's own build from its `Server.ini`, shown beside the version as its claim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) client_says: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) server: Option<ClientVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,6 +641,63 @@ mod tests {
         assert_eq!(assumed.client_detected, "unknown");
         assert!(assumed.warnings[0].contains("assumed"), "{:?}", assumed.warnings);
         assert_eq!(empty.version(), ClientVersion::Ko1534);
+    }
+
+    /// CONV-060 (Q-1852): the client's own build is read from a synthetic `Server.ini` as text and shown beside the
+    /// version; a missing file and a missing value each show the version alone, and the build never decides the
+    /// version.
+    #[test]
+    fn conv_060_the_clients_own_build_shows_beside_the_version() {
+        let old = tempfile::tempdir().unwrap();
+        fingerprinted(old.path(), Version::Ko1298);
+        std::fs::write(
+            old.path().join("Server.ini"),
+            "[Server]\r\nIP0=example.invalid\r\n[Version]\r\nFiles=1299\r\n",
+        )
+        .unwrap();
+        let mut index = ClientIndex::build(old.path()).unwrap();
+        assert_eq!(client_says(&index).as_deref(), Some("1299"));
+        let report = settle(&mut index, None, None, None).unwrap();
+        assert_eq!(report.client_says.as_deref(), Some("1299"));
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["client_says"], "1299");
+        assert!(!json.to_string().contains("example.invalid"));
+        assert_eq!(
+            version_line(Version::Ko1298, report.client_says.as_deref()),
+            "ko1298 (client says 1299)"
+        );
+
+        // A build that names a later client decides nothing: an unknown client still converts as ko1534.
+        let unknown = tempfile::tempdir().unwrap();
+        std::fs::write(unknown.path().join("Server.ini"), "[Version]\nFiles=1861\n").unwrap();
+        let mut index = ClientIndex::build(unknown.path()).unwrap();
+        let report = settle(&mut index, None, None, None).unwrap();
+        assert_eq!(
+            (report.client, report.client_detected.as_str()),
+            (ClientVersion::Ko1534, "unknown")
+        );
+        assert_eq!(
+            version_line(Version::Unknown, report.client_says.as_deref()),
+            "unknown (client says 1861), converts as ko1534"
+        );
+
+        // No file, and a file without the value: the version alone, and no field in the report.
+        let bare = tempfile::tempdir().unwrap();
+        fingerprinted(bare.path(), Version::Ko1298);
+        let mut index = ClientIndex::build(bare.path()).unwrap();
+        let report = settle(&mut index, None, None, None).unwrap();
+        assert_eq!(report.client_says, None);
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("client_says")
+                .is_none()
+        );
+        assert_eq!(version_line(Version::Ko1298, None), "ko1298");
+        std::fs::write(bare.path().join("Server.ini"), "[Version]\nOther=3\n").unwrap();
+        let index = ClientIndex::build(bare.path()).unwrap();
+        assert_eq!(client_says(&index), None);
+        assert_eq!(version_line(Version::Unknown, None), "unknown");
     }
 
     /// CONV-065: a later client is unknown, converts as ko1534 with the assumption reported, and the report counts

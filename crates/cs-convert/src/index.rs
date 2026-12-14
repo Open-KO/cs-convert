@@ -16,6 +16,12 @@ use crate::version::ClientVersion;
 pub(crate) const CURSOR_PROGRAM: &str = "knightonline.exe";
 /// The setup tool's program, at the client root: the program-text scan's `setup` source.
 pub(crate) const SETUP_PROGRAM: &str = "option.exe";
+/// CONV-015: the program whose bytes hold the version 7 texture key's string, looked at first.
+pub(crate) const TEXTURE_KEY_PROGRAM: &str = "launcher.exe";
+/// CONV-015: the largest program read while looking for the texture key.
+const TEXTURE_KEY_PROGRAM_BYTES: u64 = 64 * 1024 * 1024;
+/// 51g §1.1: the stock client's language tail, the one the specs name tailed tables by.
+pub const STOCK_TAIL: &str = "_us";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileClass {
@@ -237,7 +243,24 @@ pub struct ClientIndex {
     version: ClientVersion,
     adapted: BTreeMap<String, AdaptedTable>,
     superseded: OnceLock<BTreeSet<String>>,
+    texture_key: OnceLock<Option<ko_formats::later::TextureKey>>,
     packs: Vec<PackReport>,
+    /// CONV-060 (Q-1853): the language tail tailed tables are read with.
+    tail: String,
+    /// Whether `tail` was given (`--client-tail`) rather than taken from the client's `UIs` tables.
+    tail_given: bool,
+}
+
+/// CONV-060 (Q-1853): the language tail a client source is read with, for the report.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TailReport {
+    /// The tail used, such as `_us`; empty for no tail.
+    pub tail: String,
+    /// The tails of the client's `UIs` tables (51g §2.4), in name order.
+    pub found: Vec<String>,
+    /// Whether `--client-tail` gave it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub given: bool,
 }
 
 impl ClientIndex {
@@ -254,7 +277,10 @@ impl ClientIndex {
             version: ClientVersion::Ko1534,
             adapted: BTreeMap::new(),
             superseded: OnceLock::new(),
+            texture_key: OnceLock::new(),
             packs: Vec::new(),
+            tail: STOCK_TAIL.to_owned(),
+            tail_given: false,
         };
 
         let mut directories = vec![(index.root.clone(), String::new())];
@@ -288,7 +314,67 @@ impl ClientIndex {
             }
         }
         index.add_packs();
+        index.tail = own_tail(&index.tails_found()).to_owned();
         Ok(index)
+    }
+
+    /// CONV-060 (Q-1853): the tails of the client's `UIs` tables (`data/uis<tail>.tbl`; the empty tail for
+    /// `data/uis.tbl`), in name order.
+    pub fn tails_found(&self) -> Vec<String> {
+        self.files
+            .range("data/uis".to_owned().."data/uit".to_owned())
+            .filter_map(|(key, _)| {
+                let tail = key.strip_prefix("data/uis")?.strip_suffix(".tbl")?;
+                let well_formed = tail.is_empty()
+                    || tail.strip_prefix('_').is_some_and(|name| {
+                        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric())
+                    });
+                well_formed.then(|| tail.to_owned())
+            })
+            .collect()
+    }
+
+    /// CONV-060 (Q-1853): the language tail tailed tables are read with: the client's own (`own_tail`), or the one
+    /// `--client-tail` gave.
+    pub fn tail(&self) -> &str {
+        &self.tail
+    }
+
+    /// Reads tailed tables with `tail` (`--client-tail`) instead of the client's own.
+    pub fn set_tail(&mut self, tail: &str) {
+        tail.clone_into(&mut self.tail);
+        self.tail_given = true;
+    }
+
+    /// What the report says of the tail.
+    pub fn tail_report(&self) -> TailReport {
+        TailReport {
+            tail: self.tail.clone(),
+            found: self.tails_found(),
+            given: self.tail_given,
+        }
+    }
+
+    /// The client's file a tailed table's stock name (`data/<name>_us.tbl`) stands for under the tail read; any other
+    /// key as it is.
+    fn tailed<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        match tailed_stem(key) {
+            Some(stem) if self.tail != STOCK_TAIL => format!("data/{stem}{}.tbl", self.tail).into(),
+            _ => key.into(),
+        }
+    }
+
+    /// The stock name (`data/<name>_us.tbl`) of a client file that is a tailed table under the tail read, when that
+    /// is not its own key; the format readers know tailed tables by their stock names.
+    pub(crate) fn stock_name(&self, key: &str) -> Option<String> {
+        if self.tail == STOCK_TAIL {
+            return None;
+        }
+        let stem = key
+            .strip_prefix("data/")?
+            .strip_suffix(".tbl")?
+            .strip_suffix(self.tail.as_str())?;
+        (!stem.is_empty() && !stem.contains('/')).then(|| format!("data/{stem}{STOCK_TAIL}.tbl"))
     }
 
     /// CONV-016: every pack's entries join the index at `<folder>/<entry name>`, after the loose files. A pack whose
@@ -407,7 +493,8 @@ impl ClientIndex {
         self.version = version;
         self.adapted.clear();
         for table in version.tables() {
-            let Some(file) = self.files.get(table.file) else {
+            // CONV-060 (Q-1853): the version's table as the client's tail names it.
+            let Some(file) = self.files.get(self.tailed(table.file).as_ref()) else {
                 continue;
             };
             let adaptation = table.adaptation();
@@ -433,7 +520,7 @@ impl ClientIndex {
                     .map_err(|error| error.to_string())
             });
             self.adapted.insert(
-                table.file.to_owned(),
+                file.key().to_owned(),
                 AdaptedTable {
                     bytes,
                     absent,
@@ -482,9 +569,9 @@ impl ClientIndex {
         })
     }
 
-    /// The tables `set_version` rewrote, by key.
-    pub(crate) fn adapted(&self) -> &BTreeMap<String, AdaptedTable> {
-        &self.adapted
+    /// The table `set_version` rewrote for `reference` (a stock name reads the client's tail), if any.
+    pub(crate) fn adapted(&self, reference: &str) -> Option<&AdaptedTable> {
+        self.adapted.get(self.lookup(reference)?.key())
     }
 
     pub fn counts(&self) -> IndexCounts {
@@ -527,7 +614,8 @@ impl ClientIndex {
         } else {
             &folded
         };
-        self.files.get(&relative_key(relative)?)
+        // CONV-060 (Q-1853): a tailed table is read with the client's tail.
+        self.files.get(self.tailed(&relative_key(relative)?).as_ref())
     }
 
     /// Open the configuration file allowed by MAP-201.
@@ -602,7 +690,83 @@ impl ClientIndex {
                 Err(reason) => Err(io::Error::new(ErrorKind::InvalidData, reason.clone())),
             };
         }
-        self.open_stored(file)
+        let data = self.open_stored(file)?;
+        if extension(file.key()) == Some("dxt") {
+            return self.decrypt_texture(file.key(), data);
+        }
+        if let Some(extension) = extension(file.key())
+            && ko_formats::later::EMBEDDING_EXTENSIONS.contains(&extension)
+        {
+            return self.decrypt_embedded(data);
+        }
+        Ok(data)
+    }
+
+    /// CONV-015: the version 7 texture key, found once in the client's own programs at its root, `Launcher.exe`
+    /// first. The programs are read as bytes only (CONV-011's exception), never run or loaded.
+    pub(crate) fn texture_key(&self) -> Option<ko_formats::later::TextureKey> {
+        *self.texture_key.get_or_init(|| {
+            let mut programs: Vec<&ClientFile> =
+                self.programs().filter(|file| !file.key().contains('/')).collect();
+            programs.sort_by_key(|file| file.key() != TEXTURE_KEY_PROGRAM);
+            programs.into_iter().find_map(|file| {
+                let bytes = self
+                    .read_program(file, TEXTURE_KEY_PROGRAM_BYTES)
+                    .ok()
+                    .flatten()?;
+                ko_formats::later::TextureKey::find(&bytes, &ko_formats::later::TEXTURE_KEY_CHECK)
+            })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_texture_key(&self, key: ko_formats::later::TextureKey) {
+        self.texture_key
+            .set(Some(key))
+            .expect("the texture key is set once");
+    }
+
+    /// A file that embeds textures (CONV-015, 51a §1.11), with each embedded version 7 texture decrypted when the
+    /// client's programs yield the key; otherwise as opened, and its reader reports what it cannot read.
+    fn decrypt_embedded(&self, mut data: DataFile) -> io::Result<DataFile> {
+        let Some(texture_key) = self.texture_key() else {
+            return Ok(data);
+        };
+        let mut bytes = Vec::new();
+        (&mut data)
+            .take(ko_formats::textures::dxt::MAX_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        match ko_formats::later::decrypt_embedded(&bytes, &texture_key) {
+            Some(plain) => Ok(DataFile::memory(Arc::from(plain))),
+            None => Ok(DataFile::memory(Arc::from(bytes))),
+        }
+    }
+
+    /// A `.dxt` that is a version 7 texture (51a §1.11) is returned decrypted, as the version 3 texture it hides;
+    /// any other file is returned as opened.
+    fn decrypt_texture(&self, key: &str, mut data: DataFile) -> io::Result<DataFile> {
+        let mut head = Vec::new();
+        (&mut data).take(4 + 255 + 4).read_to_end(&mut head)?;
+        data.seek(SeekFrom::Start(0))?;
+        if !ko_formats::later::is_texture_v7(&head) {
+            return Ok(data);
+        }
+        let texture_key = self.texture_key().ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "{key}: {}; its key is not in the client's programs: the client's Launcher.exe is needed \
+                     (CONV-015)",
+                    ko_formats::textures::dxt::ENCRYPTED
+                ),
+            )
+        })?;
+        let mut bytes = Vec::new();
+        data.take(ko_formats::textures::dxt::MAX_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let plain = ko_formats::later::decrypt_texture(&bytes, &texture_key)
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, format!("{key}: {error}")))?;
+        Ok(DataFile::memory(Arc::from(plain)))
     }
 
     /// Opens an indexed data file's bytes as stored, never a rewritten table: the loose file, or the pack's entry read
@@ -617,6 +781,30 @@ impl ClientIndex {
             _ => error,
         })
     }
+}
+
+/// CONV-060 (Q-1853), 51g §1.1: the tail a client source is read with, from its `UIs` tables' tails: `_us` if
+/// present, else the only tail present, else (with several) `_en`, then no tail, then the first in name order. A
+/// client with no `UIs` table keeps the stock tail.
+pub fn own_tail(found: &[String]) -> &str {
+    let has = |tail: &str| found.iter().any(|found| found == tail);
+    match found {
+        [] => STOCK_TAIL,
+        [only] => only,
+        _ if has(STOCK_TAIL) => STOCK_TAIL,
+        _ if has("_en") => "_en",
+        _ if has("") => "",
+        [first, ..] => first,
+    }
+}
+
+/// The `<name>` of a tailed table's stock name, `data/<name>_us.tbl`.
+fn tailed_stem(key: &str) -> Option<&str> {
+    let stem = key
+        .strip_prefix("data/")?
+        .strip_suffix(".tbl")?
+        .strip_suffix(STOCK_TAIL)?;
+    (!stem.is_empty() && !stem.contains('/')).then_some(stem)
 }
 
 pub(crate) fn fold(path: &str) -> String {
@@ -722,6 +910,57 @@ pub(crate) fn extension(path: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_version_7_texture_opens_decrypted_and_without_its_key_is_refused() {
+        use ko_formats::later::TextureKey;
+        let key = TextureKey::derive(b"synthetic texture passphrase");
+        let level: Vec<u8> = (0..4 * 2 * 4).map(|i| i as u8).collect();
+        let mut v3 = 0i32.to_le_bytes().to_vec();
+        v3.extend_from_slice(b"NTF\x03");
+        for value in [4u32, 2, 21, 0] {
+            v3.extend_from_slice(&value.to_le_bytes());
+        }
+        v3.extend_from_slice(&level);
+        // Encrypt the two 16-byte rows as the client stores them (decryption is its own inverse).
+        let mut v7 = v3.clone();
+        v7[7] = 7;
+        let encrypted = ko_formats::later::decrypt_texture(&v7, &key).unwrap();
+        let mut stored = encrypted.clone();
+        stored[7] = 7;
+
+        let dir = tempfile_dir("v7");
+        fs::create_dir_all(dir.join("UI")).unwrap();
+        fs::write(dir.join("UI/plate.dxt"), &stored).unwrap();
+        fs::write(dir.join("UI/plain.dxt"), &v3).unwrap();
+        let index = ClientIndex::build(&dir).unwrap();
+        let mut plain = Vec::new();
+        index
+            .open("UI\\plain.dxt")
+            .unwrap()
+            .read_to_end(&mut plain)
+            .unwrap();
+        assert_eq!(plain, v3, "a version 3 texture opens as stored");
+        let error = index.open("UI\\plate.dxt").unwrap_err();
+        assert!(error.to_string().contains("CONV-015"), "{error}");
+
+        let index = ClientIndex::build(&dir).unwrap();
+        index.set_texture_key(key);
+        let mut opened = Vec::new();
+        index
+            .open("UI\\plate.dxt")
+            .unwrap()
+            .read_to_end(&mut opened)
+            .unwrap();
+        assert_eq!(opened, v3, "the hidden version 3 texture");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tempfile_dir(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("cs-convert-index-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
     use std::io::Read;
 
     use super::*;
@@ -738,6 +977,64 @@ mod tests {
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();
         text
+    }
+
+    // CONV-060 (Q-1853), 51g §1.1: the tail is the client's own, from its `UIs` tables, with CONV-060's precedence
+    // when there are several; a tailed table's stock name reads the file of that tail, and only that one.
+    #[test]
+    fn conv_060_tailed_tables_read_the_client_s_own_tail() {
+        let tails = |found: &[&str]| found.iter().map(|tail| (*tail).to_owned()).collect::<Vec<_>>();
+        assert_eq!(own_tail(&tails(&[])), "_us");
+        assert_eq!(own_tail(&tails(&["_en"])), "_en");
+        assert_eq!(own_tail(&tails(&["_st"])), "_st");
+        assert_eq!(own_tail(&tails(&[""])), "");
+        assert_eq!(own_tail(&tails(&["_en", "_us"])), "_us");
+        assert_eq!(own_tail(&tails(&["", "_ch", "_en"])), "_en");
+        assert_eq!(own_tail(&tails(&["", "_ch", "_tw"])), "");
+        assert_eq!(own_tail(&tails(&["_ch", "_tw"])), "_ch");
+
+        let temp = tempfile::tempdir().unwrap();
+        files(
+            temp.path(),
+            &[
+                ("Data/UIs.tbl", "untailed"),
+                ("Data/UIs_ch.tbl", "ch"),
+                ("Data/UIs_tw.tbl", "tw"),
+                ("Data/Texts_ch.tbl", "texts ch"),
+                ("Data/Zones.tbl", "zones"),
+                ("UI_us/co_a_us.uif", "layout"),
+            ],
+        );
+        let mut index = ClientIndex::build(temp.path()).unwrap();
+        assert_eq!(index.tails_found(), ["", "_ch", "_tw"]);
+        assert_eq!(index.tail(), "");
+        assert_eq!(read(index.open(r"data\UIs_us.tbl").unwrap()), "untailed");
+        assert!(index.lookup("data/texts_us.tbl").is_none());
+        assert_eq!(read(index.open("data/zones.tbl").unwrap()), "zones");
+        // Only tables in `Data` take the tail.
+        assert_eq!(read(index.open("ui_us/co_a_us.uif").unwrap()), "layout");
+        assert_eq!(
+            index.stock_name("data/uis.tbl").as_deref(),
+            Some("data/uis_us.tbl")
+        );
+        assert_eq!(
+            index.tail_report(),
+            TailReport {
+                tail: String::new(),
+                found: vec![String::new(), "_ch".into(), "_tw".into()],
+                given: false,
+            }
+        );
+
+        index.set_tail("_ch");
+        assert_eq!(read(index.open("data/uis_us.tbl").unwrap()), "ch");
+        assert_eq!(read(index.open("data/texts_us.tbl").unwrap()), "texts ch");
+        assert_eq!(
+            index.stock_name("data/texts_ch.tbl").as_deref(),
+            Some("data/texts_us.tbl")
+        );
+        assert_eq!(index.stock_name("data/zones.tbl"), None);
+        assert!(index.tail_report().given);
     }
 
     // CONV-010: the index is built once at start; references resolve as the stock client resolves them: backslash

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Studio tables and the client's own build.** Every table in the studio (sources, index, features, choices and
+  the report) has columns you can resize by dragging the edge of their header, down to the width of their title. A
+  double-click on the edge fits the column to its widest visible cell. The widths are kept per table in the
+  workspace's `columns.toml` and restored at the next start. A table wider than its panel scrolls sideways. A path or
+  name too wide for its column is shortened in the middle with `…`, keeping its start and its file or folder name,
+  and hovering it shows the whole text. The client's own build, the `Files` value under `[Version]` in its
+  `Server.ini`, is shown beside the detected version in the sources tab and the report view, for example
+  `unknown (client says 1861), converts as ko1534`. The report's `versions` section gains `client_says`. The build
+  is never used to tell the version.
+- **Clients' own language tails.** Tables that hold displayed text are read with the client's own language tail,
+  taken from its `UIs` table (`_us` in 1534; `_en`, `_st` or none in some other clients), so such a client's UI
+  table and texts convert. `--client-tail <tail>` reads another tail. The report gains `client_tail` (the tail used,
+  the tails found and whether the option gave it), and the studio's sources show the tail.
+- **Layout previews without a window registry.** When a layout preview's conversion writes no window registry
+  (no UI table, or one in another version's layout), the layout is shown alone in a preview-only one-window registry,
+  and the status line says why; the HUD preview fails naming the same reason. A run asked for the UI table that
+  writes no registry gets an error line naming the UI table looked for and what the client has instead.
 - **Later clients are read and reported.** Clients from 2145 on keep whole folders in packs (`<folder>\<folder>.hdr`
   beside `<folder>\<folder>.src`). Both index forms are read, and each entry joins the client's file index and is
   read in place, never unpacked. A pack whose index fails is reported and its entries are missing; a duplicate entry,

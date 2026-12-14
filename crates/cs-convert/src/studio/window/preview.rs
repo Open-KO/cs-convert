@@ -1,21 +1,28 @@
 //! CONV-056: the preview side of the window. A converted preview package is shown in the engine's viewport; a failed
 //! conversion shows its report lines. Layouts and the HUD are drawn at a chosen resolution, scaled to fit the pane;
-//! a character can be posed by each clip of its clip table in turn.
+//! a character can be posed by each clip of its clip table in turn, and one without clips is shown in its rest pose
+//! with a note.
+//!
+//! Never a silent wait (Q-1854): the status line names the step a preview is at (converting, loading, shown) or why
+//! it stopped. A load that has not finished after [`LOAD_NOTE_AFTER`] says what the viewport waits on, and Cancel
+//! then cancels the viewport's load: it shows the last subject it had ready, or nothing.
 
 use std::time::{Duration, Instant};
 
 use cs_platform::window::PixelSize;
 use cs_render::wgpu;
 use cs_tool_shell::{
-    Button, CameraDrag, List, Rect, Ui, ViewportId, ViewportInput, ViewportPane, ViewportTarget,
+    Button, CameraDrag, Rect, StatusLevel, Ui, ViewportId, ViewportInput, ViewportPane, ViewportTarget,
 };
 use cs_viewer::{Look, Subject, Viewport, ViewportConfig, ViewportRect, ViewportState, viewport::Clip};
 
-use super::{Action, Rows, cells, label, note, right_cells};
+use super::{Action, Rows, cells, grid::LineList, label, note, right_cells};
 use crate::studio::preview::Preview;
 
 /// The longest time one frame advances the subject by, as in the engine's viewer pane.
 const MAX_STEP: Duration = Duration::from_millis(250);
+/// How long a preview may load before the status line says what it waits on (CONV-056, Q-1854).
+pub(crate) const LOAD_NOTE_AFTER: Duration = Duration::from_secs(30);
 
 /// Resolutions a layout or the HUD is laid out at; `None` is the pane's own size.
 pub(crate) const RESOLUTIONS: [Option<(u32, u32)>; 6] = [
@@ -104,6 +111,38 @@ impl PreviewPane {
 
     pub(crate) fn set_resolution(&mut self, resolution: Option<(u32, u32)>) {
         self.resolution = resolution.map(|(width, height)| PixelSize::new(width, height));
+    }
+
+    /// What a preview still loading waits on: the step the window knows of (Q-1854). The engine's viewport tells
+    /// no more than whether it is preparing the package or loading the subject.
+    pub(crate) fn waiting_on(&self) -> Option<String> {
+        match &self.inner {
+            // No viewport yet: the window makes it on its next drawn frame.
+            Inner::Waiting(..) => Some("the window's next drawn frame, which makes the viewport".to_owned()),
+            // The viewport's own step (ENG-160, Q-1855): the package's preparation, an asset or the textures.
+            Inner::Ready(viewport) => viewport.waiting_on().map(|step| format!("the viewport {step}")),
+            _ => None,
+        }
+    }
+
+    /// Cancels the load (ENG-160, Q-1855): the viewport returns at once to the last subject it had ready, still drawn,
+    /// or to nothing; a viewport not made yet is never made. The subject still shown, if any.
+    pub(crate) fn cancel_load(&mut self) -> Option<Subject> {
+        self.previous = None;
+        self.error = None;
+        match &mut self.inner {
+            Inner::Ready(viewport) => {
+                viewport.cancel_load();
+                (*viewport.state() == ViewportState::Ready)
+                    .then(|| viewport.subject().cloned())
+                    .flatten()
+            }
+            Inner::Waiting(..) => {
+                self.inner = Inner::Empty;
+                None
+            }
+            Inner::Empty | Inner::Failed(_) => None,
+        }
     }
 
     /// Why nothing of the subject is drawn, if so.
@@ -256,13 +295,19 @@ pub(crate) struct PreviewTab {
     next_clip: Button,
     default_pose: Button,
     cancel: Button,
-    report: List,
+    pub(crate) report: LineList,
+    /// Since when the viewport loads the preview shown, and whether the status line said what it waits on.
+    loading_since: Option<(Instant, bool)>,
+    /// Asked to cancel the viewport's load: the pane drops its viewport at the next frame.
+    load_cancelled: bool,
 }
 
 enum Pending {
     Open(Result<Box<ViewportConfig>, String>, Subject),
     Subject(Subject),
     Clear,
+    /// Cancel the viewport's load.
+    Cancel,
 }
 
 impl PreviewTab {
@@ -278,7 +323,9 @@ impl PreviewTab {
             next_clip: Button::new("Next clip"),
             default_pose: Button::new("Default pose"),
             cancel: Button::new("Cancel"),
-            report: List::new(Vec::new()),
+            report: LineList::new("preview-report", "Report", 640.0, Vec::new()),
+            loading_since: None,
+            load_cancelled: false,
         };
         tab.relabel();
         tab
@@ -305,6 +352,63 @@ impl PreviewTab {
         self.converting = Some(title.to_owned());
     }
 
+    /// Whether the viewport is loading the preview converted last.
+    #[cfg(test)]
+    pub(crate) fn loading(&self) -> bool {
+        self.loading_since.is_some()
+    }
+
+    /// Cancels the viewport's load of the preview converted last, at the pane's next frame: the viewport shows the
+    /// last subject it had ready (a clip changed), or nothing (a new preview). The status line's text, or `None` when
+    /// nothing was loading.
+    pub(crate) fn cancel_load(&mut self) -> Option<String> {
+        self.loading_since.take()?;
+        self.pending = Some(Pending::Cancel);
+        let title = self
+            .current
+            .as_ref()
+            .map(|preview| preview.title.as_str())
+            .unwrap_or_default();
+        Some(format!("The preview's load was cancelled: {title}."))
+    }
+
+    /// Starts the load's clock again as if it had begun `ago` before now (a test's long load).
+    #[cfg(test)]
+    pub(crate) fn loading_for(&mut self, ago: Duration) {
+        if let Some((since, _)) = &mut self.loading_since {
+            *since = Instant::now().checked_sub(ago).unwrap_or(*since);
+        }
+    }
+
+    /// A character's clip count, when the preview shows a character.
+    fn clip_count(&self) -> Option<usize> {
+        self.current.as_ref()?.clips.as_ref().map(|clips| clips.count)
+    }
+
+    /// The note shown with the loaded preview: a layout shown alone (Q-1853), a part shown on a character, or a
+    /// character without clips (Q-1854).
+    pub(crate) fn preview_note(&self) -> Option<String> {
+        if let Some(why) = self.current.as_ref()?.alone() {
+            return Some(format!(
+                "The layout is shown alone, as the conversion wrote no window registry ({why})"
+            ));
+        }
+        let worn = self.current.as_ref()?.worn_by.as_deref().map(|character| {
+            format!(
+                "Shown alone on {character}, the first character file that wears it (its other parts hidden)"
+            )
+        });
+        match (worn, self.clips_note()) {
+            (Some(worn), Some(clips)) => Some(format!("{worn}. {clips}")),
+            (worn, clips) => worn.or_else(|| clips.map(str::to_owned)),
+        }
+    }
+
+    /// The note shown beside a character without clips.
+    pub(crate) fn clips_note(&self) -> Option<&str> {
+        self.current.as_ref()?.clips.as_ref()?.note.as_deref()
+    }
+
     /// Takes a finished conversion: its package, opened on the preview worker as `config`, goes to the viewport, or
     /// its report lines are listed.
     pub(crate) fn show(&mut self, preview: Preview, config: Option<Result<Box<ViewportConfig>, String>>) {
@@ -314,13 +418,15 @@ impl PreviewTab {
         if let Err(why) = &preview.subject {
             self.report.items.insert(0, why.clone());
         }
-        self.report.selected = None;
+        self.report.grid.selected = None;
         self.pending = Some(match (config, &preview.subject) {
             (Some(config), Ok(subject)) if preview.package.is_some() => {
                 Pending::Open(config, subject.clone())
             }
             _ => Pending::Clear,
         });
+        self.loading_since = matches!(self.pending, Some(Pending::Open(..))).then(|| (Instant::now(), false));
+        self.load_cancelled = false;
         self.current = Some(preview);
     }
 
@@ -353,8 +459,10 @@ impl PreviewTab {
         let rect = rect.shrink(ui.px(ui.theme().metrics.padding));
         let mut rows = Rows::new(ui, rect);
         let title_row = rows.next();
-        // A preview converting can be cancelled; another request replaces it anyway (CONV-050).
-        let title_row = if self.converting.is_some() {
+        // A preview converting can be cancelled, and so can one loading past its note (Q-1854); another request
+        // replaces either anyway (CONV-050).
+        let cancellable = self.converting.is_some() || self.loading_since.is_some_and(|(_, noted)| noted);
+        let title_row = if cancellable {
             let (title, [cancel]) = right_cells(ui, title_row, [90.0]);
             if self.cancel.show(ui, cancel) {
                 actions.push(Action::CancelPreview);
@@ -373,8 +481,12 @@ impl PreviewTab {
             }
         } else if self.is_character() {
             let [next, default, clip] = cells(ui, rows.next(), [110.0, 120.0, 0.0]);
+            // A character without clips has only its rest pose (ENT-056, Q-1854); the clips go round.
+            let count = self.clip_count();
+            self.next_clip.enabled = count != Some(0);
             if self.next_clip.show(ui, next) {
-                self.clip = Some(self.clip.map_or(0, |clip| clip + 1));
+                let next = self.clip.map_or(0, |clip| clip + 1);
+                self.clip = Some(count.map_or(next, |count| next % count.max(1)));
                 subject_changed = true;
             }
             self.default_pose.enabled = self.clip.is_some();
@@ -382,13 +494,21 @@ impl PreviewTab {
                 self.clip = None;
                 subject_changed = true;
             }
-            let text = self
-                .clip
-                .map_or_else(|| "the default pose".into(), |clip| format!("clip {clip}"));
+            let text = match (self.clip, count) {
+                (_, Some(0)) => "the rest pose: no clips".to_owned(),
+                (None, _) => "the default pose".to_owned(),
+                (Some(clip), Some(count)) => format!("clip {clip} of {count}"),
+                (Some(clip), None) => format!("clip {clip}"),
+            };
             note(ui, clip, &text);
+            if let Some(why) = self.clips_note() {
+                let row = rows.next();
+                note(ui, row, why);
+            }
         }
         if subject_changed && let Some(subject) = self.subject() {
             self.pending = Some(Pending::Subject(subject));
+            self.loading_since = Some((Instant::now(), false));
         }
 
         let id = *self
@@ -397,23 +517,49 @@ impl PreviewTab {
         let resolution = if self.is_layout() { self.resolution() } else { None };
         let mut problem = None;
         let mut loading = false;
+        let mut waiting_on = None;
         if let Some(pane) = ui.viewports().get_mut::<PreviewPane>(id) {
             match self.pending.take() {
                 Some(Pending::Open(config, subject)) => pane.open(config, subject),
                 Some(Pending::Subject(subject)) => pane.set_subject(subject),
                 Some(Pending::Clear) => pane.clear(),
+                Some(Pending::Cancel) => match pane.cancel_load() {
+                    // A changed clip's load cancelled: the clip shown before stays.
+                    Some(Subject::Character(look)) => {
+                        self.clip = match look.clip {
+                            Some(Clip::Index(index)) => Some(index),
+                            _ => None,
+                        };
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.current = None;
+                        self.load_cancelled = true;
+                    }
+                },
                 None => {}
             }
             pane.set_resolution(resolution);
             problem = pane.problem();
             loading = pane.loading();
+            waiting_on = pane.waiting_on();
+        }
+        if let Some(status) = self.load_status(loading, waiting_on.as_deref(), problem.as_deref()) {
+            actions.push(Action::PreviewStatus(status.0, status.1));
         }
         let title = match (&self.converting, &self.current) {
             (Some(title), _) => format!("Converting the preview: {title}..."),
-            (None, Some(preview)) if loading && preview.shown() => {
-                format!("Loading the preview: {}...", preview.title)
-            }
+            (None, Some(preview)) if loading && preview.shown() => match (self.loading_since, waiting_on) {
+                (Some((_, true)), Some(waiting_on)) => {
+                    format!(
+                        "Still loading the preview: {} (waiting on {waiting_on})",
+                        preview.title
+                    )
+                }
+                _ => format!("Loading the preview: {}...", preview.title),
+            },
             (None, Some(preview)) => format!("Preview: {}", preview.title),
+            (None, None) if self.load_cancelled => "Preview: the load was cancelled".into(),
             (None, None) => "Preview".into(),
         };
         label(ui, title_row, &title);
@@ -438,5 +584,37 @@ impl PreviewTab {
                 "Select an index entry or a feature and choose Preview. Effects and front-end screens come later.",
             );
         }
+    }
+
+    /// The status line's next text for the viewport's load of the preview converted last (Q-1854): what it waits on
+    /// once it has loaded for [`LOAD_NOTE_AFTER`], then shown (with a character's note) or why it did not load.
+    fn load_status(
+        &mut self,
+        loading: bool,
+        waiting_on: Option<&str>,
+        problem: Option<&str>,
+    ) -> Option<(StatusLevel, String)> {
+        let (since, noted) = self.loading_since?;
+        let title = &self.current.as_ref()?.title;
+        if loading {
+            if noted || since.elapsed() < LOAD_NOTE_AFTER {
+                return None;
+            }
+            self.loading_since = Some((since, true));
+            let waiting_on = waiting_on.unwrap_or("the viewport");
+            return Some((
+                StatusLevel::Warning,
+                format!(
+                    "Still loading the preview after {} s: {title}, waiting on {waiting_on}. Cancel stops it.",
+                    LOAD_NOTE_AFTER.as_secs()
+                ),
+            ));
+        }
+        self.loading_since = None;
+        Some(match (problem, self.preview_note()) {
+            (Some(problem), _) => (StatusLevel::Error, format!("The preview did not load: {problem}")),
+            (None, Some(why)) => (StatusLevel::Warning, format!("Preview: {title}. {why}")),
+            (None, None) => (StatusLevel::Info, format!("Preview: {title}")),
+        })
     }
 }

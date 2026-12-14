@@ -150,7 +150,11 @@ impl Format for CharacterFormat {
             return Vec::new();
         }
         let Some(animation) = context.reference::<AnimationTable>(&data.animation) else {
-            return vec!["animation table is unavailable; using an empty clip table (rigid)".into()];
+            // CONV-056 (Q-1854): the warning names the animation table, so that it is never skipped silently.
+            return vec![format!(
+                "animation table {} is unavailable; using an empty clip table (rigid)",
+                data.animation
+            )];
         };
         // Asset conversion reports invalid source data through the corresponding format.
         if animation.clips.is_empty() {

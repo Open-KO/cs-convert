@@ -65,6 +65,11 @@ impl Workspace {
         self.dir.join("scan-cache.json")
     }
 
+    /// The tables' column widths (CONV-051).
+    pub fn columns_path(&self) -> PathBuf {
+        self.dir.join("columns.toml")
+    }
+
     /// The folder recipes are saved in by default.
     pub fn recipes_dir(&self) -> PathBuf {
         self.dir.join("recipes")

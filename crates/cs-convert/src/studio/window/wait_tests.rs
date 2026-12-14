@@ -528,3 +528,164 @@ fn t_conv_11_the_window_never_waits_on_the_stock_client() {
         );
     }
 }
+
+/// One current-layout joint (51b §2): a two-key position track, then empty rotation, scale and orientation tracks.
+fn rig() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let string = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend((text.len() as i32).to_le_bytes());
+        bytes.extend(text.bytes());
+    };
+    let floats =
+        |bytes: &mut Vec<u8>, values: &[f32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    let integers =
+        |bytes: &mut Vec<u8>, values: &[i32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    string(&mut bytes, "root");
+    floats(&mut bytes, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    integers(&mut bytes, &[2, 0]);
+    floats(&mut bytes, &[30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    integers(&mut bytes, &[0, 0, 0, 0]);
+    bytes
+}
+
+/// A character (51b §1) naming the rig, no parts or plugs, and `animation` (empty: none).
+fn rigid_character(animation: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let string = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend((text.len() as i32).to_le_bytes());
+        bytes.extend(text.bytes());
+    };
+    string(&mut bytes, "rigid");
+    for value in [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] {
+        bytes.extend(value.to_le_bytes());
+    }
+    for value in [0_i32; 5] {
+        bytes.extend(value.to_le_bytes());
+    }
+    string(&mut bytes, "Demo\\Rig.N3Joint");
+    bytes.extend([0_u8; 8]);
+    string(&mut bytes, animation);
+    for value in [-1_i32; 4] {
+        bytes.extend(value.to_le_bytes());
+    }
+    string(&mut bytes, "");
+    string(&mut bytes, "");
+    bytes
+}
+
+/// Previews the index entry `name` through the window and waits for its conversion.
+fn preview_entry(window: &mut StudioWindow, name: &str) {
+    let position = window
+        .catalogue
+        .entries()
+        .iter()
+        .position(|entry| entry.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no index entry {name}"));
+    window.apply(Action::PreviewEntry(position));
+    assert!(
+        window.status.text().starts_with("Converting the preview"),
+        "{}",
+        window.status.text()
+    );
+    window.wait_for_preview();
+}
+
+/// CONV-056 (Q-1854): never a silent wait, and a rigid character previews in its rest pose with a note. A character
+/// whose file names no animation table converts with an empty clip table; the status line names the next step
+/// (loading), the pane says it has no clips; a load not done after 30 s says what it waits on, and Cancel drops the
+/// viewport. A character naming an animation table that does not resolve warns, naming it, in the report and the
+/// note. (No GPU here: the viewport is never made, so the load never ends, as a hung one would not.)
+#[test]
+fn q_1854_a_rigid_character_previews_at_rest_and_a_long_load_says_what_it_waits_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    fs::create_dir_all(client.join("Demo")).unwrap();
+    fs::write(client.join("Demo/Rig.N3Joint"), rig()).unwrap();
+    fs::write(client.join("Demo/Rigid.N3Chr"), rigid_character("")).unwrap();
+    fs::write(
+        client.join("Demo/Named.N3Chr"),
+        rigid_character("Demo\\Missing.N3Anim"),
+    )
+    .unwrap();
+    let mut window = StudioWindow::with_cores(Studio::open(workspace(temp.path())), registry(), 4);
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+
+    preview_entry(&mut window, "demo/rigid.n3chr");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+    let clips = preview.clips.as_ref().unwrap();
+    assert_eq!(clips.count, 0);
+    let note = clips.note.as_deref().unwrap();
+    assert!(
+        note.contains("rest pose") && note.contains("names no animation table"),
+        "{note}"
+    );
+    // The conversion is done: the status line names the next step.
+    assert!(
+        window.status.text().starts_with("Converted; loading the preview"),
+        "{}",
+        window.status.text()
+    );
+    headless.frame(&mut window, 0);
+    assert!(window.preview.loading());
+    assert!(
+        window.status.text().starts_with("Converted; loading"),
+        "{}",
+        window.status.text()
+    );
+
+    // Past 30 s the status line says what the load waits on, once, and Cancel stops it.
+    window
+        .preview
+        .loading_for(super::preview::LOAD_NOTE_AFTER + Duration::from_secs(1));
+    headless.frame(&mut window, 0);
+    let text = window.status.text().to_owned();
+    assert!(
+        text.starts_with("Still loading the preview after 30 s") && text.contains("waiting on"),
+        "{text}"
+    );
+    assert_eq!(window.status.level(), cs_tool_shell::StatusLevel::Warning);
+    headless.frame(&mut window, 0);
+    assert_eq!(window.status.text(), text);
+    window.apply(Action::CancelPreview);
+    assert!(
+        window.status.text().contains("load was cancelled"),
+        "{}",
+        window.status.text()
+    );
+    assert!(!window.preview.loading());
+    // The pane cancels the load at its next frame: with no subject ready before, it shows nothing.
+    headless.frame(&mut window, 0);
+    assert!(window.preview.current.is_none());
+    assert!(
+        window.status.text().contains("load was cancelled"),
+        "{}",
+        window.status.text()
+    );
+
+    // An animation table that does not resolve is never skipped silently: the report and the note name it.
+    preview_entry(&mut window, "demo/named.n3chr");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+    let note = preview.clips.as_ref().unwrap().note.as_deref().unwrap();
+    assert!(
+        note.contains("Demo\\Missing.N3Anim") && note.contains("unavailable"),
+        "{note}"
+    );
+    let report =
+        previews::read_report(&preview.package.as_ref().unwrap().with_file_name("report.json")).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|line| line.contains("Demo\\Missing.N3Anim")),
+        "{:?}",
+        report.warnings
+    );
+}

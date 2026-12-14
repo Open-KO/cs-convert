@@ -103,6 +103,7 @@ fn t_conv_02_report_schema_order_and_all_mode() {
             "ko_scroll_resurrection": "stock", "ko_continuance": null, "ko_pvp_everywhere": true
         },
         "input": { "indexed": 11, "data": 7, "ignored": 2, "executable_or_library": 2 },
+        "client_tail": { "tail": "_us", "found": [] },
         "kinds": { "demo": { "found": 6, "converted": 2, "skipped": 3, "failed": 1 } },
         "warnings": [
             { "file": "data/start.demo", "class": "known_defect", "reason": "alpha" },

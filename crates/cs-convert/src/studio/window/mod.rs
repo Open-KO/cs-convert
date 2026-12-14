@@ -15,7 +15,9 @@
 //! - previews on the preview worker, which also opens the converted package and reads its runtime profile; the
 //!   engine's viewport then prepares the package (zones table, caches, renderer) and loads the subject on threads of
 //!   its own;
-//! - builds on a thread of their own.
+//! - builds on a thread of their own;
+//! - the tables' column widths, read when the window opens and written after the operator resizes a column, on short
+//!   threads of their own (CONV-051).
 //!
 //! Each frame's own time (taking results, drawing, carrying out actions) is measured; a frame over
 //! [`FRAME_BUDGET`] is logged on standard error. The engine's tool shell also times each whole frame, viewport and
@@ -23,6 +25,7 @@
 
 mod choices;
 mod features;
+mod grid;
 mod index;
 mod preview;
 mod recipe;
@@ -149,7 +152,10 @@ pub enum Action {
     /// Preview the index entry at this position of the catalogue.
     PreviewEntry(usize),
     PreviewFeature(String),
+    /// Cancels the preview converting, or the viewport's load of the one converted (CONV-056, Q-1854).
     CancelPreview,
+    /// The preview side's status line: the step a preview is at, or why it stopped (CONV-056, Q-1854).
+    PreviewStatus(StatusLevel, String),
     SaveRecipe(PathBuf),
     LoadRecipe(PathBuf),
     Build,
@@ -227,6 +233,34 @@ impl FrameTimes {
     }
 }
 
+/// CONV-051 (Q-1852): the tables' column widths kept in the workspace, read and written off the window's thread.
+struct ColumnWidths {
+    path: PathBuf,
+    widths: grid::Widths,
+    reading: Option<JoinHandle<Result<grid::Widths, String>>>,
+    writing: Option<JoinHandle<Result<(), String>>>,
+    /// Widths changed since they were last written.
+    changed: bool,
+}
+
+impl ColumnWidths {
+    fn open(workspace: &Workspace) -> Self {
+        let path = workspace.columns_path();
+        let reading = path.clone();
+        Self {
+            path,
+            widths: grid::Widths::default(),
+            reading: Some(std::thread::spawn(move || grid::Widths::read(&reading))),
+            writing: None,
+            changed: false,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.reading.is_some() || self.writing.is_some() || self.changed
+    }
+}
+
 /// A build on its own thread: the recipe's output folder and the exit code, or why it stopped.
 struct RunningBuild {
     output: PathBuf,
@@ -273,6 +307,7 @@ pub struct StudioWindow {
     /// A catalogue rebuilt off the window's thread.
     indexing: Option<JoinHandle<Index>>,
     pub(crate) frame_times: FrameTimes,
+    column_widths: ColumnWidths,
 }
 
 impl StudioWindow {
@@ -294,6 +329,7 @@ impl StudioWindow {
         panes.split(TABS, Axis::Horizontal, 0.55, PREVIEW);
         panes.split(TABS, Axis::Vertical, 0.96, STATUS);
         let recipe = recipe::RecipeTab::new(&studio);
+        let column_widths = ColumnWidths::open(studio.workspace());
         Self {
             studio,
             registry,
@@ -325,6 +361,7 @@ impl StudioWindow {
             recipe_io: None,
             indexing: None,
             frame_times: FrameTimes::default(),
+            column_widths,
         }
     }
 
@@ -373,9 +410,93 @@ impl StudioWindow {
         self.preview_worker.busy()
     }
 
-    /// Whether a source path, a recipe or a catalogue is still being handled off the window's thread.
+    /// Whether a source path, a recipe, a catalogue or the column widths are still being handled off the window's
+    /// thread.
     pub fn busy(&self) -> bool {
-        !self.adding.is_empty() || self.recipe_io.is_some() || self.indexing.is_some()
+        !self.adding.is_empty()
+            || self.recipe_io.is_some()
+            || self.indexing.is_some()
+            || self.column_widths.busy()
+    }
+
+    /// Every table of the window (CONV-051).
+    fn grids(&mut self) -> [&mut grid::Grid; 7] {
+        [
+            &mut self.sources.table,
+            &mut self.index.table,
+            &mut self.features.table,
+            &mut self.features.missing.grid,
+            &mut self.choices.check.grid,
+            &mut self.report.list.grid,
+            &mut self.preview.report.grid,
+        ]
+    }
+
+    /// CONV-051: takes the widths the operator changed, and reads and writes the kept widths off the window's thread.
+    fn keep_column_widths(&mut self) {
+        let mut resized = Vec::new();
+        for grid in self.grids() {
+            if grid.take_resized() {
+                resized.push((grid.name, grid.widths()));
+            }
+        }
+        for (name, widths) in resized {
+            self.column_widths.widths.set(name, widths);
+            self.column_widths.changed = true;
+        }
+        if self
+            .column_widths
+            .reading
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.column_widths.reading.take()
+        {
+            match handle.join() {
+                Ok(Ok(read)) => {
+                    for grid in self.grids() {
+                        if let Some(widths) = read.table(grid.name) {
+                            grid.restore(widths);
+                        }
+                    }
+                    // Widths the operator changed meanwhile win over those read.
+                    self.column_widths.widths.fill_from(read);
+                }
+                Ok(Err(error)) => self.status.set(
+                    StatusLevel::Warning,
+                    format!(
+                        "The column widths in {} were not read: {error}",
+                        self.column_widths.path.display()
+                    ),
+                ),
+                Err(_) => self.error("Reading the column widths stopped unexpectedly."),
+            }
+        }
+        if self
+            .column_widths
+            .writing
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.column_widths.writing.take()
+        {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => self.status.set(
+                    StatusLevel::Warning,
+                    format!("The column widths were not kept: {error}"),
+                ),
+                Err(_) => self.error("Writing the column widths stopped unexpectedly."),
+            }
+        }
+        // Written once the kept widths were read, so none of them is lost, one write at a time.
+        if self.column_widths.changed
+            && self.column_widths.reading.is_none()
+            && self.column_widths.writing.is_none()
+        {
+            self.column_widths.changed = false;
+            let path = self.column_widths.path.clone();
+            let text = self.column_widths.widths.to_toml();
+            self.column_widths.writing = Some(std::thread::spawn(move || grid::Widths::write(&path, &text)));
+        }
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -434,8 +555,11 @@ impl StudioWindow {
                 if self.preview_worker.busy() {
                     self.preview_worker.cancel();
                     self.info("Cancelling the preview...");
+                } else if let Some(line) = self.preview.cancel_load() {
+                    self.status.set(StatusLevel::Warning, line);
                 }
             }
+            Action::PreviewStatus(level, text) => self.status.set(level, text),
             Action::SaveRecipe(path) => self.start_saving(path),
             Action::LoadRecipe(path) => self.start_loading(path),
             Action::Build => self.start_build(),
@@ -695,6 +819,7 @@ impl StudioWindow {
         if let Some(finished) = self.preview_worker.poll() {
             self.finish_preview(finished);
         }
+        self.keep_column_widths();
     }
 
     fn finish_scan(&mut self) {
@@ -853,14 +978,26 @@ impl StudioWindow {
     fn finish_preview(&mut self, finished: Finished) {
         self.last_preview_time = Some(finished.converted_in);
         let (preview, config) = match finished.outcome {
-            Outcome::Converted { preview, config } => (preview, config),
+            Outcome::Converted { preview, config } => (*preview, config),
             Outcome::Cancelled => {
                 self.preview.converting = None;
                 return self.info("Preview cancelled.");
             }
         };
         if preview.shown() {
-            self.info(format!("Preview: {}", preview.title));
+            // The conversion is done; the viewport loads the package next (CONV-056, Q-1854). A layout without a
+            // window registry is shown alone, and says so now and once it has loaded (Q-1853).
+            match preview.alone() {
+                Some(why) => self.status.set(
+                    StatusLevel::Warning,
+                    format!(
+                        "Converted; loading the preview: {}... The layout is shown alone, as the conversion wrote \
+                         no window registry ({why})",
+                        preview.title
+                    ),
+                ),
+                None => self.info(format!("Converted; loading the preview: {}...", preview.title)),
+            }
         } else {
             self.error(format!(
                 "The preview failed: {}",
@@ -914,6 +1051,10 @@ impl StudioWindow {
                 _ => self.status.show(ui, rect),
             }
         }
+        // CONV-051: a shortened cell's whole text, above every pane.
+        if let Some(tip) = self.grids().into_iter().find_map(|grid| grid.tip.take()) {
+            grid::draw_tip(ui, &tip);
+        }
         actions
     }
 }
@@ -929,6 +1070,7 @@ impl ToolApp for StudioWindow {
         for action in actions {
             self.apply(action);
         }
+        self.keep_column_widths();
         let applied = started.elapsed() - polled - drawn;
         self.frame_times.record(polled, drawn, applied);
     }

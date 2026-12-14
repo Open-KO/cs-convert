@@ -1,9 +1,13 @@
 //! CONV-054: the features tab. Each game feature is complete, partial or absent, for one source or for the current
 //! choices; a partial or absent feature lists what it misses and which other sources supply it.
 
-use cs_tool_shell::{Button, List, Rect, Table, Ui, VecRows};
+use cs_tool_shell::{Button, Rect, Ui, VecRows};
 
-use super::{Action, Rows, cells, columns, label, note};
+use super::{
+    Action, Rows, cells, columns,
+    grid::{Grid, LineList},
+    label, note,
+};
 use crate::studio::{Completeness, FeatureState, Studio};
 
 /// Features with a preview (CONV-056, S1).
@@ -14,8 +18,8 @@ pub(crate) struct FeaturesTab {
     pub(crate) view: Option<String>,
     view_button: Button,
     preview: Button,
-    pub(crate) table: Table,
-    missing: List,
+    pub(crate) table: Grid,
+    pub(crate) missing: LineList,
     pub(crate) states: Result<Vec<FeatureState>, String>,
 }
 
@@ -25,8 +29,11 @@ impl FeaturesTab {
             view: None,
             view_button: Button::new("For: the choices"),
             preview: Button::new("Preview"),
-            table: Table::new(columns(&[("Feature", 200.0), ("State", 90.0), ("Missing", 80.0)])),
-            missing: List::new(Vec::new()),
+            table: Grid::new(
+                "features",
+                columns(&[("Feature", 200.0), ("State", 90.0), ("Missing", 80.0)]),
+            ),
+            missing: LineList::new("features-missing", "Missing needs", 480.0, Vec::new()),
             states: Ok(Vec::new()),
         }
     }
@@ -88,7 +95,7 @@ impl FeaturesTab {
 
     fn update_missing(&mut self, studio: &Studio) {
         self.missing.items = self.missing_lines(studio);
-        self.missing.selected = None;
+        self.missing.grid.selected = None;
     }
 
     /// The next view: the choices, then each source.

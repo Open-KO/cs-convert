@@ -29,10 +29,14 @@ use cs_viewer::viewport::{Clip, Look, Subject, ZoneView};
 use serde::Deserialize;
 
 use super::{Entry, Source, SourceKind, Studio, Workspace};
+
+mod clips;
+mod part;
 use crate::{
     plugin::Registry,
     sharing::{Gate, Sharing, limit_beside_preview},
 };
+pub use clips::CharacterClips;
 
 /// The kinds a layout window or HUD preview converts: the layouts, the UI table that registers them, the texts.
 const LAYOUT_KINDS: &[&str] = &["uif", "ui_table", "strings"];
@@ -40,8 +44,17 @@ const LAYOUT_KINDS: &[&str] = &["uif", "ui_table", "strings"];
 const CHARACTER_KINDS: &[&str] = &[
     "n3chr", "n3joint", "n3anim", "n3cpart", "n3cskin", "n3cskins", "n3cplug", "n3pmesh", "texture",
 ];
-/// A zone: the zones table and the zones' files, terrain, objects, textures, effects and sounds.
-const ZONE_KINDS: &[&str] = &["zones", "gtd", "n3shape", "texture", "fxb", "sound-table"];
+/// A zone: the zones table and the zones' files, terrain, objects, textures, effects and sounds, and the sky files the
+/// zones table names, which give each zone its environment (MAP-130, MAP-180).
+const ZONE_KINDS: &[&str] = &[
+    "zones",
+    "gtd",
+    "n3shape",
+    "texture",
+    "fxb",
+    "sound-table",
+    "n3sky",
+];
 
 /// What a preview shows, before its package exists: what the converted package is then asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,8 +63,14 @@ pub enum PreviewSubject {
     Layout { layout: String },
     /// Every HUD window of the registry.
     Hud,
-    /// A mesh, shape or part asset as authored.
+    /// A mesh or shape asset as authored.
     Model { asset: String },
+    /// A part or plug asset, shown alone on a character that wears it (its file is `character`, found on the preview
+    /// worker; the engine's viewport draws a part or plug only on a character).
+    Part {
+        asset: String,
+        character: Option<String>,
+    },
     /// A character as authored, posed by a clip of its clip table (by index), or its default pose.
     Character { character: String, clip: Option<usize> },
     /// A zone of the converted zones table, from its start camera; `None` is the table's first zone.
@@ -143,9 +162,12 @@ impl PreviewRequest {
                 PreviewSubject::Model { asset: asset()? },
             ),
             "n3cpart" | "n3cplug" => request(
-                title("Model"),
-                &["n3cpart", "n3cskin", "n3cskins", "n3cplug", "n3pmesh", "texture"],
-                PreviewSubject::Model { asset: asset()? },
+                title("Part"),
+                CHARACTER_KINDS,
+                PreviewSubject::Part {
+                    asset: asset()?,
+                    character: None,
+                },
             ),
             kind @ ("n3pmesh" | "n3mesh" | "n3vmesh") => {
                 let kind = match kind {
@@ -264,9 +286,21 @@ pub struct Preview {
     pub code: u8,
     /// The run's errors from `report.json`, and anything it printed on failure.
     pub report: Vec<String>,
+    /// A character's clips, and why it has none (Q-1854); `None` for other subjects.
+    pub clips: Option<CharacterClips>,
+    /// A layout shown alone, through a preview-only one-window registry (Q-1853); [`Preview::alone`] says why.
+    pub shown_alone: bool,
+    /// For a part or plug, the character file it is shown on.
+    pub worn_by: Option<String>,
 }
 
 impl Preview {
+    /// For a layout shown alone (Q-1853), why the conversion wrote no window registry: the report's line, or a pointer
+    /// to the report.
+    pub fn alone(&self) -> Option<&str> {
+        self.shown_alone.then(|| no_registry_reason(&self.report))
+    }
+
     /// Whether the preview has something to show.
     pub fn shown(&self) -> bool {
         self.package.is_some() && self.subject.is_ok()
@@ -328,6 +362,37 @@ pub(crate) fn convert_shared(
         subject: Err(line.clone()),
         code: 1,
         report: vec![line],
+        clips: None,
+        shown_alone: false,
+        worn_by: None,
+    };
+    // A part or plug converts with a character that wears it, and is shown alone on it.
+    let mut worn_by = None;
+    let worn;
+    let request = match &request.subject {
+        PreviewSubject::Part {
+            asset,
+            character: None,
+        } => {
+            let PreviewScope::Entry(entry) = &request.scope else {
+                return failed("a part preview converts one entry".to_owned());
+            };
+            let wearer = match part::wearer(&request.client.path, entry) {
+                Ok(wearer) => wearer,
+                Err(why) => return failed(why),
+            };
+            worn = PreviewRequest {
+                scope: PreviewScope::Entry(wearer.path.clone()),
+                subject: PreviewSubject::Part {
+                    asset: asset.clone(),
+                    character: Some(wearer.character),
+                },
+                ..request.clone()
+            };
+            worn_by = Some(wearer.path);
+            &worn
+        }
+        _ => request,
     };
     let out = match new_folder(workspace) {
         Ok(out) => out,
@@ -339,7 +404,8 @@ pub(crate) fn convert_shared(
         request.pipeline_scope(),
         sharing,
     );
-    let mut report = report_lines(&out.join("report.json"));
+    let summary = read_report(&out.join("report.json")).unwrap_or_default();
+    let mut report = summary.errors;
     let code = match result {
         Ok(code) => code,
         Err((code, error)) => {
@@ -349,9 +415,35 @@ pub(crate) fn convert_shared(
     };
     let package = out.join(crate::writer::PACKAGE_NAME);
     let package = package.is_dir().then_some(package);
+    let mut shown_alone = false;
     let subject = match &package {
+        Some(package) if code != 2 && !package.join(windows::ASSET_ID).is_file() => {
+            // CONV-056 (Q-1853): without a window registry a layout is shown alone, and the HUD fails; both name the
+            // report's reason.
+            let why = no_registry_reason(&report);
+            match &request.subject {
+                PreviewSubject::Layout { layout } => {
+                    let shown = show_alone(package, layout).and_then(|()| resolve(package, &request.subject));
+                    shown_alone = shown.is_ok();
+                    shown
+                }
+                PreviewSubject::Hud => Err(format!("The conversion wrote no window registry: {why}")),
+                subject => resolve(package, subject),
+            }
+        }
         Some(package) if code != 2 => resolve(package, &request.subject),
         _ => Err("The conversion wrote no package: see its report lines.".to_owned()),
+    };
+    let clips = match (&package, &subject) {
+        (Some(package), Ok(Subject::Character(look))) => Some(
+            clips::read(package, look.character.as_str(), &summary.warnings).unwrap_or_else(|why| {
+                CharacterClips {
+                    count: 0,
+                    note: Some(format!("The character's clips do not read: {why}")),
+                }
+            }),
+        ),
+        _ => None,
     };
     Preview {
         title: request.title.clone(),
@@ -359,7 +451,46 @@ pub(crate) fn convert_shared(
         subject,
         code,
         report,
+        clips,
+        shown_alone,
+        worn_by,
     }
+}
+
+/// CONV-056 (Q-1853): the report line that says why a run wrote no window registry, or a pointer to the report.
+fn no_registry_reason(report: &[String]) -> &str {
+    report
+        .iter()
+        .find(|line| line.contains(crate::layout::NO_REGISTRY))
+        .map_or("see its report lines", String::as_str)
+}
+
+/// CONV-056 (Q-1853): gives a preview package that has no window registry a preview-only one: one window, named after
+/// `layout`, that shows it with no role and the default placement.
+fn show_alone(package: &Path, layout: &str) -> Result<(), String> {
+    if !package.join(layout).is_file() {
+        return Err(format!(
+            "The conversion did not write {layout}: see its report lines."
+        ));
+    }
+    let name = layout
+        .rsplit('/')
+        .next()
+        .and_then(|file| file.split('.').next())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(layout);
+    let mut window = toml::Table::new();
+    window.insert("layout".into(), layout.into());
+    let registry = toml::Table::from_iter([(name.to_owned(), toml::Value::Table(window))]);
+    let path = package.join(windows::ASSET_ID);
+    let written = toml::to_string(&registry)
+        .map_err(|error| error.to_string())
+        .and_then(|text| {
+            fs::create_dir_all(path.parent().unwrap_or(package))
+                .and_then(|()| fs::write(&path, text))
+                .map_err(|error| error.to_string())
+        });
+    written.map_err(|error| format!("cannot write the preview's window registry: {error}"))
 }
 
 /// A report's errors as lines, `<file>: <stage>: <reason>`; nothing when it cannot be read.
@@ -476,6 +607,13 @@ pub fn resolve(package: &Path, subject: &PreviewSubject) -> Result<Subject, Stri
                 ..Look::new(asset(character)?)
             })
         }
+        PreviewSubject::Part {
+            asset,
+            character: Some(character),
+        } => part::look(package, character, asset)?,
+        PreviewSubject::Part { character: None, .. } => {
+            return Err("No character to show the part on was found.".to_owned());
+        }
         PreviewSubject::Zone { id } => {
             let zones = zone_ids(package)?;
             let id = match id {
@@ -537,7 +675,7 @@ pub enum Outcome {
     /// The preview converted (or failed to); with a package, `config` is the package opened for the viewport, or why
     /// it does not open.
     Converted {
-        preview: Preview,
+        preview: Box<Preview>,
         config: Option<Result<Box<ViewportConfig>, String>>,
     },
     /// The request was cancelled, or a newer one replaced it before it finished.
@@ -749,7 +887,10 @@ fn run_job(
     shown.clone_from(&preview.package);
     Finished {
         id: job.id,
-        outcome: Outcome::Converted { preview, config },
+        outcome: Outcome::Converted {
+            preview: Box::new(preview),
+            config,
+        },
         converted_in,
     }
 }

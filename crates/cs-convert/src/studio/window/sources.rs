@@ -4,11 +4,11 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use cs_tool_shell::{
-    Button, FileFilter, PickKind, PickRequest, ProgressBar, Rect, Table, TextField, Ui, VecRows,
-};
+use cs_tool_shell::{Button, FileFilter, PickKind, PickRequest, ProgressBar, Rect, TextField, Ui, VecRows};
 
-use super::{Action, PickPurpose, Picking, Rows, ScanState, cells, columns, note, right_cells, size};
+use super::{
+    Action, PickPurpose, Picking, Rows, ScanState, cells, columns, grid::Grid, note, right_cells, size,
+};
 use crate::studio::{SourceKind, Studio};
 
 pub(crate) struct SourcesTab {
@@ -22,7 +22,7 @@ pub(crate) struct SourcesTab {
     scan: Button,
     cancel: Button,
     progress: ProgressBar,
-    pub(crate) table: Table,
+    pub(crate) table: Grid,
 }
 
 impl SourcesTab {
@@ -40,15 +40,19 @@ impl SourcesTab {
             scan: Button::new("Scan"),
             cancel: Button::new("Cancel scan"),
             progress: ProgressBar::new(),
-            table: Table::new(columns(&[
-                ("Id", 90.0),
-                ("Kind", 60.0),
-                ("Path", 260.0),
-                ("Version", 80.0),
-                ("Size", 80.0),
-                ("Files", 60.0),
-                ("Scan", 160.0),
-            ])),
+            table: Grid::new(
+                "sources",
+                columns(&[
+                    ("Id", 90.0),
+                    ("Kind", 60.0),
+                    ("Path", 260.0),
+                    ("Version", 120.0),
+                    ("Tail", 50.0),
+                    ("Size", 80.0),
+                    ("Files", 60.0),
+                    ("Scan", 160.0),
+                ]),
+            ),
         }
     }
 
@@ -92,7 +96,13 @@ impl SourcesTab {
                     source.id.clone(),
                     source.kind.to_string(),
                     source.path.display().to_string(),
-                    scan.map_or_else(|| "-".into(), |scan| scan.version.to_string()),
+                    scan.map_or_else(|| "-".into(), |scan| scan.version_line()),
+                    // CONV-060 (Q-1853): the language tail a client's tailed tables are read with.
+                    match scan.and_then(|scan| scan.tail.as_deref()) {
+                        Some("") => "none".into(),
+                        Some(tail) => tail.to_owned(),
+                        None => "-".into(),
+                    },
                     scan.map_or_else(|| "-".into(), |scan| size(scan.size())),
                     scan.map_or_else(|| "-".into(), |scan| scan.files.len().to_string()),
                     states

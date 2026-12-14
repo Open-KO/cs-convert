@@ -766,7 +766,7 @@ fn conv_065_a_later_clients_formats_are_found() {
         }
     );
     assert!(
-        matches!(status("data/zones.tbl"), Status::Unused { why } if why.contains(ko_formats::tbl::LATER_CONTAINER))
+        matches!(status("data/zones.tbl"), Status::Damaged { why } if why.contains(ko_formats::tbl::LATER_CONTAINER))
     );
     assert!(
         matches!(status("data/other.tbl"), Status::Damaged { why } if why.contains(ko_formats::tbl::CONTAINER_NOT_DECODED)),

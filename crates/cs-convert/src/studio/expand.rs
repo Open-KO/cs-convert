@@ -95,6 +95,7 @@ fn column(name: &str) -> Result<Column, String> {
         "s" => Column::String,
         "f32" => Column::F32,
         "f64" => Column::F64,
+        "i64" => Column::I64,
         other => return Err(format!("unknown column type {other:?}")),
     })
 }

@@ -36,6 +36,7 @@ pub(crate) fn tbl(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
                 }
                 Cell::F32(value) => bytes.extend(value.to_le_bytes()),
                 Cell::F64(value) => bytes.extend(value.to_le_bytes()),
+                Cell::I64(value) => bytes.extend(value.to_le_bytes()),
             }
         }
     }
@@ -92,6 +93,7 @@ pub(crate) fn sparse_tbl(columns: &[Column], rows: &[&[(usize, i64)]]) -> Vec<u8
                         Column::String => text(""),
                         Column::F32 => Cell::F32(value as f32),
                         Column::F64 => Cell::F64(value as f64),
+                        Column::I64 => Cell::I64(value),
                     }
                 })
                 .collect()

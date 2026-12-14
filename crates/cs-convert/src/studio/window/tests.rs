@@ -96,11 +96,13 @@ fn conv_050_the_window_drives_the_studio_model() {
     let rows = sources::SourcesTab::rows(&window.studio, &window.scan_states);
     assert_eq!(rows[0][1], "client");
     assert_eq!(rows[0][3], "ko1534");
+    assert_eq!(rows[0][4], "_us");
     assert_eq!(
-        rows[0][5],
+        rows[0][6],
         window.studio.scan_of(&client).unwrap().files.len().to_string()
     );
-    assert_eq!(rows[1][6], "scanned");
+    assert_eq!(rows[1][4], "-");
+    assert_eq!(rows[1][7], "scanned");
 
     // CONV-053: the index lists the catalogue; a search and the source filter narrow it.
     let total = window.catalogue.entries().len();
@@ -426,5 +428,114 @@ fn conv_050_every_tab_draws_without_a_display() {
         scanned.status.text().starts_with("Scan finished"),
         "{}",
         scanned.status.text()
+    );
+}
+
+/// A frame of the sources tab with `input`, drawn headless.
+fn sources_frame(
+    context: &mut Context,
+    platform: &mut HeadlessPlatform,
+    window: &mut StudioWindow,
+    input: UiInput,
+) {
+    window.tabs.selected = 0;
+    let mut list = UiDrawList::default();
+    context.frame(&mut list, &input, [1280.0, 800.0], 1.0, platform, |ui| {
+        window.frame(ui);
+    });
+}
+
+fn pointer(x: f32, y: f32, left: cs_ui::input::MouseButtonState) -> UiInput {
+    UiInput {
+        cursor: Some(cs_ui::input::CursorPosition {
+            x: f64::from(x),
+            y: f64::from(y),
+        }),
+        left,
+        ..UiInput::default()
+    }
+}
+
+/// CONV-051 (Q-1852): a column dragged wider is kept in the workspace, off the window's thread, and the window opened
+/// again on the workspace shows it at that width.
+#[test]
+fn conv_051_a_column_drag_persists_across_a_restart() {
+    use cs_ui::input::MouseButtonState;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut context = Context::new(Theme::neutral()).unwrap();
+    let mut platform = HeadlessPlatform::default();
+    let mut first = window(temp.path());
+    // Nothing is kept yet: the widths read are none.
+    first.wait_for_work();
+    sources_frame(&mut context, &mut platform, &mut first, UiInput::default());
+    let header = first.sources.table.header;
+    let path = first.sources.table.columns[2].width;
+    let edge = header.x
+        + first.sources.table.columns[..3]
+            .iter()
+            .map(|column| column.width)
+            .sum::<f32>();
+    let y = header.y + header.h / 2.0;
+    let press = MouseButtonState {
+        press: true,
+        held: true,
+        ..MouseButtonState::default()
+    };
+    let held = MouseButtonState {
+        held: true,
+        ..MouseButtonState::default()
+    };
+    let release = MouseButtonState {
+        release: true,
+        ..MouseButtonState::default()
+    };
+    for (x, left) in [(edge, press), (edge + 120.0, held), (edge + 120.0, release)] {
+        sources_frame(&mut context, &mut platform, &mut first, pointer(x, y, left));
+    }
+    assert_eq!(first.sources.table.columns[2].width, path + 120.0);
+    first.wait_for_work();
+    let kept = fs::read_to_string(first.studio.workspace().columns_path()).unwrap();
+    assert!(kept.contains("[tables.sources]"), "{kept}");
+    assert!(kept.contains(&format!("Path = {:.1}", path + 120.0)), "{kept}");
+    drop(first);
+
+    // The window opened again starts at the default widths and takes the kept ones once read.
+    let mut second = window(temp.path());
+    second.wait_for_work();
+    assert_eq!(second.sources.table.columns[2].width, path + 120.0);
+    sources_frame(&mut context, &mut platform, &mut second, UiInput::default());
+    assert_eq!(second.sources.table.columns[2].width, path + 120.0);
+    assert_eq!(second.sources.table.columns[1].width, 60.0);
+}
+
+/// CONV-060 (Q-1852): the sources pane and the report show a client's own build from its `Server.ini` beside the
+/// version; a client without the file shows the version alone.
+#[test]
+fn conv_060_the_sources_pane_and_report_show_the_clients_own_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    fs::write(client.join("Server.ini"), "[Version]\r\nFiles=1534\r\n").unwrap();
+    let bare = temp.path().join("bare");
+    fingerprinted_client(&bare);
+    let mut window = window(temp.path());
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.apply(Action::AddSource(SourceKind::Client, bare));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let rows = sources::SourcesTab::rows(&window.studio, &window.scan_states);
+    assert_eq!(rows[0][3], "ko1534 (client says 1534)");
+    assert_eq!(rows[1][3], "ko1534");
+    let lines = report::lines(&window.studio, &window.catalogue, None);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("  version ko1534 (client says 1534): ")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.starts_with("  version ko1534: ")),
+        "{lines:?}"
     );
 }

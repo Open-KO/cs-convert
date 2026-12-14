@@ -120,7 +120,7 @@ impl Sources {
                 });
                 match loaded {
                     Ok(table) => {
-                        if let Some(adapted) = index.adapted().get(&file)
+                        if let Some(adapted) = index.adapted(&file)
                             && !adapted.absent.is_empty()
                         {
                             sources.absent.insert(spec.name, adapted.absent.clone());
@@ -395,6 +395,7 @@ impl Sources {
                         Cell::U32(n) => i64::from(*n).into(),
                         Cell::F32(n) => f64::from(*n).into(),
                         Cell::F64(n) => (*n).into(),
+                        Cell::I64(n) => (*n).into(),
                         Cell::String(bytes) => decode_text(bytes, &col.name, &mut counts).into(),
                     };
                     row.insert(col.name.clone(), value);
@@ -478,6 +479,7 @@ fn type_name(ty: Column) -> &'static str {
         Column::U32 => "u32",
         Column::F32 => "f32",
         Column::F64 => "f64",
+        Column::I64 => "i64",
         Column::String => "string",
     }
 }

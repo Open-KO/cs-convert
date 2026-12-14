@@ -39,6 +39,9 @@ pub struct SourceScan {
     pub version: Version,
     /// Why the version is what it is: the fingerprint matched, or the first thing that did not.
     pub version_detail: String,
+    /// CONV-060 (Q-1852): a client's own build from its `Server.ini`, shown beside the version as its claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_says: Option<String>,
     /// Every file, by path.
     pub files: Vec<FileRecord>,
     /// The files this scan opened and read; the others came from the hash cache.
@@ -51,9 +54,17 @@ pub struct SourceScan {
     /// to, or why the walk could not run.
     #[serde(default)]
     pub reference_walk: String,
+    /// For a client source, the language tail its tailed tables are read with (CONV-060, Q-1853); empty for no tail.
+    #[serde(default)]
+    pub tail: Option<String>,
 }
 
 impl SourceScan {
+    /// CONV-060 (Q-1852): the version as the studio shows it, with a client's own build beside it.
+    pub fn version_line(&self) -> String {
+        crate::version::version_line(self.version, self.client_says.as_deref())
+    }
+
     pub fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
     }
@@ -309,6 +320,9 @@ fn scan_source(
             walk_server(&source.path).map_err(|error| failed(error.to_string()))?,
         ),
     };
+    // CONV-015: a version 7 texture is checked as the version 3 texture it hides when the client's programs yield
+    // its key.
+    let texture_key = index.as_ref().and_then(ClientIndex::texture_key);
     let total = walked.len();
     let mut files = Vec::with_capacity(total);
     let mut files_read = Vec::new();
@@ -334,7 +348,7 @@ fn scan_source(
                     }
                     // CONV-050: each step is one of the scan pool's threads at work.
                     let _permit = gate.map(|gate| gate.enter());
-                    scan_file(source, file, cached, registry).map_err(&failed)
+                    scan_file(source, file, cached, registry, texture_key.as_ref()).map_err(&failed)
                 })
                 .collect()
         });
@@ -350,10 +364,12 @@ fn scan_source(
         source: source.clone(),
         version: Version::Unknown,
         version_detail: String::new(),
+        client_says: None,
         files,
         files_read,
         export_checked: false,
         reference_walk: String::new(),
+        tail: index.as_ref().map(|index| index.tail().to_owned()),
     };
     if let Some(index) = &index {
         record_packs(&mut scan, index);
@@ -361,6 +377,7 @@ fn scan_source(
     match source.kind {
         SourceKind::Client => {
             detect::client(&mut scan);
+            scan.client_says = index.as_ref().and_then(crate::version::client_says);
             match (cached.filter(|_| !changed), index) {
                 // Nothing in the source changed: the walk's verdicts, kept in the records, still hold.
                 (Some(cached), _) => scan.reference_walk.clone_from(&cached.reference_walk),
@@ -446,6 +463,7 @@ fn scan_file(
     file: &Walked,
     cached: Option<&SourceScan>,
     registry: &Registry,
+    texture_key: Option<&ko_formats::later::TextureKey>,
 ) -> Result<Step, String> {
     // A pack's entry has its own size and the `.src`'s modification time (CONV-016).
     let metadata =
@@ -471,7 +489,7 @@ fn scan_file(
     }
     let mut read = Vec::new();
     let record = match source.kind {
-        SourceKind::Client => client_record(file, size, modified, registry, &mut read),
+        SourceKind::Client => client_record(file, size, modified, registry, texture_key, &mut read),
         SourceKind::Server => server_record(file, size, modified, &mut read),
     };
     Ok(Step {
@@ -486,6 +504,8 @@ struct Walked {
     key: String,
     location: Location,
     class: FileClass,
+    /// The stock name of a client's tailed table under the client's language tail (CONV-060, Q-1853).
+    stock: Option<String>,
 }
 
 impl Walked {
@@ -506,6 +526,7 @@ fn walk_client(root: &Path) -> io::Result<(ClientIndex, Vec<Walked>)> {
             key: file.key().to_owned(),
             location: file.location().clone(),
             class: file.class(),
+            stock: index.stock_name(file.key()),
         })
         .collect();
     Ok((index, walked))
@@ -558,6 +579,7 @@ fn walk_server(root: &Path) -> io::Result<Vec<Walked>> {
             key: name.to_lowercase(),
             location: Location::Loose(root.to_owned()),
             class: FileClass::Data,
+            stock: None,
         }]);
     }
     let mut files = Vec::new();
@@ -578,6 +600,7 @@ fn walk_server(root: &Path) -> io::Result<Vec<Walked>> {
                     key,
                     location: Location::Loose(entry.path()),
                     class: FileClass::Data,
+                    stock: None,
                 });
             }
         }
@@ -591,6 +614,7 @@ fn client_record(
     size: u64,
     modified: Option<(u64, u32)>,
     registry: &Registry,
+    texture_key: Option<&ko_formats::later::TextureKey>,
     files_read: &mut Vec<String>,
 ) -> FileRecord {
     let mut record = FileRecord {
@@ -638,7 +662,7 @@ fn client_record(
         let bytes = read_hashed(&mut opened, if pack_data { u64::MAX } else { size })?;
         Ok((opened, bytes))
     });
-    let (mut opened, (sha256, bytes)) = match opened {
+    let (opened, (sha256, bytes)) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             record.format = "unknown".into();
@@ -662,7 +686,33 @@ fn client_record(
         };
         return record;
     };
-    let checked = check::client_data(&file.key, &bytes, &mut opened, registry);
+    // CONV-015: the hash is of the stored bytes; the check reads version 7 textures decrypted when their key is
+    // known, alone or embedded.
+    let embeds = crate::index::extension(&file.key)
+        .is_some_and(|extension| ko_formats::later::EMBEDDING_EXTENSIONS.contains(&extension));
+    let plain = texture_key.and_then(|key| {
+        if embeds {
+            ko_formats::later::decrypt_embedded(&bytes, key)
+        } else if ko_formats::later::is_texture_v7(&bytes) {
+            ko_formats::later::decrypt_texture(&bytes, key).ok()
+        } else {
+            None
+        }
+    });
+    let (bytes, mut opened) = match plain {
+        Some(plain) => {
+            let plain: std::sync::Arc<[u8]> = plain.into();
+            (plain.to_vec(), crate::index::DataFile::memory(plain))
+        }
+        None => (bytes, opened),
+    };
+    // CONV-060 (Q-1853): a tailed table of the client's tail is checked as the stock table it stands for.
+    let name = file
+        .stock
+        .as_deref()
+        .filter(|stock| registry.for_file(&file.key).is_none() && registry.for_file(stock).is_some())
+        .unwrap_or(&file.key);
+    let checked = check::client_data(name, &bytes, &mut opened, registry);
     record.format = checked.format;
     record.kind = checked.kind;
     record.status = checked.status;

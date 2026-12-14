@@ -65,10 +65,9 @@ pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut DataFile, registry
         Ok(false) => Status::Unused {
             why: "a known stock defect leaves it unavailable (CONV-032)".into(),
         },
-        // CONV-065: a version 7 texture and a table in the later container are found, and not decoded.
-        Err(why) if why.contains(dxt::ENCRYPTED) || why.contains(tbl::LATER_CONTAINER) => {
-            Status::Unused { why }
-        }
+        // CONV-015, CONV-065: a version 7 texture is found, and not decoded, when the client's programs do not
+        // yield its key.
+        Err(why) if why.contains(dxt::ENCRYPTED) => Status::Unused { why },
         // CONV-065, 51g §1.5: a table in neither the later container nor a 1.2 container that parses (the later
         // stream alone, as in the 1705 client) fails on its own: its container is not decoded.
         Err(why) if crate::formats::table_container(key, bytes) == Some(Container::NotDecoded) => {

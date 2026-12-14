@@ -95,6 +95,45 @@ fn looks_table(characters: &[&str]) -> Vec<u8> {
     bytes
 }
 
+/// One layout node record (51f §1.2.1), version 1: its children (each with its type code), then `tail`.
+fn uif_node(id: &str, region: [i32; 4], children: &[(i32, Vec<u8>)], tail: &[u8]) -> Vec<u8> {
+    let string = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend((text.len() as i32).to_le_bytes());
+        bytes.extend(text.bytes());
+    };
+    let mut bytes = Vec::new();
+    string(&mut bytes, "");
+    bytes.extend((children.len() as i16).to_le_bytes());
+    bytes.extend(1_i16.to_le_bytes());
+    for (kind, child) in children {
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(child);
+    }
+    string(&mut bytes, id);
+    bytes.extend(region.into_iter().flat_map(i32::to_le_bytes));
+    // The drag rectangle, the style (no flag) and the role index.
+    bytes.extend([0; 16 + 8]);
+    for _ in 0..3 {
+        string(&mut bytes, "");
+    }
+    bytes.extend(tail);
+    bytes
+}
+
+/// A login layout that draws something: a window covered by one image of a client texture (T-CONV-10's capture
+/// checks that the layout drew). The fuzz seeds draw nothing: a bare window, or controls without images or fonts.
+fn login_layout(texture: &str) -> Vec<u8> {
+    let mut image = (texture.len() as i32).to_le_bytes().to_vec();
+    image.extend(texture.bytes());
+    image.extend(
+        [0.0_f32, 0.0, 1.0, 1.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes),
+    );
+    let picture = uif_node("picture", [0, 0, 64, 48], &[], &image);
+    uif_node("login", [0, 0, 64, 48], &[(4, picture)], &[])
+}
+
 /// The stock table cipher (51g §1).
 fn encrypt(bytes: &mut [u8]) {
     let mut key = 0x0816_u16;
@@ -123,7 +162,8 @@ fn client(root: &Path) {
     // The previewed layouts differ: identical files are one index entry.
     write(root, "UI_us/co_chat_us.uif", CONTROLS);
     write(root, "UI_us/co_info_us.uif", CONTROLS);
-    write(root, "UI_us/co_login_us.uif", TOOLTIP);
+    write(root, "UI_us/co_login_us.uif", login_layout("UI_us\\login.dxt"));
+    write(root, "UI_us/login.dxt", character_fixture::dxt());
     write(root, "UI_us/co_message_us.uif", TOOLTIP);
 
     write(
@@ -213,6 +253,16 @@ fn client(root: &Path) {
     ] {
         write(root, file, bytes);
     }
+    // The sky file's textures and the weather's, so the zone's environment converts (MAP-180).
+    for path in [ko_formats::zones::SNOW_TEXTURE]
+        .into_iter()
+        .chain(ko_formats::zones::PETAL_TEXTURES)
+    {
+        write(root, path, zone_fixture::dxt());
+    }
+    for i in 0..10 {
+        write(root, &format!("fixture/texture-{i}.tga"), zone_fixture::tga());
+    }
     program::write_program(root);
 }
 
@@ -232,6 +282,11 @@ struct Converted {
 }
 
 fn convert(studio: &Studio, request: &PreviewRequest) -> Converted {
+    convert_with(studio, request).0
+}
+
+/// As [`convert`], with the preview's own record (what it says beside the subject).
+fn convert_with(studio: &Studio, request: &PreviewRequest) -> (Converted, preview::Preview) {
     let registry = cs_convert::stock_registry().unwrap();
     let preview = preview::convert(&registry, studio.workspace(), request);
     assert!(
@@ -242,7 +297,7 @@ fn convert(studio: &Studio, request: &PreviewRequest) -> Converted {
         preview.report
     );
     assert_eq!(preview.code, 0, "{}: {:?}", request.title, preview.report);
-    let package = preview.package.unwrap();
+    let package = preview.package.clone().unwrap();
     assert!(
         package.starts_with(studio.workspace().dir().join("previews")),
         "{}",
@@ -250,12 +305,30 @@ fn convert(studio: &Studio, request: &PreviewRequest) -> Converted {
     );
     let opened = open_folder(&package, Limits::default()).unwrap();
     let profile = RuntimeProfile::load(&opened.resolver, &[]).unwrap();
-    Converted {
-        package,
-        opened,
-        profile,
-        subject: preview.subject.unwrap(),
-    }
+    let subject = preview.subject.clone().unwrap();
+    (
+        Converted {
+            package,
+            opened,
+            profile,
+            subject,
+        },
+        preview,
+    )
+}
+
+/// The environment asset the converted zones table gives zone `id`.
+fn environment_of(package: &Path, id: u32) -> String {
+    let zones: toml::Table =
+        toml::from_str(&fs::read_to_string(package.join("tables/zones.toml")).unwrap()).unwrap();
+    zones["row"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"].as_integer() == Some(i64::from(id)))
+        .and_then(|row| row.get("environment")?.as_str())
+        .unwrap_or_else(|| panic!("zone {id} has no environment"))
+        .to_owned()
 }
 
 /// Every file of a package, by its path in it.
@@ -321,6 +394,12 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
     assert_eq!(window, "login");
     assert!(window_registry(&layout).contains_key("login"));
     assert_eq!(layouts(&layout.package), ["co_login_us"]);
+    // With the image the layout draws: the capture below checks that it drew.
+    let converted = files(&layout.package);
+    assert!(
+        converted.iter().any(|file| file.starts_with("ui_us/login.")),
+        "{converted:?}"
+    );
     assert!(!layout.package.join("demo").exists() && !layout.package.join("zones").exists());
     // The scope is the studio's own: `convert --only` with the same kinds still converts every layout.
     let whole = temp.path().join("whole");
@@ -382,22 +461,47 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
         ..look.clone()
     });
 
-    // A model: the part with its skin and textures, and no character.
+    // A part: the engine's viewport draws a part only on a character, so it is shown alone on the first character
+    // file that wears it, with that character's skeleton and clips, its other parts emptied and its plugs hidden.
     let request = PreviewRequest::for_entry(&studio, entry(entries, "demo/body.n3cpart")).unwrap();
+    assert!(matches!(
+        request.subject,
+        PreviewSubject::Part { character: None, .. }
+    ));
+    let (part, part_preview) = convert_with(&studio, &request);
+    assert_eq!(part_preview.worn_by.as_deref(), Some("demo/animated.n3chr"));
+    let Subject::Character(worn) = &part.subject else {
+        panic!("{:?}", part.subject);
+    };
+    assert_eq!(worn.character.as_str(), "demo/animated.cschr");
+    assert!(worn.parts.iter().all(|(_, part)| part.is_none()), "{worn:?}");
+    // The fixture's character wears the part and one plug (its other part file is missing).
+    assert!(!worn.plugs.is_empty(), "{worn:?}");
+    assert!(worn.plugs.iter().all(|(_, shown)| !shown), "{worn:?}");
+    let converted = files(&part.package);
+    for stem in ["demo/body.", "demo/rig.", "demo/animated."] {
+        assert!(
+            converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+    for stem in ["demo/second.", "demo/stray."] {
+        assert!(
+            !converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+
+    // A model: a progressive mesh as authored, with no character.
+    let request = PreviewRequest::for_entry(&studio, entry(entries, "demo/held.n3pmesh")).unwrap();
     let model = convert(&studio, &request);
-    let Subject::Model(part) = &model.subject else {
+    let Subject::Model(mesh) = &model.subject else {
         panic!("{:?}", model.subject);
     };
-    assert!(model.opened.resolver.get(part).is_some());
+    assert!(model.opened.resolver.get(mesh).is_some());
     let converted = files(&model.package);
-    assert!(converted.iter().any(|file| file.starts_with("demo/body.")));
-    for stem in [
-        "demo/animated.",
-        "demo/second.",
-        "demo/rig.",
-        "demo/grip.",
-        "demo/stray.",
-    ] {
+    assert!(converted.iter().any(|file| file.starts_with("demo/held.")));
+    for stem in ["demo/animated.", "demo/body.", "demo/rig."] {
         assert!(
             !converted.iter().any(|file| file.starts_with(stem)),
             "{stem}: {converted:?}"
@@ -416,6 +520,14 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
         cs_engine::scene::zones_for_release(&zone.opened.resolver, &zone.profile)
             .unwrap()
             .is_some()
+    );
+    // The zone's environment, from the sky file the zones table names, is in the package (the viewport's world load
+    // needs it).
+    let environment = environment_of(&zone.package, *id);
+    assert!(
+        zone.opened.resolver.get(&environment.parse().unwrap()).is_some(),
+        "{environment}: {:?}",
+        files(&zone.package)
     );
 
     // Effects and front-end screens have no preview in S1; nothing was written into the client.
@@ -461,6 +573,7 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
     capture(&gpu, hud.opened, &hud.subject, size);
     capture(&gpu, character.opened.clone(), &character.subject, size);
     capture(&gpu, character.opened, &posed, size);
+    capture(&gpu, part.opened, &part.subject, size);
     capture(&gpu, model.opened, &model.subject, size);
     capture(&gpu, zone.opened, &zone.subject, size);
 }
@@ -503,4 +616,196 @@ fn capture(gpu: &GpuDevice, opened: OpenedPackage, subject: &Subject, size: Pixe
         "{subject:?} after a draw"
     );
     target.read_back().unwrap()
+}
+
+/// A stock table (51g §1) of `columns` (the first a `u32` key, the rest strings) with one row per entry of `rows`.
+fn string_table(columns: usize, rows: &[(u32, &[(usize, &str)])]) -> Vec<u8> {
+    let mut bytes: Vec<u8> = std::iter::once(columns as u32)
+        .chain(std::iter::once(6))
+        .chain(std::iter::repeat_n(7, columns - 1))
+        .chain(std::iter::once(rows.len() as u32))
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for (key, cells) in rows {
+        bytes.extend(key.to_le_bytes());
+        for column in 2..=columns {
+            let text = cells
+                .iter()
+                .find(|(named, _)| *named == column)
+                .map_or("", |(_, text)| text);
+            bytes.extend((text.len() as u32).to_le_bytes());
+            bytes.extend(text.bytes());
+        }
+    }
+    encrypt(&mut bytes);
+    bytes
+}
+
+/// `convert --only uif,ui_table,strings` of `client` into `out`, with `extra` options: the exit code and the report.
+fn convert_layouts(client: &Path, out: &Path, extra: &[&str]) -> (u8, serde_json::Value) {
+    let registry = cs_convert::stock_registry().unwrap();
+    let mut args = vec![
+        "cs-convert".to_owned(),
+        "convert".into(),
+        "--client".into(),
+        client.display().to_string(),
+        "--out".into(),
+        out.display().to_string(),
+        "--only".into(),
+        "uif,ui_table,strings".into(),
+    ];
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    let code = cs_convert::cli::run(&registry, args, &mut Vec::new(), &mut Vec::new());
+    let report = serde_json::from_slice(&fs::read(out.join("report.json")).unwrap()).unwrap();
+    (code, report)
+}
+
+/// The report's error lines for `file`.
+fn errors_of<'a>(report: &'a serde_json::Value, file: &str) -> Vec<&'a str> {
+    report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|error| error["file"] == file)
+        .filter_map(|error| error["reason"].as_str())
+        .collect()
+}
+
+/// CONV-060 (Q-1853): a client whose tables carry the tail `_en` reads its UI table and texts with that tail, and the
+/// report names it; `--client-tail` overrides it, and the UI table then looked for is named with what the client has.
+#[test]
+fn conv_060_a_client_with_its_own_tail_converts_its_ui_table_and_texts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("client");
+    write(
+        &root,
+        "Data/UIs_en.tbl",
+        ui_table(&[(LOGIN, "UI_en\\co_login_en.uif")]),
+    );
+    write(
+        &root,
+        "Data/Texts_en.tbl",
+        string_table(2, &[(1, &[(2, "first")]), (2, &[(2, "second")])]),
+    );
+    write(&root, "UI_en/co_login_en.uif", TOOLTIP);
+    program::write_program(&root);
+
+    let out = temp.path().join("tailed");
+    let (code, report) = convert_layouts(&root, &out, &[]);
+    assert_eq!(code, 0, "{:#}", report["errors"]);
+    assert_eq!(report["client_tail"]["tail"], "_en");
+    assert_eq!(report["client_tail"]["found"], serde_json::json!(["_en"]));
+    assert!(report["client_tail"].get("given").is_none());
+    assert_eq!(report["kinds"]["ui_table"]["converted"], 1);
+    assert_eq!(report["string_rows"]["text_rows"], 2);
+    let windows =
+        registry::read(&fs::read(out.join("ko1534.base").join(registry::ASSET_ID)).unwrap()).unwrap();
+    assert!(windows.get("login").is_some_and(|window| window.layout.is_some()));
+
+    // The stock tail, given: the UI table looked for is missing, and the report names it and what the client has.
+    let out = temp.path().join("given");
+    let (code, report) = convert_layouts(&root, &out, &["--client-tail", "us"]);
+    assert_eq!(code, 1);
+    assert_eq!(report["client_tail"]["tail"], "_us");
+    assert_eq!(report["client_tail"]["given"], true);
+    let errors = errors_of(&report, "data/uis_us.tbl");
+    assert_eq!(errors.len(), 1, "{:#}", report["errors"]);
+    assert!(
+        errors[0].contains("no window registry")
+            && errors[0].contains("missing")
+            && errors[0].contains("data/uis_en.tbl"),
+        "{}",
+        errors[0]
+    );
+    assert!(!out.join("ko1534.base").join(registry::ASSET_ID).exists());
+}
+
+/// CONV-056 (Q-1853): a client whose UI table has another version's column count gets no window registry; a layout
+/// preview then shows the layout alone, through a preview-only one-window registry, and says why, and the HUD
+/// preview fails naming the reason. A client with no UI table at all reports that by name.
+#[test]
+fn conv_056_a_layout_without_a_window_registry_is_shown_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("client");
+    // 145 columns: the key and 144 layout paths, where the 1534 layout has 226.
+    write(
+        &root,
+        "Data/UIs_us.tbl",
+        string_table(
+            145,
+            &[
+                (1, &[(LOGIN - 100, "UI_us\\co_login_us.uif")]),
+                (2, &[(LOGIN - 100, "UI_us\\co_login_us.uif")]),
+            ],
+        ),
+    );
+    write(&root, "UI_us/co_login_us.uif", TOOLTIP);
+    program::write_program(&root);
+    let mut studio = Studio::open(Workspace::open(&temp.path().join("workspace")).unwrap());
+    let registry = cs_convert::stock_registry().unwrap();
+    let id = studio.add_source(SourceKind::Client, &root).unwrap();
+    studio.scan(&registry, &mut |_| {}, &Cancel::default()).unwrap();
+    studio.choose_client(&id).unwrap();
+    assert_eq!(studio.scan_of(&id).unwrap().tail.as_deref(), Some("_us"));
+    let index = studio.index();
+    let entries = index.entries();
+
+    let request = PreviewRequest::for_entry(&studio, entry(entries, "ui_us/co_login_us.uif")).unwrap();
+    let PreviewSubject::Layout { layout } = request.subject.clone() else {
+        panic!("{:?}", request.subject);
+    };
+    let preview = preview::convert(&registry, studio.workspace(), &request);
+    assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+    let why = preview.alone().expect("the layout is shown alone").to_owned();
+    assert!(
+        why.starts_with("data/uis_us.tbl: read: CONV-056: no window registry")
+            && why.contains("145 columns")
+            && why.contains("226"),
+        "{why}"
+    );
+    assert!(preview.report.contains(&why), "{:?}", preview.report);
+    // One line per cause (Q-1855): the CONV-056 line takes the place of the general column check's line.
+    let table_lines: Vec<_> = preview
+        .report
+        .iter()
+        .filter(|line| line.starts_with("data/uis_us.tbl:"))
+        .collect();
+    assert_eq!(table_lines, [&why], "{:?}", preview.report);
+    let Ok(Subject::LayoutWindow { window, .. }) = &preview.subject else {
+        panic!("{:?}", preview.subject);
+    };
+    assert_eq!(window, "co_login_us");
+    let package = preview.package.clone().unwrap();
+    let windows = registry::read(&fs::read(package.join(registry::ASSET_ID)).unwrap()).unwrap();
+    assert_eq!(windows.len(), 1);
+    let shown = &windows["co_login_us"];
+    assert_eq!(shown.layout, Some(registry::WindowLayout::Shared(layout)));
+    assert_eq!(shown.place, registry::Placement::File);
+    assert!(!shown.template && shown.styles.is_empty());
+    // The package opens as the viewer opens one, with its profile.
+    preview::open_package(&package).unwrap();
+
+    // The HUD needs the roles: it fails, naming the reason.
+    let request = PreviewRequest::for_feature(&studio, "hud").unwrap();
+    let hud = preview::convert(&registry, studio.workspace(), &request);
+    assert!(!hud.shown() && hud.alone().is_none());
+    let failed = hud.subject.unwrap_err();
+    assert!(
+        failed.starts_with("The conversion wrote no window registry: data/uis_us.tbl: read: CONV-056"),
+        "{failed}"
+    );
+
+    // No UI table at all: the report names the one looked for.
+    fs::remove_file(root.join("Data/UIs_us.tbl")).unwrap();
+    let (code, report) = convert_layouts(&root, &temp.path().join("none"), &[]);
+    assert_eq!(code, 1);
+    assert_eq!(report["client_tail"]["found"], serde_json::json!([]));
+    let errors = errors_of(&report, "data/uis_us.tbl");
+    assert!(
+        errors.len() == 1
+            && errors[0].contains("missing")
+            && errors[0].contains("the client has no UIs table"),
+        "{:#}",
+        report["errors"]
+    );
 }

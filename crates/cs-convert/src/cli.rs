@@ -117,6 +117,10 @@ struct ConvertArgs {
     /// Read the client as this version instead of the version its files show (CONV-060).
     #[arg(long, value_enum, value_name = "VERSION")]
     client_version: Option<crate::version::ClientVersion>,
+    /// Read the client's tailed tables with this language tail (such as `_en`, or `none` for no tail) instead of
+    /// the tail of its `UIs` table (CONV-060).
+    #[arg(long, value_parser = parse_tail, value_name = "TAIL")]
+    client_tail: Option<String>,
     /// Read the server data as this version instead of the version its schema shows (CONV-060).
     #[arg(long, value_enum, requires = "server", value_name = "VERSION")]
     server_version: Option<crate::version::ClientVersion>,
@@ -379,6 +383,18 @@ fn convert(registry: &Registry, args: ConvertArgs) -> CommandResult {
     convert_package(registry, args).map(|converted| converted.code)
 }
 
+/// `--client-tail`: a language tail (51g §1.1), with or without its `_`, or `none` for no tail.
+fn parse_tail(value: &str) -> Result<String, String> {
+    let name = value.strip_prefix('_').unwrap_or(value).to_ascii_lowercase();
+    if name == "none" {
+        return Ok(String::new());
+    }
+    if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Err("expected a language tail such as _us or _en, or none".into());
+    }
+    Ok(format!("_{name}"))
+}
+
 /// What one `convert` run did.
 struct Converted {
     /// The exit code.
@@ -416,6 +432,9 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
             (2, format!("--server-programs {dir}: {error}").into())
         })?;
     let mut index = client_index(&args.client)?;
+    if let Some(tail) = &args.client_tail {
+        index.set_tail(tail);
+    }
     let out = writer::output_path(&args.out, index.root()).map_err(|error| (2, error))?;
     if let Some((root, _)) = &server_programs {
         writer::check_input_overlap(&out, root, "server programs").map_err(|error| (2, error))?;
@@ -667,6 +686,17 @@ fn verify_output(client: &Path, out: &Path, stdout: &mut impl Write) -> CommandR
 #[cfg(test)]
 mod c7_tests {
     use super::*;
+
+    /// CONV-060 (Q-1853): `--client-tail` takes a tail with or without its `_`, or `none`.
+    #[test]
+    fn client_tail_option_is_a_tail_or_none() {
+        assert_eq!(parse_tail("_en").unwrap(), "_en");
+        assert_eq!(parse_tail("ST").unwrap(), "_st");
+        assert_eq!(parse_tail("none").unwrap(), "");
+        for bad in ["", "_", "e/n", "_e n"] {
+            assert!(parse_tail(bad).is_err(), "{bad}");
+        }
+    }
 
     /// `--name-filter`: the realm owner's `[[row]]` words are read in order; unknown keys and bad rows are refused,
     /// and the CLI exits with code 2 before converting.

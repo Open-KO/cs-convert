@@ -98,7 +98,7 @@ fn run_until(
             if file.class() != FileClass::Data || index.superseded().contains(key) {
                 return None;
             }
-            Some((key, registry.for_file(key)?))
+            Some((key, registry.for_client_file(index, key)?))
         })
         .collect();
     let mut counts: BTreeMap<_, KindCounts> = registry
@@ -124,6 +124,7 @@ fn run_until(
     }
     let mut report = Report::new(options, index.counts(), counts);
     report.packs = index.packs().to_vec();
+    report.client_tail = Some(index.tail_report());
     for reason in report
         .versions
         .iter_mut()
@@ -514,6 +515,10 @@ fn run_until(
             .kinds
             .get(UiTableFormat::KIND)
             .is_some_and(|kind| kind.converted > 0);
+        // CONV-056 (Q-1853): a run asked for the UI table that wrote no window registry says why.
+        if report.options.only.contains(UiTableFormat::KIND) && !emit_windows {
+            layout::report_no_registry(index, &mut report);
+        }
         if emit_front {
             profile::cursors::write(index, &mut report, &mut package)?;
             if report.stopped_early {

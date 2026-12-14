@@ -57,6 +57,7 @@ fn zero(column: Column) -> Cell {
         Column::U32 => Cell::U32(0),
         Column::F32 => Cell::F32(0.0),
         Column::F64 => Cell::F64(0.0),
+        Column::I64 => Cell::I64(0),
         Column::String => text(""),
     }
 }

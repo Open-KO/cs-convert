@@ -2,15 +2,15 @@
 //! client layer names the same one. Below, the number check between the chosen client and server: its errors (server
 //! numbers the client lacks) and notes (client rows the server lacks).
 
-use cs_tool_shell::{Button, List, Rect, Ui};
+use cs_tool_shell::{Button, Rect, Ui};
 
-use super::{Action, Rows, cells, label, note};
+use super::{Action, Rows, cells, grid::LineList, label, note};
 use crate::studio::{Layer, Mismatch, NumberKind, Studio};
 
 pub(crate) struct ChoicesTab {
     layers: Vec<(Layer, Button)>,
     one_client: Button,
-    check: List,
+    pub(crate) check: LineList,
 }
 
 impl ChoicesTab {
@@ -21,7 +21,7 @@ impl ChoicesTab {
                 .map(|layer| (layer, Button::new("none")))
                 .collect(),
             one_client: Button::new("Use one client for every client layer"),
-            check: List::new(Vec::new()),
+            check: LineList::new("choices-check", "Number check", 480.0, Vec::new()),
         }
     }
 
@@ -31,7 +31,7 @@ impl ChoicesTab {
             button.label = studio.choices().get(*layer).unwrap_or("none").to_owned();
         }
         self.check.items = check_lines(studio);
-        self.check.selected = None;
+        self.check.grid.selected = None;
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, rect: Rect, studio: &Studio, actions: &mut Vec<Action>) {

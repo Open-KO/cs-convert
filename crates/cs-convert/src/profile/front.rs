@@ -997,6 +997,7 @@ mod tests {
             client: ClientVersion::Ko1298,
             client_detected: "ko1298".into(),
             client_detail: None,
+            client_says: None,
             server: None,
             server_detected: None,
             columns_absent: BTreeMap::new(),
