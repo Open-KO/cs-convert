@@ -31,6 +31,7 @@ program: it reads program files as data, to find the game's own wording (see
 - [Convert on Windows (PowerShell)](#convert-on-windows-powershell)
 - [Convert from your server's database backup](#convert-from-your-servers-database-backup)
 - [Build from a recipe](#build-from-a-recipe)
+- [Import studio](#import-studio)
 - [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
 - [Options](#options)
 - [Troubleshooting](#troubleshooting)
@@ -460,8 +461,9 @@ ko-neutral-town = true
   backup and its `maps` folder.
 - **`[layers]`:** `front_end`, `hud`, `zones`, `items`, `effects` and `strings` name the client source, and must
   all name the same one; `server` names the server source and may be left out for a client-only conversion.
-- **`[output]`:** `dir` is the folder `--out` takes. `realm`, `channel` and `package` are kept for packing a
-  release and are checked, but `build` does not pack yet.
+- **`[output]`:** `dir` is the folder `--out` takes. `realm` and `channel` name the release `build --pack` makes
+  (see below). `package` may be left out; if given, it must be the package the build writes, `ko1534.base@` and the
+  version of `cs-convert`.
 - **`[options]`:** any `convert` option except `client`, `server`, `out` and `only`, named without the leading
   `--`, with the values `convert` takes: `true` or `false` for an option that takes no value, such as
   `strict = true`; one value for an option that takes one, such as `jobs = 4` or `server-programs = "programs"`; and
@@ -472,6 +474,78 @@ ko-neutral-town = true
 Relative paths are relative to the recipe's folder, in `[options]` too: saved as `~/my-realm.toml`, the example
 reads `~/KnightOnline` and `~/KnightOnline-server` and writes to `~/cs-converted`. An unknown key, an id no source has, or a value `convert` would
 refuse stops `build` with exit code 2 and a message naming it, before anything is written.
+
+### Pack a release in the same run
+
+With `--pack`, `build` also packs the converted package into a release, as `cs-pack build` and `cs-pack release`
+would with the same realm, channel, number and time:
+
+```text
+cs-convert build ~/my-realm.toml --pack --number 1 --created 2026-12-13T00:00:00Z
+```
+
+- The recipe's `[output]` must give `realm` and `channel`, for example `realm = "my-realm"` and `channel = "live"`.
+- The release store is the `store` folder in the output folder. It holds the unsigned release,
+  `channels/<channel>.release`, and its package, as `cs-pack release` leaves them; use it as you would that store.
+- `--number` is the release number, 1 if you leave it out. Give each new release of a channel a higher number.
+- `--created` is the release time in RFC 3339. Without it, `build` takes the time from `SOURCE_DATE_EPOCH` (Unix
+  seconds), as `cs-pack release` does, and stops if that isn't set either.
+- The same recipe, number and time give the same release, byte for byte.
+- `build` packs only a conversion in which no file failed. If any file failed, it writes the package folder and
+  `report.json` as `convert` does, packs nothing, says so, and exits with code 1; fix the failures and build again
+  to pack. If the conversion stopped before writing a package (with `strict`), nothing is packed either.
+- A packing failure exits with code 1 and a message that starts with `packing:`.
+
+## Import studio
+
+The import studio is a window for the same work: see what your client folder and server data hold, choose which
+source each part of the game comes from, preview it, and save or build the recipe.
+
+```text
+cs-convert studio [--workspace <folder>] [--client <folder>]... [--server <folder or .bak>]...
+```
+
+Sources given on the command line are added and scanned when the window opens; you can also add them in the
+window. The studio keeps its scan cache, recipes and previews in its workspace folder (`--workspace`, by default a
+`cs-convert/studio` folder in your user data folder). It only reads your sources: nothing is ever written into them.
+
+The window has six tabs on the left and the preview on the right:
+
+- **Sources:** add a client folder, a server data folder or a database backup (`.bak`) with the system's folder
+  and file dialog, or type its path. Each source shows its kind, path, detected version, size, file count and scan
+  state. **Scan** reads them, with a progress bar and a **Cancel scan** button; scanning again reads only the files
+  that changed.
+- **Index:** every file and server table of the scanned sources in one list, with filters by kind, source and
+  status and a search by name, path or Crescent Siege asset ID. Select an entry and choose **Preview** (or
+  double-click it).
+- **Features:** each game feature (front end, HUD, zones, items, skills, quests and so on) is complete, partial or
+  absent, for the current choices or for one source. A partial feature lists what is missing and which of your
+  other sources has it. The HUD and the zones can be previewed from here.
+- **Choices:** the source of each part of the game (front end, HUD, zones, items, effects, texts and server data).
+  Click a part to move to its next source. Below, the number check between the chosen client and server data: item,
+  monster and NPC numbers the client lacks (errors) and client rows the server data lacks (notes).
+- **Recipe:** the output folder, realm, channel and package, then **Save** and **Load** for recipe files and
+  **Build**. Build runs exactly what `cs-convert build` runs on the current choices; tick the pack box to pack a
+  release as `build --pack` does, with its release number and time.
+- **Report:** what each source's scan found, the last build's `report.json` (errors, warnings and missing
+  references), and the index's unknown and damaged entries.
+
+Layouts, the UI table (for the HUD), characters, models and the zones table have previews. A preview converts only
+the selected file and what it refers to, with `convert`'s own code: a layout with its images, the UI table that
+registers it and the texts; the HUD's windows the same way; a model or character with its parts, textures and clips.
+A zone preview converts the zones table with all its zones, since the table converts them together. The result goes
+into a temporary package in the workspace's `previews` folder, and the preview shows it with the engine's viewport:
+a layout window or the whole HUD at a resolution you choose, a model, a character in its default pose or in each of
+its clips, or a zone from its start position. Drag to turn the camera, drag with the middle button to move it and
+use the wheel to zoom. While the next preview converts and loads, the one before stays shown. If the conversion
+fails, the preview lists its report lines instead.
+
+For now:
+
+- A build takes one client folder: every client part of the game must name the same client source.
+- Effects and front-end screens have no preview yet.
+- The window needs a desktop session. On Linux the folder and file dialog is the desktop portal's
+  (`xdg-desktop-portal`); without one, type the paths instead.
 
 ## Run the result on the Crescent Siege engine
 
@@ -820,6 +894,14 @@ cs-convert build <recipe>
 
 Runs the conversion a recipe describes ([Build from a recipe](#build-from-a-recipe)), with `convert`'s output and
 exit codes.
+
+### `studio`
+
+```text
+cs-convert studio [--workspace <folder>] [--client <folder>]... [--server <folder or .bak>]...
+```
+
+Opens the [import studio](#import-studio). `--client` and `--server` may each be given more than once.
 
 ### `verify`
 

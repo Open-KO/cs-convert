@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 use cs_profile::{MANIFEST_ID, MemorySource, Profile, engine};
@@ -287,7 +288,8 @@ fn mirrored_matrix(stock: stock::Matrix) -> Mat4 {
 
 #[derive(Clone, Default)]
 struct Replay {
-    engine: Rc<RefCell<Vec<u32>>>,
+    /// The engine's draws; its replay must be `Send`.
+    engine: Arc<Mutex<Vec<u32>>>,
     stock: Rc<RefCell<Vec<u32>>>,
     checked: Cell<usize>,
     stream: u32,
@@ -310,7 +312,7 @@ impl Replay {
         let stream = self.stream;
         let bounds = self.engine.clone();
         random.with_replay(move |upper| {
-            let mut bounds = bounds.borrow_mut();
+            let mut bounds = bounds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let index = bounds.len();
             bounds.push(upper.get());
             draw(stream, index, upper.get())
@@ -318,7 +320,10 @@ impl Replay {
     }
 
     fn compare(&self, draws: &stock::Draws<'_>, result: &mut Verification) {
-        let actual = self.engine.borrow();
+        let actual = self
+            .engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expected = self.stock.borrow();
         let from = self.checked.get().min(actual.len()).min(draws.consumed());
         let mismatch =

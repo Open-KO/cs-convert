@@ -121,18 +121,28 @@ impl Index {
     }
 
     pub fn filter(&self, filter: &Filter) -> Vec<&Entry> {
+        self.positions(filter)
+            .into_iter()
+            .map(|position| &self.entries[position])
+            .collect()
+    }
+
+    /// The positions in [`Self::entries`] of the entries `filter` keeps.
+    pub fn positions(&self, filter: &Filter) -> Vec<usize> {
         let text = filter.text.as_deref().map(str::to_lowercase);
         self.entries
             .iter()
-            .filter(|entry| filter.kind.is_none_or(|kind| entry.kind == kind))
-            .filter(|entry| filter.status.is_none_or(|status| entry.status.kind() == status))
-            .filter(|entry| {
+            .enumerate()
+            .filter(|(_, entry)| filter.kind.is_none_or(|kind| entry.kind == kind))
+            .filter(|(_, entry)| filter.status.is_none_or(|status| entry.status.kind() == status))
+            .filter(|(_, entry)| {
                 filter
                     .source
                     .as_deref()
                     .is_none_or(|source| entry.in_source(source))
             })
-            .filter(|entry| text.as_deref().is_none_or(|text| matches_text(entry, text)))
+            .filter(|(_, entry)| text.as_deref().is_none_or(|text| matches_text(entry, text)))
+            .map(|(position, _)| position)
             .collect()
     }
 

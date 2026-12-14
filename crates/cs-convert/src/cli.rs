@@ -5,13 +5,14 @@ use std::{
     ffi::OsString,
     fs,
     io::Write,
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
 };
 
 pub mod audio;
 mod bak;
 pub(crate) mod effects;
+pub(crate) mod pack;
 mod server_maps;
 pub(crate) mod settings;
 #[path = "kinds/sound.rs"]
@@ -45,10 +46,11 @@ enum Command {
     /// Convert a read-only client tree to a folder package.
     Convert(Box<ConvertArgs>),
     /// Convert what a recipe chooses: the same output as `convert` with the recipe's folders and options.
-    Build {
-        /// The recipe file (TOML).
-        recipe: PathBuf,
-    },
+    Build(BuildArgs),
+    /// Open the import studio window: add client folders and server sources, scan them, browse the index and the
+    /// features, choose a source per layer, preview, and save, load or build a recipe. Nothing is written into a
+    /// source.
+    Studio(StudioArgs),
     /// Print the parsed contents of one file as JSON.
     Inspect { file: PathBuf },
     /// Verify numeric equivalence against a converted package.
@@ -66,7 +68,43 @@ enum Command {
 }
 
 #[derive(Args)]
+struct BuildArgs {
+    /// The recipe file (TOML).
+    recipe: PathBuf,
+    /// Also pack the converted package into a release, as `cs-pack build` and `cs-pack release` do: the realm,
+    /// channel and package of the recipe's [output], into the release store `store` in the output folder. Nothing is
+    /// packed when a file failed to convert.
+    #[arg(long)]
+    pack: bool,
+    /// The release number, with --pack.
+    #[arg(long, requires = "pack", default_value = "1", value_name = "N")]
+    number: NonZeroU64,
+    /// The release time in RFC 3339, with --pack, for example 2026-12-13T00:00:00Z. Defaults to
+    /// SOURCE_DATE_EPOCH (Unix seconds).
+    #[arg(long, requires = "pack", value_name = "TIME")]
+    created: Option<String>,
+}
+
+#[derive(Args)]
+struct StudioArgs {
+    /// The studio's folder: its scan cache, recipes and temporary previews. Defaults to a folder in your user data
+    /// folder.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// A client folder to add and scan at start. Repeat to add more.
+    #[arg(long, value_name = "DIR")]
+    client: Vec<PathBuf>,
+    /// A server source to add and scan at start: a CSV export folder, or a full database backup (.bak) or the
+    /// folder holding one. Repeat to add more.
+    #[arg(long, value_name = "DIR|FILE")]
+    server: Vec<PathBuf>,
+}
+
+#[derive(Args)]
 struct ConvertArgs {
+    /// A studio preview's per-entry scope (CONV-056); not on the command line.
+    #[arg(skip)]
+    scope: Option<crate::pipeline::Scope>,
     #[arg(long)]
     client: PathBuf,
     #[arg(long)]
@@ -267,7 +305,8 @@ where
     };
     let result = match cli.command {
         Command::Convert(args) => convert(registry, *args),
-        Command::Build { recipe } => build(registry, &recipe),
+        Command::Build(args) => build(registry, &args),
+        Command::Studio(args) => studio(args),
         Command::Inspect { file } => inspect(registry, &file, stdout)
             .map(|()| 0)
             .map_err(|error| (1, error)),
@@ -286,9 +325,59 @@ where
     }
 }
 
-type CommandResult = Result<u8, (u8, Box<dyn std::error::Error + Send + Sync>)>;
+type CommandError = (u8, Box<dyn std::error::Error + Send + Sync>);
+type CommandResult = Result<u8, CommandError>;
+
+/// A studio preview's conversion (CONV-056): `convert` with these arguments, within `scope`. Returns the exit code.
+pub(crate) fn convert_scoped<I, T>(
+    registry: &Registry,
+    args: I,
+    scope: Option<crate::pipeline::Scope>,
+) -> Result<u8, CommandError>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli =
+        Cli::try_parse_from(args).map_err(|error| (2, error.to_string().trim_end().to_owned().into()))?;
+    let Command::Convert(mut args) = cli.command else {
+        return Err((2, "not a conversion".into()));
+    };
+    args.scope = scope;
+    convert_package(registry, *args).map(|converted| converted.code)
+}
+
+/// Opens the studio window and waits until it is closed.
+fn studio(args: StudioArgs) -> CommandResult {
+    let dir = args
+        .workspace
+        .or_else(crate::studio::Workspace::default_dir)
+        .ok_or_else(|| -> CommandError { (2, "no user data folder: give --workspace".into()) })?;
+    let workspace = crate::studio::Workspace::open(&dir)
+        .map_err(|error| -> CommandError { (1, format!("workspace {}: {error}", dir.display()).into()) })?;
+    // The window keeps a registry of its own for its scans, previews and builds.
+    let registry =
+        crate::stock_registry().map_err(|error| -> CommandError { (1, error.to_string().into()) })?;
+    crate::studio::window::run(registry, workspace, &args.client, &args.server)
+        .map(|()| 0)
+        .map_err(|error| (1, error.into()))
+}
 
 fn convert(registry: &Registry, args: ConvertArgs) -> CommandResult {
+    convert_package(registry, args).map(|converted| converted.code)
+}
+
+/// What one `convert` run did.
+struct Converted {
+    /// The exit code.
+    code: u8,
+    /// The output folder, resolved.
+    out: PathBuf,
+    /// Whether the run wrote a package (a run that `--strict` stopped writes only its report).
+    wrote_package: bool,
+}
+
+fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, CommandError> {
     let only: BTreeSet<_> = args.only.into_iter().collect();
     if let Some(kind) = only.iter().find(|kind| {
         !(registry.has_kind(kind) || registry.cover_all_by_default && *kind == crate::zone::KIND)
@@ -369,26 +458,72 @@ fn convert(registry: &Registry, args: ConvertArgs) -> CommandResult {
         ko_pvp_everywhere: args.ko_pvp_everywhere,
         name_filter,
         program_texts,
+        scope: args.scope,
     };
     let (package, report) =
         pipeline::run(&index, registry, args.jobs, options, server).map_err(|error| (1, error))?;
     writer::write(&out, package, &report).map_err(|error| (1, error))?;
-    Ok(u8::from(
-        !report.errors.is_empty()
-            || report.options.strict && report.server.as_ref().is_some_and(|server| server.has_errors()),
-    ))
+    Ok(Converted {
+        code: u8::from(
+            !report.errors.is_empty()
+                || report.options.strict && report.server.as_ref().is_some_and(|server| server.has_errors()),
+        ),
+        out,
+        wrote_package: !report.stopped_early,
+    })
 }
 
-/// CONV-057: a recipe stands for one `convert` command line, which runs as `convert` itself would run it.
-fn build(registry: &Registry, recipe: &Path) -> CommandResult {
-    let recipe = crate::studio::Recipe::load(recipe).map_err(|error| (2, error.into()))?;
+/// CONV-057: a recipe stands for one `convert` command line, which runs as `convert` itself would run it; with
+/// `--pack`, the package it writes is then packed into a release.
+fn build(registry: &Registry, args: &BuildArgs) -> CommandResult {
+    let recipe = crate::studio::Recipe::load(&args.recipe).map_err(|error| (2, error.into()))?;
+    let pack = args
+        .pack
+        .then(|| pack::Release::from_recipe(&recipe, args.number, args.created.as_deref()))
+        .transpose()
+        .map_err(|error| (2, error.into()))?;
+    build_recipe(registry, &recipe, pack.as_ref())
+}
+
+/// CONV-057: builds a recipe as `cs-convert build` does, and with `pack` packs the package into a release. The
+/// studio's build calls this too, so both write the same bytes.
+pub(crate) fn build_recipe(
+    registry: &Registry,
+    recipe: &crate::studio::Recipe,
+    pack: Option<&pack::Release>,
+) -> CommandResult {
     let args = recipe.convert_args().map_err(|error| (2, error.into()))?;
+    if let Some(pack) = pack {
+        pack.check_store(recipe).map_err(|error| (2, error.into()))?;
+    }
     let cli =
         Cli::try_parse_from(args).map_err(|error| (2, error.to_string().trim_end().to_owned().into()))?;
     let Command::Convert(args) = cli.command else {
         return Err((2, "the recipe did not give a conversion".into()));
     };
-    convert(registry, *args)
+    let jobs = args.jobs;
+    let converted = convert_package(registry, *args)?;
+    let Some(pack) = pack else {
+        return Ok(converted.code);
+    };
+    if !converted.wrote_package {
+        return Err((
+            converted.code.max(1),
+            "not packed: the conversion stopped before writing a package (see report.json)".into(),
+        ));
+    }
+    // CONV-057 (Q-1815): a release with failed files would reach players without them.
+    if converted.code != 0 {
+        return Err((
+            converted.code,
+            "not packed: some files failed to convert (see report.json). The package folder and report.json are \
+             written as convert writes them; fix the failures and build again to pack"
+                .into(),
+        ));
+    }
+    pack.pack(&converted.out, jobs)
+        .map_err(|error| (1, format!("packing: {error}").into()))?;
+    Ok(converted.code)
 }
 
 fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatResult<()> {

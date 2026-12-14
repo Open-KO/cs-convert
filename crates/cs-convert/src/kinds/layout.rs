@@ -752,6 +752,30 @@ impl Format for UiTableFormat {
 #[path = "layout/windows.rs"]
 mod windows;
 
+/// CONV-056: the layouts the UI table names for the HUD's windows (the engine's HUD roles), for a preview of the HUD.
+pub(crate) fn hud_layouts(index: &ClientIndex) -> FormatResult<Vec<String>> {
+    let Ok(file) = index.open(UI_TABLE) else {
+        return Ok(Vec::new());
+    };
+    let table = UiTable::read(file)?;
+    let roles: BTreeSet<&str> = cs_profile::engine::hud::WindowRole::ALL
+        .iter()
+        .map(|role| role.name())
+        .collect();
+    let paths: BTreeSet<String> = table
+        .rows
+        .iter()
+        .flat_map(|row| {
+            (2..=COLUMN_COUNT)
+                .filter(|&column| windows::window_name(column).is_some_and(|name| roles.contains(name)))
+                .filter_map(move |column| row.path(column))
+        })
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(paths.into_iter().collect())
+}
+
 pub(crate) use windows::unconverted_file;
 use windows::window_registry;
 

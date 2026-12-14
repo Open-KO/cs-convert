@@ -14,9 +14,14 @@ workspace = true
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 cs-formats.workspace = true
+cs-pack.workspace = true
 cs-pack-core.workspace = true
+cs-platform.workspace = true
 cs-profile.workspace = true
+cs-render.workspace = true
 cs-script.workspace = true
+cs-tool-shell.workspace = true
+cs-viewer.workspace = true
 cs-world.workspace = true
 directories = "6.0.0"
 encoding_rs = "=0.8.35"
@@ -25,11 +30,17 @@ ko-eval = { path = "../ko-eval" }
 ko-formats = { path = "../ko-formats" }
 mssql-bak = { path = "../mssql-bak" }
 rayon = "1.12.0"
+# The native folder and file dialog: the desktop portal on Linux, the system dialog on Windows.
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 toml = "1.2.3"
+
+[dev-dependencies]
+cs-engine.workspace = true
+cs-ui.workspace = true
 
 [[test]]
 name = "external"

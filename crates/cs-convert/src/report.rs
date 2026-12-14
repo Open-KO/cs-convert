@@ -35,6 +35,9 @@ pub struct RunOptions {
     /// The game's own wording found in the user's program files (`program_text`).
     #[serde(skip)]
     pub(crate) program_texts: std::sync::Arc<crate::program_text::ProgramTexts>,
+    /// CONV-056 (Q-1816): a preview's per-entry scope; never set by `convert`.
+    #[serde(skip)]
+    pub(crate) scope: Option<crate::pipeline::Scope>,
 }
 
 #[derive(Debug, Default, Serialize)]

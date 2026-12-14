@@ -10,12 +10,15 @@ mod choices;
 mod detect;
 mod expand;
 mod features;
+pub mod picker;
+pub mod preview;
 mod recipe;
 mod record;
 mod scan;
 mod source;
 #[cfg(test)]
 mod tests;
+pub mod window;
 
 use std::{
     fmt, fs, io,
@@ -270,6 +273,39 @@ impl Studio {
             }));
         }
         self.choices.set(layer, source);
+        Ok(())
+    }
+
+    /// Clears the choice of `layer`.
+    pub fn clear_choice(&mut self, layer: Layer) {
+        self.choices.clear(layer);
+    }
+
+    /// Takes a recipe's sources and choices (CONV-057): sources the recipe does not list are removed with their
+    /// scans, and the recipe's are added under its ids. A source whose folder or file is missing is refused, and
+    /// the studio is left as it was.
+    pub fn load_recipe(&mut self, recipe: &Recipe) -> Result<(), StudioError> {
+        let mut loaded = Self {
+            workspace: self.workspace.clone(),
+            sources: Vec::new(),
+            scans: Vec::new(),
+            choices: Choices::default(),
+            cache: self.cache.clone(),
+            features: self.features.clone(),
+        };
+        for source in &recipe.sources {
+            loaded.add_source_with_id(&source.id, source.kind, &source.path)?;
+        }
+        for (layer, source) in recipe.layers.iter() {
+            loaded.choose(layer, source)?;
+        }
+        loaded.scans = self
+            .scans
+            .iter()
+            .filter(|scan| loaded.sources.contains(&scan.source))
+            .cloned()
+            .collect();
+        *self = loaded;
         Ok(())
     }
 

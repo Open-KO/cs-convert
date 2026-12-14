@@ -14,9 +14,16 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-# The Crescent Siege engine, release 0.1.5 (the commit of its public tag v0.1.5).
-cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", rev = "8118e901b6bfd869973eb3ad9e741e2133f845ab" }
-cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", rev = "8118e901b6bfd869973eb3ad9e741e2133f845ab" }
-cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", rev = "8118e901b6bfd869973eb3ad9e741e2133f845ab" }
-cs-world = { git = "https://github.com/crescentsiege/crescentsiege", rev = "8118e901b6bfd869973eb3ad9e741e2133f845ab" }
-cs-script = { git = "https://github.com/crescentsiege/crescentsiege", rev = "8118e901b6bfd869973eb3ad9e741e2133f845ab" }
+# The Crescent Siege engine, at the commit this converter is built against.
+cs-engine = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-pack = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-platform = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-render = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-world = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-script = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-tool-shell = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-ui = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }
+cs-viewer = { git = "https://github.com/crescentsiege/crescentsiege", rev = "a2bc32e045df26c5b9d7a509618af353ee1549f3" }

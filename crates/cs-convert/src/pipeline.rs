@@ -35,6 +35,17 @@ use crate::{
 // first error in this order, even if some peers have already finished.
 const BATCH_SIZE: usize = 64;
 
+/// CONV-056 (Q-1816): a preview's scope, per entry rather than per kind. The walk starts from `entries` and follows
+/// everything they refer to; the roots of the `context` kinds (the UI table, the text tables) are read and converted
+/// but their references are not followed, so the registry and texts come with the entry without every layout they
+/// name. With `hud`, the entries also take the layouts of the HUD's windows. `--only`'s kinds still apply.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub(crate) entries: BTreeSet<String>,
+    pub(crate) hud: bool,
+    pub(crate) context: Vec<&'static str>,
+}
+
 pub(crate) fn run(
     index: &ClientIndex,
     registry: &Registry,
@@ -206,6 +217,30 @@ fn run_until(
             }
         }
     }
+    // CONV-056: a preview's scope replaces the roots.
+    let mut context = BTreeSet::new();
+    if let Some(scope) = report.options.scope.clone() {
+        let mut entries = scope.entries;
+        if scope.hud {
+            entries.extend(layout::hud_layouts(index)?);
+        }
+        let entries: BTreeSet<_> = entries
+            .iter()
+            .filter_map(|reference| data_key(index, reference))
+            .collect();
+        context = registry
+            .formats()
+            .filter(|format| scope.context.contains(&format.kind()))
+            .flat_map(|format| format.roots(index))
+            .filter_map(|reference| data_key(index, &reference))
+            .filter(|key| !entries.contains(key))
+            .collect();
+        root_references = entries
+            .iter()
+            .chain(&context)
+            .map(|key| (*key).to_owned())
+            .collect();
+    }
     let roots: BTreeSet<_> = root_references
         .iter()
         .filter_map(|reference| data_key(index, reference))
@@ -213,7 +248,7 @@ fn run_until(
     let discovery = if report.stopped_early {
         Discovery::default()
     } else {
-        discover(index, &pool, &inputs, &roots, &mut report)
+        discover(index, &pool, &inputs, &roots, &context, &mut report)
     };
     report_missing(
         index,
@@ -557,6 +592,7 @@ fn discover<'a>(
     pool: &ThreadPool,
     inputs: &Inputs<'a>,
     roots: &BTreeSet<&'a str>,
+    context: &BTreeSet<&'a str>,
     report: &mut Report,
 ) -> Discovery {
     let mut discovery = Discovery::default();
@@ -629,12 +665,15 @@ fn discover<'a>(
                                 reason: reason.clone(),
                             });
                         }
-                        pending.extend(
-                            parsed
-                                .references
-                                .iter()
-                                .filter_map(|reference| data_key(index, reference)),
-                        );
+                        // A preview's context files are read for themselves only (CONV-056).
+                        if !context.contains(key) {
+                            pending.extend(
+                                parsed
+                                    .references
+                                    .iter()
+                                    .filter_map(|reference| data_key(index, reference)),
+                            );
+                        }
                         discovery.parsed.insert(key.to_owned(), parsed);
                     }
                     Err(error) => {

@@ -113,7 +113,9 @@ pub(crate) fn write(
             }
             let text = if row.id == DATE_TEMPLATE {
                 escape_braces(&text)
-            } else if let Some((expected, names)) = controls::text_arguments(row.id) {
+            } else if let Some((expected, names)) =
+                controls::text_arguments(row.id).or_else(|| mail_text_arguments(row.id))
+            {
                 bound_text(row.id, &text, expected, names, report)
             } else {
                 // KOP-175 and SKC-090 name the formatted skill and reset-message arguments.
@@ -187,7 +189,6 @@ pub(crate) fn write(
                     (_, 11518) => Some(&["name"]),
                     (_, 11519) => Some(&["reporter"]),
                     (_, 11521) => Some(&["date"]),
-                    (_, 12401) => Some(&["subject"]),
                     (_, 6501 | 6506 | 2733) => Some(&["cost"]),
                     (_, 2736) => Some(&["count", "max"]),
                     (_, 6089) => Some(&["amount"]),
@@ -690,6 +691,20 @@ const TOOLTIP_REQUIREMENT_TEXTS: [u32; 5] = [4544, 4543, 4538, 4540, 4537];
 /// KOP-127: the texts `tooltip_extra` names without arguments (line 7's speeds, line 35's grade 4), and line 11's
 /// weight and the title lines 19 and 20, bound above.
 const TOOLTIP_PART_OTHER_TEXTS: [u32; 10] = [4502, 4503, 4504, 4505, 4506, 4564, 4582, 4553, 4545, 4559];
+
+/// MAP-604 (CSC-130 to CSC-135, Q-1821): the 1534 profile's mail strings, each `%d` and `%s` in order to the CSC
+/// key's placeholder. `notice_subject` and `reply_subject` share 12401, as stock does.
+fn mail_text_arguments(id: u32) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match id {
+        12400 => (&["%d"], &["days"]),
+        12401 => (&["%s"], &["subject"]),
+        12402 => (&["%d", "%d"], &["page", "pages"]),
+        12403 | 12406 => (&["%s"], &["name"]),
+        12407 => (&["%d"], &["amount"]),
+        12419 => (&["%d", "%d"], &["count", "max"]),
+        _ => return None,
+    })
+}
 
 fn bound_text(id: u32, text: &str, expected: &[&str], names: &[&str], report: &mut Report) -> String {
     if !printf_placeholders(text)
@@ -2926,6 +2941,47 @@ mod tests {
             text("ko.text.12405"),
             "Synthetic {yy:int:02}/{month:int:02}/{day:int:02}"
         );
+    }
+
+    // MAP-604 (CSC-130 to CSC-135, Q-1821): the mail strings' `%d` and `%s` take the CSC names in order, and a
+    // count that doesn't match is reported as MAP-221's.
+    #[test]
+    fn map_604_mail_strings_name_their_placeholders() {
+        let (package, report) = convert_texts(
+            &[
+                (12400, "Synthetic %d"),
+                (12401, "Synthetic: %s"),
+                (12402, "%d of %d"),
+                (12403, "From %s"),
+                (12406, "%s"),
+                (12407, "Cost %d"),
+                (12419, "Synthetic %d/%d"),
+            ],
+            &[],
+            true,
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let text = |id: &str| table.get(id).unwrap().to_owned();
+        assert_eq!(text("ko.text.12400"), "Synthetic {days}");
+        assert_eq!(text("ko.text.12401"), "Synthetic: {subject}");
+        assert_eq!(text("ko.text.12402"), "{page} of {pages}");
+        assert_eq!(text("ko.text.12403"), "From {name}");
+        assert_eq!(text("ko.text.12406"), "{name}");
+        assert_eq!(text("ko.text.12407"), "Cost {amount}");
+        assert_eq!(text("ko.text.12419"), "Synthetic {count}/{max}");
+        assert!(report.warnings.iter().all(|w| !w.reason.starts_with("MAP-221")));
+
+        for (id, row) in [(12402, "Page %d"), (12407, "Cost %s")] {
+            let (package, report) = convert_texts(&[(id, row)], &[], true, Package::default());
+            let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+            let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+            let text = table.get(&format!("ko.text.{id}")).unwrap();
+            assert!(!text.contains('%') && !text.contains('{'), "{text}");
+            let reason = format!("MAP-221: text row {id} has unexpected placeholders");
+            assert!(report.warnings.iter().any(|w| w.reason == reason), "{id}");
+        }
     }
 
     // MAP-569 (Q11): the party board's automatic-entry refusal prints text 15410.

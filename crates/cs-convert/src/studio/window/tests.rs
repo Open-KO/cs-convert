@@ -1,0 +1,422 @@
+//! The studio window's logic without a display: its actions on the model, its tabs' state, the recipe round trip,
+//! the window's build against `cs-convert build`, and frames drawn headless.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use cs_tool_shell::{Context, HeadlessPlatform, Theme, ToolApp};
+use cs_ui::{draw::UiDrawList, input::UiInput};
+
+use super::*;
+use crate::studio::tests::{export, fingerprinted_client};
+
+fn window(root: &Path) -> StudioWindow {
+    let workspace = Workspace::open(&root.join("workspace")).unwrap();
+    StudioWindow::new(
+        Studio::open(workspace),
+        Arc::new(crate::stock_registry().unwrap()),
+    )
+}
+
+/// Every file under `root` with its bytes.
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    files
+}
+
+/// A synthetic client and server export.
+fn sources(root: &Path) -> (PathBuf, PathBuf) {
+    let (client, server) = (root.join("client"), root.join("server"));
+    fingerprinted_client(&client);
+    export(&server, &[1000], &[(7, 100)], &[(20, 100)]);
+    (client, server)
+}
+
+/// The synthetic sources, added and scanned through the window.
+fn scanned(root: &Path) -> (StudioWindow, String, String) {
+    let (client, server) = sources(root);
+    add_and_scan(root, client, server)
+}
+
+fn add_and_scan(root: &Path, client: PathBuf, server: PathBuf) -> (StudioWindow, String, String) {
+    let mut window = window(root);
+    window.apply(Action::AddSource(SourceKind::Client, client.clone()));
+    window.apply(Action::AddSource(SourceKind::Server, server.clone()));
+    let ids: Vec<String> = window
+        .studio
+        .sources()
+        .iter()
+        .map(|source| source.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 2, "{}", window.status.text());
+    assert!(
+        ids.iter()
+            .all(|id| window.scan_states[id] == ScanState::NotScanned)
+    );
+    window.apply(Action::Scan);
+    assert!(window.scanning());
+    window.wait_for_scan();
+    assert!(!window.scanning());
+    (window, ids[0].clone(), ids[1].clone())
+}
+
+/// CONV-050 to CONV-055 and CONV-058: adding and scanning sources, the index's filters and search, the features,
+/// the choices and the number check, the report, and removing a source; nothing is written into a source.
+#[test]
+fn conv_050_the_window_drives_the_studio_model() {
+    let temp = tempfile::tempdir().unwrap();
+    let (client_dir, server_dir) = sources(temp.path());
+    let before = files(temp.path());
+    let (mut window, client, server) = add_and_scan(temp.path(), client_dir, server_dir);
+    for id in [&client, &server] {
+        assert_eq!(
+            window.scan_states[id],
+            ScanState::Scanned,
+            "{}",
+            window.status.text()
+        );
+    }
+    let rows = sources::SourcesTab::rows(&window.studio, &window.scan_states);
+    assert_eq!(rows[0][1], "client");
+    assert_eq!(rows[0][3], "ko1534");
+    assert_eq!(
+        rows[0][5],
+        window.studio.scan_of(&client).unwrap().files.len().to_string()
+    );
+    assert_eq!(rows[1][6], "scanned");
+
+    // CONV-053: the index lists the catalogue; a search and the source filter narrow it.
+    let total = window.catalogue.entries().len();
+    assert!(total > 0);
+    assert_eq!(window.index.rows.positions.len(), total);
+    window.index.search.set_text("item_org");
+    window.index.apply(&window.catalogue);
+    let found = &window.index.rows.positions;
+    assert!(!found.is_empty() && found.len() < total);
+    assert!(
+        found
+            .iter()
+            .all(|&at| window.catalogue.entries()[at].name.contains("item_org"))
+    );
+    window.index.table.selected = Some(0);
+    assert_eq!(window.index.selected(), Some(found[0]));
+    window.index.search.set_text("");
+    window.index.apply(&window.catalogue);
+
+    // CONV-055: one client for every client layer and a server; the number check lists its errors and notes.
+    window.apply(Action::ChooseClient(client.clone()));
+    window.apply(Action::Choose(Layer::Server, server.clone()));
+    assert_eq!(window.studio.choices().complete_client(), Ok(client.as_str()));
+    let check = choices::check_lines(&window.studio);
+    assert!(
+        check[0].starts_with("Compared 1 items, 1 monsters and 1 NPCs"),
+        "{check:?}"
+    );
+    assert!(check.iter().any(|line| line.starts_with("error:")), "{check:?}");
+    window.apply(Action::Choose(Layer::Server, client.clone()));
+    assert!(
+        window.status.text().contains("server"),
+        "{}",
+        window.status.text()
+    );
+    assert_eq!(window.studio.choices().server(), Some(server.as_str()));
+
+    // CONV-054: the features of the choices, then of the client alone; a missing need names its suppliers.
+    let states = window.features.states.clone().unwrap();
+    assert_eq!(states.len(), window.studio.features().features.len());
+    window.features.view = Some(client.clone());
+    window.features.refresh(&window.studio);
+    let partial = window
+        .features
+        .states
+        .as_ref()
+        .unwrap()
+        .iter()
+        .position(|state| !state.missing.is_empty())
+        .unwrap();
+    window.features.table.selected = Some(partial);
+    let missing = window.features.missing_lines(&window.studio);
+    assert!(
+        missing.iter().all(|line| line.starts_with("missing ")),
+        "{missing:?}"
+    );
+
+    // CONV-058: the report has each source's scan.
+    window.refresh();
+    let report = report::lines(&window.studio, &window.catalogue, None);
+    assert!(
+        report
+            .iter()
+            .any(|line| line.starts_with(&format!("Source {client} (client)")))
+    );
+    assert!(report.iter().any(|line| line.contains("version ko1534")));
+
+    // Removing a source drops its choices and its rows.
+    window.apply(Action::RemoveSource(server.clone()));
+    assert!(window.studio.source(&server).is_none());
+    assert_eq!(window.studio.choices().server(), None);
+    assert!(!window.scan_states.contains_key(&server));
+
+    // Only the workspace was written.
+    let after = files(temp.path());
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes));
+    }
+    assert!(
+        after
+            .keys()
+            .filter(|path| !before.contains_key(*path))
+            .all(|path| path.starts_with("workspace")),
+        "{:?}",
+        after.keys().collect::<Vec<_>>()
+    );
+}
+
+/// CONV-057: a recipe saved from the window loads back into a new window with the same sources, choices and
+/// output, and saves again to the same file.
+#[test]
+fn conv_057_the_recipe_round_trips_through_the_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut window, client, server) = scanned(temp.path());
+    window.apply(Action::ChooseClient(client.clone()));
+    window.apply(Action::Choose(Layer::Server, server.clone()));
+    let out = temp.path().join("out");
+    window.recipe.out.set_text(out.display().to_string());
+    window.recipe.realm.set_text("my-realm");
+    window.recipe.channel.set_text("live");
+    let path = temp.path().join("recipes/first.toml");
+    window.apply(Action::SaveRecipe(path.clone()));
+    assert!(path.is_file(), "{}", window.status.text());
+    let saved = Recipe::load(&path).unwrap();
+    assert_eq!(saved.output.dir, out);
+    assert_eq!(saved.output.realm.as_deref(), Some("my-realm"));
+
+    // A window on another workspace, with an unrelated source that the recipe replaces.
+    let mut loaded = window_at(temp.path(), "second");
+    let other = temp.path().join("other");
+    fingerprinted_client(&other);
+    loaded.apply(Action::AddSource(SourceKind::Client, other));
+    loaded.apply(Action::LoadRecipe(path.clone()));
+    assert_eq!(
+        loaded.studio.sources(),
+        window.studio.sources(),
+        "{}",
+        loaded.status.text()
+    );
+    assert_eq!(loaded.studio.choices(), window.studio.choices());
+    assert_eq!(loaded.recipe.out.text(), out.display().to_string());
+    assert_eq!(loaded.recipe.channel.text(), "live");
+    assert!(
+        loaded
+            .studio
+            .sources()
+            .iter()
+            .all(|source| loaded.scan_states[&source.id] == ScanState::NotScanned)
+    );
+    let again = temp.path().join("recipes/second.toml");
+    loaded.apply(Action::SaveRecipe(again.clone()));
+    assert_eq!(fs::read(&again).unwrap(), fs::read(&path).unwrap());
+
+    // A missing recipe is refused and changes nothing.
+    loaded.apply(Action::LoadRecipe(temp.path().join("missing.toml")));
+    assert!(loaded.status.text().starts_with("Not loaded"));
+    assert_eq!(loaded.studio.choices(), window.studio.choices());
+}
+
+fn window_at(root: &Path, name: &str) -> StudioWindow {
+    let workspace = Workspace::open(&root.join(name)).unwrap();
+    StudioWindow::new(
+        Studio::open(workspace),
+        Arc::new(crate::stock_registry().unwrap()),
+    )
+}
+
+/// CONV-057: the window's build is `cs-convert build`: the same package and report from the same recipe; packing
+/// takes the same release number and time, and refuses the same settings before converting.
+#[test]
+fn conv_057_the_window_builds_what_cs_convert_build_builds() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    let mut window = window(temp.path());
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+
+    // The window's build of the current choices, and `cs-convert build` of the recipe the window saves.
+    let (window_out, cli_out) = (temp.path().join("window"), temp.path().join("cli"));
+    window.recipe.out.set_text(window_out.display().to_string());
+    window.recipe.realm.set_text("my-realm");
+    window.recipe.channel.set_text("live");
+    window.recipe.number.set_text("2");
+    window.recipe.created.set_text("2026-01-02T03:04:05Z");
+    window.apply(Action::Build);
+    assert!(window.building(), "{}", window.status.text());
+    window.wait_for_build();
+    let built = window.last_build.clone().unwrap();
+    assert_eq!(built.output, window_out);
+    let recipe = temp.path().join("cli.toml");
+    let mut output = window.recipe.output().unwrap();
+    output.dir = cli_out.clone();
+    window.studio.save_recipe(&recipe, output, Vec::new()).unwrap();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = crate::cli::run(
+        &crate::stock_registry().unwrap(),
+        ["cs-convert".into(), "build".into(), recipe.into_os_string()],
+        &mut stdout,
+        &mut stderr,
+    );
+    let package = |out: &Path| files(&out.join(crate::writer::PACKAGE_NAME));
+    assert_eq!(built.result, Ok(code), "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(package(&window_out), package(&cli_out));
+    assert_eq!(
+        crate::studio::preview::report_lines(&window_out.join("report.json")),
+        crate::studio::preview::report_lines(&cli_out.join("report.json"))
+    );
+    let report = report::lines(&window.studio, &window.catalogue, window.last_build.as_ref());
+    assert!(report.iter().any(|line| line.starts_with("Last build: ")));
+
+    // Packing settings: the window takes the release number and time `build --pack` takes, and refuses what it
+    // refuses before converting. (T-CONV-09 packs through the same function.)
+    let recipe = window
+        .studio
+        .recipe(window.recipe.output().unwrap(), Vec::new())
+        .unwrap();
+    window.recipe.pack.checked = true;
+    assert!(window.recipe.pack_release(&recipe).unwrap().is_some());
+    window.recipe.number.set_text("0");
+    assert!(
+        window
+            .recipe
+            .pack_release(&recipe)
+            .unwrap_err()
+            .contains("release number")
+    );
+    let unpacked = temp.path().join("unpacked");
+    window.recipe.out.set_text(unpacked.display().to_string());
+    window.apply(Action::Build);
+    assert!(!window.building());
+    assert!(
+        window.status.text().starts_with("Not built"),
+        "{}",
+        window.status.text()
+    );
+    window.recipe.number.set_text("2");
+    window.recipe.realm.set_text("");
+    window.apply(Action::Build);
+    assert!(!window.building());
+    assert!(window.status.text().contains("realm"), "{}", window.status.text());
+    assert!(!unpacked.exists());
+}
+
+/// CONV-056: what has a preview, and a failed preview conversion shows its report lines.
+#[test]
+fn conv_056_previews_without_a_display() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut window, client, _) = scanned(temp.path());
+    window.apply(Action::PreviewFeature("hud".into()));
+    assert!(!window.previewing());
+    assert!(window.status.text().contains("Choose a client source first"));
+    window.apply(Action::ChooseClient(client));
+
+    let table = window
+        .catalogue
+        .entries()
+        .iter()
+        .position(|entry| entry.format == "tbl")
+        .unwrap();
+    window.apply(Action::PreviewEntry(table));
+    assert!(!window.previewing());
+    assert!(
+        window.status.text().contains("has no preview"),
+        "{}",
+        window.status.text()
+    );
+
+    // The synthetic client's UI table names no layout, so the HUD preview's package has no HUD window.
+    window.apply(Action::PreviewFeature("hud".into()));
+    assert!(window.previewing(), "{}", window.status.text());
+    window.wait_for_preview();
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(!preview.shown());
+    assert!(!window.preview.report_lines().is_empty());
+    assert_eq!(window.status.level(), cs_tool_shell::StatusLevel::Error);
+    let first = preview.package.clone();
+
+    // A pane opening a package is loading until its viewport has loaded the subject in the background, and shows no
+    // problem meanwhile; cleared, it shows nothing.
+    let mut pane = preview::PreviewPane::new();
+    assert!(!pane.loading());
+    let hud = cs_viewer::Subject::HudSet {
+        set: None,
+        ui_scale: None,
+    };
+    pane.open(first.as_deref().unwrap(), hud);
+    assert!(pane.loading());
+    assert_eq!(pane.problem(), None);
+    pane.clear();
+    assert!(!pane.loading());
+
+    // A second preview replaces the first one's folder.
+    window.apply(Action::PreviewFeature("zones".into()));
+    window.wait_for_preview();
+    let folders = fs::read_dir(crate::studio::preview::previews_dir(window.studio.workspace()))
+        .unwrap()
+        .count();
+    assert!(folders <= 1, "{folders}");
+    if let Some(first) = first {
+        assert!(!first.exists());
+    }
+}
+
+/// CONV-050: every tab and the preview side draw headless, before and after a scan.
+#[test]
+fn conv_050_every_tab_draws_without_a_display() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut context = Context::new(Theme::neutral()).unwrap();
+    let mut platform = HeadlessPlatform::default();
+    let mut frame = |window: &mut StudioWindow| {
+        for tab in 0..6 {
+            window.tabs.selected = tab;
+            let mut list = UiDrawList::default();
+            context.frame(
+                &mut list,
+                &UiInput::default(),
+                [1280.0, 800.0],
+                1.0,
+                &mut platform,
+                |ui| window.frame(ui),
+            );
+        }
+    };
+    let mut empty = window(temp.path());
+    frame(&mut empty);
+    let (mut scanned, client, _) = scanned(&temp.path().join("scanned"));
+    scanned.apply(Action::ChooseClient(client));
+    scanned.recipe.pack.checked = true;
+    frame(&mut scanned);
+    assert!(
+        scanned.status.text().starts_with("Scan finished"),
+        "{}",
+        scanned.status.text()
+    );
+}

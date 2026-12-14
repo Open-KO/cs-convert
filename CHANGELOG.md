@@ -6,8 +6,22 @@
   folder, the server data, the output folder and the `convert` options. It writes exactly what `convert` writes with
   the same folders and options. Its `[options]` take any `convert` option except `client`, `server`, `out` and
   `only`, by name without the leading `--`; relative paths are relative to the recipe's folder. An unknown key, an
-  unknown source id or a value `convert` refuses stops it with exit code 2 and a message naming it. Packing a release
-  from the recipe is not available yet. See "Build from a recipe" in the README.
+  unknown source id or a value `convert` refuses stops it with exit code 2 and a message naming it. See "Build from a
+  recipe" in the README.
+- **Pack a release from a recipe.** `cs-convert build <recipe> --pack` also packs the converted package into a release
+  of the recipe's `[output]` realm and channel, in the `store` folder of the output folder: the same store as
+  `cs-pack build` and `cs-pack release` with the same release number (`--number`, 1 by default) and time
+  (`--created`, or `SOURCE_DATE_EPOCH`). No separate `cs-pack` program is needed for this step. It packs only a
+  conversion in which no file failed: otherwise the package folder and report are written as `convert` writes them,
+  nothing is packed, and `build` says so and exits with code 1.
+- **Import studio window.** `cs-convert studio` opens a window to add client folders, server data folders and
+  database backups, scan them with progress and cancel, browse one index of every file and table with filters and
+  search, see which game features each source and the current choices supply, choose a source for each part of the
+  game with the item, monster and NPC number check, and save, load and build recipes (with packing as an option). It
+  never writes into a source. Previews convert only the selected file and what it refers to into the studio's
+  workspace and show a layout window, the whole HUD at a chosen resolution, a model, a character with a clip, or a
+  zone, in the engine's viewport. A build takes one client folder for now, and effects and front-end screens have no
+  preview yet. See "Import studio" in the README.
 
 ## 0.1.5
 

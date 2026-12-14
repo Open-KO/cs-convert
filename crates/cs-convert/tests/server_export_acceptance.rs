@@ -3443,4 +3443,123 @@ fn t_conv_09_a_studio_recipe_builds_what_convert_writes() {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(stderr.contains("no source has the id \"elsewhere\""), "{stderr}");
     check(output, 2);
+
+    // With `--pack`, the build also packs: the store holds what the engine's packing library makes of `convert`'s
+    // package folder with the same realm, channel, release number and time. The `cs-pack` program is a command line
+    // over that library with the same defaults (ENG-164, and the engine's own test of those defaults), so this is the
+    // store `cs-pack build` and `cs-pack release` write.
+    let packed = root.path().join("packed");
+    let pack_recipe = studio.workspace().recipes_dir().join("packed.toml");
+    let package = concat!("ko1534.base@", env!("CARGO_PKG_VERSION"));
+    studio
+        .save_recipe(
+            &pack_recipe,
+            RecipeOutput {
+                dir: packed.clone(),
+                realm: Some("my-realm".into()),
+                channel: Some("live".into()),
+                package: Some(package.into()),
+            },
+            vec![
+                ("npc-hostility".into(), OptionValue::Text("literal".into())),
+                ("ko-neutral-town".into(), OptionValue::Flag(true)),
+            ],
+        )
+        .unwrap();
+    let created = "2026-01-02T03:04:05Z";
+    let output = Command::new(CONVERT)
+        .args(["build", "--pack", "--number", "3", "--created", created])
+        .arg(&pack_recipe)
+        .env_remove("SOURCE_DATE_EPOCH")
+        .output()
+        .unwrap();
+    check(output, 0);
+    let reference = root.path().join("reference-store");
+    let built = cs_pack::build_package(&cs_pack::BuildOptions::new(
+        converted.join("ko1534.base"),
+        &reference,
+    ))
+    .unwrap();
+    assert_eq!(built.package.to_string(), package);
+    cs_pack::compose_release(&cs_pack::ReleaseOptions::new(
+        &reference,
+        "my-realm".parse().unwrap(),
+        "live".parse().unwrap(),
+        3.try_into().unwrap(),
+        cs_pack::time::OffsetDateTime::parse(
+            created,
+            &cs_pack::time::format_description::well_known::Rfc3339,
+        )
+        .unwrap(),
+        vec![built.package],
+    ))
+    .unwrap();
+    let mut actual = output_files(&packed);
+    let store: BTreeMap<PathBuf, Vec<u8>> = output_files(&packed.join("store"));
+    actual.retain(|name, _| !name.starts_with("store"));
+    assert_eq!(
+        actual.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &actual {
+        assert!(*bytes == expected[name], "{}", name.display());
+    }
+    let reference = output_files(&reference);
+    assert!(reference.contains_key(Path::new("channels/live.release")));
+    assert_eq!(
+        store.keys().collect::<Vec<_>>(),
+        reference.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &store {
+        assert!(*bytes == reference[name], "store/{}", name.display());
+    }
+
+    // `--pack` without a realm in the recipe is refused before anything is written.
+    let no_realm = root.path().join("no-realm.toml");
+    fs::write(
+        &no_realm,
+        fs::read_to_string(&pack_recipe)
+            .unwrap()
+            .replace("realm = \"my-realm\"\n", "")
+            .replace(
+                &packed.display().to_string(),
+                &root.path().join("unwritten").display().to_string(),
+            ),
+    )
+    .unwrap();
+    let output = Command::new(CONVERT)
+        .args(["build", "--pack", "--created", created])
+        .arg(&no_realm)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(stderr.contains("--pack needs [output] realm"), "{stderr}");
+    check(output, 2);
+    assert!(!root.path().join("unwritten").exists());
+
+    // After failed files `--pack` writes the package folder and report as `convert` does but packs nothing, says so
+    // and exits 1 (Q-1815). A damaged minimap picture is a failed file.
+    fs::write(client_root.join("fixture/minimap.dxt"), b"DXT").unwrap();
+    let failed = root.path().join("failed");
+    let failed_recipe = root.path().join("failed.toml");
+    fs::write(
+        &failed_recipe,
+        fs::read_to_string(&pack_recipe)
+            .unwrap()
+            .replace(&packed.display().to_string(), &failed.display().to_string()),
+    )
+    .unwrap();
+    let output = Command::new(CONVERT)
+        .args(["build", "--pack", "--created", created])
+        .arg(&failed_recipe)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        stderr.contains("not packed: some files failed to convert"),
+        "{stderr}"
+    );
+    check(output, 1);
+    assert!(failed.join("ko1534.base").is_dir() && failed.join("report.json").is_file());
+    assert!(!failed.join("store").exists());
 }

@@ -96,6 +96,39 @@ const _: () = assert!(
         && PROFILE_API_TARGET.minor <= cs_profile::PROFILE_API.minor
 );
 
+/// ENG-163, ENG-164: the engine release series whose tool library APIs this converter is written against. The engine
+/// versions those APIs with its crate version (`cs_pack::API_VERSION`), and before 1.0 a new minor version may break
+/// them: a pin outside this series does not compile until the converter is checked against the engine's changelog.
+pub const ENGINE_API_SERIES: &str = "0.1";
+const _: () = assert!(
+    in_series(cs_pack::API_VERSION, ENGINE_API_SERIES),
+    "the pinned engine's cs-pack API is not of the series this converter is written against"
+);
+const _: () = assert!(
+    in_series(cs_viewer::API_VERSION, ENGINE_API_SERIES),
+    "the pinned engine's viewport API is not of the series this converter is written against"
+);
+const _: () = assert!(
+    in_series(cs_tool_shell::API_VERSION, ENGINE_API_SERIES),
+    "the pinned engine's tool shell API is not of the series this converter is written against"
+);
+
+/// Whether `version` is `series` followed by `.` and more.
+const fn in_series(version: &str, series: &str) -> bool {
+    let (version, series) = (version.as_bytes(), series.as_bytes());
+    if version.len() <= series.len() || version[series.len()] != b'.' {
+        return false;
+    }
+    let mut index = 0;
+    while index < series.len() {
+        if version[index] != series[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 #[doc(hidden)]
 pub mod server_zone_test_support {
     pub use crate::server::zones::{

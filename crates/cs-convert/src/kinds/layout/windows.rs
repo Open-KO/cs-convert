@@ -311,7 +311,7 @@ fn column_layout(
     Ok((!layouts.is_empty()).then_some(Value::Table(layouts)))
 }
 
-fn window_name(column: usize) -> Option<&'static str> {
+pub(super) fn window_name(column: usize) -> Option<&'static str> {
     Some(match column {
         // MAP-198 uses zero-based columns. This function uses the 51g one-based numbers.
         27 => "message_box",
