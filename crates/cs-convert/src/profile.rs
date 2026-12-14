@@ -25,6 +25,7 @@ pub(crate) mod front;
 pub(crate) mod helper;
 pub(crate) mod item_values;
 pub(crate) mod items;
+pub(crate) mod older_hud;
 pub(crate) mod rules;
 pub(crate) mod settings;
 pub(crate) mod skill_tables;

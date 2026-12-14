@@ -2,13 +2,63 @@
 
 ## Unreleased
 
+- **Later clients are read and reported.** Clients from 2145 on keep whole folders in packs (`<folder>\<folder>.hdr`
+  beside `<folder>\<folder>.src`). Both index forms are read, and each entry joins the client's file index and is
+  read in place, never unpacked. A pack whose index fails is reported and its entries are missing; a duplicate entry,
+  or one that is also a loose file, is reported and the loose file wins. Layouts of node version 3 are read: frame
+  bars and Flash movies convert as plain windows of their regions, and the report names each Flash control. The
+  studio's scan and, for a client of no known version, the report's `versions` section list the formats found:
+  packs by form, textures by version, layouts by node version and tables by container. Version 7 textures and tables
+  in the later table container (told by its magic) are recognised and reported as found and not decoded; a table in
+  no container the converter reads fails on its own, reported as "table container not decoded". Such a client converts as
+  1534, with the assumption reported. The report gains `packs`, and `input` gains `packed` and `unnameable_skipped`
+  when they apply.
+- **The 1.298 clan pages and disband button.** A 1.298 package converted with server data keeps the status
+  window's clan pages. Their tabs are written in `clans.tab` with empty pressed-tab images, which the 1.298 status
+  frame lacks, so the content check asks for none; `btn_clan_active` and `btn_knights_active` are listed as turned
+  off in the status window. Inside the pages, the clan grade text, the member list's scroll bar and the leadership
+  transfer button, which the 1.298 pages lack, are turned off and listed. The 1.298 command bar's disband button is
+  now shown to a party's leader and is listed as bound, not inert. Needs an engine whose profile accepts empty
+  clan-tab images and the `party_leader` button condition. See "The HUD" in `docs/versions/ko1298.md`.
+- **The studio preview prepares off the window's thread.** The engine's viewport now prepares a preview package
+  (zones table, caches, renderer) on a thread of its own, so making the preview's viewport no longer holds the
+  window's frame; the preview shown before stays drawn meanwhile. The tool shell's frame timer logs a frame longer
+  than the studio's 100 ms budget, viewport and drawing included.
+- **Start positions.** The start positions in the server profile (`characters.start`) are now written as decimal
+  metres. Where a 1534 character first appears doesn't change. A package converted from another client version (1.298)
+  leaves the 1534 start position out, because that version's maps differ, so its new characters start at the zone's
+  own start point.
+- **The 1.298 front end and runtime settings.** On a 1.298 package, a front-end screen role whose control the
+  1.298 layouts lack is turned off: the login screen's introduction and king texts, and the server list's marks.
+  The two splash groups the 1.298 splash window lacks are left out, and the splash sound fades at the next group.
+  Chat and information-box settings that name controls the 1.298 windows lack are turned off, and so are the war
+  map on the minimap and its key. The report's `versions` section gains `screen_roles_off`, `splash_groups_off` and
+  `settings_off`. See `docs/versions/ko1298.md`.
+- **The 1.298 minimap and command bar.** The 1.298 state bar's minimap group becomes the minimap window, at the
+  same place on the screen, so the minimap and its key work on a 1.298 package; the state bar no longer draws the
+  group. The 1.298 command bar's walk, run and exit buttons do what their names say. Its map, options, attack,
+  camera and control buttons stay inert and are listed. Mappings that rest on position alone, or on one
+  image for several, are listed as weak with their evidence. The report's `versions` section gains
+  `windows_from_groups`, `controls_weak`, `controls_bound` and `controls_inert`. See "The HUD" in
+  `docs/versions/ko1298.md`.
+- **The 1.298 HUD.** A converted 1.298 package now passes the engine's content check. The HP bar and task bar are
+  drawn from the 1.298 state bar and command bar. A window the 1.298 client lacks (the minimap, world map, mail,
+  buff bar, quest windows, familiar windows and others) is left out of the package, with the key bindings,
+  task-bar buttons, commands and item services that open or need it. Inside a window the 1.298 client has, each
+  control the bindings need is mapped onto the 1.298 control of the same meaning, or its binding is turned off
+  where the 1.298 window has none. The party board is turned off, as its
+  required controls have no 1.298 counterpart. A skill effect that reaches no target in the 1.298 data is left out
+  of its skill with a warning. The report's `versions` section lists each change (`windows_mapped`,
+  `windows_absent`, `controls_mapped`, `controls_off`, `features_off`, `effects_dropped`). A 1534 client converts exactly as before.
+  See "The HUD" in `docs/versions/ko1298.md`.
 - **Long text values in backups.** A text, ntext or image value stored as a tree of text records is now read when
   its root has the published layout (the root SQL Server 2005 and later write), through its intermediate records to
-  its data. A tree whose root has another layout, such as the 1.298 backup's, still leaves its row out with a
-  warning. See `crates/mssql-bak/README.md`.
-- **Padding.** The trailing spaces of fixed-width (`char` and `nchar`) text columns are removed before any check, in
-  CSV exports and backups alike. `EVENT` rows whose `Exec1`–`Exec3` failed only for their padding now convert. See
-  "CSV files" in `docs/server-export.md`.
+  its data. A root of structure type 4, as the 1.298 backup holds, is read by its layout as observed in that backup,
+  only when the value has the length its root declares and every link leads into the backup; otherwise its row is
+  left out with a warning. See `crates/mssql-bak/README.md`.
+- **Trailing spaces.** The trailing spaces of every text value are removed before any check, whatever the column's
+  type, in CSV exports and backups alike, so the two agree. A value of spaces alone is the empty string. `EVENT` rows
+  whose `Exec1`–`Exec3` failed only for their padding now convert. See "CSV files" in `docs/server-export.md`.
 - **The 1.298 server: spawns of move type 4.** In 1.298 server data, `K_NPCPOS` rows with `ActType` 4 or 104 are
   placed as stationary spawns, each with a warning; the 1.298 server has no movement for them. 1534 data is read as
   before.

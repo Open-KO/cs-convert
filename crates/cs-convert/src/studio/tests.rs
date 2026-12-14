@@ -699,3 +699,90 @@ fn ko1298_stock_client_is_detected() {
         }
     }
 }
+
+/// CONV-065, CONV-016: a later client, synthetic: packs of both forms, a layout of node version 3, a version 7
+/// texture, a table in the later container and one whose container is not decoded (51g §1.5). The scan indexes
+/// the packs' entries, reports the formats it found, records the version 7 texture and the later-container table as
+/// found and not decoded, fails the unreadable table on its own, and settles the version as unknown.
+#[test]
+fn conv_065_a_later_clients_formats_are_found() {
+    use crate::test_support::{PackForm, later_container_table, pack, version_3_layout, version_7_texture};
+
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    write(&client.join("data/zones.tbl"), later_container_table());
+    write(&client.join("data/other.tbl"), [0xff; 13]);
+    pack(
+        &client,
+        "UI",
+        PackForm::A,
+        &[
+            ("co_later.uif", &version_3_layout()),
+            ("Art\\Locked.dxt", &version_7_texture()),
+        ],
+    );
+    pack(&client, "Snd", PackForm::B, &[("a.wav", PCM8)]);
+    let mut studio = studio(temp.path());
+    let id = studio.add_source(SourceKind::Client, &client).unwrap();
+    scan_all(&mut studio);
+    let scan = studio.scan_of(&id).unwrap();
+
+    assert_eq!(scan.version, Version::Unknown);
+    assert!(
+        scan.version_detail.contains("data/zones.tbl"),
+        "{}",
+        scan.version_detail
+    );
+    let found = scan.formats_found();
+    let tables = detect::fingerprints()[0].tables.len();
+    assert_eq!(
+        found,
+        [
+            ("layout node version 3", 1),
+            ("pack index form A", 1),
+            ("pack index form B", 1),
+            ("table container 51g §1.2", tables - 1),
+            ("table container 51g §1.5", 1),
+            ("table container not decoded", 1),
+            ("texture version 7", 1),
+        ]
+        .map(|(label, count)| (label.to_owned(), count))
+        .into()
+    );
+    let status = |path: &str| scan.file(path).unwrap_or_else(|| panic!("{path}")).status.clone();
+    assert!(
+        matches!(
+            status("ui/co_later.uif"),
+            Status::Understood | Status::Unused { .. }
+        ),
+        "{:?}",
+        status("ui/co_later.uif")
+    );
+    assert_eq!(
+        status("ui/art/locked.dxt"),
+        Status::Unused {
+            why: ko_formats::textures::dxt::ENCRYPTED.into()
+        }
+    );
+    assert!(
+        matches!(status("data/zones.tbl"), Status::Unused { why } if why.contains(ko_formats::tbl::LATER_CONTAINER))
+    );
+    assert!(
+        matches!(status("data/other.tbl"), Status::Damaged { why } if why.contains(ko_formats::tbl::CONTAINER_NOT_DECODED)),
+        "{:?}",
+        status("data/other.tbl")
+    );
+    for pack in ["ui/ui.hdr", "snd/snd.hdr", "ui/ui.src", "snd/snd.src"] {
+        let record = scan.file(pack).unwrap();
+        assert_eq!(
+            (record.format.as_str(), &record.status),
+            ("pack", &Status::Understood),
+            "{pack}"
+        );
+        assert!(record.sha256.is_some());
+    }
+    let sound = scan.file("snd/a.wav").unwrap();
+    assert_eq!(sound.format, "audio");
+    assert!(sound.sha256.is_some());
+}

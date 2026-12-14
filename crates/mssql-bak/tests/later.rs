@@ -6,8 +6,8 @@ use mssql_bak::{
     Backup, Compression, Database, ErrorKind, Flavour, Refusal, SqlType, Storage, Value,
     fixture::{
         ColumnSpec, ContainerOptions, DatabaseSpec, PageSpec, TableSpec, TableStorage, allocation_unit,
-        container, data_fragment, data_record, inline_root, internal_node, large_root, pid, small_lob_record,
-        software_major_for, stream_of, text_pointer, utf16,
+        container, data_fragment, data_record, inline_root, internal_node, large_root, observed_root, pid,
+        small_lob_record, software_major_for, stream_of, text_pointer, utf16,
     },
 };
 
@@ -440,14 +440,63 @@ fn a_text_tree_that_cannot_be_followed_fails_its_row() {
     }
 }
 
-/// SVD-143 (Q-1832, Q-1836): a text value whose tree root is of a structure type no published description gives
-/// (type 4 here) fails its row, not the table: the scan with failed rows gives the row (the value NULL) and its
+/// SVD-143 (Q-1845): a root of structure type 4 is read by its observed layout, straight to DATA fragments, when the
+/// value has the length its root declares and every link leads to a text record in the backup; otherwise its row
+/// fails, as it does when the root links to an intermediate node, a case not observed.
+#[test]
+fn reads_an_observed_type_4_root() {
+    let pieces = tree_pieces();
+    let with_root = |root: Vec<u8>| {
+        let mut db = tree_db([4000, 6004], [[2000, 4000], [6000, 6004]]);
+        with_page(&mut db, 73, |p| p.records[0] = Some(root));
+        db
+    };
+    // One link, as observed: its field is the value's length.
+    let (read, failed) = scan_big(&with_root(observed_root(0x99, 5, &[(2000, pid(76), 2)])));
+    assert!(failed.is_empty(), "{:?}", failed[0].reason);
+    assert_eq!(read[0][4], Value::Binary(pieces[2].clone()));
+    // Two links, the last field the offset of the value's end.
+    let (read, failed) = scan_big(&with_root(observed_root(
+        0x99,
+        5,
+        &[(2000, pid(76), 0), (2004, pid(76), 3)],
+    )));
+    assert!(failed.is_empty(), "{:?}", failed[0].reason);
+    assert_eq!(
+        read[0][4],
+        Value::Binary([pieces[0].clone(), pieces[3].clone()].concat())
+    );
+
+    for (root, reason) in [
+        // The declared length disagrees with the data.
+        (observed_root(0x99, 5, &[(2001, pid(76), 2)]), "do not match"),
+        // Two links read as sizes: the last field is not the value's length.
+        (
+            observed_root(0x99, 5, &[(2000, pid(76), 0), (4, pid(76), 3)]),
+            "declares 4 bytes, but its data holds 2004",
+        ),
+        // A link to a page the backup does not hold.
+        (
+            observed_root(0x99, 5, &[(2000, pid(999), 0)]),
+            "a link to page (1:999)",
+        ),
+        // A link to an intermediate node.
+        (observed_root(0x99, 5, &[(4000, pid(77), 0)]), "structure type 2"),
+    ] {
+        let (read, failed) = scan_big(&with_root(root));
+        assert_eq!((read.len(), failed.len()), (1, 1), "{reason}");
+        assert!(failed[0].reason.contains(reason), "{}", failed[0].reason);
+    }
+}
+
+/// SVD-143 (Q-1832, Q-1836): a text value whose tree root is of a structure type neither published nor observed
+/// (type 1 here) fails its row, not the table: the scan with failed rows gives the row (the value NULL) and its
 /// reason, and reads the other rows; the plain scan refuses.
 #[test]
 fn a_text_tree_fails_its_row() {
     let mut db = later_db();
     with_page(&mut db, 73, |p| {
-        p.records[0] = Some(small_lob_record(0x99, &[0xca, 0xfe], 4));
+        p.records[0] = Some(small_lob_record(0x99, &[0xca, 0xfe], 1));
     });
     let backup = Backup::from_bytes(build(&db)).unwrap();
     let database = backup.database().unwrap();
@@ -474,7 +523,7 @@ fn a_text_tree_fails_its_row() {
     assert_eq!(failed[0].values[4], Value::Null);
     assert!(failed[0].reason.contains("column b"), "{}", failed[0].reason);
     assert!(
-        failed[0].reason.contains("structure type 4"),
+        failed[0].reason.contains("structure type 1"),
         "{}",
         failed[0].reason
     );

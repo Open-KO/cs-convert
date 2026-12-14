@@ -241,7 +241,7 @@ impl Field<'_> {
     }
 }
 
-/// A fixed-width value without its padding, its trailing spaces (SVD-102).
+/// A text value without its trailing spaces (SVD-102).
 fn without_padding(text: Cow<'_, str>) -> Cow<'_, str> {
     match text {
         Cow::Borrowed(text) => Cow::Borrowed(text.trim_end_matches(' ')),
@@ -263,9 +263,6 @@ struct Input {
     undecodable_columns: BTreeSet<usize>,
     /// SVD-112 (Q-1836): the source is ko1298, whose `K_NPCPOS` ActType 4 and 104 rows place stationary spawns.
     ko1298: bool,
-    /// SVD-102 (Q-1836): per schema column, whether its values are fixed-width (`char` or `nchar`), whose trailing
-    /// spaces are padding, removed before any check.
-    fixed_width: Vec<bool>,
 }
 
 /// A CSV table's open file and where its rows start.
@@ -434,7 +431,6 @@ impl Input {
             keys: BTreeSet::new(),
             undecodable_columns: BTreeSet::new(),
             ko1298: false,
-            fixed_width: vec![false; schema.columns.len()],
         })
     }
 
@@ -517,10 +513,11 @@ impl Input {
                 }
                 Some(Err(reason)) => return Err(error(&format!("column {}: {reason}", column.name))),
             };
-            // SVD-102 (Q-1836): a fixed-width value's padding goes before any check, as the stock server's reads
-            // ignore it.
+            // SVD-102 (Q-1836, Q-1845): every text value loses its trailing spaces before any check, whatever the
+            // column's type in the source, as the stock server's reads ignore a fixed-width column's padding. A
+            // value that is empty after that is the empty string, not NULL.
             let text = match text {
-                Some(text) if self.fixed_width[position] => Some(without_padding(text)),
+                Some(text) if column.storage == Storage::Text => Some(without_padding(text)),
                 text => text,
             };
             let value = text
@@ -839,13 +836,6 @@ fn read_csv_tables(
     let mut tables = BTreeMap::new();
     for (name, (mut input, rows)) in headers {
         input.ko1298 = ko1298;
-        // SVD-102 (Q-1836): a CSV export does not say which columns are fixed-width; the stock database's are.
-        input.fixed_width = input
-            .table
-            .columns
-            .iter()
-            .map(|column| schema::fixed_width(name, &column.name))
-            .collect();
         tables.insert(
             name,
             input.read_csv(rows, name, manifest, maps, &mut selections, findings)?,

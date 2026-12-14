@@ -303,8 +303,12 @@ fn shipped_table_holds_hashes_ids_and_placeholders() {
         assert!(parse_hash(&entry.hash).is_some(), "{}", entry.id);
         assert!(seen.insert((&entry.id, &entry.hash)), "{} repeated", entry.id);
         let base = entry.id.split('@').next().unwrap();
+        // The alliance leader page's count line is the client program's own literal (51o §5.8.1, Q-1837), not the
+        // server's.
         let expected = if base.starts_with("ko.setup.") {
             Source::Setup
+        } else if base == "ko.social.alliance_total" {
+            Source::Client
         } else if base.starts_with("ko.war.")
             || base.starts_with("ko.social.")
             || base.starts_with("name_filter.")

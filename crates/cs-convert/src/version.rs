@@ -7,7 +7,11 @@
 //! rewritten into the 1534 layout when the client is indexed (`ClientIndex::set_version`), so every reader reads the
 //! 1534 layout. Each such layout and its evidence is described in `docs/versions/<version>.md`.
 
-use std::{collections::BTreeMap, fmt, io::Read};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::Read,
+};
 
 use ko_formats::tbl::{self, Column, Fill};
 use serde::Serialize;
@@ -239,6 +243,27 @@ pub(crate) const KO1298_HOTKEY_UNMAPPED: [&str; 10] = [
     "btn_change",
 ];
 
+/// CONV-062 (Q-1836): HUD windows whose 1534 UI-table column the 1.298 table lacks (it ends at column 145), drawn
+/// from the 1.298 window of the same role: the HP bar from the state bar (column 6, `ka_`/`el_statebar`) and the
+/// task bar from the command bar (column 3, `ka_`/`el_cmd`). The evidence is in `docs/versions/ko1298.md`.
+const KO1298_WINDOW_COLUMNS: [(&str, usize); 2] = [("hp_bar", 6), ("task_bar", 3)];
+
+/// The registry windows a version draws from another UI-table column than the window's 1534 column, each with it.
+pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str, usize)] {
+    match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => &KO1298_WINDOW_COLUMNS,
+    }
+}
+
+/// The UI-table column a version draws a registry window from when it is not the window's 1534 column.
+pub(crate) fn window_column(version: ClientVersion, window: &str) -> Option<usize> {
+    window_columns(version)
+        .iter()
+        .find(|(name, _)| *name == window)
+        .map(|(_, column)| *column)
+}
+
 /// The `hotkeys.window.layouts` value of a version whose hot-key bar differs from 1534's, if any.
 pub(crate) fn hotkey_layouts(version: ClientVersion) -> Option<toml::Value> {
     if version != ClientVersion::Ko1298 {
@@ -397,6 +422,12 @@ pub(crate) fn settle(
         .iter()
         .filter_map(|table| names(table, &|adapted| &adapted.derived))
         .collect();
+    // CONV-065: what a client of no known version is made of.
+    let formats = if detected.is_err() {
+        crate::formats::found(index)
+    } else {
+        BTreeMap::new()
+    };
     Some(VersionReport {
         client: used,
         client_detected: detected
@@ -408,6 +439,11 @@ pub(crate) fn settle(
         server_detected: server_detected.map(|version| version.as_str().to_owned()),
         columns_absent,
         columns_derived,
+        hud: None,
+        screen_roles_off: BTreeMap::new(),
+        splash_groups_off: BTreeSet::new(),
+        effects_dropped: BTreeSet::new(),
+        formats,
         warnings,
     })
 }
@@ -421,7 +457,8 @@ fn miss(index: &ClientIndex, files: &[String], tables: &BTreeMap<String, Vec<u32
             return Some(format!("{file} is missing"));
         };
         let mut header = Vec::new();
-        let read = crate::index::open_data_file(found.path())
+        let read = index
+            .open_stored(found)
             .and_then(|opened| opened.take(4 + 4 * 1024).read_to_end(&mut header));
         match read.and_then(|_| tbl::columns(&header)) {
             Err(_) => return Some(format!("{file} is not a readable table")),
@@ -461,6 +498,21 @@ pub(crate) struct VersionReport {
     pub(crate) columns_absent: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) columns_derived: BTreeMap<String, Vec<String>>,
+    /// CONV-062 (Q-1836): the HUD windows left out, the controls mapped or turned off and the features turned off.
+    #[serde(skip_serializing_if = "Option::is_none", flatten)]
+    pub(crate) hud: Option<crate::profile::older_hud::HudReport>,
+    /// CONV-062 (Q-1840): per front-end screen, each role turned off because no layout of the screen has its path.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) screen_roles_off: BTreeMap<String, BTreeSet<String>>,
+    /// CONV-062 (Q-1840): each splash group left out because the splash window lacks it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) splash_groups_off: BTreeSet<String>,
+    /// CONV-062 (Q-1836): each skill effect left out because its target is missing in the client: `<skill> <order>`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) effects_dropped: BTreeSet<String>,
+    /// CONV-065: for a client no fingerprint matches, the formats found, each with its file count.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) formats: BTreeMap<String, usize>,
     /// Override warnings, moved into the report's warnings.
     #[serde(skip)]
     pub(crate) warnings: Vec<String>,
@@ -551,6 +603,53 @@ mod tests {
         assert_eq!(assumed.client_detected, "unknown");
         assert!(assumed.warnings[0].contains("assumed"), "{:?}", assumed.warnings);
         assert_eq!(empty.version(), ClientVersion::Ko1534);
+    }
+
+    /// CONV-065: a later client is unknown, converts as ko1534 with the assumption reported, and the report counts
+    /// the formats found: its packs by form, its textures, layouts and tables by version or container.
+    #[test]
+    fn conv_065_a_later_client_reports_its_formats_and_converts_as_ko1534() {
+        use crate::test_support::{
+            PackForm, later_container_table, pack, version_3_layout, version_7_texture,
+        };
+
+        let client = tempfile::tempdir().unwrap();
+        fingerprinted(client.path(), Version::Ko1534);
+        std::fs::write(client.path().join("data/zones.tbl"), later_container_table()).unwrap();
+        pack(
+            client.path(),
+            "UI",
+            PackForm::B,
+            &[
+                ("co_later.uif", &version_3_layout()),
+                ("locked.dxt", &version_7_texture()),
+            ],
+        );
+        let mut index = ClientIndex::build(client.path()).unwrap();
+        let assumed = settle(&mut index, None, None, None).unwrap();
+        assert_eq!(
+            (assumed.client, assumed.client_detected.as_str()),
+            (ClientVersion::Ko1534, "unknown")
+        );
+        assert!(assumed.warnings[0].contains("assumed"), "{:?}", assumed.warnings);
+        let tables = crate::studio::detect::fingerprints()[0].tables.len();
+        assert_eq!(
+            assumed.formats,
+            [
+                ("layout node version 3", 1),
+                ("pack index form B", 1),
+                ("table container 51g §1.2", tables - 1),
+                ("table container 51g §1.5", 1),
+                ("texture version 7", 1),
+            ]
+            .map(|(label, count)| (label.to_owned(), count))
+            .into()
+        );
+        // A client a fingerprint matches carries no such list.
+        let known = tempfile::tempdir().unwrap();
+        fingerprinted(known.path(), Version::Ko1298);
+        let mut index = ClientIndex::build(known.path()).unwrap();
+        assert!(settle(&mut index, None, None, None).unwrap().formats.is_empty());
     }
 
     /// CONV-064: the server database's version by its schema shape.

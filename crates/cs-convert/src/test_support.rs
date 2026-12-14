@@ -305,3 +305,96 @@ pub(crate) fn all() -> RunOptions {
         ..RunOptions::default()
     }
 }
+
+/// CONV-016: a pack's index form, for [`pack`].
+#[derive(Clone, Copy)]
+pub(crate) enum PackForm {
+    A,
+    B,
+}
+
+/// CONV-016: a synthetic pack of `folder` under `root`: `<folder>/<folder>.hdr` in `form`, indexing `entries` (name
+/// below the folder, bytes), and `<folder>/<folder>.src` holding their bytes one after another.
+pub(crate) fn pack(root: &Path, folder: &str, form: PackForm, entries: &[(&str, &[u8])]) {
+    let mut index = match form {
+        PackForm::A => (entries.len() as u32).to_le_bytes().to_vec(),
+        PackForm::B => [200_000_u32.to_le_bytes(), 0x0102_0304_u32.to_le_bytes()].concat(),
+    };
+    let mut src = Vec::new();
+    for (name, bytes) in entries {
+        match form {
+            PackForm::A => index.extend((name.len() as u32).to_le_bytes()),
+            PackForm::B => index.extend((name.len() as u16).to_le_bytes()),
+        }
+        index.extend(name.as_bytes());
+        index.extend((src.len() as u32).to_le_bytes());
+        index.extend((bytes.len() as u32).to_le_bytes());
+        src.extend(*bytes);
+    }
+    let dir = root.join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{folder}.hdr")), index).unwrap();
+    fs::write(dir.join(format!("{folder}.src")), src).unwrap();
+}
+
+/// A layout file (51f §1.2) of node version 3: a root window over `[0, 0, 100, 100]` holding a frame bar (type 17)
+/// and a Flash movie (type 18) whose region is inverted.
+pub(crate) fn version_3_layout() -> Vec<u8> {
+    fn string(bytes: &mut Vec<u8>, text: &str) {
+        bytes.extend((text.len() as i32).to_le_bytes());
+        bytes.extend(text.bytes());
+    }
+    fn node(id: &str, region: [i32; 4], children: &[(i32, Vec<u8>)], tail: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        string(&mut bytes, "");
+        bytes.extend((children.len() as i16).to_le_bytes());
+        bytes.extend(3_i16.to_le_bytes());
+        for (kind, child) in children {
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(child);
+        }
+        string(&mut bytes, id);
+        bytes.extend(region.into_iter().flat_map(i32::to_le_bytes));
+        bytes.extend([0; 24]);
+        for _ in 0..3 {
+            string(&mut bytes, "");
+        }
+        bytes.extend(0_i16.to_le_bytes());
+        bytes.push(0);
+        bytes.extend(tail);
+        bytes
+    }
+    let mut flash = 0_u32.to_le_bytes().to_vec();
+    string(&mut flash, "ui\\movie.swf");
+    flash.extend([0.0_f32, 0.0, 1.0, 1.0].into_iter().flat_map(f32::to_le_bytes));
+    node(
+        "base",
+        [0, 0, 100, 100],
+        &[
+            (17, node("frame", [10, 10, 90, 20], &[], &[])),
+            (18, node("movie", [60, 40, 20, 30], &[], &flash)),
+        ],
+        &[],
+    )
+}
+
+/// A texture (51a §1.2) of version 7 (51a §1.11): a 4 × 4 DXT1 header and 8 bytes standing for encrypted pixels.
+pub(crate) fn version_7_texture() -> Vec<u8> {
+    let mut bytes = 0_i32.to_le_bytes().to_vec();
+    bytes.extend(b"NTF\x07");
+    bytes.extend(4_i32.to_le_bytes());
+    bytes.extend(4_i32.to_le_bytes());
+    bytes.extend(b"DXT1");
+    bytes.extend(0_i32.to_le_bytes());
+    bytes.extend([0x5a; 8 + 8]);
+    bytes
+}
+
+/// A file in the later table container (51g §1.5): its magic, the plain length big-endian, then whole 8-byte blocks
+/// of arbitrary bytes.
+pub(crate) fn later_container_table() -> Vec<u8> {
+    let mut bytes = ko_formats::tbl::LATER_MAGIC.to_vec();
+    bytes.extend(12_u32.to_be_bytes());
+    bytes.extend([0x3c; 16]);
+    bytes
+}

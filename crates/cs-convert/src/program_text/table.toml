@@ -371,7 +371,7 @@ placeholders = []
 
 [[text]]
 id = "ko.social.alliance_total"
-source = "server"
+source = "client"
 hash = "e1a7b9d3d138f393c48c7bc97ce30a00761c50080b19b29b9c43c33cca497302"
 placeholders = ["count"]
 

@@ -29,14 +29,14 @@ pub(crate) const RESOLUTIONS: [Option<(u32, u32)>; 6] = [
 
 enum Inner {
     Empty,
-    /// Made on the first rendered frame, on the window's device.
+    /// Made on the first rendered frame, on the window's device; it then prepares the package on a thread of its own.
     Waiting(Box<ViewportConfig>, Subject),
     Ready(Box<Viewport>),
     Failed(String),
 }
 
-/// A viewport pane showing one preview package at a time, at a chosen resolution or the pane's. A subject loads in the
-/// background over several frames; meanwhile the pane draws what it showed before.
+/// A viewport pane showing one preview package at a time, at a chosen resolution or the pane's. The package is prepared
+/// and the subject loaded in the background over several frames; meanwhile the pane draws what it showed before.
 pub(crate) struct PreviewPane {
     inner: Inner,
     /// The previous package's viewport, drawn while the new package's subject loads. (A new subject of the same
@@ -61,7 +61,8 @@ impl PreviewPane {
     }
 
     /// Shows `subject` of a package the preview worker opened, once it has loaded, drawing the preview shown before
-    /// until then. Nothing is read here: the package was opened on the worker (CONV-050).
+    /// until then. Nothing is read here: the package was opened on the worker, and the viewport prepares it on a
+    /// thread of its own (CONV-050).
     pub(crate) fn open(&mut self, config: Result<Box<ViewportConfig>, String>, subject: Subject) {
         self.last_frame = None;
         self.error = None;
@@ -92,7 +93,7 @@ impl PreviewPane {
         self.error = None;
     }
 
-    /// Whether the subject is still loading (the pane draws the previous one meanwhile).
+    /// Whether the package is still being prepared or the subject loaded (the pane draws the previous one meanwhile).
     pub(crate) fn loading(&self) -> bool {
         match &self.inner {
             Inner::Waiting(..) => true,
@@ -118,7 +119,9 @@ impl PreviewPane {
     }
 }
 
-/// The pane's viewport, made on the first frame on the window's device.
+/// The pane's viewport, made on the first frame on the window's device. Making it reads nothing: it returns at once and
+/// prepares the package on a thread of its own, `Loading` until an update finds it prepared; a package that does not
+/// prepare leaves it `Failed`.
 fn ready<'a>(inner: &'a mut Inner, target: &ViewportTarget<'_>) -> Option<&'a mut Viewport> {
     if matches!(inner, Inner::Waiting(..)) {
         let Inner::Waiting(mut config, subject) = std::mem::replace(inner, Inner::Empty) else {
@@ -218,8 +221,8 @@ impl ViewportPane for PreviewPane {
         if viewport.resolution() != resolution {
             viewport.set_resolution(resolution);
         }
-        // Starts the subject's load, takes a finished one, or advances the subject shown; the load runs on the
-        // viewport's loader thread, so the subject may stay loading for several frames.
+        // Takes the prepared package, starts the subject's load, takes a finished one, or advances the subject shown;
+        // the preparation and the load run on the viewport's threads, so it may stay loading for several frames.
         let advanced = viewport.update(step);
         let drawn = match self.previous.as_mut() {
             Some(previous) if *viewport.state() == ViewportState::Loading => {

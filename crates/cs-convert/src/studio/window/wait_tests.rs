@@ -289,19 +289,25 @@ fn conv_050_a_preview_can_be_cancelled() {
         gate: None,
         cancel: Some(cancel),
     };
-    let stopped = previews::convert_shared(&crate::stock_registry().unwrap(), &workspace, &request, sharing);
-    let full = previews::convert(&crate::stock_registry().unwrap(), &workspace, &request);
+    // Each report is read before the next conversion runs: a stopped run writes no package, so its folder is found as
+    // the workspace's only one, which holds only while it is the only one (directory order is not defined).
     let report = |preview: &previews::Preview| {
         let folder = preview
             .package
             .as_deref()
             .and_then(Path::parent)
             .map(Path::to_owned)
-            .or_else(|| folders(&workspace).into_iter().next())
+            .or_else(|| {
+                let all = folders(&workspace);
+                assert_eq!(all.len(), 1, "{all:?}");
+                all.into_iter().next()
+            })
             .unwrap();
         previews::read_report(&folder.join("report.json")).unwrap()
     };
+    let stopped = previews::convert_shared(&crate::stock_registry().unwrap(), &workspace, &request, sharing);
     assert!(report(&stopped).stopped_early);
+    let full = previews::convert(&crate::stock_registry().unwrap(), &workspace, &request);
     assert!(!report(&full).stopped_early);
 }
 

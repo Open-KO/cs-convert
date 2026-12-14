@@ -46,6 +46,7 @@ pub mod collision;
 #[path = "kinds/shape.rs"]
 pub mod shape;
 
+mod formats;
 mod pipeline;
 mod profile;
 mod program_text;

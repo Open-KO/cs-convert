@@ -106,6 +106,13 @@ impl Format for LayoutFormat {
                 known_defects.insert("MAP-120: collapsed a reversed rectangle extent to zero".into());
             }
             match node.control {
+                // 51f §1.2.2 (Q-1846): CS draws no Flash; the report names each movie control.
+                Control::Flash { .. } => {
+                    known_defects.insert(format!(
+                        "Q-1846: Flash control {:?} converted as a plain window of its region",
+                        node.id
+                    ));
+                }
                 Control::Tooltip {
                     omitted_tail: true, ..
                 } => {
@@ -432,7 +439,8 @@ fn convert_node(node: &Node, parent: [i32; 2], context: &ConversionContext<'_>) 
         typing: sound(typing, context)?,
     };
     let kind = match &node.control {
-        Control::Window => NodeKind::Window {
+        // 51f §1.2.2 (Q-1846): a frame bar and a Flash movie convert as plain windows of their regions.
+        Control::Window | Control::FrameBar | Control::Flash { .. } => NodeKind::Window {
             styles: [
                 (0x1, WindowStyle::AlwaysOnTop),
                 (0x4, WindowStyle::NeverFocus),
@@ -890,6 +898,7 @@ mod tests {
             open_sound: String::new(),
             close_sound: String::new(),
             texture_residency: Some(0),
+            version_3_byte: None,
             control,
         };
         let image = || Control::Image {
@@ -979,6 +988,7 @@ mod tests {
             open_sound: String::new(),
             close_sound: String::new(),
             texture_residency: Some(1),
+            version_3_byte: None,
             control,
         };
         let image = || Control::Image {
@@ -1161,5 +1171,52 @@ mod map_tests {
                 .iter()
                 .any(|missing| missing.reference == "Art\\Synthetic.dxt")
         );
+    }
+
+    /// 51f §1.2 (Q-1846): a layout of node version 3, read from a pack (CONV-016), converts: its frame bar and its
+    /// Flash movie become plain windows of their regions, the inverted one kept and drawing nothing, and the report
+    /// names the Flash control.
+    #[test]
+    fn q_1846_version_3_frame_bars_and_flash_movies_convert_as_plain_windows() {
+        let client = Client::new();
+        crate::test_support::pack(
+            client.root(),
+            "UI",
+            crate::test_support::PackForm::B,
+            &[("Co_Later.uif", &crate::test_support::version_3_layout())],
+        );
+        let options = RunOptions {
+            all: true,
+            only: ["uif".to_owned()].into(),
+            ..RunOptions::default()
+        };
+        let (package, report) = convert_with(&client, options);
+        let converted = layout::read(
+            &package
+                .asset(&"ui/co_later.cslayout".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let [frame, movie] = &converted.root.children[..] else {
+            panic!("two children")
+        };
+        assert!(matches!(frame.kind, Kind::Window { .. }));
+        assert!(matches!(movie.kind, Kind::Window { .. }));
+        assert_eq!((frame.id.as_str(), frame.rect), ("frame", [10, 10, 90, 20]));
+        // Inverted: right below left and bottom above top, collapsed to no extent.
+        assert_eq!((movie.id.as_str(), movie.rect), ("movie", [60, 40, 60, 40]));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.file == "ui/co_later.uif"
+                    && warning
+                        .reason
+                        .contains("Q-1846: Flash control \"movie\" converted as a plain window")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 }

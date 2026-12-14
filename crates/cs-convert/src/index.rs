@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::version::ClientVersion;
 
@@ -27,8 +27,17 @@ pub enum FileClass {
 #[derive(Debug)]
 pub struct ClientFile {
     key: String,
-    path: PathBuf,
+    location: Location,
     class: FileClass,
+}
+
+/// Where an indexed file's bytes are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Location {
+    /// A file of its own under the client root.
+    Loose(PathBuf),
+    /// CONV-016: an entry of a pack, read in place from the pack's `.src` at the entry's offset and size.
+    Packed { src: PathBuf, offset: u64, size: u64 },
 }
 
 impl ClientFile {
@@ -41,9 +50,21 @@ impl ClientFile {
         self.class
     }
 
-    /// The file's path on disk, as found under the client root.
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
+    /// The file's path on disk, as found under the client root; `None` for a pack's entry (CONV-016).
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match &self.location {
+            Location::Loose(path) => Some(path),
+            Location::Packed { .. } => None,
+        }
+    }
+
+    /// Whether the file is an entry of a pack (CONV-016).
+    pub fn is_packed(&self) -> bool {
+        matches!(self.location, Location::Packed { .. })
+    }
+
+    pub(crate) fn location(&self) -> &Location {
+        &self.location
     }
 }
 
@@ -55,9 +76,37 @@ pub struct IndexCounts {
     pub executable_or_library: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stock_symbol_caches_skipped: Option<usize>,
+    /// CONV-016: the files indexed from packs (counted in the totals above too).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packed: Option<usize>,
+    /// Files whose names no client path can name (a `:` or `\` in the name), left out of the index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unnameable_skipped: Option<usize>,
 }
 
-/// An opened client data file: the file itself, or a table rewritten into the 1534 layout (CONV-061).
+/// CONV-016: one pack found in the client, and what became of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackReport {
+    /// The index file's key, `<folder>/<folder>.hdr`.
+    pub index: String,
+    /// The index form (`A` or `B`), when the index parsed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub form: Option<String>,
+    /// The entries indexed.
+    pub entries: usize,
+    /// Why the whole pack failed; its entries are then missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Entry names that repeat an earlier entry of a pack; the first is kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<String>,
+    /// Entry names that are also loose files; the loose file wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose_wins: Vec<String>,
+}
+
+/// An opened client data file: the file itself, a pack's entry (CONV-016), or a table rewritten into the 1534 layout
+/// (CONV-061).
 #[derive(Debug)]
 pub struct DataFile(DataInner);
 
@@ -65,14 +114,56 @@ pub struct DataFile(DataInner);
 enum DataInner {
     Disk(File),
     Memory(io::Cursor<Arc<[u8]>>),
+    Window(Window),
 }
 
+/// CONV-016: a range of a pack's `.src`, read in place. Every read seeks first, so handles sharing the file's
+/// position never disturb each other.
+#[derive(Debug)]
+struct Window {
+    file: File,
+    start: u64,
+    len: u64,
+    position: u64,
+}
+
+impl Read for Window {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.len.saturating_sub(self.position);
+        let wanted = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        if wanted == 0 {
+            return Ok(0);
+        }
+        self.file.seek(SeekFrom::Start(self.start + self.position))?;
+        let read = self.file.read(&mut buf[..wanted])?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for Window {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let (base, offset) = match pos {
+            SeekFrom::Start(position) => {
+                self.position = position;
+                return Ok(position);
+            }
+            SeekFrom::End(offset) => (self.len, offset),
+            SeekFrom::Current(offset) => (self.position, offset),
+        };
+        self.position = base.checked_add_signed(offset).ok_or_else(|| {
+            io::Error::new(ErrorKind::InvalidInput, "seek before the start of a pack entry")
+        })?;
+        Ok(self.position)
+    }
+}
 impl DataFile {
     /// The file's length in bytes.
     pub fn len(&self) -> io::Result<u64> {
         match &self.0 {
             DataInner::Disk(file) => Ok(file.metadata()?.len()),
             DataInner::Memory(bytes) => Ok(bytes.get_ref().len() as u64),
+            DataInner::Window(window) => Ok(window.len),
         }
     }
 
@@ -89,6 +180,12 @@ impl DataFile {
                 DataInner::Disk(file)
             }
             DataInner::Memory(bytes) => DataInner::Memory(io::Cursor::new(Arc::clone(bytes.get_ref()))),
+            DataInner::Window(window) => DataInner::Window(Window {
+                file: window.file.try_clone()?,
+                start: window.start,
+                len: window.len,
+                position: 0,
+            }),
         }))
     }
 
@@ -108,6 +205,7 @@ impl Read for DataFile {
         match &mut self.0 {
             DataInner::Disk(file) => file.read(buf),
             DataInner::Memory(bytes) => bytes.read(buf),
+            DataInner::Window(window) => window.read(buf),
         }
     }
 }
@@ -117,6 +215,7 @@ impl Seek for DataFile {
         match &mut self.0 {
             DataInner::Disk(file) => file.seek(pos),
             DataInner::Memory(bytes) => bytes.seek(pos),
+            DataInner::Window(window) => window.seek(pos),
         }
     }
 }
@@ -138,6 +237,7 @@ pub struct ClientIndex {
     version: ClientVersion,
     adapted: BTreeMap<String, AdaptedTable>,
     superseded: OnceLock<BTreeSet<String>>,
+    packs: Vec<PackReport>,
 }
 
 impl ClientIndex {
@@ -154,6 +254,7 @@ impl ClientIndex {
             version: ClientVersion::Ko1534,
             adapted: BTreeMap::new(),
             superseded: OnceLock::new(),
+            packs: Vec::new(),
         };
 
         let mut directories = vec![(index.root.clone(), String::new())];
@@ -166,28 +267,110 @@ impl ClientIndex {
                     continue;
                 }
                 let name = entry.file_name();
-                let Some(name) = name.to_str().filter(|name| !name.contains(['\\', ':'])) else {
+                let Some(name) = name.to_str() else {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
                         format!("non-portable filename under client root: {name:?}"),
                     ));
                 };
+                // No client reference can name a file with `:` or `\` in its name (CONV-010; a later
+                // client's root holds such files): it is left out and counted.
+                if name.contains(['\\', ':']) {
+                    *index.counts.unnameable_skipped.get_or_insert(0) += 1;
+                    continue;
+                }
                 let key = format!("{prefix}{}", name.to_lowercase());
                 if file_type.is_dir() {
                     directories.push((entry.path(), format!("{key}/")));
                 } else {
-                    index.insert(key, entry.path())?;
+                    index.insert(key, Location::Loose(entry.path()))?;
                 }
             }
         }
+        index.add_packs();
         Ok(index)
     }
 
-    fn insert(&mut self, key: String, path: PathBuf) -> io::Result<()> {
+    /// CONV-016: every pack's entries join the index at `<folder>/<entry name>`, after the loose files. A pack whose
+    /// index fails is reported and adds nothing; a duplicate entry, or one that is also a loose file, is reported and
+    /// the earlier entry or the loose file wins.
+    fn add_packs(&mut self) {
+        let indexes: Vec<(String, String, PathBuf)> = self
+            .files
+            .iter()
+            .filter_map(|(key, file)| {
+                let (folder, name) = key.split_once('/')?;
+                let path = file.path()?;
+                (name.strip_suffix(".hdr") == Some(folder))
+                    .then(|| (key.clone(), folder.to_owned(), path.to_owned()))
+            })
+            .collect();
+        for (key, folder, hdr) in indexes {
+            let mut report = PackReport {
+                index: key,
+                ..PackReport::default()
+            };
+            match self.read_pack(&folder, &hdr) {
+                Err(reason) => report.failed = Some(reason),
+                Ok((form, src, entries)) => {
+                    report.form = Some(form.as_str().to_owned());
+                    for entry in entries {
+                        let key = format!("{folder}/{}", fold(&entry.name));
+                        match self.files.get(&key) {
+                            Some(file) if file.is_packed() => report.duplicates.push(key),
+                            Some(_) => report.loose_wins.push(key),
+                            None => {
+                                let location = Location::Packed {
+                                    src: src.clone(),
+                                    offset: entry.offset,
+                                    size: entry.size,
+                                };
+                                // Not ambiguous: the key is new.
+                                let _ = self.insert(key, location);
+                                *self.counts.packed.get_or_insert(0) += 1;
+                                report.entries += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            self.packs.push(report);
+        }
+    }
+
+    /// A pack's index, read and checked against its `.src`, with the `.src`'s path.
+    fn read_pack(
+        &self,
+        folder: &str,
+        hdr: &Path,
+    ) -> Result<(ko_formats::pack::Form, PathBuf, Vec<ko_formats::pack::Entry>), String> {
+        let src = self
+            .files
+            .get(&format!("{folder}/{folder}.src"))
+            .and_then(ClientFile::path)
+            .ok_or("no .src beside the index")?
+            .to_owned();
+        let size = |path: &Path| {
+            fs::metadata(path)
+                .map(|metadata| metadata.len())
+                .map_err(|error| error.to_string())
+        };
+        if size(hdr)? > ko_formats::pack::MAX_INDEX_BYTES {
+            return Err(format!(
+                "the index is over {} bytes",
+                ko_formats::pack::MAX_INDEX_BYTES
+            ));
+        }
+        let bytes = fs::read(hdr).map_err(|error| error.to_string())?;
+        let pack = ko_formats::pack::read_index(&bytes, size(&src)?).map_err(|error| error.to_string())?;
+        Ok((pack.form, src, pack.entries))
+    }
+
+    fn insert(&mut self, key: String, location: Location) -> io::Result<()> {
         let class = classify(&key);
         let file = ClientFile {
             key: key.clone(),
-            path,
+            location,
             class,
         };
         if self.files.insert(key.clone(), file).is_some() {
@@ -233,7 +416,10 @@ impl ClientIndex {
                 .map(|adaptation| (adaptation.absent.clone(), adaptation.derived.clone()))
                 .unwrap_or_default();
             let bytes = adaptation.and_then(|adaptation| {
-                let bytes = fs::read(&file.path).map_err(|error| error.to_string())?;
+                let mut bytes = Vec::new();
+                self.open_stored(file)
+                    .and_then(|mut opened| opened.read_to_end(&mut bytes))
+                    .map_err(|error| error.to_string())?;
                 let found = ko_formats::tbl::columns(&bytes).map_err(|error| error.to_string())?;
                 if found != adaptation.source {
                     return Err(format!(
@@ -305,6 +491,22 @@ impl ClientIndex {
         self.counts
     }
 
+    /// CONV-016: the packs found, in index order, and what became of each.
+    pub fn packs(&self) -> &[PackReport] {
+        &self.packs
+    }
+
+    /// CONV-016: whether `key` is the index or the data of a pack whose index was read: the converter reads the
+    /// pack's entries through it.
+    pub(crate) fn is_read_pack_file(&self, key: &str) -> bool {
+        let index = key
+            .strip_suffix(".src")
+            .map_or_else(|| key.to_owned(), |stem| format!("{stem}.hdr"));
+        self.packs
+            .iter()
+            .any(|pack| pack.index == index && pack.failed.is_none())
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &ClientFile> {
         self.files.values()
     }
@@ -343,34 +545,41 @@ impl ClientIndex {
         ko_formats::cursors::read(self.open_named_file(CURSOR_PROGRAM)?)
     }
 
-    /// The client's programs for the program-text scan: the indexed executables with the `.exe` extension.
+    /// The client's programs for the program-text scan: the indexed executables with the `.exe` extension, as loose
+    /// files (never a pack's entry).
     pub(crate) fn programs(&self) -> impl Iterator<Item = &ClientFile> {
-        self.files
-            .values()
-            .filter(|file| file.class == FileClass::Executable && extension(&file.key) == Some("exe"))
+        self.files.values().filter(|file| {
+            file.class == FileClass::Executable && extension(&file.key) == Some("exe") && !file.is_packed()
+        })
     }
 
     /// CONV-011 exception for the program-text scan (`program_text`): an indexed `.exe` file's bytes, read as data
     /// to look for the game's own wording, at most `limit` of them (`None` when the file is larger). The file is
     /// never executed or loaded. Every other executable, and every other way of opening one, stays refused.
     pub(crate) fn read_program(&self, file: &ClientFile, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        let Some(path) = file.path() else {
+            return Err(refused(&file.key));
+        };
         if file.class != FileClass::Executable || extension(&file.key) != Some("exe") {
             return Err(refused(&file.key));
         }
-        if fs::canonicalize(&file.path)? != file.path {
+        if fs::canonicalize(path)? != path {
             return Err(refused(&file.key));
         }
-        crate::program_text::read_bounded(&file.path, limit)
+        crate::program_text::read_bounded(path, limit)
     }
 
     fn open_named_file(&self, path: &str) -> io::Result<File> {
         let file = self
             .lookup(path)
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, path.to_owned()))?;
-        if fs::canonicalize(&file.path)? != file.path || !fs::symlink_metadata(&file.path)?.is_file() {
+        let Some(on_disk) = file.path() else {
+            return Err(refused(path));
+        };
+        if fs::canonicalize(on_disk)? != on_disk || !fs::symlink_metadata(on_disk)?.is_file() {
             return Err(refused(path));
         }
-        File::open(&file.path)
+        File::open(on_disk)
     }
 
     /// Open an indexed data file. Executable, library, and ignored entries
@@ -382,7 +591,9 @@ impl ClientIndex {
         if file.class != FileClass::Data {
             return Err(refused(file.key()));
         }
-        if fs::canonicalize(&file.path)? != file.path {
+        if let Location::Loose(path) | Location::Packed { src: path, .. } = &file.location
+            && fs::canonicalize(path)? != *path
+        {
             return Err(refused(file.key()));
         }
         if let Some(adapted) = self.adapted.get(file.key()) {
@@ -391,7 +602,20 @@ impl ClientIndex {
                 Err(reason) => Err(io::Error::new(ErrorKind::InvalidData, reason.clone())),
             };
         }
-        open_data_file(&file.path).map(DataFile::from)
+        self.open_stored(file)
+    }
+
+    /// Opens an indexed data file's bytes as stored, never a rewritten table: the loose file, or the pack's entry read
+    /// in place from its `.src` (CONV-016). Executable, library and ignored entries are refused before a filesystem
+    /// open.
+    pub(crate) fn open_stored(&self, file: &ClientFile) -> io::Result<DataFile> {
+        if file.class != FileClass::Data {
+            return Err(refused(file.key()));
+        }
+        open_location(&file.location).map_err(|error| match error.kind() {
+            ErrorKind::PermissionDenied => refused(file.key()),
+            _ => error,
+        })
     }
 }
 
@@ -445,6 +669,27 @@ fn classify(path: &str) -> FileClass {
 
 fn refused(path: &str) -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, format!("refusing to open {path:?}"))
+}
+
+/// Opens a data file's bytes where they are: a loose file, or a pack's entry read in place (CONV-016). A path that is
+/// no longer the one indexed (a link put in its place) is refused.
+pub(crate) fn open_location(location: &Location) -> io::Result<DataFile> {
+    let path = match location {
+        Location::Loose(path) | Location::Packed { src: path, .. } => path,
+    };
+    if fs::canonicalize(path)? != *path {
+        return Err(refused(&path.to_string_lossy()));
+    }
+    let file = open_data_file(path)?;
+    Ok(DataFile(match location {
+        Location::Loose(_) => DataInner::Disk(file),
+        Location::Packed { offset, size, .. } => DataInner::Window(Window {
+            file,
+            start: *offset,
+            len: *size,
+            position: 0,
+        }),
+    }))
 }
 
 /// Shared by indexed conversion and single-file inspection.
@@ -537,6 +782,106 @@ mod tests {
             index.open(r"UI\Co_Login.uif").unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
+    }
+
+    // CONV-016: both pack index forms join the CONV-010 index at `<folder>/<entry name>`, any case, and each entry
+    // is read in place from the `.src` at its range, seekable within it. A duplicate entry and an entry that is also
+    // a loose file are reported, the first entry and the loose file winning; a pack whose index fails is reported
+    // and adds nothing. Files no client path can name are left out and counted.
+    #[test]
+    fn conv_016_pack_entries_join_the_index_and_are_read_in_place() {
+        use std::io::{Seek, SeekFrom};
+
+        use crate::test_support::{PackForm, pack};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        files(root, &[("UI/Loose.uif", "loose"), ("Data/Table.tbl", "data")]);
+        pack(
+            root,
+            "UI",
+            PackForm::A,
+            &[
+                ("Co_A.UIF", b"first"),
+                ("Sub\\B.dxt", b"second"),
+                ("loose.uif", b"packed"),
+                ("co_a.uif", b"again"),
+            ],
+        );
+        pack(
+            root,
+            "Snd",
+            PackForm::B,
+            &[("Bgm\\Town.mp3", b"tune"), ("Tool.exe", b"program")],
+        );
+        pack(root, "fx", PackForm::B, &[("a.fxb", b"effect")]);
+        // A range past the end of the `.src` fails the whole pack.
+        fs::write(root.join("fx/fx.src"), "eff").unwrap();
+        // A pack without its `.src` fails too.
+        pack(root, "Item", PackForm::A, &[("a.n3cpart", b"part")]);
+        fs::remove_file(root.join("Item/Item.src")).unwrap();
+        files(root, &[("Odd:name", "unnameable")]);
+
+        let index = ClientIndex::build(root).unwrap();
+        assert_eq!(read(index.open(r"ui\co_a.uif").unwrap()), "first");
+        assert_eq!(read(index.open(r"UI\SUB\b.DXT").unwrap()), "second");
+        assert_eq!(read(index.open(r"ui\loose.uif").unwrap()), "loose");
+        assert_eq!(read(index.open(r"snd\bgm\town.mp3").unwrap()), "tune");
+        assert!(index.lookup("ui/sub/b.dxt").unwrap().is_packed());
+        assert!(index.lookup("ui/sub/b.dxt").unwrap().path().is_none());
+        // A packed program is indexed by its class and never opened.
+        assert_eq!(
+            index.lookup("snd/tool.exe").unwrap().class(),
+            FileClass::Executable
+        );
+        assert_eq!(
+            index.open("snd/tool.exe").unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(index.programs().count(), 0);
+        // In place: the entry's own length, seeking within it, and two handles that do not disturb each other.
+        let mut entry = index.open(r"ui\sub\b.dxt").unwrap();
+        assert_eq!(entry.len().unwrap(), 6);
+        assert_eq!(entry.seek(SeekFrom::End(-2)).unwrap(), 4);
+        let mut other = entry.reopen().unwrap();
+        let mut start = [0; 3];
+        other.read_exact(&mut start).unwrap();
+        assert_eq!(&start, b"sec");
+        assert_eq!(read(&mut entry), "nd");
+        assert!(entry.seek(SeekFrom::Current(-7)).is_err());
+        assert!(index.lookup("fx/a.fxb").is_none());
+        assert!(index.lookup("item/a.n3cpart").is_none());
+        assert!(index.lookup("odd:name").is_none());
+
+        let packs: BTreeMap<_, _> = index
+            .packs()
+            .iter()
+            .map(|pack| (pack.index.as_str(), pack))
+            .collect();
+        assert_eq!(packs.len(), 4);
+        let ui = packs["ui/ui.hdr"];
+        assert_eq!((ui.form.as_deref(), ui.entries), (Some("A"), 2));
+        assert_eq!(ui.duplicates, ["ui/co_a.uif"]);
+        assert_eq!(ui.loose_wins, ["ui/loose.uif"]);
+        assert_eq!(
+            (packs["snd/snd.hdr"].form.as_deref(), packs["snd/snd.hdr"].entries),
+            (Some("B"), 2)
+        );
+        assert!(packs["fx/fx.hdr"].failed.as_ref().unwrap().contains("outside"));
+        assert_eq!(packs["fx/fx.hdr"].entries, 0);
+        assert!(
+            packs["item/item.hdr"]
+                .failed
+                .as_ref()
+                .unwrap()
+                .contains("no .src")
+        );
+        let counts = index.counts();
+        assert_eq!(counts.packed, Some(4));
+        assert_eq!(counts.unnameable_skipped, Some(1));
+        // The loose files, each pack's index and data (the `Item` pack's index alone), and four entries.
+        assert_eq!(counts.indexed, 2 + 7 + 4);
+        assert_eq!(counts.executable_or_library, 1);
     }
 
     // CONV-011 (CONV-013 and the program-text scan the two exceptions): executables and libraries, logs and `.ini`

@@ -2,17 +2,13 @@
 //! reader. Classification follows the converter's own rules: the client index's file classes (CONV-011), the format
 //! registry's extensions and paths, and the readers `convert` and `inspect` use.
 
-use std::{
-    fs::File,
-    io::{Seek, SeekFrom},
-};
-
 use ko_formats::{
     camera::Camera,
     light::Light,
     server_export::{Manifest, TableStatus, is_game_table, table_status},
     server_maps::{read_evt, read_smd},
-    tbl::Table,
+    tbl::{self, Container, Table},
+    textures::dxt,
     zones::{
         AreaSounds, Bird, BirdList, EventAreas, EventCells, ExtraCollision, Flags, MonsterList,
         ObjectEffects, ObjectPlacement, ZoneLights, ZonesTable,
@@ -39,7 +35,7 @@ pub(crate) struct Checked {
 }
 
 /// A client data file, from its bytes (and the same open file, for the registry's readers).
-pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut File, registry: &Registry) -> Checked {
+pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut DataFile, registry: &Registry) -> Checked {
     let format = signature(bytes).or_else(|| format_by_name(key, registry));
     let Some(format) = format else {
         return Checked {
@@ -69,6 +65,17 @@ pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut File, registry: &R
         Ok(false) => Status::Unused {
             why: "a known stock defect leaves it unavailable (CONV-032)".into(),
         },
+        // CONV-065: a version 7 texture and a table in the later container are found, and not decoded.
+        Err(why) if why.contains(dxt::ENCRYPTED) || why.contains(tbl::LATER_CONTAINER) => {
+            Status::Unused { why }
+        }
+        // CONV-065, 51g §1.5: a table in neither the later container nor a 1.2 container that parses (the later
+        // stream alone, as in the 1705 client) fails on its own: its container is not decoded.
+        Err(why) if crate::formats::table_container(key, bytes) == Some(Container::NotDecoded) => {
+            Status::Damaged {
+                why: format!("{} (CONV-065): {why}", tbl::CONTAINER_NOT_DECODED),
+            }
+        }
         Err(why) => Status::Damaged { why },
     };
     Checked {
@@ -84,14 +91,14 @@ pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut File, registry: &R
 
 /// A content signature the specs give, or a public container's.
 fn signature(bytes: &[u8]) -> Option<&'static str> {
-    // 51a §0.1, §1.2: a texture is a name of under 256 bytes, then `NTF` and version 3 or 4.
+    // 51a §0.1, §1.2, §1.11: a texture is a name of under 256 bytes, then `NTF` and version 3, 4 or 7.
     if let Some(length) = bytes
         .get(..4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
         && length < 256
         && let Some(magic) = bytes.get(4 + length..8 + length)
         && magic[..3] == *b"NTF"
-        && matches!(magic[3], 3 | 4)
+        && matches!(magic[3], 3 | 4 | dxt::ENCRYPTED_VERSION)
     {
         return Some(<crate::texture::TextureFormat as crate::plugin::Format>::KIND);
     }
@@ -120,9 +127,14 @@ fn format_by_name(key: &str, registry: &Registry) -> Option<&'static str> {
 }
 
 /// Reads the file with its format's reader: `Ok(available)`, or the reader's reason.
-fn read(format: &str, key: &str, bytes: &[u8], file: &mut File, registry: &Registry) -> Result<bool, String> {
-    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
-    let mut file = DataFile::from(file.try_clone().map_err(|error| error.to_string())?);
+fn read(
+    format: &str,
+    key: &str,
+    bytes: &[u8],
+    file: &mut DataFile,
+    registry: &Registry,
+) -> Result<bool, String> {
+    let mut file = file.reopen().map_err(|error| error.to_string())?;
     read_data(format, key, bytes, &mut file, registry)
 }
 

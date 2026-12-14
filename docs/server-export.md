@@ -103,12 +103,10 @@ weather = 1
 - **Null.** A cell whose text equals the manifest's `null` is null. A null cell takes the column's default; a null
   text cell without a default is empty; a null number cell without a default is an error.
 - **Sizes.** A row may take at most 64 KiB, and a text cell at most 4096 bytes once decoded to UTF-8.
-- **Padding.** The stock database stores some text columns at a fixed width (`char`), padded with spaces, and an
-  export keeps the padding. The trailing spaces of these columns are removed before any check, as the stock server
-  ignores them: `EVENT` `Cond1` to `Cond5` and `Exec1` to `Exec5`; `ITEM_GROUP.name`; `ITEM_UPGRADE.strName`;
-  `KNIGHTS_CAPE.strName`; `MAGIC` `EnName`, `KrName` and `Description`; `Name` and `Description` of `MAGIC_TYPE1`,
-  `MAGIC_TYPE2`, `MAGIC_TYPE5`, `MAGIC_TYPE6`, `MAGIC_TYPE8` and `MAGIC_TYPE9`; `MAGIC_TYPE7` `strName` and
-  `strNote`; `MAKE_ITEM.strItemInfo`; `SERVER_RESOURCE` `strName` and `strResource`. Other text keeps its spaces.
+- **Trailing spaces.** The stock database stores some text columns at a fixed width, padded with spaces, and an
+  export keeps the padding. The trailing spaces of every `text` cell are removed before any check, whatever the
+  column's type in the database, as the stock server ignores the padding. A cell of spaces alone is then empty text,
+  not null: only the manifest's `null` text is null.
 
 The column types:
 
@@ -215,8 +213,8 @@ my-export/
 Each table of [Tables](#tables) is read from the backup and checked exactly as its CSV file would be. Rows come in
 the database's own order. Columns are matched by name in any letter case. Text is the stored bytes, decoded with the
 manifest's `encoding` (the database's collation is not trusted: stock databases declare code page 1252 and hold
-cp949 text). The trailing spaces of a fixed-width (`char` or `nchar`) column, as the backup's own list of columns
-declares them, are padding and are removed before any check. Findings name a table of a backup as
+cp949 text). The trailing spaces of every text value are removed before any check, as in a CSV file; only the
+backup's own NULL is null. Findings name a table of a backup as
 `<backup>:<TABLE>`, and a row's line is its position in the table plus one, as in a CSV file with a header line;
 `--server-choices` uses these lines.
 
@@ -246,10 +244,12 @@ several partitions, and a table holding a value this version can't read (for exa
 pointer structure stays in its row).
 
 **Long text values.** A long text value is stored as a tree of text records. This version follows such a tree when
-its root has the layout published descriptions give (the root SQL Server 2005 and later write). A value whose root
-has another layout, or whose tree can't be followed, leaves its row out: the report names the row (its line, and its
-key where the table has one) with a warning, counts such rows per table (`rows_failed`), and reads the rest of the
-table. To keep every row, restore the backup on a SQL Server and make the CSV export.
+its root has the layout published descriptions give (the root SQL Server 2005 and later write). A root of structure
+type 4, which no published description lays out, is read by the layout observed in a real backup, only when the value
+has the length its root declares and every link leads into the backup. A value whose root has another layout, or
+whose tree can't be followed, leaves its row out: the report names the row (its line, and its key where the table has
+one) with a warning, counts such rows per table (`rows_failed`), and reads the rest of the table. To keep every row,
+restore the backup on a SQL Server and make the CSV export.
 
 **Page checksums are not verified.** SQL Server 2005 and later can protect each page with a checksum. This version
 can't verify those checksums: pages that carry one get the same structural checks as every other page, and the report

@@ -424,7 +424,8 @@ has the details.
 1.298 client converts into the same `ko1534.base` package; where 1.298 lacks something 1534 has (a table column, a
 window, the petal weather), that part is left out and the report says so. Its damaged file `fx/ice_target1_1.fxb`
 is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
-version was assumed. To read a client as another version than its files show, give `--client-version ko1298` or
+version was assumed and lists the formats it found. A later client's packs are read in place; its version 7 textures
+and the tables in its later table container are reported as found and not decoded. To read a client as another version than its files show, give `--client-version ko1298` or
 `--client-version ko1534`; the report warns when the files disagree. The details, table by table, are in
 [docs/versions/ko1298.md](https://github.com/Open-KO/cs-convert/blob/main/docs/versions/ko1298.md).
 

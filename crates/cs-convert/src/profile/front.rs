@@ -200,6 +200,10 @@ pub(crate) fn write(
         "sound".into(),
         Value::String(sound(context.index, package, SPLASH_SOUND, AssetKind::Sound)?),
     );
+    // CONV-062 (Q-1840): a client of another version without a splash group has that group left out.
+    if context.index.version() != crate::version::ClientVersion::Ko1534 {
+        splash_groups_off(&mut splash, package, report, context.index.version())?;
+    }
     assets.push(profile_asset(SPLASH_FILE, &splash)?);
 
     let mut loading = loading_values()?;
@@ -264,6 +268,7 @@ pub(crate) fn write(
             }
             present
         });
+        screen_roles_off(&mut screens, package, report, context.index.version())?;
     }
     check_controls(&screens, &splash, package, report)?;
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
@@ -434,6 +439,129 @@ fn check_controls(
             }
         }
     }
+    Ok(())
+}
+
+/// CONV-062 (Q-1840): for a client of another version, a screen role whose path no layout of its window has (the
+/// 1.298 login screen's introduction and king texts, for example) is mapped to absent (an empty path, GST-012), so the
+/// client never looks it up; each role turned off is a warning and listed in the report's `versions` section. A
+/// role some of whose numbered paths resolve keeps its path: its family is scanned as before.
+fn screen_roles_off(
+    screens: &mut Table,
+    package: &Package,
+    report: &mut Report,
+    version: crate::version::ClientVersion,
+) -> FormatResult<()> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    for (window, controls) in screens.iter_mut() {
+        let Some(controls) = controls.as_table_mut() else {
+            continue;
+        };
+        let layouts = layouts(window, &registry, package)?;
+        for (role, path) in controls.iter_mut() {
+            let Some(source) = path.as_str().filter(|path| !path.is_empty()) else {
+                continue;
+            };
+            let resolves = expand_path(window, source).iter().any(|path| {
+                layouts
+                    .iter()
+                    .any(|(_, layout)| layout.root.find_path(path.split('/')).is_some())
+            });
+            if resolves {
+                continue;
+            }
+            report.warnings.insert(Warning {
+                file: SCREENS_FILE.to_owned(),
+                class: WarningClass::Absent,
+                reason: format!(
+                    "MAP-200: the {version} {window} window has no control {source}; the role {role} is turned off \
+                     (CONV-062)"
+                ),
+            });
+            if let Some(versions) = report.versions.as_mut() {
+                versions
+                    .screen_roles_off
+                    .entry(window.clone())
+                    .or_default()
+                    .insert(role.clone());
+            }
+            *path = Value::String(String::new());
+        }
+    }
+    Ok(())
+}
+
+/// CONV-062 (Q-1840): for a client of another version, a splash group its splash window lacks is left out of the
+/// group list, and the sound fades when the first kept group at or after the one it faded at shows (GST-033).
+fn splash_groups_off(
+    splash: &mut Table,
+    package: &Package,
+    report: &mut Report,
+    version: crate::version::ClientVersion,
+) -> FormatResult<()> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    let window = splash
+        .get("window")
+        .and_then(Value::as_str)
+        .unwrap_or("splash")
+        .to_owned();
+    if registry
+        .get(&window)
+        .and_then(|entry| entry.layout.as_ref())
+        .is_none()
+    {
+        return Ok(());
+    }
+    let layouts = layouts(&window, &registry, package)?;
+    let Some(Value::Array(groups)) = splash.get("groups").cloned() else {
+        return Ok(());
+    };
+    let fade = splash
+        .get("sound_fade_group")
+        .and_then(Value::as_integer)
+        .and_then(|index| usize::try_from(index).ok());
+    let mut kept = Vec::new();
+    let mut new_fade = None;
+    for (index, group) in groups.into_iter().enumerate() {
+        let id = group
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let present = layouts
+            .iter()
+            .any(|(_, layout)| layout.root.find_child(&id).is_some());
+        if present {
+            if fade.is_some_and(|fade| index >= fade) && new_fade.is_none() {
+                new_fade = Some(kept.len());
+            }
+            kept.push(group);
+            continue;
+        }
+        report.warnings.insert(Warning {
+            file: SPLASH_FILE.to_owned(),
+            class: WarningClass::Absent,
+            reason: format!(
+                "MAP-199: the {version} {window} window has no group {id}; it is left out (CONV-062)"
+            ),
+        });
+        if let Some(versions) = report.versions.as_mut() {
+            versions.splash_groups_off.insert(id);
+        }
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    match new_fade {
+        Some(index) if fade.is_some() => {
+            splash.insert("sound_fade_group".into(), Value::Integer(i64::try_from(index)?));
+        }
+        _ if fade.is_some() => {
+            splash.remove("sound_fade_group");
+        }
+        _ => {}
+    }
+    splash.insert("groups".into(), Value::Array(kept));
     Ok(())
 }
 
@@ -803,6 +931,120 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(warned, expected);
+    }
+
+    /// CONV-062 (Q-1840): for a client of another version, a screen role whose path no layout of its window has is
+    /// mapped to absent (an empty path) and listed, a family some of whose paths resolve is kept, and a splash group
+    /// the splash window lacks is left out with the sound's fade moved to the next kept group.
+    #[test]
+    fn conv_062_screen_roles_and_splash_groups_the_client_lacks_are_off() {
+        use crate::{asset::Asset, version::ClientVersion};
+
+        let node = |kind: &str, id: &str, children: &str| {
+            format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
+        };
+        let layout = |id: &str, children: &[String]| {
+            let bytes = format!(
+                "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, 0, \
+                 1024, 768], children = [{}] }}\n",
+                children.join(", ")
+            );
+            ValidatedAsset::new(Asset {
+                id: id.parse().unwrap(),
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: bytes.into_bytes(),
+            })
+            .unwrap()
+        };
+        let login = [
+            node("window", "Group_LogIn", &node("static", "edit_id", "")),
+            node(
+                "window",
+                "Group_ServerList_01",
+                &node("static", "server_img_left_1", ""),
+            ),
+        ];
+        let splash_groups: Vec<_> = ["group_k2", "group_presents", "group_knight"]
+            .map(|id| node("window", id, ""))
+            .into();
+        let registry = "[login]\nlayout = { 1 = \"ui/login_ka.cslayout\", 2 = \"ui/login_el.cslayout\" }\n\
+                        [splash]\nlayout = \"ui/logo.cslayout\"\n";
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: registry::ASSET_ID.parse().unwrap(),
+                    kind: AssetKind::Profile,
+                    role: Role::Client,
+                    bytes: registry.as_bytes().to_vec(),
+                })
+                .unwrap(),
+                layout("ui/login_ka.cslayout", &login),
+                layout("ui/login_el.cslayout", &login[..1]),
+                layout("ui/logo.cslayout", &splash_groups),
+            ])
+            .unwrap();
+        let mut screens: Table = toml::from_str(
+            "[login]\naccount = \"Group_LogIn/Edit_ID\"\nintroduction = \"Group_Introduction\"\n\
+             \"king.1\" = \"Group_Introduction/group_ka_king/text_ka_king\"\n\
+             \"group_mark_left.{n}\" = \"Group_ServerList_01/server_img_left_{n}\"\n\
+             \"group_mark_right.{n}\" = \"Group_ServerList_01/server_img_right_{n}\"\nregister = \"\"\n",
+        )
+        .unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        report.versions = Some(crate::version::VersionReport {
+            client: ClientVersion::Ko1298,
+            client_detected: "ko1298".into(),
+            client_detail: None,
+            server: None,
+            server_detected: None,
+            columns_absent: BTreeMap::new(),
+            columns_derived: BTreeMap::new(),
+            hud: None,
+            screen_roles_off: BTreeMap::new(),
+            splash_groups_off: BTreeSet::new(),
+            effects_dropped: BTreeSet::new(),
+            formats: BTreeMap::new(),
+            warnings: Vec::new(),
+        });
+        screen_roles_off(&mut screens, &package, &mut report, ClientVersion::Ko1298).unwrap();
+        let login = screens["login"].as_table().unwrap();
+        assert_eq!(login["account"].as_str(), Some("Group_LogIn/Edit_ID"));
+        assert_eq!(login["introduction"].as_str(), Some(""));
+        assert_eq!(login["king.1"].as_str(), Some(""));
+        // A family one of whose paths resolves in one nation's layout keeps its path.
+        assert_eq!(
+            login["group_mark_left.{n}"].as_str(),
+            Some("Group_ServerList_01/server_img_left_{n}")
+        );
+        assert_eq!(login["group_mark_right.{n}"].as_str(), Some(""));
+        let versions = report.versions.as_ref().unwrap();
+        let off: Vec<_> = versions.screen_roles_off["login"]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(off, ["group_mark_right.{n}", "introduction", "king.1"]);
+        assert!(report.warnings.iter().any(|warning| {
+            warning.reason.contains("role introduction is turned off")
+                && warning.class == WarningClass::Absent
+        }));
+
+        let mut splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
+        assert_eq!(splash["sound_fade_group"].as_integer(), Some(2));
+        splash_groups_off(&mut splash, &package, &mut report, ClientVersion::Ko1298).unwrap();
+        let ids: Vec<_> = splash["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["group_k2", "group_presents", "group_knight"]);
+        // The sound faded at group_noasystem (index 2), which is left out; it now fades at group_presents.
+        assert_eq!(splash["sound_fade_group"].as_integer(), Some(1));
+        let versions = report.versions.as_ref().unwrap();
+        let groups: Vec<_> = versions.splash_groups_off.iter().map(String::as_str).collect();
+        assert_eq!(groups, ["group_mgame", "group_noasystem"]);
     }
 
     #[test]

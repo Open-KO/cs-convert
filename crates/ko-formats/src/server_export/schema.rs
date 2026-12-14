@@ -39,38 +39,6 @@ impl Column {
     }
 }
 
-/// SVD-102 (Q-1836): the read text columns that the stock database stores as fixed-width `char`, as its catalog
-/// declares them. A CSV export keeps their padding (trailing spaces), which is removed before any check; a backup's
-/// own catalog says which of its columns are fixed-width.
-const FIXED_WIDTH: &[(&str, &[&str])] = &[
-    (
-        "EVENT",
-        &[
-            "Cond1", "Cond2", "Cond3", "Cond4", "Cond5", "Exec1", "Exec2", "Exec3", "Exec4", "Exec5",
-        ],
-    ),
-    ("ITEM_GROUP", &["name"]),
-    ("ITEM_UPGRADE", &["strName"]),
-    ("KNIGHTS_CAPE", &["strName"]),
-    ("MAGIC", &["EnName", "KrName", "Description"]),
-    ("MAGIC_TYPE1", &["Name", "Description"]),
-    ("MAGIC_TYPE2", &["Name", "Description"]),
-    ("MAGIC_TYPE5", &["Name", "Description"]),
-    ("MAGIC_TYPE6", &["Name", "Description"]),
-    ("MAGIC_TYPE7", &["strName", "strNote"]),
-    ("MAGIC_TYPE8", &["Name", "Description"]),
-    ("MAGIC_TYPE9", &["Name", "Description"]),
-    ("MAKE_ITEM", &["strItemInfo"]),
-    ("SERVER_RESOURCE", &["strName", "strResource"]),
-];
-
-/// Whether `table`'s `column` is fixed-width in the stock database (SVD-102).
-pub(super) fn fixed_width(table: &str, column: &str) -> bool {
-    FIXED_WIDTH.iter().any(|(name, columns)| {
-        name.eq_ignore_ascii_case(table) && columns.iter().any(|c| c.eq_ignore_ascii_case(column))
-    })
-}
-
 pub(super) struct Schema {
     pub name: &'static str,
     pub required: bool,

@@ -1358,8 +1358,17 @@ fn map_358_clip_checks_pass_and_fail() {
 /// Synthetic main rows (id, first type, second type, main column 5, main column 15) with one detail row per type
 /// (detail column 7, a type-3 row's attribute, = `attribute`), written by the skill table writer.
 fn flag_skills(rows: &[(u32, u32, u32, i32, u32)], attribute: i32) -> Package {
+    flag_skills_of(rows, attribute, Default::default()).0
+}
+
+fn flag_skills_of(
+    rows: &[(u32, u32, u32, i32, u32)],
+    attribute: i32,
+    version: crate::version::ClientVersion,
+) -> (Package, Report) {
     let root = tempfile::tempdir().unwrap();
-    let index = crate::index::ClientIndex::build(root.path()).unwrap();
+    let mut index = crate::index::ClientIndex::build(root.path()).unwrap();
+    index.set_version(version);
     let options = crate::report::RunOptions::default();
     let context = ConversionContext {
         index: &index,
@@ -1424,7 +1433,31 @@ fn flag_skills(rows: &[(u32, u32, u32, i32, u32)], attribute: i32) -> Package {
         &mut package,
     )
     .unwrap();
-    package
+    (package, report)
+}
+
+// CONV-062 (Q-1836): a ko1298 skill aimed at the ground whose stat effect has no area keeps its rules and loses the
+// effect, with a warning; a ko1534 client keeps it (the 1534 output is unchanged).
+#[test]
+fn conv_062_an_effect_with_no_target_is_dropped_for_another_version() {
+    use crate::version::ClientVersion;
+    // Skill 101006: type 4 (buff type 1, a max-HP modifier) with no radius, moral 12 (aimed at the ground).
+    // Skill 101007: the same aimed at a target (moral 7), which reaches one.
+    let rows = [(101006, 4, 0, 0, 12), (101007, 4, 0, 0, 7)];
+    let effects = |version| {
+        let (package, report) = flag_skills_of(&rows, 0, version);
+        let skills: Vec<i64> = package_rows(&package, "skill_effects")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| row["skill"].as_integer())
+            .collect();
+        let warned = report.warnings.iter().any(|warning| {
+            warning.reason.contains("skill 101006 effect omitted") && warning.reason.contains("CONV-062")
+        });
+        (skills, warned)
+    };
+    assert_eq!(effects(ClientVersion::Ko1534), (vec![101006, 101007], false));
+    assert_eq!(effects(ClientVersion::Ko1298), (vec![101007], true));
 }
 
 // MAP-482 (Q-1214): every skill whose first type is 1 carries `melee_strike`. TST-044 (Q-1262): `locks_background`

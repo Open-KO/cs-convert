@@ -123,6 +123,7 @@ fn run_until(
         );
     }
     let mut report = Report::new(options, index.counts(), counts);
+    report.packs = index.packs().to_vec();
     for reason in report
         .versions
         .iter_mut()
@@ -307,6 +308,7 @@ fn run_until(
                     file.class() == FileClass::Data
                         && (!reachable.contains(file.key()) || front.omitted.contains(file.key()))
                         && !(read_sky_roots && file.key() == sky::ZONES_TABLE)
+                        && !index.is_read_pack_file(file.key())
                 })
                 .map(|file| file.key().to_owned()),
         );
@@ -543,6 +545,8 @@ fn run_until(
                 Some(&mut report),
             )?;
             report.record_profile_rules()?;
+            // CONV-062 (Q-1836): the HUD of a client of another version, once every profile file is written.
+            profile::older_hud::apply(&mut package, &mut report)?;
             if emit_zones {
                 let bird = sound_ids.is_some_and(|ids| ids.contains(&profile::BIRD_SOUND));
                 report.count_references("audio.bird_sound", usize::from(bird), usize::from(!bird));

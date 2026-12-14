@@ -211,7 +211,16 @@ pub fn data_fragment(id: u64, data: &[u8]) -> Vec<u8> {
 /// A text tree's root record (structure type 5) with value id `id`: room for `max_links` links of 12 bytes after a
 /// 24-byte header (link counts, `level`), holding `links` as (size or offset, page, slot).
 pub fn large_root(id: u64, level: u16, max_links: u16, links: &[(u32, PageId, u16)]) -> Vec<u8> {
-    let mut r = tree_node(id, 5, 24, 12, level, max_links, links, 4);
+    root_of(5, id, level, max_links, links)
+}
+
+/// A text tree's root record of structure type 4, laid out as observed (SVD-143, Q-1845): as [`large_root`].
+pub fn observed_root(id: u64, max_links: u16, links: &[(u32, PageId, u16)]) -> Vec<u8> {
+    root_of(4, id, 0, max_links, links)
+}
+
+fn root_of(structure: u16, id: u64, level: u16, max_links: u16, links: &[(u32, PageId, u16)]) -> Vec<u8> {
+    let mut r = tree_node(id, structure, 24, 12, level, max_links, links, 4);
     r.resize(24 + 12 * usize::from(max_links).max(links.len()), 0);
     let len = r.len() as u16;
     put16(&mut r, 2, len);

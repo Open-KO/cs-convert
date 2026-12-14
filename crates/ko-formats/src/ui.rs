@@ -40,6 +40,8 @@ pub struct Node {
     pub open_sound: String,
     pub close_sound: String,
     pub texture_residency: Option<i16>,
+    /// The byte after the residency in node version 3 (2145 and later, Q-1846); not interpreted.
+    pub version_3_byte: Option<u8>,
     pub control: Control,
 }
 
@@ -85,6 +87,16 @@ pub enum Control {
     },
     Tree,
     TreeNode,
+    /// Type 17, the frame bar of 2145 and later (Q-1846). It has no tail.
+    FrameBar,
+    /// Type 18, a Flash movie of 2145 and later (Q-1846).
+    Flash {
+        /// Not interpreted (0 or leftover bytes).
+        uninterpreted: u32,
+        /// The movie's path (`.swf`).
+        movie: String,
+        uv: [f32; 4],
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -138,7 +150,7 @@ impl Node {
         let name = r.string(255)?;
         let count = usize::try_from(short(r)?).map_err(|_| invalid("negative UI child count"))?;
         let version = short(r)?;
-        if !(0..=2).contains(&version) {
+        if !(0..=3).contains(&version) {
             return Err(invalid("unsupported UI node version"));
         }
         if count > *nodes_left || count > r.0.len() / (MIN_NODE_BYTES + 4) {
@@ -147,7 +159,7 @@ impl Node {
         let children = (0..count)
             .map(|index| {
                 let child_kind = r.i32()?;
-                if !matches!(child_kind, 0..=9 | 14..=16) {
+                if !matches!(child_kind, 0..=9 | 14..=18) {
                     return Err(invalid("unsupported UI child type"));
                 }
                 Self::read(r, child_kind, depth + 1, nodes_left).map_err(|error| {
@@ -170,7 +182,10 @@ impl Node {
             tooltip_text: r.string(r.0.len())?,
             open_sound: r.string(r.0.len())?,
             close_sound: r.string(r.0.len())?,
-            texture_residency: (version == 2).then(|| short(r)).transpose()?,
+            texture_residency: (version >= 2).then(|| short(r)).transpose()?,
+            version_3_byte: (version == 3)
+                .then(|| r.items(1, 1).map(|byte| byte[0]))
+                .transpose()?,
             control: Control::read(r, kind, version)?,
         })
     }
@@ -256,6 +271,12 @@ impl Control {
             },
             15 => Self::Tree,
             16 => Self::TreeNode,
+            17 => Self::FrameBar,
+            18 => Self::Flash {
+                uninterpreted: r.u32()?,
+                movie: r.string(r.0.len())?,
+                uv: r.floats()?,
+            },
             _ => return Err(invalid("unsupported UI control type")),
         })
     }
@@ -276,6 +297,8 @@ impl Control {
             Self::List { .. } => 14,
             Self::Tree => 15,
             Self::TreeNode => 16,
+            Self::FrameBar => 17,
+            Self::Flash { .. } => 18,
         }
     }
 }
@@ -305,4 +328,99 @@ fn face(r: &mut Reader<'_>) -> io::Result<Option<String>> {
     decode_cp949(bytes)
         .map(|name| Some(name.into_owned()))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn string(bytes: &mut Vec<u8>, text: &str) {
+        bytes.extend((text.len() as i32).to_le_bytes());
+        bytes.extend(text.bytes());
+    }
+
+    /// One node record of `version` (51f §1.2.1): its children (each already prefixed with its type code), then
+    /// `tail`.
+    fn node(version: i16, id: &str, region: [i32; 4], children: &[(i32, Vec<u8>)], tail: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        string(&mut bytes, "");
+        bytes.extend((children.len() as i16).to_le_bytes());
+        bytes.extend(version.to_le_bytes());
+        for (kind, child) in children {
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(child);
+        }
+        string(&mut bytes, id);
+        bytes.extend(region.into_iter().flat_map(i32::to_le_bytes));
+        bytes.extend([0; 16 + 8]);
+        for _ in 0..3 {
+            string(&mut bytes, "");
+        }
+        if version >= 2 {
+            bytes.extend(1_i16.to_le_bytes());
+        }
+        if version == 3 {
+            bytes.push(1);
+        }
+        bytes.extend(tail);
+        bytes
+    }
+
+    fn flash_tail(movie: &str) -> Vec<u8> {
+        let mut tail = 7_u32.to_le_bytes().to_vec();
+        string(&mut tail, movie);
+        tail.extend([0.0_f32, 0.0, 1.0, 1.0].into_iter().flat_map(f32::to_le_bytes));
+        tail
+    }
+
+    // 51f §1.2.1, §1.2.2 (Q-1846): node version 3 carries one byte after the residency; type 17 has no tail, type 18
+    // a `u32`, the movie path and a UV rectangle. An inverted region is kept as stored.
+    #[test]
+    fn version_3_nodes_with_frame_bars_and_flash_movies() {
+        let frame = node(3, "frame", [10, 10, 50, 20], &[], &[]);
+        let flash = node(3, "movie", [60, 40, 20, 30], &[], &flash_tail("ui\\movie.swf"));
+        let bytes = node(3, "base", [0, 0, 100, 100], &[(17, frame), (18, flash)], &[]);
+        let layout = Layout::from_slice(&bytes).unwrap();
+        let root = &layout.root;
+        assert_eq!(
+            (root.version, root.texture_residency, root.version_3_byte),
+            (3, Some(1), Some(1))
+        );
+        assert_eq!(root.children[0].control, Control::FrameBar);
+        assert_eq!(root.children[0].control.type_code(), 17);
+        assert_eq!(
+            root.children[1].control,
+            Control::Flash {
+                uninterpreted: 7,
+                movie: "ui\\movie.swf".into(),
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }
+        );
+        assert_eq!(root.children[1].control.type_code(), 18);
+        assert_eq!(root.children[1].region, [60, 40, 20, 30]);
+        // Earlier versions have no such byte.
+        let older = Layout::from_slice(&node(2, "base", [0, 0, 1, 1], &[], &[])).unwrap();
+        assert_eq!(
+            (older.root.texture_residency, older.root.version_3_byte),
+            (Some(1), None)
+        );
+    }
+
+    // A version past 3, a type code past 18, and a version 3 record missing its byte or a Flash tail cut short are
+    // refused.
+    #[test]
+    fn unknown_versions_and_types_and_short_version_3_records_are_refused() {
+        let mut bytes = node(3, "base", [0, 0, 1, 1], &[], &[]);
+        bytes[6] = 4;
+        assert!(Layout::from_slice(&bytes).is_err());
+        let child = node(3, "x", [0, 0, 1, 1], &[], &[]);
+        assert!(Layout::from_slice(&node(3, "base", [0, 0, 1, 1], &[(19, child)], &[])).is_err());
+        let mut short = node(3, "base", [0, 0, 1, 1], &[], &[]);
+        short.pop();
+        assert!(Layout::from_slice(&short).is_err());
+        let mut tail = flash_tail("a.swf");
+        tail.truncate(tail.len() - 4);
+        let flash = node(3, "movie", [0, 0, 1, 1], &[], &tail);
+        assert!(Layout::from_slice(&node(3, "base", [0, 0, 1, 1], &[(18, flash)], &[])).is_err());
+    }
 }

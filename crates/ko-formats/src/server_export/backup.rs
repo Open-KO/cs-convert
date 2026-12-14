@@ -348,16 +348,6 @@ pub(super) fn read(
         let header = table.columns.iter().map(|c| c.name.clone()).collect();
         let mut input = Input::bind(&path, schema, header, findings)?;
         input.ko1298 = ko1298;
-        // SVD-102 (Q-1836): the catalog says which columns are fixed-width.
-        input.fixed_width = input
-            .indices
-            .iter()
-            .map(|index| {
-                index.is_some_and(|index| {
-                    matches!(table.columns[index].sql_type, SqlType::Char | SqlType::NChar)
-                })
-            })
-            .collect();
         inputs.push((schema.name, path.clone(), table, input));
     }
     let selections = super::load_choices(choices)?;
@@ -708,16 +698,17 @@ mod tests {
         );
     }
 
-    /// SVD-102 (Q-1836): a backup's fixed-width (`char`) values lose their padding before any check; the backup's
-    /// catalog says which columns are fixed-width, so a `varchar` value keeps its trailing spaces.
+    /// SVD-102 (Q-1836, Q-1845): every text value of a backup loses its trailing spaces before any check, `char` and
+    /// `varchar` alike; a value of spaces alone is the empty string, not NULL.
     #[test]
-    fn removes_the_padding_of_fixed_width_values() {
+    fn removes_the_trailing_spaces_of_text_values() {
         let dir = TempDir::new();
         let backup = game_backup_of("", &|table, column| match (table, column) {
             ("EVENT", "Exec1" | "Exec2" | "Exec3") => {
                 Some((HeapColumn::char(column, 8), b"1       ".to_vec()))
             }
             ("EVENT", "Cond1") => Some((HeapColumn::varchar(column, 8), b"0  ".to_vec())),
+            ("EVENT", "Cond2") => Some((HeapColumn::char(column, 4), b"    ".to_vec())),
             _ => None,
         });
         fs::write(dir.path().join("game.bak"), backup).unwrap();
@@ -730,9 +721,10 @@ mod tests {
         for column in ["Exec1", "Exec2", "Exec3"] {
             assert_eq!(event.cell(&event.rows[0], column), Some(&Cell::Text("1".into())));
         }
+        assert_eq!(event.cell(&event.rows[0], "Cond1"), Some(&Cell::Text("0".into())));
         assert_eq!(
-            event.cell(&event.rows[0], "Cond1"),
-            Some(&Cell::Text("0  ".into()))
+            event.cell(&event.rows[0], "Cond2"),
+            Some(&Cell::Text(String::new()))
         );
     }
 

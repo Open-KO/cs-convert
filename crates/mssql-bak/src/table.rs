@@ -22,6 +22,11 @@
 //! a node whose fields agree with neither, a child of another structure type, and roots of other structure types
 //! fail the value's row.
 //!
+//! A root of structure type 4 has no published layout. Observed in a real backup's own bytes (SVD-143, Q-1845), it is
+//! laid out as the type 5 root, linking straight to DATA fragments, the last link's field the offset of the value's
+//! end. It is read so only when the value has exactly that length and every link leads to a text record in the
+//! backup; otherwise, and when it links to an intermediate node (not observed), the row fails.
+//!
 //! From SQL Server 2005 on, a variable-length column moved to row-overflow pages leaves a 24-byte pointer in the row
 //! (a complex column): its type in bytes 0–1 (2), its level in byte 2, an update sequence in bytes 4–7 and a value id
 //! in bytes 8–11, then one link: the value's size (4 bytes) and the address of its record (page 4, file 2, slot 2).
@@ -57,6 +62,10 @@ const LARGE_ROOT_LINK: usize = 12;
 const INTERNAL_NODE: u16 = 2;
 const INTERNAL_HEADER: usize = 20;
 const INTERNAL_LINK: usize = 16;
+/// SVD-143 (Q-1845): a text tree root of structure type 4, whose layout no published write-up gives. It was observed
+/// in a real backup's own bytes to be laid out as the type 5 root (a 24-byte header, then 12-byte links), linking
+/// straight to DATA records, its link's field the value's length.
+const OBSERVED_ROOT: u16 = 4;
 /// Upper bound on the nodes from a text tree's root to its data, to stop a cyclic tree.
 const MAX_TREE_DEPTH: usize = 16;
 /// The row-overflow pointer (SQL Server 2005 and later): 24 bytes, a 12-byte header then one 12-byte link.
@@ -348,18 +357,33 @@ fn read_lob(store: &PageStore, table: &Table, pointer: &[u8]) -> Result<Vec<u8>>
         )));
     }
     let structure = le16(bytes, start + 12);
-    if structure == LARGE_ROOT {
+    if structure == LARGE_ROOT || structure == OBSERVED_ROOT {
         if len < LARGE_ROOT_HEADER || start + len > page.record_limit() {
             return Err(tree_refusal(rid, "its root record has a bad length"));
         }
+        let observed = structure == OBSERVED_ROOT;
         let mut tree = Tree {
             store,
             table,
             root: rid,
+            observed,
             seen: HashSet::from([rid]),
             value: Vec::new(),
         };
-        tree.node(&page, start, len, ROOT_LINKS, 0)?;
+        let fields = tree.node(&page, start, len, ROOT_LINKS, 0)?;
+        // SVD-143 (Q-1845): a root of the observed layout is accepted only when the value has the length the root
+        // declares, the field of its last link read as the offset of the value's end.
+        if observed && fields.last() != Some(&(tree.value.len() as u64)) {
+            return Err(tree_refusal(
+                rid,
+                &format!(
+                    "its root (structure type {OBSERVED_ROOT}, an observed layout) declares {} bytes, but its data \
+                     holds {}",
+                    fields.last().copied().unwrap_or(0),
+                    tree.value.len()
+                ),
+            ));
+        }
         return Ok(tree.value);
     }
     if structure != SMALL_ROOT {
@@ -398,6 +422,9 @@ struct Tree<'a> {
     store: &'a PageStore,
     table: &'a Table,
     root: Rid,
+    /// The root is of the observed layout (structure type 4, SVD-143, Q-1845): only DATA records below it are read,
+    /// and a link that leads outside the backup's pages fails the row.
+    observed: bool,
     /// Every record visited, so that a tree whose links loop or join is refused.
     seen: HashSet<Rid>,
     value: Vec<u8>,
@@ -425,7 +452,15 @@ const INTERNAL_LINKS: Links = Links {
 
 impl Tree<'_> {
     /// Reads the root or intermediate node at `start` of `page` (`len` bytes) and appends the data below it.
-    fn node(&mut self, page: &Page, start: usize, len: usize, links: Links, depth: usize) -> Result<()> {
+    /// Gives the links' 4-byte fields.
+    fn node(
+        &mut self,
+        page: &Page,
+        start: usize,
+        len: usize,
+        links: Links,
+        depth: usize,
+    ) -> Result<Vec<u64>> {
         let bytes = page.bytes();
         let maximum = usize::from(le16(bytes, start + 14));
         let current = usize::from(le16(bytes, start + 16));
@@ -470,7 +505,7 @@ impl Tree<'_> {
                 ),
             ));
         }
-        Ok(())
+        Ok(fields)
     }
 
     /// Reads the record at `rid`: an intermediate node (structure type 2) or a DATA fragment (type 3).
@@ -487,7 +522,20 @@ impl Tree<'_> {
                 &format!("two links lead to slot {} of page {}", rid.slot, rid.page),
             ));
         }
-        let page = text_page(self.store, self.table, rid.page)?;
+        let page = match text_page(self.store, self.table, rid.page) {
+            // SVD-143 (Q-1845): an observed layout's links must stay inside the backup's pages, else the row fails.
+            Err(error) if self.observed && error.kind() != crate::ErrorKind::Io => {
+                return Err(tree_refusal(
+                    self.root,
+                    &format!(
+                        "a link to page {}, which it cannot read: {}",
+                        rid.page,
+                        error.message()
+                    ),
+                ));
+            }
+            page => page?,
+        };
         let start = (usize::from(rid.slot) < page.slot_count())
             .then(|| page.slot(usize::from(rid.slot)))
             .transpose()?
@@ -520,7 +568,9 @@ impl Tree<'_> {
                     .extend_from_slice(&bytes[start + DATA_FRAGMENT_HEADER..start + len]);
                 Ok(())
             }
-            INTERNAL_NODE if len >= INTERNAL_HEADER => self.node(&page, start, len, INTERNAL_LINKS, depth),
+            INTERNAL_NODE if len >= INTERNAL_HEADER && !self.observed => {
+                self.node(&page, start, len, INTERNAL_LINKS, depth).map(drop)
+            }
             structure => Err(tree_refusal(
                 self.root,
                 &format!(

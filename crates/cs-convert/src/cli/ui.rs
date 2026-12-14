@@ -190,7 +190,19 @@ fn node(record: &Node) -> Value {
         ),
         Control::Tree => ("tree", Value::Null),
         Control::TreeNode => ("tree_node", Value::Null),
+        Control::FrameBar => ("frame_bar", Value::Null),
+        Control::Flash {
+            uninterpreted,
+            movie,
+            uv,
+        } => (
+            "flash",
+            json!({ "uninterpreted": uninterpreted, "movie": movie, "uv": uv }),
+        ),
     };
+    if let Some(byte) = record.version_3_byte {
+        value["version_3_byte"] = json!(byte);
+    }
     value["kind"] = json!(kind);
     value["tail"] = tail;
     value

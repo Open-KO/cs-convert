@@ -154,6 +154,10 @@ pub struct FileRecord {
     /// A backup's tables, from its catalog alone (SVD-142).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<TableRecord>,
+    /// CONV-065: the format variant the file's header shows (a pack's index form, a texture's version, a layout's
+    /// node version, a table's container), for the formats whose variants detection reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 impl FileRecord {

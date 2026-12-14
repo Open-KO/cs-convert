@@ -408,10 +408,10 @@ fn svd_112_ko1298_act_types_4_and_104_stand() {
     assert_eq!(findings, expected);
 }
 
-/// SVD-102 (Q-1836): in a CSV export, the padding of a column the stock database stores as fixed-width (`char`) is
-/// removed before any check; other text keeps its trailing spaces.
+/// SVD-102 (Q-1836, Q-1845): in a CSV export, every text value loses its trailing spaces before any check; a value
+/// of spaces alone is the empty string, not NULL.
 #[test]
-fn svd_102_fixed_width_padding_is_removed() {
+fn svd_102_trailing_spaces_are_removed() {
     let fixture = Fixture::minimal();
     fixture.table(
         "EVENT",
@@ -420,6 +420,7 @@ fn svd_102_fixed_width_padding_is_removed() {
             ("Exec2", "1 "),
             ("Exec3", "1  "),
             ("Cond1", "0   "),
+            ("Cond2", "   "),
         ]],
     );
     fixture.table("K_MONSTER", &[&[("strName", "ab  ")]]);
@@ -430,7 +431,13 @@ fn svd_102_fixed_width_padding_is_removed() {
         export.findings
     );
     let event = &export.tables["EVENT"];
-    for (column, value) in [("Exec1", "1"), ("Exec2", "1"), ("Exec3", "1"), ("Cond1", "0")] {
+    for (column, value) in [
+        ("Exec1", "1"),
+        ("Exec2", "1"),
+        ("Exec3", "1"),
+        ("Cond1", "0"),
+        ("Cond2", ""),
+    ] {
         assert_eq!(
             event.cell(&event.rows[0], column),
             Some(&Cell::Text(value.into()))
@@ -439,7 +446,7 @@ fn svd_102_fixed_width_padding_is_removed() {
     let monster = &export.tables["K_MONSTER"];
     assert_eq!(
         monster.cell(&monster.rows[0], "strName"),
-        Some(&Cell::Text("ab  ".into()))
+        Some(&Cell::Text("ab".into()))
     );
 }
 

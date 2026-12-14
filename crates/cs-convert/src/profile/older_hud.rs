@@ -1,0 +1,1704 @@
+//! CONV-062 (Q-1836): the HUD of a client of another version under the 1534 profile's bindings.
+//!
+//! - A window the client lacks (its registry entry has no layout) is left out of the registry, never drawn from
+//!   another version's layout, and every profile entry that opens it or needs it is turned off, as for a missing
+//!   file: key bindings, task-bar buttons and commands that open it, the lists that name it, and the item services
+//!   it shows (with their recipes and the NPC menu choices and NPC rows that offer them).
+//! - Inside a window the client has, each control a binding needs is mapped onto the version's control of the same
+//!   meaning through the window's `ids` (HUD-008), or turned off with an empty `ids` value (HUD-007 rule 1) when the
+//!   version has no counterpart.
+//! - A window whose feature cannot run on the version's layout (most of its required controls have no counterpart)
+//!   has that feature turned off by leaving the window out.
+//! - A group of another window that serves as a whole window (the 1.298 state bar's minimap) becomes that window, at
+//!   the same screen place, and its parent no longer draws it (Q-1839).
+//! - A version's button whose meaning has an action in the profile is bound to it; one whose target is left out, or
+//!   that has no such action, stays inert and is listed (Q-1839).
+//!
+//! Each window left out, control mapped or turned off and feature turned off is listed once in the report's
+//! `versions` section; the evidence for each mapping is in `docs/versions/<version>.md`. A ko1534 client is never
+//! changed here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cs_pack_core::AssetKind;
+use toml::{Table, Value};
+
+use crate::{
+    asset::{Asset, ValidatedAsset},
+    plugin::FormatResult,
+    report::{Report, Warning, WarningClass},
+    version::ClientVersion,
+    writer::Package,
+};
+
+/// Where a window's control `ids` live (HUD-008): one table per binding source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ids {
+    /// `hud.windows.<window>.ids` (HUD-002).
+    Hud,
+    /// `iwn.windows.<window>.ids` (IWN-002).
+    Items,
+    /// `social.windows.<window>.ids`.
+    Social,
+    /// `wkc.windows.<window>.ids`.
+    World,
+    /// `nqp.windows.<window>.ids`.
+    Party,
+}
+
+impl Ids {
+    /// The profile file and the table path in it.
+    fn location(self, window: &str) -> (&'static str, [&str; 4]) {
+        match self {
+            Self::Hud => ("profile/hud.toml", ["", "windows", window, "ids"]),
+            Self::Items => ("profile/iwn.toml", ["", "windows", window, "ids"]),
+            Self::Social => ("profile/social.toml", ["social", "windows", window, "ids"]),
+            Self::World => ("profile/wkc.toml", ["wkc", "windows", window, "ids"]),
+            Self::Party => ("profile/ui/quests_party.toml", ["nqp", "windows", window, "ids"]),
+        }
+    }
+}
+
+/// One control a 1534 binding needs in a window the 1.298 client has: mapped onto the 1.298 control named, or
+/// turned off (an empty name). The evidence for each is in `docs/versions/ko1298.md`.
+type Control = (&'static str, Ids, &'static str, &'static str);
+
+const KO1298_CONTROLS: &[Control] = &[
+    // The HP bar is the 1.298 state bar (`version::window_column`): its bars and texts keep their IDs.
+    ("hp_bar", Ids::Hud, "text_level", ""),
+    ("hp_bar", Ids::Hud, "text_id", ""),
+    ("hp_bar", Ids::Hud, "text_zoneid", ""),
+    ("hp_bar", Ids::Hud, "btn_maximize", ""),
+    ("hp_bar", Ids::Hud, "area_HPBar", ""),
+    // The state bar's minimap group is the minimap window (`KO1298_GROUPS`), so the HP bar no longer holds it.
+    ("hp_bar", Ids::Hud, "group_minimap", ""),
+    // The task bar is the 1.298 command bar: one bar of named buttons.
+    ("task_bar", Ids::Hud, "btn_00", "btn_stand"),
+    ("task_bar", Ids::Hud, "btn_01", "btn_sit"),
+    ("task_bar", Ids::Hud, "btn_02", "btn_invite"),
+    ("task_bar", Ids::Hud, "btn_03", ""),
+    ("task_bar", Ids::Hud, "btn_04", "btn_skill"),
+    ("task_bar", Ids::Hud, "btn_05", "btn_character"),
+    ("task_bar", Ids::Hud, "btn_06", "btn_inventory"),
+    ("task_bar", Ids::Hud, "btn_07", ""),
+    ("task_bar", Ids::Hud, "btn_powerup", ""),
+    ("task_bar", Ids::Hud, "btn_question_karu", ""),
+    ("task_bar", Ids::Hud, "btn_question_elmo", ""),
+    ("task_bar", Ids::Hud, "base_task00", ""),
+    ("task_bar", Ids::Hud, "base_task01", ""),
+    ("task_bar", Ids::Hud, "base_right", ""),
+    ("task_bar", Ids::Hud, "btn_change", ""),
+    ("task_bar", Ids::Hud, "img_bg", ""),
+    ("task_bar", Ids::Hud, "progress_exp", ""),
+    ("task_bar", Ids::Hud, "str_exp", ""),
+    ("task_bar", Ids::Hud, "str_usernotice", ""),
+    // The minimap is the state bar's minimap group (`KO1298_GROUPS`): its map, background and zoom buttons keep
+    // their IDs; the position text stays in the HP bar.
+    ("minimap", Ids::Hud, "Group_Toggle", ""),
+    ("minimap", Ids::Hud, "Text_Position", ""),
+    ("minimap", Ids::Hud, "str_zoneid", ""),
+    ("minimap", Ids::Hud, "btn_minimize", ""),
+    ("minimap", Ids::Hud, "btn_globalmap", ""),
+    ("minimap", Ids::Hud, "scroll_alpha", ""),
+    ("minimap", Ids::Hud, "area_notes", ""),
+    ("minimap", Ids::Hud, "grp_note_tip", ""),
+    ("minimap", Ids::Hud, "grp_note_tip/txt_note", ""),
+    ("chat", Ids::Hud, "base_filter", ""),
+    ("chat", Ids::Hud, "btn_chat_lock", ""),
+    ("chat", Ids::Hud, "btn_filter", ""),
+    ("chat", Ids::Hud, "btn_option", ""),
+    ("chat", Ids::Hud, "img_sizechange", ""),
+    ("chat", Ids::Hud, "str_Ch", ""),
+    ("info_box", Ids::Hud, "btn_msgwnd_lock", ""),
+    ("info_box", Ids::Hud, "btn_option", ""),
+    ("info_box", Ids::Hud, "img_sizechange", ""),
+    ("notice", Ids::Hud, "scroll", ""),
+    ("help", Ids::Hud, "grp_page/btn_return", ""),
+    ("hotkeys", Ids::Items, "strpage0", ""),
+    ("inventory", Ids::Items, "img_Destroy_middle", "img_Destroy"),
+    ("inventory", Ids::Items, "img_Destroy_top", ""),
+    ("inventory", Ids::Items, "img_Destroy_bottom", ""),
+    ("inventory", Ids::Items, "string_Destroy", ""),
+    ("inventory", Ids::Items, "btn_gold", ""),
+    ("inventory", Ids::Items, "img_hide", ""),
+    ("inventory", Ids::Items, "base_cos", ""),
+    ("inventory", Ids::Items, "btn_open_cos", ""),
+    ("inventory", Ids::Items, "btn_close_cos", ""),
+    ("inventory", Ids::Items, "base_bag", ""),
+    ("inventory", Ids::Items, "string_Bag", ""),
+    ("inventory", Ids::Items, "btn_bag_ok", ""),
+    ("inventory", Ids::Items, "btn_bag_cancel", ""),
+    ("inventory", Ids::Items, "btn_bag1", ""),
+    ("inventory", Ids::Items, "btn_bag2", ""),
+    ("status", Ids::Items, "Btn_State_active", ""),
+    ("status", Ids::Items, "Btn_Friends_active", ""),
+    ("status_page", Ids::Items, "Title_Strength", "img_str"),
+    ("status_page", Ids::Items, "Title_Stamina", "img_sta"),
+    ("status_page", Ids::Items, "Title_Dexterity", "img_dex"),
+    ("status_page", Ids::Items, "Title_Intelligence", "img_int"),
+    ("status_page", Ids::Items, "Title_MagicAttack", "img_map"),
+    ("status_page", Ids::Items, "Title_RealmPoint", "text_07"),
+    ("item_upgrade", Ids::Items, "btn_review", ""),
+    ("item_compound", Ids::Items, "btn_review", ""),
+    ("party", Ids::Party, "btn_party", ""),
+    ("party", Ids::Party, "btn_up_0", ""),
+    ("party", Ids::Party, "btn_up_1", ""),
+    ("party", Ids::Party, "btn_up_2", ""),
+    ("party", Ids::Party, "btn_up_3", ""),
+    ("party", Ids::Party, "btn_up_4", ""),
+    ("party", Ids::Party, "btn_up_5", ""),
+    ("party", Ids::Party, "btn_up_6", ""),
+    ("party", Ids::Party, "btn_up_7", ""),
+    ("party", Ids::Party, "btn_down_0", ""),
+    ("party", Ids::Party, "btn_down_1", ""),
+    ("party", Ids::Party, "btn_down_2", ""),
+    ("party", Ids::Party, "btn_down_3", ""),
+    ("party", Ids::Party, "btn_down_4", ""),
+    ("party", Ids::Party, "btn_down_5", ""),
+    ("party", Ids::Party, "btn_down_6", ""),
+    ("party", Ids::Party, "btn_down_7", ""),
+    ("party", Ids::Party, "class_0", ""),
+    ("party", Ids::Party, "class_1", ""),
+    ("party", Ids::Party, "class_2", ""),
+    ("party", Ids::Party, "class_3", ""),
+    ("party", Ids::Party, "class_4", ""),
+    ("party", Ids::Party, "class_5", ""),
+    ("party", Ids::Party, "class_6", ""),
+    ("party", Ids::Party, "class_7", ""),
+    ("alliance_leader", Ids::Social, "text_knightsgrade", ""),
+    ("alliance_member", Ids::Social, "text_knightsgrade", ""),
+    ("friends", Ids::Social, "scrollbar_list", ""),
+    ("clan", Ids::Social, "Text_ClansGrade", ""),
+    ("clan", Ids::Social, "scrollbar_list", ""),
+    ("clan", Ids::Social, "Btn_clan_transfer", ""),
+    ("clan_alt", Ids::Social, "Text_ClansGrade", ""),
+    ("clan_alt", Ids::Social, "scrollbar_list", ""),
+    ("clan_alt", Ids::Social, "Btn_clan_transfer", ""),
+    ("symbol_preview", Ids::Social, "str_bmp1", ""),
+    ("symbol_preview", Ids::Social, "str_bmp2", ""),
+    ("symbol_preview", Ids::Social, "str_tga1", ""),
+    ("symbol_preview", Ids::Social, "str_tga2", ""),
+    ("cloak_shop", Ids::World, "area_current", ""),
+    ("cloak_shop", Ids::World, "img_current", ""),
+    ("cloak_shop", Ids::World, "img_current_back", ""),
+    ("election_board", Ids::World, "str_board", ""),
+    ("election_plan", Ids::World, "edit_board", "edit_str"),
+    ("treasury", Ids::World, "btn_introduce", ""),
+    ("treasury", Ids::World, "str_in", ""),
+];
+
+/// Windows the 1.298 client has whose 1534 feature cannot run on its layout, each turned off by leaving the window
+/// out: the party board (the 1.298 board has neither the row buttons nor the filter lists).
+const KO1298_FEATURES_OFF: &[&str] = &["party_board"];
+
+/// The status window's clan tabs (CSC-020, `clans.tab`): the tab controls and their pressed-tab images. The 1.298
+/// status frame has one button per clan tab and no pressed-tab image, so both active names are empty, which binds no
+/// active image (Q-1839). Written whole, as the profile requires every field once the key is written.
+const KO1298_CLAN_TAB: ClanTab = ClanTab {
+    control: "btn_clan",
+    alt_control: "btn_knights",
+    active: "",
+    alt_active: "",
+};
+
+/// The 1534 pressed-tab images of the status window's clan tabs, which `clans.tab` names by default.
+const CLAN_TAB_ACTIVE: [&str; 2] = ["btn_clan_active", "btn_knights_active"];
+
+/// A version's `clans.tab` (CSC-020).
+struct ClanTab {
+    control: &'static str,
+    alt_control: &'static str,
+    active: &'static str,
+    alt_active: &'static str,
+}
+
+/// Mappings that rest on weaker evidence than a shared ID, kind and role (Q-1839): window, 1534 control, evidence.
+const KO1298_WEAK: &[(&str, &str, &str)] = &[
+    (
+        "status_page",
+        "Title_RealmPoint",
+        "position only: the text at the left of Text_RealmPoint, in the same row",
+    ),
+    (
+        "inventory",
+        "img_Destroy_middle",
+        "one image for three: the 1.298 destroy confirmation has one image where 1534 has a top, middle and bottom",
+    ),
+];
+
+/// A group of another window that serves as a whole window (Q-1839): the window it becomes, the window that drew it
+/// and the group's control ID. The 1.298 minimap is the state bar's (the HP bar's) `Group_MiniMap`.
+const KO1298_GROUPS: &[(&str, &str, &str)] = &[("minimap", "hp_bar", "Group_MiniMap")];
+
+/// A task-bar button of the version bound to a profile action by meaning (HUD-033, Q-1839): the control, the action,
+/// its argument and the `show_when` terms.
+type Button = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+);
+
+/// The 1.298 command bar's buttons that the 1534 task-bar rows do not already bind (through `KO1298_CONTROLS`),
+/// each bound by its name. `btn_walk` and `btn_run` share one place, as do `btn_invite` and `btn_disband`. The
+/// disband button is shown only to a party's leader (HLP-020's `party_leader`, Q-1840).
+const KO1298_BUTTONS: &[Button] = &[
+    ("btn_walk", "gait", None, &[]),
+    ("btn_run", "gait", None, &[]),
+    ("btn_exit", "exit", None, &[]),
+    ("btn_disband", "server", Some("party_disband"), &["party_leader"]),
+];
+
+/// The 1.298 command bar's buttons left inert, with why (Q-1839).
+const KO1298_INERT: &[(&str, &str, &str)] = &[
+    ("task_bar", "btn_map", "its target, the world map, is left out"),
+    (
+        "task_bar",
+        "btn_option",
+        "its target, the settings window, is not in the 1.298 package",
+    ),
+    (
+        "task_bar",
+        "btn_attack",
+        "the profile has no task-bar action that attacks",
+    ),
+    (
+        "task_bar",
+        "btn_camera",
+        "the profile has no task-bar action that changes the camera view",
+    ),
+    ("task_bar", "btn_control", "no profile action matches its name"),
+];
+
+/// The HUD changes of one version.
+pub(crate) struct VersionHud {
+    controls: &'static [Control],
+    features_off: &'static [&'static str],
+    clan_tab: Option<ClanTab>,
+    weak: &'static [(&'static str, &'static str, &'static str)],
+    groups: &'static [(&'static str, &'static str, &'static str)],
+    buttons: &'static [Button],
+    inert: &'static [(&'static str, &'static str, &'static str)],
+}
+
+impl VersionHud {
+    pub(crate) fn of(version: ClientVersion) -> Option<Self> {
+        match version {
+            ClientVersion::Ko1534 => None,
+            ClientVersion::Ko1298 => Some(Self {
+                controls: KO1298_CONTROLS,
+                features_off: KO1298_FEATURES_OFF,
+                clan_tab: Some(KO1298_CLAN_TAB),
+                weak: KO1298_WEAK,
+                groups: KO1298_GROUPS,
+                buttons: KO1298_BUTTONS,
+                inert: KO1298_INERT,
+            }),
+        }
+    }
+}
+
+/// What the report's `versions` section lists of the HUD changes (CONV-062).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct HudReport {
+    /// Windows left out of the registry: those the client lacks and those whose feature is turned off.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) windows_absent: BTreeSet<String>,
+    /// Windows drawn from the version's window of the same role: the UI-table column each is drawn from.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) windows_mapped: BTreeMap<String, usize>,
+    /// Windows made from a group of another window: `<parent window>/<group>` per window.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) windows_from_groups: BTreeMap<String, String>,
+    /// Per window, each 1534 control mapped onto the version's control.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_mapped: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, the mappings of `controls_mapped` that are weak, each with its evidence.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_weak: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, each of the version's controls bound to a profile action by meaning: the action and argument.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_bound: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, each of the version's controls left inert, with why.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_inert: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, each 1534 control turned off.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_off: BTreeMap<String, BTreeSet<String>>,
+    /// Each profile setting that names a control its window lacks, turned off even where `check-content` does not
+    /// ask for the control (Q-1840): `<file> <key>: <window>/<control>`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) settings_off: BTreeSet<String>,
+    /// Each profile entry turned off because it opens or needs a window left out: `<file> <key>: <window>`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) features_off: BTreeSet<String>,
+}
+
+/// Applies the version's HUD changes to the written package, once every profile file is written.
+pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<()> {
+    let Some(version) = report.versions.as_ref().map(|versions| versions.client) else {
+        return Ok(());
+    };
+    let Some(hud) = VersionHud::of(version) else {
+        return Ok(());
+    };
+    let mut files = Files::default();
+    let Some(registry) = files.get(package, cs_formats::layout::registry::ASSET_ID)? else {
+        return Ok(());
+    };
+    let mut changes = HudReport::default();
+    for &(window, parent, group) in hud.groups {
+        if split_group(package, registry, window, parent, group)? {
+            changes
+                .windows_from_groups
+                .insert(window.to_owned(), format!("{parent}/{group}"));
+        }
+    }
+    let mut absent = BTreeSet::new();
+    registry.retain(|name, window| {
+        let drawn = window.get("layout").is_some()
+            || window
+                .get("place")
+                .and_then(|place| place.get("by_width"))
+                .is_some();
+        let off = hud.features_off.contains(&name);
+        if !drawn || off {
+            absent.insert(name.to_owned());
+        }
+        drawn && !off
+    });
+    let present: BTreeSet<String> = registry.keys().cloned().collect();
+    changes.windows_mapped = crate::version::window_columns(version)
+        .iter()
+        .filter(|(window, _)| present.contains(*window))
+        .map(|(window, column)| ((*window).to_owned(), *column))
+        .collect();
+    changes.windows_absent.clone_from(&absent);
+    turn_off(package, &mut files, &absent, &mut changes.features_off)?;
+    for &(window, ids, control, to) in hud.controls {
+        if !present.contains(window) {
+            continue;
+        }
+        let (file, path) = ids.location(window);
+        let Some(doc) = files.get(package, file)? else {
+            continue;
+        };
+        table_at(doc, &path).insert(control.to_owned(), Value::String(to.to_owned()));
+        if to.is_empty() {
+            changes
+                .controls_off
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned());
+        } else {
+            changes
+                .controls_mapped
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned(), to.to_owned());
+        }
+    }
+    for &(window, control, evidence) in hud.weak {
+        if changes
+            .controls_mapped
+            .get(window)
+            .is_some_and(|controls| controls.contains_key(control))
+        {
+            changes
+                .controls_weak
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned(), evidence.to_owned());
+        }
+    }
+    // CSC-020: the status window's clan tabs, while a clan page is kept. `clans.tab` is in the server's social values.
+    if let Some(tab) = &hud.clan_tab
+        && present.contains("status")
+        && (present.contains("clan") || present.contains("clan_alt"))
+        && let Some(doc) = files.get(package, "profile/social.toml")?
+    {
+        table_at(doc, &["clans"]).insert(
+            "tab".to_owned(),
+            Value::Table(Table::from_iter([
+                ("control".to_owned(), Value::from(tab.control)),
+                ("alt_control".to_owned(), Value::from(tab.alt_control)),
+                ("active".to_owned(), Value::from(tab.active)),
+                ("alt_active".to_owned(), Value::from(tab.alt_active)),
+            ])),
+        );
+        for (active, default) in [tab.active, tab.alt_active].into_iter().zip(CLAN_TAB_ACTIVE) {
+            if active.is_empty() {
+                changes
+                    .controls_off
+                    .entry("status".to_owned())
+                    .or_default()
+                    .insert(default.to_owned());
+            }
+        }
+    }
+    settings_off(package, &mut files, &present, &mut changes.settings_off)?;
+    // The version's own buttons bound by meaning, and those left inert (HUD-033).
+    if present.contains("task_bar")
+        && let Some(doc) = files.get(package, "profile/hud.toml")?
+    {
+        let rows = table_at(doc, &["taskbar"])
+            .entry("buttons")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(rows) = rows.as_array_mut() {
+            for &(control, action, arg, show_when) in hud.buttons {
+                let mut row = Table::from_iter([
+                    ("control".to_owned(), Value::from(control)),
+                    ("action".to_owned(), Value::from(action)),
+                ]);
+                if let Some(arg) = arg {
+                    row.insert("arg".to_owned(), Value::from(arg));
+                }
+                if !show_when.is_empty() {
+                    row.insert("show_when".to_owned(), Value::from(show_when.to_vec()));
+                }
+                rows.push(Value::Table(row));
+                if show_when.contains(&"never") {
+                    continue;
+                }
+                changes
+                    .controls_bound
+                    .entry("task_bar".to_owned())
+                    .or_default()
+                    .insert(
+                        control.to_owned(),
+                        arg.map_or_else(|| action.to_owned(), |arg| format!("{action} {arg}")),
+                    );
+            }
+        }
+        for &(window, control, reason) in hud.inert {
+            changes
+                .controls_inert
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned(), reason.to_owned());
+        }
+    }
+    files.write(package)?;
+    for (window, from) in &changes.windows_from_groups {
+        warn(
+            report,
+            cs_formats::layout::registry::ASSET_ID,
+            format!(
+                "the {version} {window} window is made from the group {from}, which its parent no longer draws"
+            ),
+        );
+    }
+    for (window, controls) in &changes.controls_inert {
+        for (control, reason) in controls {
+            warn(
+                report,
+                cs_formats::layout::registry::ASSET_ID,
+                format!("the {version} {window} window's {control} stays inert: {reason}"),
+            );
+        }
+    }
+    for window in &changes.windows_absent {
+        let reason = if hud.features_off.contains(&window.as_str()) {
+            format!(
+                "the {version} {window} window lacks the controls its feature requires; it is left out with its features"
+            )
+        } else {
+            format!("the {version} client has no {window} window; it is left out with its features")
+        };
+        warn(report, cs_formats::layout::registry::ASSET_ID, reason);
+    }
+    for (window, column) in &changes.windows_mapped {
+        warn(
+            report,
+            cs_formats::layout::registry::ASSET_ID,
+            format!("the {version} {window} window is drawn from UI table column {column}"),
+        );
+    }
+    for (window, controls) in &changes.controls_off {
+        for control in controls {
+            warn(
+                report,
+                cs_formats::layout::registry::ASSET_ID,
+                format!("the {version} {window} window has no control {control}; its binding is turned off"),
+            );
+        }
+    }
+    for entry in &changes.settings_off {
+        warn(
+            report,
+            entry.split(' ').next().unwrap_or_default(),
+            format!("{entry} is turned off: the {version} window lacks the control"),
+        );
+    }
+    for entry in &changes.features_off {
+        warn(
+            report,
+            entry.split(' ').next().unwrap_or_default(),
+            format!("{entry} is turned off"),
+        );
+    }
+    if let Some(versions) = report.versions.as_mut() {
+        versions.hud = Some(changes);
+    }
+    Ok(())
+}
+
+/// The roots of every layout the registry gives `window`.
+fn window_roots(
+    package: &Package,
+    registry: &Table,
+    window: &str,
+) -> FormatResult<Vec<cs_formats::layout::LayoutNode>> {
+    let ids: Vec<String> = match registry.get(window).and_then(|entry| entry.get("layout")) {
+        Some(Value::String(id)) => vec![id.clone()],
+        Some(Value::Table(nations)) => nations
+            .values()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut roots = Vec::new();
+    for id in ids {
+        if let Some(asset) = package.asset(&id.parse()?) {
+            roots.push(cs_formats::layout::read(&asset.bytes)?.root);
+        }
+    }
+    Ok(roots)
+}
+
+/// Whether a control name resolves in a layout: a path from the root, or an ID anywhere in the tree (HUD-002's
+/// search reaches the window's groups).
+fn has_control(root: &cs_formats::layout::LayoutNode, name: &str) -> bool {
+    fn descendant(node: &cs_formats::layout::LayoutNode, id: &str) -> bool {
+        node.children
+            .iter()
+            .any(|child| child.id.eq_ignore_ascii_case(id) || descendant(child, id))
+    }
+    if name.contains('/') {
+        root.find_path(name.split('/')).is_some()
+    } else {
+        descendant(root, name)
+    }
+}
+
+/// CONV-062 (Q-1840): settings that name controls of a window, which the client looks up at run time without
+/// `check-content` asking for them. A control none of the window's layouts has is turned off: dropped from a list,
+/// emptied in a list whose places count (the chat and information box hit controls, one per view), and a row that
+/// needs it (a drag handle, a war map) is dropped. A war map key whose war maps are all gone is turned off too.
+fn settings_off(
+    package: &Package,
+    files: &mut Files,
+    present: &BTreeSet<String>,
+    off: &mut BTreeSet<String>,
+) -> FormatResult<()> {
+    let Some(registry) = files.get(package, cs_formats::layout::registry::ASSET_ID)? else {
+        return Ok(());
+    };
+    let registry = registry.clone();
+    let mut roots = BTreeMap::new();
+    for window in ["chat", "info_box", "minimap"] {
+        if present.contains(window) {
+            roots.insert(window, window_roots(package, &registry, window)?);
+        }
+    }
+    let lacks = |window: &str, name: &str| {
+        !name.is_empty()
+            && roots
+                .get(window)
+                .is_some_and(|roots| !roots.is_empty() && !roots.iter().any(|root| has_control(root, name)))
+    };
+    if let Some(doc) = files.get(package, "profile/hud.toml")? {
+        for (group, window) in [("chat", "chat"), ("info", "info_box")] {
+            let Some(settings) = doc.get_mut(group).and_then(Value::as_table_mut) else {
+                continue;
+            };
+            let mut note = |key: &str, name: &str| {
+                off.insert(format!("profile/hud.toml {group}.{key}: {window}/{name}"));
+            };
+            if let Some(Value::Array(hit)) = settings.get_mut("hit") {
+                for name in hit.iter_mut() {
+                    if let Some(control) = name.as_str().filter(|control| lacks(window, control)) {
+                        note("hit", control);
+                        *name = Value::String(String::new());
+                    }
+                }
+            }
+            for key in ["pass_through", "stretch", "entry_controls"] {
+                if let Some(Value::Array(list)) = settings.get_mut(key) {
+                    list.retain(|name| {
+                        let gone = name.as_str().is_some_and(|control| lacks(window, control));
+                        if gone {
+                            note(key, name.as_str().unwrap_or_default());
+                        }
+                        !gone
+                    });
+                }
+            }
+            if let Some(Value::Array(views)) = settings.get_mut("views") {
+                for view in views.iter_mut().filter_map(Value::as_table_mut) {
+                    if let Some(Value::Array(list)) = view.get_mut("hide") {
+                        list.retain(|name| {
+                            let gone = name.as_str().is_some_and(|control| lacks(window, control));
+                            if gone {
+                                note("views.hide", name.as_str().unwrap_or_default());
+                            }
+                            !gone
+                        });
+                    }
+                }
+            }
+            if let Some(Value::Array(rows)) = settings.get_mut("drag_handles") {
+                rows.retain(|row| {
+                    let control = row.get("control").and_then(Value::as_str).unwrap_or_default();
+                    let gone = lacks(window, control);
+                    if gone {
+                        note("drag_handles", control);
+                    }
+                    !gone
+                });
+            }
+        }
+    }
+    // WKC-021: a war map drawn in a window that lacks its controls.
+    let mut war_maps_left = true;
+    if let Some(doc) = files.get(package, "profile/wkc.toml")?
+        && let Some(Value::Array(rows)) = value_at(doc, &["wkc", "war_map"])
+    {
+        rows.retain(|row| {
+            let window = row.get("window").and_then(Value::as_str).unwrap_or_default();
+            let missing = ["toggle", "full_view", "group"]
+                .into_iter()
+                .filter_map(|key| row.get(key).and_then(Value::as_str))
+                .find(|control| lacks(window, control));
+            if let Some(control) = missing {
+                off.insert(format!("profile/wkc.toml wkc.war_map: {window}/{control}"));
+            }
+            missing.is_none()
+        });
+        war_maps_left = !rows.is_empty();
+    }
+    if !war_maps_left && let Some(doc) = files.get(package, "profile/controls/bindings.toml")? {
+        retain_rows(doc, &["bind"], |row| {
+            let war_map = row.get("action").and_then(Value::as_str) == Some("wkc.war_map");
+            if war_map {
+                off.insert("profile/controls/bindings.toml bind wkc.war_map: minimap/war map".to_owned());
+            }
+            !war_map
+        });
+    }
+    Ok(())
+}
+
+/// Makes `window` from the group `group` of the window `parent` (Q-1839): for each of the parent's layouts, the group
+/// leaves the parent's layout and becomes the root's one child of a new layout, which the registry gives `window`,
+/// anchored after the parent so that it keeps its screen place. Returns whether it did; nothing changes when any of
+/// the parent's layouts lacks the group as a direct child of its root.
+fn split_group(
+    package: &mut Package,
+    registry: &mut Table,
+    window: &str,
+    parent: &str,
+    group: &str,
+) -> FormatResult<bool> {
+    use cs_formats::layout::{self, LayoutNode};
+
+    let Some(layouts) = registry
+        .get(parent)
+        .and_then(|entry| entry.get("layout"))
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    let sources: Vec<(Option<String>, String)> = match &layouts {
+        Value::String(id) => vec![(None, id.clone())],
+        Value::Table(nations) => nations
+            .iter()
+            .filter_map(|(nation, id)| Some((Some(nation.clone()), id.as_str()?.to_owned())))
+            .collect(),
+        _ => return Ok(false),
+    };
+    let position = |node: &LayoutNode| {
+        node.children
+            .iter()
+            .rposition(|child| child.id.eq_ignore_ascii_case(group))
+    };
+    let mut split = BTreeMap::new();
+    for (_, id) in &sources {
+        if split.contains_key(id) {
+            continue;
+        }
+        let Some(asset) = package.asset(&id.parse()?) else {
+            return Ok(false);
+        };
+        let mut parent_layout = layout::read(&asset.bytes)?;
+        let Some(index) = position(&parent_layout.root) else {
+            return Ok(false);
+        };
+        let mut node = parent_layout.root.children.remove(index);
+        // The new root holds the group with every descendant inside it, so nothing it drew is cut off.
+        let [left, top, right, bottom] = node.rect;
+        let [mut min_x, mut min_y, mut max_x, mut max_y] = [0, 0, right - left, bottom - top];
+        for child in &node.children {
+            let [l, t, r, b] = child.rect;
+            min_x = min_x.min(l);
+            min_y = min_y.min(t);
+            max_x = max_x.max(r);
+            max_y = max_y.max(b);
+        }
+        node.rect = [-min_x, -min_y, -min_x + right - left, -min_y + bottom - top];
+        // Anchored below the parent (LAY-041 `bottom-left`), so the parent's height comes off y.
+        let [_, root_top, _, root_bottom] = parent_layout.root.rect;
+        let offset = [left + min_x, top + min_y - (root_bottom - root_top)];
+        let mut root = parent_layout.root.clone();
+        root.rect = [0, 0, max_x - min_x, max_y - min_y];
+        root.children = vec![node];
+        let new_layout = layout::Layout {
+            format: parent_layout.format,
+            design_size: parent_layout.design_size,
+            root,
+        };
+        let new_id = format!("{}_{window}.cslayout", id.strip_suffix(".cslayout").unwrap_or(id));
+        let (kind, role) = (asset.kind, asset.role);
+        package.replace(ValidatedAsset::new(Asset {
+            id: id.parse()?,
+            kind,
+            role,
+            bytes: layout::write(&parent_layout)?.into_bytes(),
+        })?)?;
+        package.add(vec![ValidatedAsset::new(Asset {
+            id: new_id.parse()?,
+            kind,
+            role,
+            bytes: layout::write(&new_layout)?.into_bytes(),
+        })?])?;
+        split.insert(id.clone(), (new_id, offset));
+    }
+    // The registry's place is one for every nation: the first nation's offset (1, then 2, as MAP-402's pages).
+    let Some((_, first)) = sources.first() else {
+        return Ok(false);
+    };
+    let offset = split[first].1;
+    let layout_value = match &layouts {
+        Value::String(id) => Value::String(split[id].0.clone()),
+        _ => Value::Table(
+            sources
+                .iter()
+                .map(|(nation, id)| {
+                    (
+                        nation.clone().unwrap_or_default(),
+                        Value::String(split[id].0.clone()),
+                    )
+                })
+                .collect(),
+        ),
+    };
+    let entry = table_at(registry, &[window]);
+    entry.insert("layout".to_owned(), layout_value);
+    entry.insert(
+        "place".to_owned(),
+        Value::Table(Table::from_iter([(
+            "anchor".to_owned(),
+            Value::Table(Table::from_iter([
+                ("edge".to_owned(), Value::from("bottom-left")),
+                ("offset".to_owned(), Value::from(offset.map(i64::from).to_vec())),
+                ("after".to_owned(), Value::from(parent)),
+            ])),
+        )])),
+    );
+    Ok(true)
+}
+
+fn warn(report: &mut Report, file: &str, reason: String) {
+    report.warnings.insert(Warning {
+        file: file.to_owned(),
+        class: WarningClass::Absent,
+        reason: format!("{reason} (CONV-062)"),
+    });
+}
+
+/// Turns off every profile entry that opens or needs a window of `absent`, recording each as `<file> <key>: <name>`.
+fn turn_off(
+    package: &Package,
+    files: &mut Files,
+    absent: &BTreeSet<String>,
+    off: &mut BTreeSet<String>,
+) -> FormatResult<()> {
+    let gone = |value: &Value| value.as_str().is_some_and(|name| absent.contains(name));
+    // Key bindings that open a window, or the minimap and world map (HUD-006).
+    if let Some(doc) = files.get(package, "profile/controls/bindings.toml")? {
+        retain_rows(doc, &["bind"], |row| {
+            let action = row.get("action").and_then(Value::as_str).unwrap_or_default();
+            let window = action.strip_prefix("window:").or(match action {
+                "hud.minimap" | "wkc.war_map" => Some("minimap"),
+                "hud.world_map" => Some("world_map"),
+                _ => None,
+            });
+            match window {
+                Some(window) if absent.contains(window) => {
+                    off.insert(format!("profile/controls/bindings.toml bind {action}: {window}"));
+                    false
+                }
+                _ => true,
+            }
+        });
+    }
+    if let Some(doc) = files.get(package, "profile/controls/controls.toml")? {
+        for path in [
+            &["controls", "hide_all_blocked_by"][..],
+            &["controls", "blocking_windows"],
+            &["hotkeys", "blocking_windows"],
+            &["screenshot", "blocked_windows"],
+        ] {
+            retain_list(
+                doc,
+                path,
+                "profile/controls/controls.toml",
+                &path.join("."),
+                &gone,
+                off,
+            );
+        }
+    }
+    if let Some(doc) = files.get(package, "profile/ui.toml")? {
+        retain_rows_by(
+            doc,
+            &["hide_all", "restore"],
+            "window",
+            "profile/ui.toml",
+            &gone,
+            off,
+        );
+    }
+    // The HUD windows the HUD file configures, and the task-bar buttons and commands that open a window (HUD-001,
+    // HUD-030, HUD-090); the helper's sub task bar's buttons (HLP-020).
+    if let Some(doc) = files.get(package, "profile/hud.toml")?
+        && let Some(windows) = doc.get_mut("windows").and_then(Value::as_table_mut)
+    {
+        windows.retain(|name, _| {
+            let kept = !absent.contains(name);
+            if !kept {
+                off.insert(format!("profile/hud.toml windows.{name}: {name}"));
+            }
+            kept
+        });
+    }
+    for (file, paths) in [
+        (
+            "profile/hud.toml",
+            &[&["taskbar", "buttons"][..], &["cmd", "list"]][..],
+        ),
+        ("profile/ui/helper.toml", &[&["hlp", "subbar", "buttons"][..]]),
+    ] {
+        let Some(doc) = files.get(package, file)? else {
+            continue;
+        };
+        for &path in paths {
+            let key = path.join(".");
+            retain_rows(doc, path, |row| {
+                let opens = matches!(
+                    row.get("action").and_then(Value::as_str),
+                    Some("window" | "window_open" | "window_keep" | "social")
+                );
+                match row.get("arg").and_then(Value::as_str) {
+                    Some(window) if opens && absent.contains(window) => {
+                        off.insert(format!("{file} {key}: {window}"));
+                        false
+                    }
+                    _ => true,
+                }
+            });
+        }
+    }
+    // Item services shown in a window left out, with what offers them (IWN-090), each by its window.
+    let mut services = BTreeMap::new();
+    if let Some(doc) = files.get(package, "tables/item_services.toml")? {
+        retain_rows(doc, &["row"], |row| {
+            let window = row.get("window").and_then(Value::as_str).unwrap_or_default();
+            if absent.contains(window) {
+                if let Some(id) = row.get("id").and_then(Value::as_integer) {
+                    services.insert(id, window.to_owned());
+                }
+                off.insert(format!("tables/item_services.toml row: {window}"));
+                return false;
+            }
+            true
+        });
+    }
+    if !services.is_empty() {
+        let service =
+            |value: Option<&Value>| value.and_then(Value::as_integer).and_then(|id| services.get(&id));
+        for (file, path, field) in [
+            ("tables/service_recipes.toml", &["row"][..], "service"),
+            ("tables/npc_menus.toml", &["row", "choices"], "arg"),
+        ] {
+            let Some(doc) = files.get(package, file)? else {
+                continue;
+            };
+            let key = path.join(".");
+            let mut drop = |row: &Table| {
+                let window = service(row.get(field)).filter(|_| {
+                    file != "tables/npc_menus.toml"
+                        || row.get("action").and_then(Value::as_str) == Some("service")
+                });
+                if let Some(window) = window {
+                    off.insert(format!("{file} {key}: {window}"));
+                }
+                window.is_none()
+            };
+            match path {
+                [rows] => retain_rows(doc, &[*rows], &mut drop),
+                [rows, nested] => {
+                    for row in rows_mut(doc, &[*rows]) {
+                        retain_rows(row, &[*nested], &mut drop);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(doc) = files.get(package, "tables/npc_combat.toml")? {
+            for row in rows_mut(doc, &["row"]) {
+                if let Some(window) = service(row.get("service")) {
+                    off.insert(format!("tables/npc_combat.toml row.service: {window}"));
+                    row.remove("service");
+                }
+            }
+        }
+        if let Some(doc) = files.get(package, "profile/world/item_extras.toml")?
+            && let Some(seal) = value_at(doc, &["char_seal"]).and_then(Value::as_table_mut)
+            && let Some(window) = service(seal.get("code_service"))
+        {
+            off.insert(format!(
+                "profile/world/item_extras.toml char_seal.code_service: {window}"
+            ));
+            seal.remove("code_service");
+        }
+    }
+    // The war maps drawn in a window left out (WKC-021).
+    if let Some(doc) = files.get(package, "profile/wkc.toml")? {
+        retain_rows_by(doc, &["wkc", "war_map"], "window", "profile/wkc.toml", &gone, off);
+    }
+    if let Some(doc) = files.get(package, "profile/iwn.toml")? {
+        for list in ["count_rules", "tints"] {
+            for row in rows_mut(doc, &[list]) {
+                retain_list(
+                    row,
+                    &["windows"],
+                    "profile/iwn.toml",
+                    &format!("{list}.windows"),
+                    &gone,
+                    off,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The profile and table documents read so far, by asset ID, written back by [Files::write].
+#[derive(Default)]
+struct Files {
+    docs: BTreeMap<String, Table>,
+}
+
+impl Files {
+    fn get(&mut self, package: &Package, id: &str) -> FormatResult<Option<&mut Table>> {
+        if !self.docs.contains_key(id) {
+            let Some(asset) = package.asset(&id.parse()?) else {
+                return Ok(None);
+            };
+            self.docs.insert(id.to_owned(), toml::from_slice(&asset.bytes)?);
+        }
+        Ok(self.docs.get_mut(id))
+    }
+
+    fn write(self, package: &mut Package) -> FormatResult<()> {
+        for (id, doc) in self.docs {
+            let asset = package
+                .asset(&id.parse()?)
+                .ok_or("profile file to rewrite is missing")?;
+            let (kind, role) = (asset.kind, asset.role);
+            debug_assert!(matches!(kind, AssetKind::Profile | AssetKind::Table));
+            package.replace(ValidatedAsset::toml(&id, kind, role, &doc)?)?;
+        }
+        Ok(())
+    }
+}
+
+/// The table at `path` (empty segments skipped), created where missing.
+fn table_at<'a>(doc: &'a mut Table, path: &[&str]) -> &'a mut Table {
+    path.iter()
+        .filter(|segment| !segment.is_empty())
+        .fold(doc, |table, segment| {
+            let entry = table
+                .entry((*segment).to_owned())
+                .or_insert_with(|| Value::Table(Table::new()));
+            if !entry.is_table() {
+                *entry = Value::Table(Table::new());
+            }
+            entry.as_table_mut().expect("a table was just put here")
+        })
+}
+
+/// The value at `path`, if every step is there.
+fn value_at<'a>(doc: &'a mut Table, path: &[&str]) -> Option<&'a mut Value> {
+    let (last, parents) = path.split_last()?;
+    let mut table = doc;
+    for segment in parents {
+        table = table.get_mut(*segment)?.as_table_mut()?;
+    }
+    table.get_mut(*last)
+}
+
+fn rows_mut<'a>(doc: &'a mut Table, path: &[&str]) -> impl Iterator<Item = &'a mut Table> {
+    value_at(doc, path)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_table_mut)
+}
+
+fn retain_rows(doc: &mut Table, path: &[&str], mut keep: impl FnMut(&Table) -> bool) {
+    if let Some(rows) = value_at(doc, path).and_then(Value::as_array_mut) {
+        rows.retain(|row| row.as_table().is_none_or(&mut keep));
+    }
+}
+
+/// Drops the rows at `path` whose `field` names a window left out.
+fn retain_rows_by(
+    doc: &mut Table,
+    path: &[&str],
+    field: &str,
+    file: &str,
+    gone: &impl Fn(&Value) -> bool,
+    off: &mut BTreeSet<String>,
+) {
+    let key = path.join(".");
+    retain_rows(doc, path, |row| match row.get(field) {
+        Some(value) if gone(value) => {
+            off.insert(format!("{file} {key}: {}", value.as_str().unwrap_or_default()));
+            false
+        }
+        _ => true,
+    });
+}
+
+/// Drops the names of windows left out from the list at `path`.
+fn retain_list(
+    doc: &mut Table,
+    path: &[&str],
+    file: &str,
+    key: &str,
+    gone: &impl Fn(&Value) -> bool,
+    off: &mut BTreeSet<String>,
+) {
+    if let Some(list) = value_at(doc, path).and_then(Value::as_array_mut) {
+        list.retain(|value| {
+            if gone(value) {
+                off.insert(format!("{file} {key}: {}", value.as_str().unwrap_or_default()));
+                return false;
+            }
+            true
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_pack_core::Role;
+
+    use super::*;
+    use crate::version::VersionReport;
+
+    const REGISTRY: &str = r#"
+[chat.layout]
+1 = "ui_us/fixture_chat.cslayout"
+[task_bar.layout]
+1 = "ui_us/fixture_bar.cslayout"
+[inventory]
+layout = "ui_us/fixture_bag.cslayout"
+[mail]
+styles = ["keep_on_hide_all"]
+[party_board]
+layout = "ui_us/fixture_board.cslayout"
+"#;
+    const BINDINGS: &str = r#"
+[[bind]]
+action = "window:inventory"
+keys = ["KeyI"]
+[[bind]]
+action = "window:mail"
+keys = ["KeyL"]
+"#;
+    const HUD: &str = r#"
+[[taskbar.buttons]]
+control = "btn_04"
+action = "window"
+arg = "inventory"
+[[taskbar.buttons]]
+control = "btn_menu"
+action = "window"
+arg = "mail"
+[windows.mail.ids]
+fixture_control = "fixture_other"
+"#;
+    const SERVICES: &str = r#"
+[[row]]
+id = 1
+key = "fixture_kept"
+window = "inventory"
+[[row]]
+id = 2
+key = "fixture_dropped"
+window = "mail"
+"#;
+    const MENUS: &str = r#"
+[[row]]
+id = 1
+[[row.choices]]
+action = "service"
+arg = 1
+control = "fixture_one"
+[[row.choices]]
+action = "service"
+arg = 2
+control = "fixture_two"
+"#;
+
+    fn package() -> Package {
+        let mut package = Package::default();
+        let asset = |id: &str, kind, text: &str| {
+            ValidatedAsset::toml(id, kind, Role::Both, &toml::from_str::<Table>(text).unwrap()).unwrap()
+        };
+        package
+            .add(vec![
+                asset(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    REGISTRY,
+                ),
+                asset("profile/controls/bindings.toml", AssetKind::Profile, BINDINGS),
+                asset("profile/hud.toml", AssetKind::Profile, HUD),
+                asset("tables/item_services.toml", AssetKind::Table, SERVICES),
+                asset("tables/npc_menus.toml", AssetKind::Table, MENUS),
+            ])
+            .unwrap();
+        package
+    }
+
+    fn report(client: Option<ClientVersion>) -> Report {
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        report.versions = client.map(|client| VersionReport {
+            client,
+            client_detected: client.as_str().to_owned(),
+            client_detail: None,
+            server: None,
+            server_detected: None,
+            columns_absent: BTreeMap::new(),
+            columns_derived: BTreeMap::new(),
+            hud: None,
+            screen_roles_off: BTreeMap::new(),
+            splash_groups_off: BTreeSet::new(),
+            effects_dropped: BTreeSet::new(),
+            formats: BTreeMap::new(),
+            warnings: Vec::new(),
+        });
+        report
+    }
+
+    fn doc(package: &Package, id: &str) -> Table {
+        toml::from_slice(&package.asset(&id.parse().unwrap()).unwrap().bytes).unwrap()
+    }
+
+    fn bytes(package: &Package) -> Vec<Vec<u8>> {
+        package
+            .ids()
+            .map(|id| package.asset(id).unwrap().bytes.clone())
+            .collect()
+    }
+
+    /// CONV-062 (Q-1836): a window the ko1298 client lacks (no layout) is left out of the registry, with the key
+    /// binding, task-bar button, item service and NPC menu choice that open or need it, and a window whose feature
+    /// is turned off (the party board) is left out too; each is listed in the report and warned.
+    #[test]
+    fn conv_062_a_window_the_client_lacks_is_left_out_with_its_features() {
+        let mut package = package();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        let names: Vec<_> = registry.keys().map(String::as_str).collect();
+        assert_eq!(names, ["chat", "inventory", "task_bar"]);
+        let bindings = doc(&package, "profile/controls/bindings.toml");
+        let actions: Vec<_> = bindings["bind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions, ["window:inventory"]);
+        let hud = doc(&package, "profile/hud.toml");
+        let buttons = hud["taskbar"]["buttons"].as_array().unwrap();
+        let opened: Vec<_> = buttons
+            .iter()
+            .filter(|row| row["action"].as_str() == Some("window"))
+            .map(|row| row["arg"].as_str().unwrap())
+            .collect();
+        assert_eq!(opened, ["inventory"]);
+        assert!(hud["windows"].get("mail").is_none());
+        let services = doc(&package, "tables/item_services.toml");
+        assert_eq!(services["row"].as_array().unwrap().len(), 1);
+        let menus = doc(&package, "tables/npc_menus.toml");
+        let choices = menus["row"][0]["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["arg"].as_integer(), Some(1));
+
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert_eq!(
+            hud_report.windows_absent,
+            BTreeSet::from(["mail".to_owned(), "party_board".to_owned()])
+        );
+        assert!(
+            hud_report
+                .features_off
+                .contains("profile/controls/bindings.toml bind window:mail: mail")
+        );
+        assert!(
+            hud_report
+                .features_off
+                .contains("tables/item_services.toml row: mail")
+        );
+        assert!(report.warnings.iter().any(|warning| {
+            warning.file == cs_formats::layout::registry::ASSET_ID
+                && warning.reason.contains("no mail window")
+                && warning.reason.ends_with("(CONV-062)")
+        }));
+    }
+
+    /// CONV-062 (Q-1836): in a window the ko1298 client has, a control with a counterpart is mapped onto it and one
+    /// without is turned off, both through the window's `ids` (HUD-008, HUD-007 rule 1), and listed in the report.
+    #[test]
+    fn conv_062_controls_are_mapped_or_turned_off() {
+        let mut package = package();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let hud = doc(&package, "profile/hud.toml");
+        let ids = |window: &str| hud["windows"][window]["ids"].as_table().unwrap().clone();
+        assert_eq!(ids("chat")["btn_option"].as_str(), Some(""));
+        assert_eq!(ids("task_bar")["btn_04"].as_str(), Some("btn_skill"));
+        assert_eq!(ids("task_bar")["btn_03"].as_str(), Some(""));
+        // A window not in the registry gets no `ids` (this fixture's registry has no help window).
+        assert!(hud["windows"].get("help").is_none());
+
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.controls_off["chat"].contains("btn_option"));
+        assert_eq!(hud_report.controls_mapped["task_bar"]["btn_04"], "btn_skill");
+        assert_eq!(
+            hud_report.windows_mapped,
+            BTreeMap::from([("task_bar".to_owned(), 3)])
+        );
+        assert!(report.warnings.iter().any(|warning| {
+            warning.reason.contains("chat window has no control btn_option")
+                && warning.reason.ends_with("(CONV-062)")
+        }));
+    }
+
+    /// CONV-062 (Q-1830): a ko1534 client, or a package converted with no version recorded, is left as it is.
+    #[test]
+    fn conv_062_a_1534_package_is_unchanged() {
+        for client in [None, Some(ClientVersion::Ko1534)] {
+            let mut package = package();
+            let before = bytes(&package);
+            let mut report = report(client);
+            apply(&mut package, &mut report).unwrap();
+            assert_eq!(bytes(&package), before);
+            assert!(report.warnings.is_empty());
+        }
+    }
+
+    const STATE_BAR: &str = r#"
+format = 1
+design_size = [1024, 768]
+[root]
+kind = "window"
+rect = [0, 0, 340, 65]
+[[root.children]]
+id = "fixture_bar"
+kind = "static"
+rect = [150, 5, 270, 18]
+[[root.children]]
+id = "Group_MiniMap"
+kind = "window"
+rect = [22, 45, 258, 287]
+[[root.children.children]]
+id = "fixture_background"
+kind = "static"
+rect = [-20, -2, 256, 250]
+"#;
+
+    /// The fixture package with a state bar as the HP bar's layout, a minimap with no layout of its own, and the
+    /// item file the status page's controls are mapped in.
+    fn package_with_state_bar() -> Package {
+        let mut package = package();
+        let state_bar = cs_formats::layout::read(STATE_BAR.as_bytes()).unwrap();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry.extend(
+            toml::from_str::<Table>(
+                "[hp_bar.layout]\n1 = \"ui_us/fixture_state.cslayout\"\n[minimap]\nsave_position = true\n\
+             [status_page.layout]\n1 = \"ui_us/fixture_page.cslayout\"\n",
+            )
+            .unwrap(),
+        );
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: "ui_us/fixture_state.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&state_bar).unwrap().into_bytes(),
+                })
+                .unwrap(),
+                ValidatedAsset::toml("profile/iwn.toml", AssetKind::Profile, Role::Both, &Table::new())
+                    .unwrap(),
+            ])
+            .unwrap();
+        package
+    }
+
+    fn layout(package: &Package, id: &str) -> cs_formats::layout::Layout {
+        cs_formats::layout::read(&package.asset(&id.parse().unwrap()).unwrap().bytes).unwrap()
+    }
+
+    /// CONV-062 (Q-1839): a group of another window that serves as a whole window (the 1.298 state bar's minimap)
+    /// becomes that window at the same screen place, its parent no longer draws it, and the window is not left out.
+    #[test]
+    fn conv_062_a_group_serving_as_a_window_becomes_that_window() {
+        let mut package = package_with_state_bar();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        let minimap = &registry["minimap"];
+        assert_eq!(
+            minimap["layout"]["1"].as_str(),
+            Some("ui_us/fixture_state_minimap.cslayout")
+        );
+        assert_eq!(minimap["save_position"].as_bool(), Some(true));
+        let anchor = &minimap["place"]["anchor"];
+        assert_eq!(anchor["edge"].as_str(), Some("bottom-left"));
+        assert_eq!(anchor["after"].as_str(), Some("hp_bar"));
+        // The new root's top-left is the group's place less its child's overhang (−20, −2), below the 65-high bar.
+        let offset: Vec<_> = anchor["offset"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_integer().unwrap())
+            .collect();
+        assert_eq!(offset, [2, -22]);
+
+        let state_bar = layout(&package, "ui_us/fixture_state.cslayout");
+        let ids: Vec<_> = state_bar
+            .root
+            .children
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect();
+        assert_eq!(ids, ["fixture_bar"]);
+        let window = layout(&package, "ui_us/fixture_state_minimap.cslayout");
+        assert_eq!(window.root.rect, [0, 0, 276, 252]);
+        assert_eq!(window.root.children.len(), 1);
+        let group = &window.root.children[0];
+        assert_eq!(group.id, "Group_MiniMap");
+        assert_eq!(group.rect, [20, 2, 256, 244]);
+        assert_eq!(group.children[0].rect, [-20, -2, 256, 250]);
+
+        let hud = doc(&package, "profile/hud.toml");
+        assert_eq!(
+            hud["windows"]["hp_bar"]["ids"]["group_minimap"].as_str(),
+            Some("")
+        );
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(!hud_report.windows_absent.contains("minimap"));
+        assert_eq!(hud_report.windows_from_groups["minimap"], "hp_bar/Group_MiniMap");
+        // A weak mapping is listed with its evidence.
+        assert!(hud_report.controls_weak["status_page"]["Title_RealmPoint"].starts_with("position only"));
+    }
+
+    /// CONV-062 (Q-1839, Q-1840): the version's buttons are bound to the profile's actions by meaning, and the ones
+    /// whose target is left out or that have no action stay inert and are listed. The disband button is shown to a
+    /// party's leader (HLP-020).
+    #[test]
+    fn conv_062_buttons_are_bound_by_meaning_or_listed_inert() {
+        let mut package = package_with_state_bar();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let hud = doc(&package, "profile/hud.toml");
+        let row = |control: &str| {
+            hud["taskbar"]["buttons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["control"].as_str() == Some(control))
+                .cloned()
+        };
+        assert_eq!(row("btn_walk").unwrap()["action"].as_str(), Some("gait"));
+        assert_eq!(row("btn_run").unwrap()["action"].as_str(), Some("gait"));
+        assert_eq!(row("btn_exit").unwrap()["action"].as_str(), Some("exit"));
+        let disband = row("btn_disband").unwrap();
+        assert_eq!(disband["arg"].as_str(), Some("party_disband"));
+        assert_eq!(
+            disband["show_when"].as_array().unwrap(),
+            &vec![Value::from("party_leader")]
+        );
+        assert!(row("btn_map").is_none());
+
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert_eq!(hud_report.controls_bound["task_bar"]["btn_walk"], "gait");
+        assert_eq!(
+            hud_report.controls_bound["task_bar"]["btn_disband"],
+            "server party_disband"
+        );
+        let inert = &hud_report.controls_inert["task_bar"];
+        assert!(inert["btn_map"].contains("world map"));
+        assert!(!inert.contains_key("btn_disband"));
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("btn_disband stays inert"))
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("btn_map stays inert"))
+        );
+    }
+
+    /// CSC-020 (Q-1839): the status window's clan pages stay in a ko1298 package. `clans.tab` is written whole, with
+    /// empty active names, so no pressed-tab image is bound; the pinned loader reads it back, and the two 1534
+    /// pressed-tab images are listed as turned off. The page controls the 1.298 pages lack are turned off too.
+    #[test]
+    fn csc_020_the_clan_pages_stay_with_empty_active_images() {
+        let mut package = package();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry.extend(
+            toml::from_str::<Table>(
+                "[status.layout]\n1 = \"ui_us/fixture_status.cslayout\"\n\
+                 [clan]\nlayout = \"ui_us/fixture_clan.cslayout\"\n\
+                 [clan_alt]\nlayout = \"ui_us/fixture_clan_alt.cslayout\"\n",
+            )
+            .unwrap(),
+        );
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let social: Table = toml::from_str("[clans]\ntransfer_rows = 3\n").unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml("profile/social.toml", AssetKind::Profile, Role::Both, &social).unwrap(),
+            ])
+            .unwrap();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        assert!(registry.contains_key("clan") && registry.contains_key("clan_alt"));
+        let social = doc(&package, "profile/social.toml");
+        let tab = social["clans"]["tab"].as_table().unwrap();
+        assert_eq!(tab.len(), 4);
+        assert_eq!(tab["control"].as_str(), Some("btn_clan"));
+        assert_eq!(tab["alt_control"].as_str(), Some("btn_knights"));
+        assert_eq!(tab["active"].as_str(), Some(""));
+        assert_eq!(tab["alt_active"].as_str(), Some(""));
+        assert_eq!(social["clans"]["transfer_rows"].as_integer(), Some(3));
+        // The page controls the 1.298 pages lack are turned off through the pages' `ids`.
+        for page in ["clan", "clan_alt"] {
+            let ids = social["social"]["windows"][page]["ids"].as_table().unwrap();
+            for control in ["Text_ClansGrade", "scrollbar_list", "Btn_clan_transfer"] {
+                assert_eq!(ids[control].as_str(), Some(""), "{page} {control}");
+            }
+        }
+        let bytes = package
+            .asset(&"profile/social.toml".parse().unwrap())
+            .unwrap()
+            .bytes
+            .clone();
+        let profile = crate::profile::load_written(&["social"], &[("profile/social.toml".into(), bytes)]);
+        assert_eq!(
+            cs_profile::engine::ui_bindings::social::tab_ids(&profile),
+            [["btn_clan", ""], ["btn_knights", ""]]
+        );
+
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(!hud_report.windows_absent.contains("clan"));
+        assert!(!hud_report.windows_absent.contains("clan_alt"));
+        assert_eq!(
+            hud_report.controls_off["status"],
+            BTreeSet::from(["btn_clan_active".to_owned(), "btn_knights_active".to_owned()])
+        );
+        assert_eq!(hud_report.controls_off["clan"].len(), 3);
+        assert!(hud_report.controls_off["clan_alt"].contains("scrollbar_list"));
+        assert!(report.warnings.iter().any(|warning| {
+            warning
+                .reason
+                .contains("status window has no control btn_knights_active")
+        }));
+    }
+
+    /// CSC-020: without the clan pages there is no `clans.tab` to write, and a package without the social values
+    /// gains none.
+    #[test]
+    fn csc_020_no_clan_pages_no_clan_tab() {
+        let mut package = package();
+        let social: Table = toml::from_str("[clans]\ntransfer_rows = 3\n").unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml("profile/social.toml", AssetKind::Profile, Role::Both, &social).unwrap(),
+            ])
+            .unwrap();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+        assert!(doc(&package, "profile/social.toml")["clans"].get("tab").is_none());
+
+        let mut package = package_with_state_bar();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry
+            .extend(toml::from_str::<Table>("[clan]\nlayout = \"ui_us/fixture_clan.cslayout\"\n").unwrap());
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        apply(&mut package, &mut report).unwrap();
+        assert!(package.asset(&"profile/social.toml".parse().unwrap()).is_none());
+    }
+
+    /// CONV-062 (Q-1840): a setting that names a control its window lacks is turned off and listed even though
+    /// `check-content` does not ask for it: a hit control is emptied in its place, a list loses the name, a drag
+    /// handle and a war map that need the control are dropped, and the war map key goes with the last war map.
+    #[test]
+    fn conv_062_settings_naming_missing_controls_are_off() {
+        let mut package = package_with_state_bar();
+        let chat = cs_formats::layout::read(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 500, 140]\n\
+             [[root.children]]\nid = \"btn_normal\"\nkind = \"button\"\nrect = [0, 120, 50, 140]\n\
+             [[root.children]]\nid = \"text0\"\nkind = \"static\"\nrect = [0, 0, 500, 100]\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        let hud = toml::from_str::<Table>(
+            "[chat]\nhit = [\"base_chat\", \"text0\"]\nstretch = [\"text0\", \"img_background\"]\n\
+             [[chat.views]]\nhide = [\"img_scroll1\"]\n\
+             [[chat.drag_handles]]\ncontrol = \"btn_normal\"\n[[chat.drag_handles]]\ncontrol = \"btn_option\"\n",
+        )
+        .unwrap();
+        let wkc = toml::from_str::<Table>(
+            "[[wkc.war_map]]\nwindow = \"minimap\"\ntoggle = \"Btn_WarMap\"\nzones = [640]\n",
+        )
+        .unwrap();
+        let bindings = toml::from_str::<Table>(
+            "[[bind]]\naction = \"wkc.war_map\"\nkeys = [\"Comma\"]\n[[bind]]\naction = \"hud.minimap\"\nkeys = [\"KeyN\"]\n",
+        )
+        .unwrap();
+        package
+            .replace(ValidatedAsset::toml("profile/hud.toml", AssetKind::Profile, Role::Both, &hud).unwrap())
+            .unwrap();
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    "profile/controls/bindings.toml",
+                    AssetKind::Profile,
+                    Role::Both,
+                    &bindings,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: "ui_us/fixture_chat.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&chat).unwrap().into_bytes(),
+                })
+                .unwrap(),
+                ValidatedAsset::toml("profile/wkc.toml", AssetKind::Profile, Role::Both, &wkc).unwrap(),
+            ])
+            .unwrap();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let hud = doc(&package, "profile/hud.toml");
+        let strings = |value: &Value| -> Vec<String> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(strings(&hud["chat"]["hit"]), ["", "text0"]);
+        assert_eq!(strings(&hud["chat"]["stretch"]), ["text0"]);
+        assert!(strings(&hud["chat"]["views"][0]["hide"]).is_empty());
+        let handles = hud["chat"]["drag_handles"].as_array().unwrap();
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0]["control"].as_str(), Some("btn_normal"));
+        let wkc = doc(&package, "profile/wkc.toml");
+        assert!(wkc["wkc"]["war_map"].as_array().unwrap().is_empty());
+        let bindings = doc(&package, "profile/controls/bindings.toml");
+        let actions: Vec<_> = bindings["bind"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions, ["hud.minimap"]);
+
+        let off = &report
+            .versions
+            .as_ref()
+            .unwrap()
+            .hud
+            .as_ref()
+            .unwrap()
+            .settings_off;
+        for entry in [
+            "profile/hud.toml chat.hit: chat/base_chat",
+            "profile/hud.toml chat.stretch: chat/img_background",
+            "profile/hud.toml chat.views.hide: chat/img_scroll1",
+            "profile/hud.toml chat.drag_handles: chat/btn_option",
+            "profile/wkc.toml wkc.war_map: minimap/Btn_WarMap",
+            "profile/controls/bindings.toml bind wkc.war_map: minimap/war map",
+        ] {
+            assert!(off.contains(entry), "{entry}");
+        }
+    }
+}

@@ -9,6 +9,66 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CELLS: usize = 1_000_000;
 const MAX_COLUMNS: usize = 1024;
 
+/// How a table in the later container (51g §1.5) is reported: recognised by its magic and length, not decoded.
+pub const LATER_CONTAINER: &str = "table in the later container (51g §1.5): found, not decoded";
+/// How a table in neither the later container nor a 51g §1.2 container that parses is reported (CONV-065): the
+/// later stream alone (the 1705 client's tables, a few in later clients) or anything else.
+pub const CONTAINER_NOT_DECODED: &str = "table container not decoded";
+/// The later container's 16-byte magic (51g §1.5).
+pub const LATER_MAGIC: [u8; 16] = [
+    0x4c, 0x26, 0x43, 0x7f, 0x80, 0xf1, 0x57, 0x98, 0x79, 0xfc, 0xaf, 0x26, 0x86, 0xd6, 0x20, 0x8e,
+];
+/// The magic, then the plain length as a big-endian `u32`.
+const LATER_HEADER: usize = LATER_MAGIC.len() + 4;
+const LATER_BLOCK: u64 = 8;
+
+/// A table file's container (51g §1.2, §1.5), tried in 51g §1.5's order: the later container's magic, then 1.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// 51g §1.5 (1861 and later): the magic, the plain length, then whole 8-byte blocks at most 7 bytes longer than
+    /// it. It is not decoded.
+    Later,
+    /// 51g §1.2: the stream obfuscation over 1.3's layout, which parses.
+    Stock,
+    /// Neither: the later stream alone (51g §1.5), or no table container this reader knows. It is not decoded.
+    NotDecoded,
+}
+
+impl Container {
+    /// The container of a whole table file.
+    pub fn of(bytes: &[u8]) -> Self {
+        if is_later(bytes) {
+            Self::Later
+        } else if Table::from_slice(bytes).is_ok() {
+            Self::Stock
+        } else {
+            Self::NotDecoded
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Later => "51g §1.5",
+            Self::Stock => "51g §1.2",
+            Self::NotDecoded => "not decoded",
+        }
+    }
+}
+
+/// 51g §1.5: the magic, and whole 8-byte blocks after the header that hold the plain length with at most 7 to spare.
+fn is_later(bytes: &[u8]) -> bool {
+    let Some((header, blocks)) = bytes.split_at_checked(LATER_HEADER) else {
+        return false;
+    };
+    let (magic, length) = header.split_at(LATER_MAGIC.len());
+    let plain = u64::from(u32::from_be_bytes([length[0], length[1], length[2], length[3]]));
+    let blocks = blocks.len() as u64;
+    magic == LATER_MAGIC
+        && blocks.is_multiple_of(LATER_BLOCK)
+        && blocks >= plain
+        && blocks - plain < LATER_BLOCK
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Column {
@@ -75,6 +135,14 @@ impl Table {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("table exceeds the reader size limit"));
         }
+        // CONV-065, 51g §1.5: the later container's magic is tried first; such a table is found, and not decoded.
+        if is_later(&bytes) {
+            return Err(invalid(LATER_CONTAINER));
+        }
+        Self::decode_stock(bytes)
+    }
+
+    fn decode_stock(bytes: Vec<u8>) -> io::Result<Self> {
         let bytes = deobfuscate(bytes);
 
         let mut fields = bytes.as_slice();
@@ -365,6 +433,47 @@ mod tests {
         assert_eq!(adapted.row_order, [7, 9]);
         assert_eq!(adapted.duplicate_rows, 1);
         assert_eq!(adapted.trailing_bytes, 2);
+    }
+
+    /// A file in the later container (51g §1.5): the magic, the plain length big-endian, then whole 8-byte blocks.
+    /// The blocks' bytes are arbitrary: nothing of them is decoded.
+    fn later(plain: u32) -> Vec<u8> {
+        let mut bytes = LATER_MAGIC.to_vec();
+        bytes.extend(plain.to_be_bytes());
+        bytes.extend(std::iter::repeat_n(0x3c, plain.div_ceil(8) as usize * 8));
+        bytes
+    }
+
+    // CONV-065, 51g §1.5: the later container is told by its magic and length rule, before 1.2; the reader names it
+    // as found and not decoded. A file that is neither, or a 1.2 header that does not parse, is not decoded.
+    #[test]
+    fn containers_are_told_apart_and_the_later_one_is_not_decoded() {
+        let stock = table(&[Column::U32, Column::U8], &[], &[]);
+        assert_eq!(Container::of(&stock), Container::Stock);
+        for plain in [0, 1, 8, 13] {
+            let bytes = later(plain);
+            assert_eq!(Container::of(&bytes), Container::Later, "{plain}");
+            let error = Table::from_slice(&bytes).unwrap_err();
+            assert_eq!(error.to_string(), LATER_CONTAINER);
+        }
+        // A length the blocks do not hold, more than 7 bytes to spare, a partial block, another magic or a short
+        // file is no later container.
+        let mut long = later(13);
+        long[19] = 17;
+        let mut spare = later(8);
+        spare[19] = 0;
+        let mut partial = later(8);
+        partial.push(0);
+        let mut magic = later(8);
+        magic[0] ^= 1;
+        let cut = stock[..stock.len() - 1].to_vec();
+        for bytes in [long, spare, partial, magic, LATER_MAGIC.to_vec(), cut] {
+            assert_eq!(Container::of(&bytes), Container::NotDecoded);
+            assert_ne!(
+                Table::from_slice(&bytes).unwrap_err().to_string(),
+                LATER_CONTAINER
+            );
+        }
     }
 
     #[test]

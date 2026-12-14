@@ -757,9 +757,13 @@ fn refuses_files_that_are_not_backups() {
 
 #[test]
 fn refuses_unknown_text_structures() {
-    // A root of structure type 4, whose layout no published description gives; a root of type 5 whose bytes are
-    // not a tree's root (no links).
-    for (structure, expected) in [(4, "structure type 4"), (5, "holds 0 of at most")] {
+    // A root of structure type 1, whose layout is neither published nor observed; roots of types 5 and 4 whose
+    // bytes are not a tree's root (no links).
+    for (structure, expected) in [
+        (1, "structure type 1"),
+        (5, "holds 0 of at most"),
+        (4, "holds 0 of at most"),
+    ] {
         for version in FLAVOURS {
             let mut db = standard_at(version);
             for page in &mut db.pages {

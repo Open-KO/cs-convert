@@ -633,6 +633,30 @@ fn texture_51a_strict_lengths_and_bounds_reject_invalid_records() {
     );
 }
 
+// CONV-065 (51a §1.11): a version 7 texture is told by its header's version alone and is reported as found and not
+// decoded; none of its pixel data is read, as a record or in a group.
+#[test]
+fn texture_conv_065_version_7_is_found_not_decoded() {
+    let mut encrypted = record(BC1, (4, 4), 0, &[0x5a; 8 + 8]);
+    encrypted[11] = 7;
+    for result in [
+        dxt::read(encrypted.as_slice(), encrypted.len() as u64).map(|_| ()),
+        dxt::read_group(encrypted.as_slice(), encrypted.len() as u64).map(|_| ()),
+    ] {
+        let error = result.unwrap_err();
+        assert!(matches!(error, dxt::Error::Encrypted));
+        assert_eq!(error.to_string(), dxt::ENCRYPTED);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    write(temp.path(), "Locked.dxt", &encrypted);
+    let file = fs::File::open(temp.path().join("Locked.dxt")).unwrap();
+    let error = TextureFormat
+        .read_named("tex/locked.dxt", file.into())
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains(dxt::ENCRYPTED), "{error}");
+}
+
 // T-CONV-06 (CONV-020, Q-1212): spaces (one before the extension) and upper case become `_` and lower case, a
 // `.dxt` beside a `.tga` keeps `<stem>.ktx2` and the `.tga` takes `<stem>.tga.ktx2`.
 #[test]

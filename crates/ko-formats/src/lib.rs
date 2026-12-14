@@ -15,6 +15,7 @@ pub mod n3joint;
 pub mod n3shape;
 pub mod n3vmesh;
 pub mod option_ini;
+pub mod pack;
 pub mod paths;
 pub mod server_export;
 pub mod server_ini;

@@ -23,7 +23,7 @@ use super::{
     source::{Source, SourceKind, Version},
 };
 use crate::{
-    index::{ClientIndex, FileClass},
+    index::{ClientIndex, FileClass, Location},
     plugin::Registry,
     sharing::{Gate, Sharing},
 };
@@ -63,6 +63,16 @@ impl SourceScan {
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .ok()
             .map(|index| &self.files[index])
+    }
+
+    /// CONV-065: the formats detection found, each with its file count: packs by index form, textures by version,
+    /// layouts by node version and tables by container.
+    pub fn formats_found(&self) -> BTreeMap<String, usize> {
+        let mut found = BTreeMap::new();
+        for label in self.files.iter().filter_map(|file| file.variant.as_ref()) {
+            *found.entry(label.clone()).or_default() += 1;
+        }
+        found
     }
 }
 
@@ -119,7 +129,7 @@ pub struct HashCache {
     sources: BTreeMap<PathBuf, SourceScan>,
 }
 
-const CACHE_FORMAT: u32 = 2;
+const CACHE_FORMAT: u32 = 3;
 
 impl HashCache {
     /// Reads the cache file; a missing, unreadable or older cache is an empty one.
@@ -345,6 +355,9 @@ fn scan_source(
         export_checked: false,
         reference_walk: String::new(),
     };
+    if let Some(index) = &index {
+        record_packs(&mut scan, index);
+    }
     match source.kind {
         SourceKind::Client => {
             detect::client(&mut scan);
@@ -382,6 +395,38 @@ fn scan_source(
     Ok(scan)
 }
 
+/// CONV-016: each pack's index records its form, or why the pack failed (its entries are then missing), and the
+/// duplicate entries and those a loose file wins over; its `.src` is the pack's data.
+fn record_packs(scan: &mut SourceScan, index: &ClientIndex) {
+    for pack in index.packs() {
+        let src = pack.index.strip_suffix(".hdr").map(|stem| format!("{stem}.src"));
+        if let Some(record) = src.and_then(|src| scan.files.iter_mut().find(|file| file.path == src)) {
+            record.format = "pack".into();
+            record.kind = super::record::EntryKind::Other;
+            record.status = Status::Understood;
+        }
+        let Some(record) = scan.files.iter_mut().find(|file| file.path == pack.index) else {
+            continue;
+        };
+        record.format = "pack".into();
+        record.kind = super::record::EntryKind::Other;
+        record.variant = pack.form.as_deref().map(crate::formats::pack_label);
+        record.status = match (&pack.failed, pack.duplicates.len(), pack.loose_wins.len()) {
+            (Some(why), _, _) => Status::Damaged {
+                why: format!("the pack fails as a whole (CONV-016): {why}"),
+            },
+            (None, 0, 0) => Status::Understood,
+            (None, duplicates, loose) => Status::Unused {
+                why: format!(
+                    "{} entries indexed; {duplicates} duplicate names and {loose} names of loose files left out, the \
+                     loose file winning (CONV-016)",
+                    pack.entries
+                ),
+            },
+        };
+    }
+}
+
 /// How many files a scan hands its pool at a time, between progress reports and cancel checks.
 pub(crate) const SCAN_BATCH: usize = 64;
 
@@ -402,8 +447,13 @@ fn scan_file(
     cached: Option<&SourceScan>,
     registry: &Registry,
 ) -> Result<Step, String> {
-    let metadata = fs::symlink_metadata(&file.path).map_err(|error| format!("{}: {error}", file.key))?;
-    let size = metadata.len();
+    // A pack's entry has its own size and the `.src`'s modification time (CONV-016).
+    let metadata =
+        fs::symlink_metadata(file.disk_path()).map_err(|error| format!("{}: {error}", file.key))?;
+    let size = match &file.location {
+        Location::Loose(_) => metadata.len(),
+        Location::Packed { size, .. } => *size,
+    };
     let modified = metadata
         .modified()
         .ok()
@@ -434,8 +484,17 @@ fn scan_file(
 /// A file of a source, before it is read.
 struct Walked {
     key: String,
-    path: PathBuf,
+    location: Location,
     class: FileClass,
+}
+
+impl Walked {
+    /// The file on disk: the file itself, or for a pack's entry the pack's `.src`.
+    fn disk_path(&self) -> &Path {
+        match &self.location {
+            Location::Loose(path) | Location::Packed { src: path, .. } => path,
+        }
+    }
 }
 
 /// A client folder, walked by the converter's own index (CONV-010): every regular file with its class.
@@ -445,7 +504,7 @@ fn walk_client(root: &Path) -> io::Result<(ClientIndex, Vec<Walked>)> {
         .files()
         .map(|file| Walked {
             key: file.key().to_owned(),
-            path: file.path().to_owned(),
+            location: file.location().clone(),
             class: file.class(),
         })
         .collect();
@@ -497,7 +556,7 @@ fn walk_server(root: &Path) -> io::Result<Vec<Walked>> {
             .ok_or_else(|| io::Error::other("the file name is not valid text"))?;
         return Ok(vec![Walked {
             key: name.to_lowercase(),
-            path: root.to_owned(),
+            location: Location::Loose(root.to_owned()),
             class: FileClass::Data,
         }]);
     }
@@ -517,7 +576,7 @@ fn walk_server(root: &Path) -> io::Result<Vec<Walked>> {
             } else if file_type.is_file() {
                 files.push(Walked {
                     key,
-                    path: entry.path(),
+                    location: Location::Loose(entry.path()),
                     class: FileClass::Data,
                 });
             }
@@ -546,6 +605,7 @@ fn client_record(
         rows: None,
         looks: None,
         tables: Vec::new(),
+        variant: None,
     };
     // CONV-011: programs, libraries, logs and settings files are never opened by a scan.
     match file.class {
@@ -572,8 +632,10 @@ fn client_record(
         FileClass::Data => {}
     }
     files_read.push(file.key.clone());
-    let opened = crate::index::open_data_file(&file.path).and_then(|mut opened| {
-        let bytes = read_hashed(&mut opened, size)?;
+    // CONV-016: a pack's data is hashed only; its entries are records of their own.
+    let pack_data = is_pack_data(&file.key);
+    let opened = crate::index::open_location(&file.location).and_then(|mut opened| {
+        let bytes = read_hashed(&mut opened, if pack_data { u64::MAX } else { size })?;
         Ok((opened, bytes))
     });
     let (mut opened, (sha256, bytes)) = match opened {
@@ -588,6 +650,10 @@ fn client_record(
         }
     };
     record.sha256 = Some(sha256);
+    if pack_data {
+        record.format = "pack".into();
+        return record;
+    }
     let Some(bytes) = bytes else {
         record.format = "unknown".into();
         record.kind = super::record::EntryKind::Unknown;
@@ -602,7 +668,14 @@ fn client_record(
     record.status = checked.status;
     record.layout = checked.layout;
     record.rows = checked.rows;
+    record.variant = crate::formats::label(&file.key, &bytes);
     record
+}
+
+/// A pack's data file, `<folder>/<folder>.src` (CONV-016).
+fn is_pack_data(key: &str) -> bool {
+    key.split_once('/')
+        .is_some_and(|(folder, name)| name.strip_suffix(".src") == Some(folder))
 }
 
 fn server_record(
@@ -613,7 +686,7 @@ fn server_record(
 ) -> FileRecord {
     files_read.push(file.key.clone());
     let backup = !file.key.contains('/') && crate::index::extension(&file.key) == Some("bak");
-    let read = fs::File::open(&file.path).and_then(|mut opened| {
+    let read = fs::File::open(file.disk_path()).and_then(|mut opened| {
         // A backup is hashed only: its tables are listed from its catalog below (SVD-142).
         read_hashed(&mut opened, if backup { u64::MAX } else { size })
     });
@@ -634,6 +707,7 @@ fn server_record(
                 rows: None,
                 looks: None,
                 tables: Vec::new(),
+                variant: None,
             };
         }
     };
@@ -650,9 +724,10 @@ fn server_record(
         rows: None,
         looks: None,
         tables: Vec::new(),
+        variant: None,
     };
     if backup {
-        match check::backup_tables(&file.path) {
+        match check::backup_tables(file.disk_path()) {
             Ok(tables) => record.tables = tables,
             Err(why) => record.status = Status::Damaged { why },
         }
@@ -662,7 +737,7 @@ fn server_record(
 
 /// SHA-256 of the whole file, and its bytes when it is at most `MAX_CHECKED_BYTES` and `size` (the size the walk
 /// saw, so a file growing meanwhile is not read without bound).
-fn read_hashed(file: &mut fs::File, size: u64) -> io::Result<(String, Option<Vec<u8>>)> {
+fn read_hashed(file: &mut impl Read, size: u64) -> io::Result<(String, Option<Vec<u8>>)> {
     let keep = size <= MAX_CHECKED_BYTES;
     let mut hasher = Sha256::new();
     let mut bytes = Vec::new();

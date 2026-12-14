@@ -1099,6 +1099,22 @@ pub(crate) fn write(
                     &file,
                     format!("SKS-010: skill {id} effect omitted: {reason}"),
                 );
+            } else if context.index.version() != crate::version::ClientVersion::Ko1534
+                && untargeted(&row, &effect)
+            {
+                // CONV-062 (Q-1836): the skill keeps its rules and loses the effect the client gives no target.
+                warning(
+                    report,
+                    &file,
+                    format!(
+                        "SKS-010: skill {id} effect omitted: the {} data gives its area effect no radius, so it \
+                         reaches no target (CONV-062)",
+                        context.index.version()
+                    ),
+                );
+                if let Some(versions) = report.versions.as_mut() {
+                    versions.effects_dropped.insert(format!("{id} {}", kept.len()));
+                }
             } else if accepted(&effect_schema, "skill_effects", &effect, report, &file, id)? {
                 kept.push(effect);
             }
@@ -1302,6 +1318,22 @@ fn familiar_summon_skill(row: &mut Table, item: i64) {
         put(row, "item", item);
     }
     put(row, "cooldown", 3.0);
+}
+
+/// CONV-062 (Q-1836): a status-modifier effect of a skill aimed at the ground or around the caster that has no
+/// area (radius 0) reaches no target: such a skill picks none, and the effect covers no area (TST-041).
+fn untargeted(skill: &Table, effect: &Table) -> bool {
+    matches!(
+        skill.get("aim").and_then(Value::as_str),
+        Some("ground" | "around_self")
+    ) && effect
+        .get("mods")
+        .and_then(Value::as_array)
+        .is_some_and(|mods| !mods.is_empty())
+        && effect
+            .get("radius")
+            .and_then(Value::as_float)
+            .is_none_or(|radius| radius <= 0.0)
 }
 
 fn effect_refusal(effect: &Table, form_keys: &BTreeSet<i64>) -> Option<String> {

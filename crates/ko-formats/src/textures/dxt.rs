@@ -11,11 +11,18 @@ pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_DIMENSION: u32 = 16_384;
 const MAX_RECORDS: usize = 16_384;
 
+/// The NTF version whose main levels are encrypted (51a §1.11).
+pub const ENCRYPTED_VERSION: u8 = 7;
+/// How a version 7 texture is reported: recognised by its header, its pixel data not decoded.
+pub const ENCRYPTED: &str = "version 7 texture (encrypted pixel data, 51a §1.11): found, not decoded";
+
 #[derive(Debug)]
 pub enum Error {
     Io(io::Error),
     Invalid(&'static str),
     UnsupportedFormat(u32),
+    /// A version 7 texture (51a §1.11): its main levels are encrypted, and this reader does not decrypt them.
+    Encrypted,
 }
 
 impl fmt::Display for Error {
@@ -24,6 +31,7 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(f, "reading NTF texture: {error}"),
             Self::Invalid(reason) => write!(f, "invalid NTF texture: {reason}"),
             Self::UnsupportedFormat(code) => write!(f, "unsupported NTF pixel format {code:#010x}"),
+            Self::Encrypted => f.write_str(ENCRYPTED),
         }
     }
 }
@@ -228,6 +236,10 @@ impl<R: Read> Reader<R> {
         }
         let format = Format::from_code(u32::from_le_bytes(self.array()?))?;
         let has_mips = self.array::<4>()? != [0; 4];
+        // 51a §1.11: told by the header's version alone; nothing of the pixel data is read.
+        if magic == *b"NTF" && version == ENCRYPTED_VERSION {
+            return Err(Error::Encrypted);
+        }
         let crest = if magic == *b"NTF" && version == 4 {
             Some(Crest {
                 id: u32::from_le_bytes(self.array()?),

@@ -12,11 +12,14 @@
 //! - making a source's or recipe's paths canonical, and saving and loading recipes, on short threads of their own;
 //! - scans on the scan's thread and pool, which also read and save the hash cache and build the catalogue;
 //! - a catalogue rebuilt after a source is removed or a recipe loaded, on a thread of its own;
-//! - previews on the preview worker, which also opens the converted package and reads its runtime profile;
+//! - previews on the preview worker, which also opens the converted package and reads its runtime profile; the
+//!   engine's viewport then prepares the package (zones table, caches, renderer) and loads the subject on threads of
+//!   its own;
 //! - builds on a thread of their own.
 //!
 //! Each frame's own time (taking results, drawing, carrying out actions) is measured; a frame over
-//! [`FRAME_BUDGET`] is logged on standard error.
+//! [`FRAME_BUDGET`] is logged on standard error. The engine's tool shell also times each whole frame, viewport and
+//! drawing included, and logs one over the same budget.
 
 mod choices;
 mod features;
@@ -86,8 +89,12 @@ pub fn run(
     }
     let mut config = ShellConfig::new("cs-convert studio");
     config.app_id = Some("cs-convert-studio".into());
-    // The shell's own pick buttons would open the dialog on the window's thread: the window opens it itself.
+    // The window opens the dialog itself, on its own worker, so that an action carries out a pick without a button
+    // press (a typed path, a test) and each dialog keeps what it was opened for.
     config.picker = None;
+    // The shell's frame timer logs a slow frame with its whole time (layout, the window's work, the viewport, drawing)
+    // at the window's own budget.
+    config.frame_threshold = FRAME_BUDGET;
     cs_tool_shell::run(config, &mut window).map_err(|error| error.to_string())
 }
 

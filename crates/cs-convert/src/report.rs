@@ -189,6 +189,9 @@ pub struct Report {
     profile: Option<ProfileReport>,
     pub options: RunOptions,
     pub input: IndexCounts,
+    /// CONV-016: the client's packs and what became of each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<crate::index::PackReport>,
     /// CONV-060: the client and server versions used, when either is not the plain ko1534 the profile is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) versions: Option<crate::version::VersionReport>,
@@ -274,6 +277,7 @@ impl Report {
             versions: options.versions.clone(),
             options,
             input,
+            packs: Vec::new(),
             kinds,
             full_client: false,
             source_formats: BTreeMap::new(),

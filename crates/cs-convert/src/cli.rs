@@ -636,7 +636,8 @@ fn client_index(client: &Path) -> Result<ClientIndex, (u8, Box<dyn std::error::E
                         .key()
                         .ends_with(&format!("/{}", crate::index::CURSOR_PROGRAM))
             })
-            .map(|file| file.path().parent().unwrap_or(file.path()).display().to_string())
+            .filter_map(|file| file.path())
+            .map(|path| path.parent().unwrap_or(path).display().to_string())
             .collect::<Vec<_>>();
         let hint = match below.as_slice() {
             [folder] => format!(" It is in {folder}: give that folder."),

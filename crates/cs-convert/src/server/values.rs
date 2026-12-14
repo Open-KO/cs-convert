@@ -13,9 +13,10 @@ const VALUES: &str = r#"
 delete = false
 # KOP-104 (Q-1126): the stock creation gives no items.
 start_equipment = "none"
+# CHA-011 (Q-1841): positions in metres, written as floats so every server reads them.
 start = [
-  { nation = 1, zone = 210, position = [817, -511] },
-  { nation = 2, zone = 210, position = [817, -511] },
+  { nation = 1, zone = 210, position = [817.0, -511.0] },
+  { nation = 2, zone = 210, position = [817.0, -511.0] },
 ]
 
 [npc]
@@ -191,6 +192,19 @@ fn add_invaded_home(values: &mut Table) {
     sources.insert(after, "invaded_home".into());
 }
 
+/// Removes `position` from every `characters.start` row, so the server places a new character at its zone's own start.
+fn drop_start_positions(values: &mut Table) {
+    if let Some(rows) = values
+        .get_mut("characters")
+        .and_then(|characters| characters.get_mut("start"))
+        .and_then(Value::as_array_mut)
+    {
+        for row in rows.iter_mut().filter_map(Value::as_table_mut) {
+            row.remove("position");
+        }
+    }
+}
+
 pub(super) fn write(
     helper_values: Table,
     report: &mut ServerReport,
@@ -214,6 +228,14 @@ pub(super) fn write(
     super::quests::beginner_values(&mut quest_values, package)?;
     let has_nations = package.asset(&"tables/nations.toml".parse()?).is_some();
     let mut values: Table = toml::from_str(VALUES)?;
+    // CONV-062: `characters.start`'s positions are the 1534 map's. A client of another version has its own map for the
+    // zone (1.298's zone 210 is 512 m wide, so 817 m is off it), so its characters start at the zone's own start.
+    if package
+        .asset(&cs_profile::schema_file_id(crate::raw_table::CLIENT_VERSION).parse()?)
+        .is_some()
+    {
+        drop_start_positions(&mut values);
+    }
     if package.asset(&"tables/nation_homes.toml".parse()?).is_some() {
         add_invaded_home(&mut values);
     }
@@ -333,6 +355,34 @@ mod tests {
         };
         assert_eq!(sources(false), ["saved_bind", "table", "start"]);
         assert_eq!(sources(true), ["saved_bind", "invaded_home", "table", "start"]);
+    }
+
+    /// CONV-062: another version's client keeps the start zone but drops the 1534 map's position.
+    #[test]
+    fn conv_062_another_version_starts_at_the_zone_start() {
+        let mut values: Table = toml::from_str(VALUES).unwrap();
+        super::drop_start_positions(&mut values);
+        let start = values["characters"]["start"].as_array().unwrap();
+        assert_eq!(start.len(), 2);
+        for row in start {
+            assert!(row.get("position").is_none(), "{row}");
+            assert_eq!(row["zone"].as_integer(), Some(210));
+        }
+    }
+
+    /// CHA-011 (Q-1841): start positions are metres written as floats, which every server reads.
+    #[test]
+    fn cha_011_start_positions_are_float_metres_q_1841() {
+        let values: Table = toml::from_str(VALUES).unwrap();
+        let start = values["characters"]["start"].as_array().unwrap();
+        assert_eq!(start.len(), 2);
+        for row in start {
+            let position = row["position"].as_array().unwrap();
+            assert_eq!(position.len(), 2);
+            assert!(position.iter().all(Value::is_float), "{row}");
+            assert_eq!(position[0].as_float(), Some(817.0));
+            assert_eq!(position[1].as_float(), Some(-511.0));
+        }
     }
 
     /// KOP-097 (GM-002, Q-1585): the server profile's `gm.start_invisible` is true; MAP-554 (Q-1613): a bind out of

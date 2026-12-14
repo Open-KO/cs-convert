@@ -102,7 +102,8 @@ Bottom up:
   node's link fields must agree with the data below them, read either as each child's size or as the running offset
   of its end (from the node's first byte or the value's): the published dumps show both a size and an offset for
   each child, and none says which the field holds. A tree that does not agree, links that loop or join, a child of
-  another structure type and a root of another structure type fail the value's row.
+  another structure type and a root of another structure type fail the value's row. A root of structure type 4,
+  which no published source lays out, is read by its observed layout (see "Observed, not published" below).
 - `value`: typed values. Supported types: integers, bit, char, varchar, nchar, nvarchar, text, ntext, binary,
   varbinary, image, the `max` types, datetime, smalldatetime, float, real, decimal, numeric, money and smallmoney.
 
@@ -128,10 +129,11 @@ caller can tell the operator what to do:
 - per table: row, page and columnstore compression (`TableCompression`), a table with more than one partition, a
   computed column, and a column whose type in its rowset differs from the catalog's;
 - catalogs whose layout differs from the expected one;
-- per row: a text, ntext or image value whose root is of a structure type other than 0 (a small root) and 5 (a
-  text tree's root), such as type 4, and a text tree that cannot be followed (`TextTree`): no published source this
-  reader uses gives the layout of those roots. `Database::scan_with_failed_rows` gives such a row to its caller with
-  its other cells (the value NULL) and reads on, counting it (`ScanStats::rows_failed`); `Database::scan` refuses it;
+- per row: a text, ntext or image value whose root is of a structure type other than 0 (a small root), 5 (a text
+  tree's root) and 4 (a text tree's root of the observed layout, below), and a text tree that cannot be followed
+  (`TextTree`): no published source this reader uses gives the layout of those roots.
+  `Database::scan_with_failed_rows` gives such a row to its caller with its other cells (the value NULL) and reads
+  on, counting it (`ScanStats::rows_failed`); `Database::scan` refuses it;
 - per table: in-row roots other than the 24-byte row-overflow pointer,
   among them the in-row root of a LOB value (`text`, `ntext`, `image` and the `max` types kept in the row), whose
   layout no published source this reader uses gives; row-overflow pointers of a level above 0; and links that lead
@@ -155,8 +157,8 @@ are checked for loops, and nothing is allocated from an unchecked length.
   positions no published document gives; they are not read for any release.
 - From SQL Server 2008 on, the catalog's nullability bit is not published, so every column is taken as nullable;
   NULL comes from the record's null bitmap alone, and a NULL in a NOT NULL column is not detected.
-- Text trees are read only from a root of structure type 5 (`LARGE_ROOT_YUKON`). A root of another structure type,
-  such as type 4, fails its row: no published document read for this reader describes its layout.
+- Text trees are read from a root of structure type 5 (`LARGE_ROOT_YUKON`, published) or 4 (observed, below). A
+  root of another structure type fails its row: no published document read for this reader describes its layout.
 - From SQL Server 2008 on, a LOB value whose root stays in its row (an in-row root of 24 to 72 bytes) is refused per
   table: published sources give the root's size but not its layout. Values of `text`, `ntext`, `image` and the `max`
   types are read only when stored in the row as plain bytes (`max` types), on a row-overflow page, or behind a 16-byte
@@ -404,6 +406,21 @@ SQL Server 2008 to 2022, still inferred (the fixtures do not exercise them):
   read. The node's level is not used: a child's own structure type tells a node from a leaf. Only the root's value
   id is checked against the text pointer; no source says whether the nodes and leaves below carry it too. No text
   tree with a root of type 5 has been read from a real backup.
+
+Observed, not published: the text tree root of structure type 4. No published write-up lays it out. Its layout was
+inferred from a real backup's own bytes: the roots of one game-data table's text values (41 roots, in a database
+upgraded from SQL Server 2000 and backed up by SQL Server 2008 R2). Each was 84 bytes long and laid out as the
+published type 5 root: after the 14-byte text record header, a maximum link count of 5, a current link count of 1,
+level 0 and 4 zero bytes, then from byte 24 one 12-byte link (a 4-byte field, the value's length, then the address
+of a DATA record: page 4, file 2, slot 2); the room for the other four links held leftover bytes. The reader reads
+such a root as it reads a type 5 root, and accepts the value only when:
+
+- every link leads to a text record in the backup (a link outside it fails the row, not the table);
+- every child is a DATA record (an intermediate node below a type 4 root was not observed, and fails the row);
+- the links' fields agree with the data, as for type 5, and the last link's field, read as the offset of the
+  value's end, equals the length of the value read.
+
+A type 4 root of any other shape fails its row.
 - Compressed and encrypted backups of SQL Server 2008 to 2019, and the tape format's own compression and encryption
   bits: no fixture has them; the bits are refused when set.
 
