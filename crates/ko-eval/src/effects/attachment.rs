@@ -122,7 +122,11 @@ impl WeaponItem {
         let [fire, ice, lightning, poison] = self.damage;
         let glow = if e == 0 || x == 0 {
             x
+        } else if self.class == 110 && fire == 0 && ice == 0 && lightning == 0 {
+            // 51e §4 (Q-1896): a staff with no fire, ice or lightning damage has no glow.
+            0
         } else if self.class == 110 {
+            // The strongest element; a tie goes to the earlier of fire, ice and lightning.
             let offset = if fire >= ice && fire >= lightning {
                 0
             } else if ice >= lightning {

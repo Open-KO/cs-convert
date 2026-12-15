@@ -2,6 +2,9 @@ use std::io;
 
 use crate::n3vmesh::{Reader, invalid};
 
+/// 51e §1.11 (Q-1895): the `later_grid` that is not reported, 1, 1, 1; a part that does not store one holds it.
+pub const PLAIN_GRID: [u32; 3] = [1, 1, 1];
+
 #[derive(Debug, PartialEq)]
 pub enum PartData {
     Particle(Particle),
@@ -41,6 +44,9 @@ pub struct Particle {
     pub thin_far: f32,
     /// 51e §1.11, type version 10: a `u32` and a `u8` whose meaning is not settled (0 when not stored).
     pub later_10: (u32, u8),
+    /// 51e §1.11 (Q-1895), type version 11: three `u32` whose meaning is not settled, read as columns, rows and frame
+    /// count but unconfirmed ([`PLAIN_GRID`] when not stored).
+    pub later_grid: [u32; 3],
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +78,9 @@ pub struct Billboard {
     pub turning: bool,
     /// 51e §1.11, type version 8: a `u8` and three `u32` whose meaning is not settled (0 when not stored).
     pub later_8: (u8, [u32; 3]),
+    /// 51e §1.11 (Q-1895), type version 9: three `u32` whose meaning is not settled, read as columns, rows and frame
+    /// count but unconfirmed ([`PLAIN_GRID`] when not stored).
+    pub later_grid: [u32; 3],
 }
 
 #[derive(Debug, PartialEq)]
@@ -109,9 +118,9 @@ pub struct GroundBoard {
 impl PartData {
     pub(super) fn read(r: &mut Reader<'_>, kind: u8, version: u8) -> io::Result<Self> {
         match (kind, version) {
-            // 51e §1.4–1.7 and, above 1534's, §1.11.
-            (1, 3..=10) => Particle::read(r, version).map(Self::Particle),
-            (2, 0..=8) => Billboard::read(r, version).map(Self::Billboard),
+            // 51e §1.4–1.7 and, above 1534's, §1.11 (particle 11 and billboard 9: Q-1895).
+            (1, 3..=11) => Particle::read(r, version).map(Self::Particle),
+            (2, 0..=9) => Billboard::read(r, version).map(Self::Billboard),
             (3, 1..=9) => Mesh::read(r, version).map(Self::Mesh),
             (4, 0..=3) => GroundBoard::read(r, version).map(Self::GroundBoard),
             _ => Err(invalid("unsupported effect part type version")),
@@ -142,6 +151,17 @@ impl PartData {
         }
     }
 
+    /// 51e §1.11 (Q-1895): a particle's or billboard's `later_grid` (columns, rows and frame count, unconfirmed), as
+    /// stored by particle type 11 and billboard type 9 and [`PLAIN_GRID`] for the lower versions; `None` for the other
+    /// kinds.
+    pub fn later_grid(&self) -> Option<[u32; 3]> {
+        match self {
+            Self::Particle(p) => Some(p.later_grid),
+            Self::Billboard(b) => Some(b.later_grid),
+            Self::Mesh(_) | Self::GroundBoard(_) => None,
+        }
+    }
+
     /// A client-root .n3shape reference. The shape's own meshes and textures are
     /// resolved relative to its directory using the existing effect-shape rules.
     pub fn shape_reference(&self) -> Option<&str> {
@@ -156,6 +176,11 @@ impl PartData {
 /// 51e §1.11: the `u8` and three `u32` of a particle's or billboard's type version 8.
 fn later_8(r: &mut Reader<'_>) -> io::Result<(u8, [u32; 3])> {
     Ok((r.byte()?, [r.u32()?, r.u32()?, r.u32()?]))
+}
+
+/// 51e §1.11 (Q-1895): the three `u32` that particle type 11 and billboard type 9 add to type 10 and type 8.
+fn later_grid(r: &mut Reader<'_>) -> io::Result<[u32; 3]> {
+    Ok([r.u32()?, r.u32()?, r.u32()?])
 }
 
 impl Particle {
@@ -227,6 +252,7 @@ impl Particle {
             } else {
                 (0, 0)
             },
+            later_grid: if version >= 11 { later_grid(r)? } else { PLAIN_GRID },
         })
     }
 }
@@ -246,6 +272,7 @@ impl Billboard {
             on_screen: version >= 6 && r.bool8()?,
             turning: version >= 7 && r.bool8()?,
             later_8: if version >= 8 { later_8(r)? } else { (0, [0; 3]) },
+            later_grid: if version >= 9 { later_grid(r)? } else { PLAIN_GRID },
         })
     }
 }

@@ -811,24 +811,33 @@ pub(crate) fn source_value(value: toml::Value) -> FormatResult<InputValue> {
 }
 
 /// CONV-066 (51e §4): `ko/weapon_effects`, for the character studio's run: a row per hand item number (`id`) whose
-/// extension row names a weapon effect, with the glow 51e §4 chooses (`glow`) and the extension row's effect
-/// (`extension`). Its schema and source; none when no row names one.
+/// extension row names a weapon effect, with the glow 51e §4 chooses (`glow`, absent when it chooses none: a staff with
+/// no fire, ice or lightning damage, Q-1896) and the extension row's effect (`extension`). Its schema and source; none
+/// when no row names one.
 pub(crate) fn weapon_effects(named: &[crate::glow::NamedEffect]) -> FormatResult<Vec<ValidatedAsset>> {
     let rows = named
         .iter()
         .map(|effect| {
-            toml::Value::Table(toml::Table::from_iter([
-                ("id".to_owned(), i64::from(effect.item).into()),
-                ("glow".to_owned(), i64::from(effect.glow).into()),
-                ("extension".to_owned(), i64::from(effect.extension).into()),
-            ]))
+            toml::Value::Table(toml::Table::from_iter(
+                [
+                    Some(("id".to_owned(), i64::from(effect.item).into())),
+                    effect
+                        .glow
+                        .map(|glow| ("glow".to_owned(), i64::from(glow).into())),
+                    Some(("extension".to_owned(), i64::from(effect.extension).into())),
+                ]
+                .into_iter()
+                .flatten(),
+            ))
         })
         .collect();
+    let mut glow = Definition::scalar("glow", "u32", false);
+    glow.nullable = true;
     client_table(
         WEAPON_EFFECTS,
         vec![
             Definition::scalar("id", "u32", true),
-            Definition::scalar("glow", "u32", false),
+            glow,
             Definition::scalar("extension", "u32", false),
         ],
         rows,

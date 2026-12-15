@@ -18,7 +18,10 @@ use cs_render::wgpu;
 use cs_tool_shell::{
     Button, CameraDrag, Rect, StatusLevel, Ui, ViewportId, ViewportInput, ViewportPane, ViewportTarget,
 };
-use cs_viewer::{Look, Subject, Viewport, ViewportConfig, ViewportRect, ViewportState, viewport::Clip};
+use cs_viewer::{
+    EffectVisibility, Look, NothingDrawn, Subject, Viewport, ViewportConfig, ViewportRect, ViewportState,
+    viewport::Clip,
+};
 
 use super::{Action, Rows, cells, grid::LineList, label, note, right_cells};
 use crate::{cli::pack::Warnings, studio::preview::Preview};
@@ -187,6 +190,20 @@ impl PreviewPane {
         }
     }
 
+    /// Why an effect subject that loaded draws nothing over its loop (ENG-160), from the viewport: read only once the
+    /// viewport is ready, since while a new subject loads it still describes the one shown before.
+    pub(crate) fn nothing_drawn(&self) -> Option<NothingDrawn> {
+        match &self.inner {
+            Inner::Ready(viewport) if *viewport.state() == ViewportState::Ready => {
+                match viewport.effect_visibility() {
+                    Some(EffectVisibility::NothingDrawn(why)) => Some(why),
+                    Some(EffectVisibility::Visible) | None => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Why nothing of the subject is drawn, if so.
     pub(crate) fn problem(&self) -> Option<String> {
         match &self.inner {
@@ -223,6 +240,11 @@ fn ready<'a>(inner: &'a mut Inner, target: &ViewportTarget<'_>) -> Option<&'a mu
         Inner::Ready(viewport) => Some(viewport),
         _ => None,
     }
+}
+
+/// The pane's note on an effect that draws nothing (ENG-160): the engine's reason is its only source.
+pub(crate) fn nothing_drawn_note(why: NothingDrawn) -> String {
+    format!("Nothing is drawn: {why}")
 }
 
 /// The largest rectangle of `resolution`'s shape that fits a target of `size`, centred.
@@ -341,6 +363,9 @@ pub(crate) struct PreviewTab {
     /// The character's clip: `None` is its default pose.
     pub(crate) clip: Option<usize>,
     next_clip: Button,
+    /// A front-end preview's screen, by its place among the preview's screens: `None` is the first.
+    pub(crate) screen: Option<usize>,
+    next_screen: Button,
     default_pose: Button,
     cancel: Button,
     pub(crate) report: LineList,
@@ -348,6 +373,11 @@ pub(crate) struct PreviewTab {
     loading_since: Option<(Instant, bool)>,
     /// Asked to cancel the viewport's load: the pane drops its viewport at the next frame.
     load_cancelled: bool,
+    /// Why the effect shown draws nothing, as the pane's viewport says once it has loaded it (ENG-160).
+    pub(crate) nothing_drawn: Option<NothingDrawn>,
+    /// The subject last handed to the pane, opened with a package or set on the one it has (a test's check).
+    #[cfg(test)]
+    pub(crate) handed: Option<Subject>,
 }
 
 enum Pending {
@@ -369,11 +399,16 @@ impl PreviewTab {
             resolution_button: Button::new(""),
             clip: None,
             next_clip: Button::new("Next clip"),
+            screen: None,
+            next_screen: Button::new("Next screen"),
             default_pose: Button::new("Default pose"),
             cancel: Button::new("Cancel"),
             report: LineList::new("preview-report", "Report", 640.0, Vec::new()),
             loading_since: None,
             load_cancelled: false,
+            nothing_drawn: None,
+            #[cfg(test)]
+            handed: None,
         };
         tab.relabel();
         tab
@@ -440,7 +475,7 @@ impl PreviewTab {
     pub(crate) fn preview_note(&self) -> Option<String> {
         let preview = self.current.as_ref()?;
         let mut notes = Vec::new();
-        notes.extend(preview.nothing_to_draw.clone());
+        notes.extend(self.nothing_drawn.map(nothing_drawn_note));
         if let Some(why) = preview.alone() {
             notes.push(format!(
                 "The layout is shown alone, as the conversion wrote no window registry ({why})"
@@ -467,6 +502,8 @@ impl PreviewTab {
     pub(crate) fn show(&mut self, preview: Preview, config: Option<Result<Box<ViewportConfig>, String>>) {
         self.converting = None;
         self.clip = None;
+        self.screen = None;
+        self.nothing_drawn = None;
         self.report.items = preview.report.clone();
         self.report.items.extend(preview.load_warnings.iter().cloned());
         if let Err(why) = &preview.subject {
@@ -484,23 +521,55 @@ impl PreviewTab {
         self.current = Some(preview);
     }
 
-    /// The subject shown, with the chosen clip and resolution applied.
+    /// The subject shown, with the chosen clip or front-end screen applied.
     pub(crate) fn subject(&self) -> Option<Subject> {
-        let subject = self.current.as_ref()?.subject.as_ref().ok()?.clone();
+        let preview = self.current.as_ref()?;
+        let subject = preview.subject.as_ref().ok()?.clone();
         Some(match subject {
             Subject::Character(look) => Subject::Character(Look {
                 clip: self.clip.map(Clip::Index),
                 ..look
             }),
+            Subject::FrontScreen {
+                screen,
+                set,
+                ui_scale,
+            } => Subject::FrontScreen {
+                screen: self
+                    .screen
+                    .and_then(|chosen| preview.screens.get(chosen).cloned())
+                    .unwrap_or(screen),
+                set,
+                ui_scale,
+            },
             other => other,
         })
     }
 
+    /// Whether the subject is laid out at a resolution: a layout, the HUD or a front-end screen.
     fn is_layout(&self) -> bool {
         matches!(
             self.subject(),
-            Some(Subject::LayoutWindow { .. } | Subject::HudSet { .. })
+            Some(Subject::LayoutWindow { .. } | Subject::HudSet { .. } | Subject::FrontScreen { .. })
         )
+    }
+
+    /// A front-end preview's screens, when the preview shows a front-end screen.
+    fn screens(&self) -> Option<&[String]> {
+        let preview = self.current.as_ref()?;
+        matches!(preview.subject, Ok(Subject::FrontScreen { .. })).then_some(preview.screens.as_slice())
+    }
+
+    /// Shows the next screen of a front-end preview, from the same package (GST-001's order, going round).
+    pub(crate) fn next_screen(&mut self) {
+        let Some(count) = self.screens().map(<[String]>::len) else {
+            return;
+        };
+        self.screen = Some(self.screen.map_or(1, |screen| screen + 1) % count.max(1));
+        if let Some(subject) = self.subject() {
+            self.pending = Some(Pending::Subject(subject));
+            self.loading_since = Some((Instant::now(), false));
+        }
     }
 
     fn is_character(&self) -> bool {
@@ -528,10 +597,21 @@ impl PreviewTab {
 
         let mut subject_changed = false;
         if self.is_layout() {
-            let [resolution, _] = cells(ui, rows.next(), [220.0, 0.0]);
+            let [resolution, next, which] = cells(ui, rows.next(), [220.0, 120.0, 0.0]);
             if self.resolution_button.show(ui, resolution) {
                 self.resolution = (self.resolution + 1) % RESOLUTIONS.len();
                 self.relabel();
+            }
+            // A front-end preview goes through the screens its profile names (GST-001), in the client's order.
+            if let Some(count) = self.screens().map(<[String]>::len) {
+                self.next_screen.enabled = count > 1;
+                if self.next_screen.show(ui, next) {
+                    self.next_screen();
+                }
+                if let Some(Subject::FrontScreen { screen, .. }) = self.subject() {
+                    let at = self.screen.unwrap_or(0) + 1;
+                    note(ui, which, &format!("screen {screen}, {at} of {count}"));
+                }
             }
         } else if self.is_character() {
             let [next, default, clip] = cells(ui, rows.next(), [110.0, 120.0, 0.0]);
@@ -576,8 +656,20 @@ impl PreviewTab {
             // ENG-164: what the viewport's own loads warned of goes to the preview's report.
             self.report.items.extend(pane.take_warnings());
             match self.pending.take() {
-                Some(Pending::Open(config, subject)) => pane.open(config, subject),
-                Some(Pending::Subject(subject)) => pane.set_subject(subject),
+                Some(Pending::Open(config, subject)) => {
+                    #[cfg(test)]
+                    {
+                        self.handed = Some(subject.clone());
+                    }
+                    pane.open(config, subject);
+                }
+                Some(Pending::Subject(subject)) => {
+                    #[cfg(test)]
+                    {
+                        self.handed = Some(subject.clone());
+                    }
+                    pane.set_subject(subject);
+                }
                 Some(Pending::Clear) => pane.clear(),
                 Some(Pending::Cancel) => match pane.cancel_load() {
                     // A changed clip's load cancelled: the clip shown before stays.
@@ -586,6 +678,13 @@ impl PreviewTab {
                             Some(Clip::Index(index)) => Some(index),
                             _ => None,
                         };
+                    }
+                    // A changed screen's load cancelled: the screen shown before stays.
+                    Some(Subject::FrontScreen { screen, .. }) => {
+                        self.screen = self
+                            .current
+                            .as_ref()
+                            .and_then(|preview| preview.screens.iter().position(|known| *known == screen));
                     }
                     Some(_) => {}
                     None => {
@@ -597,6 +696,7 @@ impl PreviewTab {
             }
             pane.set_resolution(resolution);
             problem = pane.problem();
+            self.nothing_drawn = pane.nothing_drawn();
             loading = pane.loading();
             waiting_on = pane.waiting_on();
         }
@@ -637,7 +737,7 @@ impl PreviewTab {
             note(
                 ui,
                 rows.next(),
-                "Select an index entry or a feature and choose Preview. Front-end screens come later.",
+                "Select an index entry or a feature and choose Preview.",
             );
         }
     }

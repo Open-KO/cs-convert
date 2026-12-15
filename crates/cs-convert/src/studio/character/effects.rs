@@ -23,7 +23,8 @@ pub struct WeaponEffect {
     pub hand: Hand,
     /// The equipment slot and the item number worn there.
     pub item: (u8, u32),
-    /// The effect number the item's rows name: the glow 51e §4 chooses, an effect table row (51e §5.1).
+    /// The effect number the item's rows name: the glow 51e §4 chooses, an effect table row (51e §5.1); when 51e §4
+    /// chooses none (Q-1896), the glow the dressing gives, which [`Self::nothing`] says is not 51e §4's.
     pub effect: u32,
     /// Which row names it: `item` (the base row's element effect) or `extension` (the extension row's effect).
     pub named_by: &'static str,
@@ -62,10 +63,11 @@ struct Rows<T> {
     row: Vec<T>,
 }
 
+/// A row of `ko/weapon_effects` (51e §4): its glow is absent when 51e §4 chooses none (Q-1896).
 #[derive(Deserialize)]
 struct NamedRow {
     id: u32,
-    glow: u32,
+    glow: Option<u32>,
     extension: u32,
 }
 
@@ -96,8 +98,9 @@ fn rows<T: for<'de> Deserialize<'de>>(package: &Path, name: &str) -> FormatResul
 /// The character data's effects (CONV-066), read once per dresser.
 #[derive(Debug, Default)]
 pub(super) struct EffectData {
-    /// The glow 51e §4 chooses and the extension row's effect, by hand item number (`ko/weapon_effects`).
-    named: BTreeMap<u32, (u32, u32)>,
+    /// The glow 51e §4 chooses (none for a staff with no fire, ice or lightning damage, Q-1896) and the extension row's
+    /// effect, by hand item number (`ko/weapon_effects`).
+    named: BTreeMap<u32, (Option<u32>, u32)>,
     /// The effect table's rows (51e §5.1) and the asset each names, if any.
     rows: BTreeMap<u32, Option<String>>,
     /// The bundle file each row of the client's effect table names (`ko/fx`), as it names it.
@@ -186,10 +189,15 @@ impl EffectData {
                         glow.glow_effect, glow.asset, glow.reason
                     )
                 });
-            let (effect, extension) = match (self.named.get(&item), drawn) {
+            let (chosen, extension) = match (self.named.get(&item), drawn) {
                 (Some(&(glow, extension)), _) => (glow, extension),
-                (None, Some(drawn)) => (drawn, drawn),
+                (None, Some(drawn)) => (Some(drawn), drawn),
                 (None, None) => continue,
+            };
+            // 51e §4 (Q-1896): a staff with no fire, ice or lightning damage names no glow; when the dressing gives
+            // none either, the hand has no weapon effect to list, else the glow it gives is listed as not 51e §4's.
+            let Some(effect) = chosen.or(drawn) else {
+                continue;
             };
             let bundle =
                 |row: u32, role: &'static str, asset: Option<String>, missing: Option<String>| EffectBundle {
@@ -237,9 +245,13 @@ impl EffectData {
                         .into_iter()
                         .chain(unloadable)
                         .collect();
-                    if id != effect {
-                        // The dresser runs the profile's weapon_visuals rule (FXR-086), or the item's columns when the
-                        // rule gives no result (ARCH-052); a glow other than 51e §4's is listed.
+                    // The dresser runs the profile's weapon_visuals rule (FXR-086), or the item's columns when the rule
+                    // gives no result (ARCH-052); a glow other than 51e §4's is listed.
+                    if chosen.is_none() {
+                        why.push(format!(
+                            "51e §4 chooses no glow (no fire, ice or lightning damage); the dressing gives glow {id}"
+                        ));
+                    } else if id != effect {
                         why.push(format!(
                             "51e §4 chooses glow {effect} from the {} row; the dressing gives glow {id}",
                             weapon.named_by

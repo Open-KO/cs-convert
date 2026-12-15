@@ -13,7 +13,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -21,17 +21,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cs_engine::assets::RuntimeProfile;
+use cs_engine::assets::{RuntimeProfile, ScriptedWeaponVisuals, WEAPON_VISUALS};
 use cs_pack::ProgressSink;
 use cs_pack_core::{AssetId, Resolver, Role};
 use cs_profile::engine::entities::{WeaponKind, weapon_kinds};
 use cs_profile::engine::items::{Emissive, EmissiveMode};
 use cs_render::wgpu;
+use cs_script::ScriptHost;
 use cs_viewer::{
     Dressing, ExportPackage, ViewportConfig, ViewportError,
     dressing::{ClipSlot, DressingResult, DressingTables, Origin},
     package::{OpenedPackage, PackageOrigin},
 };
+use cs_world::effects::glow::WeaponVisuals;
 use cs_world::items::outfit::{Outfit, OutfitHand};
 
 use ko_formats::tables::items::VARIANT_DIVISOR;
@@ -391,6 +393,64 @@ impl DressBase {
     pub fn package(&self) -> &Path {
         &self.opened.package
     }
+
+    /// MAP-162 (Q-1883, T-CONV-14): the profile's `weapon_visuals` rule (FXR-086) run over the item numbers `numbers`
+    /// with the engine's own item views and script host, as the dresser runs it, saying for which items it failed.
+    /// Numbers that resolve to no item are skipped.
+    pub fn weapon_visuals_run(&self, numbers: impl IntoIterator<Item = u32>) -> RuleRun {
+        let host = self.opened.profile.rules.as_ref();
+        let rule = ScriptedWeaponVisuals::bind(host);
+        let items = self.opened.tables.items();
+        let mut run = RuleRun {
+            scripted: rule.is_some(),
+            ..RuleRun::default()
+        };
+        for number in numbers {
+            let Some(item) = items.resolve(number) else {
+                continue;
+            };
+            run.items += 1;
+            let (Some(rule), Some(host)) = (rule.as_ref(), host) else {
+                continue;
+            };
+            let disabled =
+                |host: &Mutex<ScriptHost>| host.lock().map_or(true, |host| host.is_disabled(WEAPON_VISUALS));
+            if disabled(host) {
+                run.not_run.push(number);
+                continue;
+            }
+            // ARCH-052: a call the host could not use leaves a failure counted (a success clears it); a result the
+            // engine cannot map comes back as none. Either way the dresser takes the item's columns.
+            let visuals = rule.weapon_visuals(item);
+            let failed = host
+                .lock()
+                .map_or(true, |host| host.consecutive_failures(WEAPON_VISUALS) > 0);
+            match visuals {
+                Some(visuals) if !failed => {
+                    if visuals != WeaponVisuals::default() {
+                        run.visuals.insert(number, visuals);
+                    }
+                }
+                _ => run.failed.push(number),
+            }
+        }
+        run
+    }
+}
+
+/// What [`DressBase::weapon_visuals_run`] found (MAP-162, T-CONV-14).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleRun {
+    /// Whether the profile scripts `weapon_visuals`; without a script nothing runs and the items' columns are used.
+    pub scripted: bool,
+    /// How many item numbers resolved to an item.
+    pub items: usize,
+    /// The items on which the rule failed (ARCH-052: they take their own columns), in the order run.
+    pub failed: Vec<u32>,
+    /// The items left after the host disabled the rule for failing too often in a row (ARCH-052).
+    pub not_run: Vec<u32>,
+    /// The rule's result for each item it gave anything for.
+    pub visuals: BTreeMap<u32, WeaponVisuals>,
 }
 
 /// The folder, inside a package, of the stock profile's raw tables (KOP-010), as the package holds their sources.

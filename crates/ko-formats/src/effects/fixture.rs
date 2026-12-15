@@ -15,6 +15,8 @@ pub struct SyntheticBundle {
     pub long_life: bool,
     /// Particle version 9's `thin_near` and `thin_far`.
     pub thin: [f32; 2],
+    /// Particle version 11's and billboard version 9's `later_grid` (Q-1895).
+    pub grid: [u32; 3],
     /// The value every unsettled number holds (a name field holds `"fx/x"` when it is not 0).
     pub unsettled: u8,
     /// Bytes after the last field.
@@ -22,7 +24,8 @@ pub struct SyntheticBundle {
 }
 
 impl SyntheticBundle {
-    /// A bundle of `version` with one part of `kind` at `type_version`, common version 2, nothing unsettled set.
+    /// A bundle of `version` with one part of `kind` at `type_version`, common version 2, nothing unsettled set and
+    /// the grid 1, 1, 1.
     pub fn new(version: i32, kind: u8, type_version: u8) -> Self {
         Self {
             version,
@@ -32,6 +35,7 @@ impl SyntheticBundle {
             common_version: 2,
             long_life: false,
             thin: [0.0; 2],
+            grid: [1, 1, 1],
             unsettled: 0,
             tail: Vec::new(),
         }
@@ -138,6 +142,9 @@ impl SyntheticBundle {
                     b.u32(u32::from(n));
                     b.u8(n);
                 }
+                if tv >= 11 {
+                    self.grid.iter().for_each(|&value| b.u32(value));
+                }
             }
             2 => {
                 b.i32(1);
@@ -168,6 +175,9 @@ impl SyntheticBundle {
                     b.u32(u32::from(n));
                     b.u32(0);
                     b.u32(0);
+                }
+                if tv >= 9 {
+                    self.grid.iter().for_each(|&value| b.u32(value));
                 }
             }
             3 => {

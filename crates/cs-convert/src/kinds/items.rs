@@ -155,6 +155,9 @@ struct Base {
     capacity: u16,
     use_dead: bool,
     ko_hotkey_type: bool,
+    /// MAP-162 profile column (Q-1883): the base row's element effect (column 26), whose ÷ 1000 the `weapon_visuals`
+    /// rule reads as the elemental glow; 0 = none.
+    ko_element_effect: u32,
     #[serde(flatten)]
     item_fields: BTreeMap<&'static str, i32>,
     weight: i16,
@@ -198,6 +201,12 @@ struct Variant {
     ko_title: i32,
     /// MAP-323 profile column (ITM-087, Q-1582): the reversed-item glow step that `items.emissive` tests.
     ko_glow: u8,
+    /// MAP-162 profile columns (Q-1883) for the `weapon_visuals` rule: the extension row's fire, ice, lightning and
+    /// poison damage (columns 22 to 25).
+    ko_fire_damage: u8,
+    ko_ice_damage: u8,
+    ko_lightning_damage: u8,
+    ko_poison_damage: u8,
     price_factor: f64,
     glow_effect: Option<u32>,
     trail_colour: Option<[u8; 4]>,
@@ -834,6 +843,22 @@ pub(crate) fn item_schema(engine: &cs_profile::EngineTables, name: &str) -> Form
             .chain(
                 (name != "items")
                     .then(|| ColumnDef::scalar("ko_glow", ScalarType::int(IntType::U8)).with_default(0u8)),
+            )
+            // MAP-162 (Q-1883): the columns the `weapon_visuals` rule reads beside the engine's.
+            .chain((name == "items").then(|| {
+                ColumnDef::scalar("ko_element_effect", ScalarType::int(IntType::U32)).with_default(0u32)
+            }))
+            .chain(
+                (name != "items")
+                    .then_some([
+                        "ko_fire_damage",
+                        "ko_ice_damage",
+                        "ko_lightning_damage",
+                        "ko_poison_damage",
+                    ])
+                    .into_iter()
+                    .flatten()
+                    .map(|column| ColumnDef::scalar(column, ScalarType::int(IntType::U8)).with_default(0u8)),
             ),
     )
 }
@@ -1149,6 +1174,7 @@ impl Conversion<'_, '_> {
             capacity: if row.wear_position == 25 { 12 } else { 0 },
             use_dead,
             ko_hotkey_type: self.hotkey_skills.contains(&row.use_skill),
+            ko_element_effect: row.element_effect,
             item_fields: BTreeMap::from([
                 ("ko_wear", i32::from(row.wear_position % 100)),
                 ("ko_wear_raw", i32::from(row.wear_position)),
@@ -1301,6 +1327,10 @@ impl Conversion<'_, '_> {
             } else {
                 0
             },
+            ko_fire_damage: row.elemental_damage[0],
+            ko_ice_damage: row.elemental_damage[1],
+            ko_lightning_damage: row.elemental_damage[2],
+            ko_poison_damage: row.elemental_damage[3],
             price_factor: f64::from(row.price_multiplier.clamp(0, 1000)),
             glow_effect: self.effect_reference(file, "item_variants.glow_effect", row.weapon_effect, true),
             trail_colour,

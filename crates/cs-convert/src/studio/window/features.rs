@@ -10,8 +10,9 @@ use super::{
 };
 use crate::studio::{Completeness, FeatureState, Studio};
 
-/// Features with a preview (CONV-056, S1).
-const PREVIEWED: &[&str] = &["hud", "zones"];
+/// Features with a preview (CONV-056): the HUD and zones (S1) and the front end's screens (S2). Character creation
+/// has none, and its Preview button says why (GST-001: it is an overlay, not a screen).
+const PREVIEWED: &[&str] = &["hud", "zones", "front_end", "character_creation"];
 
 pub(crate) struct FeaturesTab {
     /// `None` is the current choices; otherwise a source id.
@@ -128,7 +129,7 @@ impl FeaturesTab {
         {
             actions.push(Action::PreviewFeature(feature));
         }
-        note(ui, hint, "The HUD and zones have previews.");
+        note(ui, hint, "The HUD, zones and front-end screens have previews.");
         if let Err(why) = &self.states {
             let why = why.clone();
             label(ui, rows.next(), &why);

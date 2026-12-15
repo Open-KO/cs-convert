@@ -30,7 +30,7 @@ pub use data::{
 };
 pub use dress::{
     DressBase, DressError, DressFinished, DressRequest, DressWorker, Dressed, Dresser, Glow, GlowBand,
-    SkeletalSlot, dress_dir, dressing_of,
+    RuleRun, SkeletalSlot, dress_dir, dressing_of,
 };
 pub use effects::{EffectBundle, WeaponEffect};
 pub use export::{ExportFailure, ExportJobSpec, ExportTask, Exported, export_clips};

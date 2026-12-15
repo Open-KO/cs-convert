@@ -4,7 +4,8 @@
 //! kinds. The scope is internal: `convert` has no option for it.
 //!
 //! S1 previews a layout window, the whole HUD, a model, a character with a clip, and a zone from its start position
-//! (CONV-059). S2 adds an effect bundle, played in a loop; front-end screens come later.
+//! (CONV-059). S2 adds an effect bundle, played in a loop, and the front end's screens (GST-001), each drawn with the
+//! windows it shows (GST-010).
 
 use std::{
     ffi::OsString,
@@ -24,7 +25,10 @@ use cs_render::wgpu;
 use cs_viewer::{ViewportConfig, package::ProgressSink};
 
 use cs_formats::layout::registry::{self as windows, WindowLayout};
-use cs_profile::engine::hud::WindowRole;
+use cs_profile::engine::{
+    front::{FRONT_FILE, LOADING_FILE, SCREENS_FILE, SPLASH_FILE},
+    hud::WindowRole,
+};
 use cs_viewer::viewport::{Clip, Look, Subject, ZoneView};
 use serde::Deserialize;
 
@@ -61,6 +65,21 @@ const ZONE_KINDS: &[&str] = &[
 /// no sound: the effect table gives an effect its sound, and an effect previewed alone plays none.
 const EFFECT_KINDS: &[&str] = &["fxb", "n3shape", "n3pmesh", "texture"];
 
+/// The client file a front-end preview takes besides the front end's own inputs: the player looks table, whose rows
+/// the front-end profile checks (MAP-196). The front end's run is the one the Character tab's data takes (CONV-066):
+/// without `--only`, so its tables convert whole and the front-end profile is written.
+const FRONT_ENTRIES: [&str; 1] = ["data/upc_defaultlooks.tbl"];
+
+/// The front-end screens (GST-001) that show windows, in the order the client reaches them, each with the window of
+/// the registry it shows (GST-010). The start-up and world screens show none.
+pub const FRONT_SCREENS: [(&str, &str); 5] = [
+    ("splash", "splash"),
+    ("login", "login"),
+    ("nation_select", "nation_select"),
+    ("character_select", "character_select"),
+    ("loading", "loading"),
+];
+
 /// What a preview shows, before its package exists: what the converted package is then asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewSubject {
@@ -82,6 +101,9 @@ pub enum PreviewSubject {
     Zone { id: Option<u32> },
     /// An effect bundle asset, started again each time it ends.
     Effect { asset: String },
+    /// A front-end screen (GST-001) of the converted front end, by its ID; `None` is the first screen its profile
+    /// names.
+    FrontScreen { screen: Option<String> },
 }
 
 /// Which files a preview converts, within its kinds (Q-1816).
@@ -93,6 +115,9 @@ pub enum PreviewScope {
     Hud,
     /// Every file of the kinds that the roots reach, as `convert --only` converts them.
     Kinds,
+    /// The front end's own inputs (its select scenes, sounds and windows' layouts) and the player looks table, with
+    /// the UI table and the texts as context, and the tables whole: what the front-end profile is written from.
+    Front,
 }
 
 /// A preview to convert: a source, the kinds and files it converts, and what to show.
@@ -231,7 +256,14 @@ impl PreviewRequest {
         match feature {
             "hud" => Ok(Self::hud(client, format!("Feature {name}"))),
             "zones" => Ok(Self::zone(client, format!("Feature {name}"))),
-            "front_end" | "character_creation" => Err(no("Front-end previews are not available yet.")),
+            "front_end" => Ok(Self::front(client, format!("Feature {name}"))),
+            // GST-001 names character creation an overlay of the character select screen, not a screen.
+            "character_creation" => Err(no(format!(
+                "{name} has no preview of its own: GST-001 makes character creation an overlay of the \
+                 character_select screen, not a front-end screen, and a front-end screen's preview shows no overlays \
+                 (GST-010). Preview the front end for its character_select screen, or the create window's layout \
+                 from the index."
+            ))),
             _ => Err(no(format!("{name} has no preview."))),
         }
     }
@@ -244,6 +276,17 @@ impl PreviewRequest {
             only: LAYOUT_KINDS.to_vec(),
             scope: PreviewScope::Hud,
             subject: PreviewSubject::Hud,
+        }
+    }
+
+    /// The front end: converted as its profile is written, then shown screen by screen (CONV-056, CONV-059 S2).
+    fn front(client: Source, title: String) -> Self {
+        Self {
+            title,
+            client,
+            only: Vec::new(),
+            scope: PreviewScope::Front,
+            subject: PreviewSubject::FrontScreen { screen: None },
         }
     }
 
@@ -285,21 +328,33 @@ impl PreviewRequest {
                 front: false,
                 glows: Default::default(),
             }),
+            // The texts come as context, for the windows' strings; the front end adds its own inputs and the UI table.
+            PreviewScope::Front => Some(crate::pipeline::Scope {
+                entries: FRONT_ENTRIES.iter().map(|entry| (*entry).to_owned()).collect(),
+                hud: false,
+                context: vec!["strings"],
+                files_only: false,
+                front: true,
+                glows: Default::default(),
+            }),
         }
     }
 
-    /// The `convert` command line of the preview's kinds, writing into `out`; the scope is passed apart.
+    /// The `convert` command line of the preview's kinds, writing into `out`; the scope is passed apart. A preview
+    /// without kinds (the front end) has no `--only`.
     pub fn convert_args(&self, out: &Path) -> Vec<OsString> {
-        vec![
+        let mut args: Vec<OsString> = vec![
             "cs-convert".into(),
             "convert".into(),
             "--client".into(),
             self.client.path.clone().into(),
             "--out".into(),
             out.into(),
-            "--only".into(),
-            self.only.join(",").into(),
-        ]
+        ];
+        if !self.only.is_empty() {
+            args.extend(["--only".into(), self.only.join(",").into()]);
+        }
+        args
     }
 }
 
@@ -326,8 +381,9 @@ pub struct Preview {
     pub shown_alone: bool,
     /// For a part or plug, the character file it is shown on.
     pub worn_by: Option<String>,
-    /// Why the subject shown has nothing to draw, when it loads but draws nothing: an effect without parts.
-    pub nothing_to_draw: Option<String>,
+    /// For a front-end preview, the screens (GST-001) its converted profile names, in the order the client reaches
+    /// them; the pane goes through them without converting again.
+    pub screens: Vec<String>,
 }
 
 impl Preview {
@@ -342,11 +398,12 @@ impl Preview {
         self.package.is_some() && self.subject.is_ok()
     }
 
-    /// Whether the viewport draws text for this preview: a layout or the HUD. Only these show a missing string.
+    /// Whether the viewport draws text for this preview: a layout, the HUD or a front-end screen. Only these show a
+    /// missing string.
     fn draws_text(&self) -> bool {
         matches!(
             self.subject,
-            Ok(Subject::LayoutWindow { .. } | Subject::HudSet { .. })
+            Ok(Subject::LayoutWindow { .. } | Subject::HudSet { .. } | Subject::FrontScreen { .. })
         )
     }
 
@@ -389,7 +446,7 @@ mod load_note_tests {
             clips: None,
             shown_alone: false,
             worn_by: None,
-            nothing_to_draw: None,
+            screens: Vec::new(),
         }
     }
 
@@ -534,11 +591,13 @@ pub(crate) fn convert_shared(
         clips: None,
         shown_alone: false,
         worn_by: None,
-        nothing_to_draw: None,
+        screens: Vec::new(),
     };
     // The client files the preview is of: its entry, and the character a part is worn by.
     let mut own_files: Vec<String> = match &request.scope {
         PreviewScope::Entry(entry) => vec![entry.clone()],
+        // The front-end profile's own error is filed under its front file.
+        PreviewScope::Front => vec![FRONT_FILE.to_owned()],
         _ => Vec::new(),
     };
     // A part or plug converts with a character that wears it, and is shown alone on it.
@@ -610,6 +669,19 @@ pub(crate) fn convert_shared(
         Some(package) if code != 2 => resolve(package, &request.subject),
         _ => Err("The conversion wrote no package: see its report lines.".to_owned()),
     };
+    // A front end whose profile was not written and whose report names no error of it: the run found no front end.
+    let subject = match subject {
+        Err(_)
+            if request.scope == PreviewScope::Front
+                && package
+                    .as_ref()
+                    .is_some_and(|package| !package.join(FRONT_FILE).is_file())
+                && !report.iter().any(|line| line.starts_with(FRONT_FILE)) =>
+        {
+            Err(NO_FRONT_END.to_owned())
+        }
+        subject => subject,
+    };
     let subject = subject.map_err(|why| {
         let (why, lines) = not_shown(why, &report, &summary, &own_files);
         report = lines;
@@ -626,9 +698,9 @@ pub(crate) fn convert_shared(
         ),
         _ => None,
     };
-    let nothing_to_draw = match (&package, &subject) {
-        (Some(package), Ok(Subject::Effect(id))) => effect_without_parts(package, id.as_str()),
-        _ => None,
+    let screens = match (&package, &subject) {
+        (Some(package), Ok(Subject::FrontScreen { .. })) => front_screens(package).unwrap_or_default(),
+        _ => Vec::new(),
     };
     Preview {
         title: request.title.clone(),
@@ -640,19 +712,14 @@ pub(crate) fn convert_shared(
         clips,
         shown_alone,
         worn_by,
-        nothing_to_draw,
+        screens,
     }
 }
 
-/// CONV-056 (Q-1854): why the converted effect `id` has nothing to draw: it has no parts. `None` when it has parts, or
-/// when it does not read (the viewport's load then names why).
-fn effect_without_parts(package: &Path, id: &str) -> Option<String> {
-    let effect = cs_formats::effect::read(&fs::read(package.join(id)).ok()?).ok()?;
-    effect
-        .parts
-        .is_empty()
-        .then(|| "The effect has no parts: it has nothing to draw".to_owned())
-}
+/// Why a front-end preview shows nothing when its run wrote no front-end profile and reported no error of it.
+const NO_FRONT_END: &str = "The conversion wrote no front-end profile and reported no error of it: the client has \
+                            none of the select scene's files the front end is converted from (MAP-190), so it has no \
+                            front-end screens to show.";
 
 /// CONV-056 (Q-1853): the report line that says why a run wrote no window registry, or a pointer to the report.
 fn no_registry_reason(report: &[String]) -> &str {
@@ -858,6 +925,19 @@ pub fn resolve(package: &Path, subject: &PreviewSubject) -> Result<Subject, Stri
             }
             Subject::Effect(asset(id)?)
         }
+        PreviewSubject::FrontScreen { screen } => {
+            let screens = front_screens(package)?;
+            let screen = match screen {
+                Some(screen) if screens.contains(screen) => screen.clone(),
+                Some(screen) => return Err(format!("The converted front end has no screen {screen}.")),
+                None => screens[0].clone(),
+            };
+            Subject::FrontScreen {
+                screen,
+                set: None,
+                ui_scale: None,
+            }
+        }
         PreviewSubject::Zone { id } => {
             let zones = zone_ids(package)?;
             let id = match id {
@@ -894,6 +974,57 @@ fn window_of(package: &Path, layout: &str) -> Result<String, String> {
         })
         .map(|(name, _)| name.clone())
         .ok_or_else(|| format!("No window of the registry shows {layout}."))
+}
+
+/// The front-end screens (GST-001) a converted front-end profile names, in [`FRONT_SCREENS`]' order: each screen
+/// whose window the registry gives a layout, the splash only with the profile's splash file (GST-001), the others
+/// only where the profile's screen bindings name their window (GST-012; a client of another version may lack one,
+/// CONV-062), and the loading screen also by the windows its variants name (KOP-078). Never empty.
+pub fn front_screens(package: &Path) -> Result<Vec<String>, String> {
+    if !package.join(FRONT_FILE).is_file() {
+        return Err("The conversion wrote no front-end profile: see its report lines.".to_owned());
+    }
+    let registry = window_registry(package)?;
+    let shows = |window: &str| {
+        registry
+            .get(window)
+            .is_some_and(|entry| !entry.template && entry.layout.is_some())
+    };
+    let read = |file: &str| -> Result<Option<toml::Table>, String> {
+        match fs::read_to_string(package.join(file)) {
+            Ok(text) => toml::from_str(&text)
+                .map(Some)
+                .map_err(|error| format!("{file}: {error}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{file}: {error}")),
+        }
+    };
+    let bound = read(SCREENS_FILE)?.unwrap_or_default();
+    let loading = read(LOADING_FILE)?.unwrap_or_default();
+    let variants: Vec<&str> = loading
+        .get("variants")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|variant| variant.get("window")?.as_str())
+        .collect();
+    let splash = package.join(SPLASH_FILE).is_file();
+    let screens: Vec<String> = FRONT_SCREENS
+        .iter()
+        .filter(|(screen, window)| match *screen {
+            "splash" => splash && shows(window),
+            "loading" => shows(window) || variants.iter().any(|window| shows(window)),
+            _ => bound.contains_key(*window) && shows(window),
+        })
+        .map(|(screen, _)| (*screen).to_owned())
+        .collect();
+    if screens.is_empty() {
+        return Err(
+            "The converted front-end profile names no screen whose window has a layout: see its report lines."
+                .to_owned(),
+        );
+    }
+    Ok(screens)
 }
 
 /// The zone IDs of the package's zones table, in table order.
@@ -1042,7 +1173,7 @@ impl PreviewWorker {
                                     clips: None,
                                     shown_alone: false,
                                     worn_by: None,
-                                    nothing_to_draw: None,
+                                    screens: Vec::new(),
                                 }),
                                 config: None,
                             },

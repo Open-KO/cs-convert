@@ -205,11 +205,11 @@ struct SkeletalRow {
 /// CONV-070 (51b §5.6): the skeletal-plug items of a converted package's `ko/skeletal_plugs` table, by item number:
 /// each flagged base row, and each variant of one that overrides its model (Q-1873); empty when it has none (every
 /// client but a later one).
-/// A row of `ko/weapon_effects` (51e §4).
+/// A row of `ko/weapon_effects` (51e §4): its glow is absent when 51e §4 chooses none (Q-1896).
 #[derive(Deserialize)]
 struct EffectRow {
     id: u32,
-    glow: u32,
+    glow: Option<u32>,
 }
 
 pub(crate) fn skeletal_plugs(package: &Path) -> FormatResult<BTreeMap<u32, SkeletalPlug>> {
@@ -600,7 +600,7 @@ impl CharacterModel {
             skeletal: skeletal_plugs(package)?,
             effects: rows::<EffectRow>(package, crate::raw_table::WEAPON_EFFECTS)?
                 .into_iter()
-                .map(|row| (row.id, row.glow))
+                .filter_map(|row| Some((row.id, row.glow?)))
                 .collect(),
         })
     }
@@ -705,6 +705,28 @@ impl CharacterModel {
     /// Every base item, by number.
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Every item number the data knows (ITM-001, ITM-002): each base item's own number, then its variants' numbers,
+    /// in order.
+    pub fn item_numbers(&self) -> Vec<u32> {
+        let mut numbers = Vec::new();
+        for item in &self.items {
+            numbers.push(item.id);
+            let (Some(set), true) = (item.variant_set, self.divisor > 0) else {
+                continue;
+            };
+            let Some(first) = u32::from(set).checked_mul(self.divisor) else {
+                continue;
+            };
+            numbers.extend(
+                self.variants
+                    .range(first.saturating_add(1)..first.saturating_add(self.divisor))
+                    .filter_map(|(key, _)| item.id.checked_add(key - first)),
+            );
+        }
+        numbers.retain(|&number| self.known(number));
+        numbers
     }
 
     /// The base item of an item number (ITM-001).

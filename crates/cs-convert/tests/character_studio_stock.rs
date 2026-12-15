@@ -5,7 +5,9 @@
 //! on demand, every chosen item drawn from the package and the clip on the two-handed sword's stance. The sword is
 //! chosen by rule (CONV-069 C2, 51e §4): of the swords with variants, in the model's order, at the highest variant with
 //! a model whose rows name a glow, the first whose dressing draws that glow on its plug's effect mesh; the dressing
-//! converts the glow's bundles with the other files and names each with its client file. With its stance idle and an
+//! converts the glow's bundles with the other files and names each with its client file. Before that, the profile's
+//! `weapon_visuals` rule runs over every item number through the engine's own item views and script host (MAP-162,
+//! Q-1883), and fails on none. With its stance idle and an
 //! attack clip it exports as ENG-166's `.glb`, the tab's way and with `cs-convert character` on the saved look: the
 //! same bytes, twice, holding one armature, the five body parts skinned to it, the sword on its hand joint, the sword's
 //! glow as emissive meshes with `cs_blend` and its tail's parts as `fx:` nodes on the plug, and the two clips as
@@ -23,13 +25,16 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
 use cs_convert::studio::{
     Cancel, SourceKind, Studio, Workspace,
-    character::{Dressed, Dresser, Equip, ItemFilter, Look, blend, dressing_of, export, load_or_convert},
+    character::{
+        DressBase, Dressed, Dresser, Equip, ItemFilter, Look, blend, dress_dir, dressing_of, export,
+        load_or_convert,
+    },
 };
 use cs_platform::window::PixelSize;
 use cs_render::{GpuDevice, OffscreenTarget, wgpu};
@@ -55,7 +60,7 @@ fn t_conv_14_a_karus_warrior_can_be_dressed_from_the_1534_client() {
     let source = studio.source(&id).unwrap().clone();
     let scan = studio.scan_of(&id).unwrap().clone();
     let started = Instant::now();
-    let data = load_or_convert(
+    let mut data = load_or_convert(
         &registry,
         studio.workspace(),
         &source,
@@ -91,6 +96,24 @@ fn t_conv_14_a_karus_warrior_can_be_dressed_from_the_1534_client() {
     .unwrap();
     assert!(again.reused && again.key == data.key);
     say(&format!("read it back in {:?}", started.elapsed()));
+    // MAP-162 (Q-1883): the converter's run of the profile's `weapon_visuals` rule over every item number, on the
+    // dressing view the dresser then takes; the items it fails on are listed by number.
+    let started = Instant::now();
+    let base = DressBase::open(&data.package, &dress_dir(&data)).unwrap();
+    let run = base.weapon_visuals_run(data.model.item_numbers());
+    say(&format!(
+        "weapon_visuals rule over {} items in {:?}: scripted {}, {} with visuals, failed on {} {:?}, not run on {}",
+        run.items,
+        started.elapsed(),
+        run.scripted,
+        run.visuals.len(),
+        run.failed.len(),
+        run.failed,
+        run.not_run.len()
+    ));
+    assert!(run.scripted && run.items > 0);
+    assert!(run.failed.is_empty() && run.not_run.is_empty());
+    data.dressing = Some(Arc::new(base));
     let model = &data.model;
     say(&format!(
         "{} nations, {} races, {} classes, {} slots, {} items, {} variants",

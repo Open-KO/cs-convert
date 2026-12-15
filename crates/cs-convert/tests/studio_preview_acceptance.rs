@@ -1,5 +1,5 @@
 //! T-CONV-10 (CONV-056): the studio's previews of a layout window, the HUD, a character, a zone and (S2, CONV-059) an
-//! effect, from a synthetic client.
+//! effect and a front-end screen, from synthetic clients.
 //!
 //! Each preview converts with `convert`'s own code and its `--only` scope into a folder package in the workspace;
 //! the package opens as the viewer opens a folder package, its runtime profile loads, and the subject it is asked
@@ -12,6 +12,7 @@
 
 #[allow(dead_code)]
 mod character_fixture;
+mod front_fixture;
 #[path = "common/program.rs"]
 mod program;
 mod skeleton_support;
@@ -296,6 +297,15 @@ fn convert(studio: &Studio, request: &PreviewRequest) -> Converted {
 
 /// As [`convert`], with the preview's own record (what it says beside the subject).
 fn convert_with(studio: &Studio, request: &PreviewRequest) -> (Converted, preview::Preview) {
+    convert_allowing(studio, request, |_| false)
+}
+
+/// As [`convert_with`], where a run with errors is accepted when `allowed` takes every one of its report lines.
+fn convert_allowing(
+    studio: &Studio,
+    request: &PreviewRequest,
+    allowed: impl Fn(&str) -> bool,
+) -> (Converted, preview::Preview) {
     let registry = cs_convert::stock_registry().unwrap();
     let preview = preview::convert(&registry, studio.workspace(), request);
     assert!(
@@ -305,7 +315,14 @@ fn convert_with(studio: &Studio, request: &PreviewRequest) -> (Converted, previe
         preview.subject,
         preview.report
     );
-    assert_eq!(preview.code, 0, "{}: {:?}", request.title, preview.report);
+    let accepted = preview.code == 1 && preview.report.iter().all(|line| allowed(line));
+    assert!(
+        preview.code == 0 || accepted,
+        "{}: exit code {}: {:?}",
+        request.title,
+        preview.code,
+        preview.report
+    );
     let package = preview.package.clone().unwrap();
     assert!(
         package.starts_with(studio.workspace().dir().join("previews")),
@@ -592,10 +609,80 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_a_zone_and_an_effect() {
         );
     }
 
-    // Front-end screens have no preview yet; nothing was written into the client.
-    assert!(PreviewRequest::for_feature(&studio, "front_end").is_err());
+    // Nothing was written into the client.
     assert_eq!(fs::read_dir(&root).unwrap().count(), before);
     assert!(!root.join("ko1534.base").exists());
+
+    // A front-end screen (S2), from a second client with a minimal front end: the front end converts as its profile
+    // is written, and the preview shows its first screen, then each other one, from the same package.
+    let front_root = temp.path().join("front");
+    front_fixture::write(&front_root);
+    program::write_program(&front_root);
+    let mut front_studio = Studio::open(Workspace::open(&temp.path().join("front-workspace")).unwrap());
+    let front_id = front_studio.add_source(SourceKind::Client, &front_root).unwrap();
+    front_studio
+        .scan(&registry, &mut |_| {}, &Cancel::default())
+        .unwrap();
+    front_studio.choose_client(&front_id).unwrap();
+    let request = PreviewRequest::for_feature(&front_studio, "front_end").unwrap();
+    assert_eq!(request.scope, PreviewScope::Front);
+    assert!(request.only.is_empty());
+    // A run without `--only` reads the client's program for its texts (MAP-129); the synthetic program is not one.
+    let (front, front_preview) = convert_allowing(&front_studio, &request, |line| {
+        line.starts_with("knightonline.exe: read: MAP-129")
+    });
+    assert_eq!(
+        front_preview.screens,
+        ["splash", "login", "nation_select", "character_select", "loading"]
+    );
+    assert_eq!(
+        front.subject,
+        Subject::FrontScreen {
+            screen: "splash".into(),
+            set: None,
+            ui_scale: None,
+        }
+    );
+    let login = Subject::FrontScreen {
+        screen: "login".into(),
+        set: None,
+        ui_scale: None,
+    };
+    assert_eq!(
+        preview::resolve(
+            &front.package,
+            &PreviewSubject::FrontScreen {
+                screen: Some("login".into())
+            }
+        ),
+        Ok(login.clone())
+    );
+    assert!(
+        front
+            .profile
+            .profile
+            .structured_file(cs_profile::engine::front::LOADING_FILE)
+            .is_some()
+    );
+    let converted = files(&front.package);
+    let picture = converted
+        .iter()
+        .find(|file| file.starts_with("ui_us/front."))
+        .unwrap_or_else(|| panic!("{converted:?}"));
+    // The screens' picture is opaque, as the captures below need: the UI blends a picture's alpha by its own alpha,
+    // so over the captures' transparent clear a nearly transparent picture leaves no alpha at all.
+    let bytes = fs::read(front.package.join(picture)).unwrap();
+    let texture = cs_formats::texture::read(&bytes).unwrap();
+    assert_eq!(
+        texture.info().payload,
+        cs_formats::texture::Payload::Native(cs_formats::texture::PixelFormat::Bgra8)
+    );
+    for level in texture.levels() {
+        assert!(
+            level.stored_bytes.chunks(4).all(|texel| texel[3] == u8::MAX),
+            "{picture}: a texel is not opaque"
+        );
+    }
 
     // The same layout package, packed into an unsigned release as `cs-pack` would.
     let store = temp.path().join("store");
@@ -638,6 +725,13 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_a_zone_and_an_effect() {
     capture(&gpu, model.opened, &model.subject, size);
     capture(&gpu, zone.opened, &zone.subject, size);
     capture(&gpu, effect.opened, &effect.subject, size);
+    for subject in [&front.subject, &login] {
+        let screen = capture(&gpu, front.opened.clone(), subject, size);
+        assert!(
+            screen.rgba.chunks(4).any(|pixel| pixel[3] != 0),
+            "the front-end screen drew nothing: {subject:?}"
+        );
+    }
 }
 
 /// The headless GPU device, or `None` (the captures are skipped) when the machine has no adapter. On Windows the

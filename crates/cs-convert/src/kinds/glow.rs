@@ -26,7 +26,7 @@ pub(crate) fn item_effects(
     let mut glows = BTreeSet::new();
     let mut hits = BTreeSet::new();
     for (_, base, ext) in hand_rows(base_items, extensions) {
-        glows.insert(choose_glow(base, ext));
+        glows.extend(choose_glow(base, ext));
         hits.extend(ext.weapon_effect.checked_add(2));
     }
     (glows, hits)
@@ -37,8 +37,9 @@ pub(crate) fn item_effects(
 pub(crate) struct NamedEffect {
     /// The item number.
     pub(crate) item: u32,
-    /// The glow 51e §4 chooses, from the base row's element effect or the extension row's effect.
-    pub(crate) glow: u32,
+    /// The glow 51e §4 chooses, from the base row's element effect or the extension row's effect; none for a staff with
+    /// no fire, ice or lightning damage (Q-1896).
+    pub(crate) glow: Option<u32>,
     /// The extension row's effect (X), the variant's `glow_effect` when its row is a glow (MAP-324).
     pub(crate) extension: u32,
 }
@@ -84,25 +85,31 @@ fn hand_rows<'a>(
         })
 }
 
-fn choose_glow(base: &ItemBaseEffects, ext: &ItemExtensionEffects) -> u32 {
+/// 51e §4: the glow of a hand item number whose extension row names effect X (non-zero). With an element effect E on its
+/// base row, a staff (item class 110) takes E, E + 10 or E + 20 by its strongest of fire, ice and lightning damage, a tie
+/// going to the earlier of the three, and no glow when all three are 0 (Q-1896); another item takes E when its extension
+/// row names no base item. Otherwise the glow is X.
+fn choose_glow(base: &ItemBaseEffects, ext: &ItemExtensionEffects) -> Option<u32> {
     let elemental = base.element_effect / 1000;
     if elemental == 0 {
-        return ext.weapon_effect;
+        return Some(ext.weapon_effect);
     }
     if base.item_kind == 110 {
         let [fire, ice, lightning, _] = ext.elemental_damage;
-        let offset = if fire >= ice && fire >= lightning {
+        let offset = if [fire, ice, lightning] == [0; 3] {
+            return None;
+        } else if fire >= ice && fire >= lightning {
             0
         } else if ice >= lightning {
             10
         } else {
             20
         };
-        elemental + offset
+        Some(elemental + offset)
     } else if ext.owning_base_item == 0 {
-        elemental
+        Some(elemental)
     } else {
-        ext.weapon_effect
+        Some(ext.weapon_effect)
     }
 }
 
@@ -239,12 +246,77 @@ mod tests {
         let named = named_effects(&bases, &extensions);
         let effect = |item, glow| NamedEffect {
             item,
-            glow,
+            glow: Some(glow),
             extension: glow,
         };
         assert_eq!(named, [effect(110_532_600, 100), effect(1_110_532_600, 200)]);
         let (glows, hits) = item_effects(&bases, &extensions);
         assert_eq!(glows.into_iter().collect::<Vec<_>>(), [100, 200]);
         assert_eq!(hits.into_iter().collect::<Vec<_>>(), [102, 202]);
+    }
+
+    /// 51e §4 (Q-1896): a staff (item class 110) whose base row names element effect 900 and whose extension rows name
+    /// effect 801 glows 900, 910 or 920 by its strongest of fire, ice and lightning damage, a tie going to the earlier
+    /// (fire tied with ice: 900; ice tied with lightning above fire: 910), and has no glow when all three are 0, whatever
+    /// its poison damage; its hit effect is still 803. A sword with element effect 811 and no element damage glows 811.
+    /// The glow set holds no row for the staff without a glow.
+    #[test]
+    fn map_162_a_staff_glows_by_its_strongest_element_q_1896() {
+        let base = |item_id, item_kind, element_effect| ItemBaseEffects {
+            item_id,
+            extension_table: 4,
+            item_kind,
+            wear_position: 1,
+            element_effect,
+        };
+        let row = |extension_id, elemental_damage| ItemExtensionEffects {
+            extension_id,
+            owning_base_item: 0,
+            weapon_effect: 801,
+            variant_kind: 0,
+            elemental_damage,
+        };
+        let bases = [base(210_005_000, 110, 900_000), base(210_006_000, 22, 811_000)];
+        let rows = vec![
+            row(1, [10, 10, 3, 0]),
+            row(2, [5, 70, 9, 0]),
+            row(3, [1, 2, 3, 0]),
+            row(4, [0, 7, 7, 0]),
+            row(5, [0, 0, 0, 64]),
+        ];
+        let extensions = BTreeMap::from([(4, rows)]);
+        let glows: Vec<(u32, Option<u32>)> = named_effects(&bases, &extensions)
+            .into_iter()
+            .map(|named| {
+                assert_eq!(named.extension, 801, "item {}", named.item);
+                (named.item, named.glow)
+            })
+            .collect();
+        assert_eq!(
+            glows,
+            [
+                (210_005_001, Some(900)),
+                (210_005_002, Some(910)),
+                (210_005_003, Some(920)),
+                (210_005_004, Some(910)),
+                (210_005_005, None),
+                (210_006_001, Some(811)),
+                (210_006_002, Some(811)),
+                (210_006_003, Some(811)),
+                (210_006_004, Some(811)),
+                (210_006_005, Some(811)),
+            ]
+        );
+        let (glows, hits) = item_effects(&bases, &extensions);
+        assert_eq!(glows.into_iter().collect::<Vec<_>>(), [811, 900, 910, 920]);
+        assert_eq!(hits.into_iter().collect::<Vec<_>>(), [803]);
+
+        // Only the staff without fire, ice or lightning damage: no glow at all, still its hit effect.
+        let alone = BTreeMap::from([(4, vec![row(5, [0, 0, 0, 64])])]);
+        let (glows, hits) = item_effects(&bases[..1], &alone);
+        assert_eq!(
+            (glows.len(), hits.into_iter().collect::<Vec<_>>()),
+            (0, vec![803])
+        );
     }
 }

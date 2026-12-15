@@ -759,8 +759,9 @@ fn package_files(package: &Path) -> Vec<String> {
 
 /// CONV-056, CONV-059 (S2): an effect bundle previews through the window's own frames. Selecting it converts the
 /// bundle and the frame it draws, not the client's other effects and textures, and the pane opens the package with
-/// the bundle as its effect subject, with no error. A bundle without parts loads but says it has nothing to draw. A
-/// bundle that does not read is not shown: the reason names its own report line, and the pane lists the report. An
+/// the bundle as its effect subject, with no error. A bundle without parts is shown too; why it draws nothing is the
+/// viewport's to say once it has loaded it (ENG-160), and the pane's note then gives that reason. A bundle that does
+/// not read is not shown: the reason names its own report line, and the pane lists the report. An
 /// effect plug names the bundles to preview instead. (No GPU here: the viewport is never made.)
 #[test]
 fn conv_056_an_effect_previews_through_the_window_and_a_broken_one_lists_its_report() {
@@ -812,7 +813,6 @@ fn conv_056_an_effect_previews_through_the_window_and_a_broken_one_lists_its_rep
         panic!("{:?}", preview.subject);
     };
     assert_eq!(effect.as_str(), "fx/spark.cseffect");
-    assert_eq!(preview.nothing_to_draw, None);
     let converted = package_files(preview.package.as_deref().unwrap());
     for stem in ["fx/spark.", "fx/spark0000."] {
         assert!(
@@ -841,15 +841,18 @@ fn conv_056_an_effect_previews_through_the_window_and_a_broken_one_lists_its_rep
         window.preview.preview_note()
     );
 
-    // A bundle without parts loads, and says it has nothing to draw.
+    // A bundle without parts is shown. No viewport is made here, so nothing says yet that it draws nothing; once the
+    // viewport has loaded it and gives its reason, the note is that reason.
     preview_entry(&mut window, "fx/empty.fxb");
     let preview = window.preview.current.as_ref().unwrap();
     assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
     headless.frame(&mut window, 0);
-    let note = window.preview.preview_note().unwrap();
-    assert!(
-        note.contains("no parts") && note.contains("nothing to draw"),
-        "{note}"
+    assert_eq!(window.preview.nothing_drawn, None);
+    assert_eq!(window.preview.preview_note(), None);
+    window.preview.nothing_drawn = Some(cs_viewer::NothingDrawn::NoParts);
+    assert_eq!(
+        window.preview.preview_note(),
+        Some(preview::nothing_drawn_note(cs_viewer::NothingDrawn::NoParts))
     );
 
     // A bundle that does not read: the reason names its read error, and the pane lists it below the reason.
@@ -1106,6 +1109,325 @@ fn conv_056_stock_effect_previews_through_the_window() {
     for failure in &failures {
         eprintln!("  failed: {failure}");
     }
+}
+
+/// A synthetic client with a minimal front end (see the front fixture).
+fn front_client(root: &Path) {
+    crate::test_support::front_fixture::write(root);
+    crate::test_support::write_program(root);
+}
+
+/// The front end of `client`, added, scanned and chosen through the window.
+fn front_window(root: &Path, client: PathBuf) -> StudioWindow {
+    let mut window = StudioWindow::with_cores(Studio::open(workspace(root)), registry(), 4);
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    window
+}
+
+/// CONV-056, CONV-059 (S2): the front end previews through the window's own frames. The feature's preview converts
+/// the front end as its profile is written (its windows' layouts and their texture, the texts, the select scenes'
+/// inputs), offers the screens the converted profile names in the client's order (GST-001), and hands the first to
+/// the pane as a front-end screen with the default set and scale; Next screen hands each other one in turn from the
+/// same package, without converting again. A front end whose login layout does not read writes no front-end profile:
+/// the preview is not shown, its reason names the profile's own report line, and the pane lists the layout's read
+/// error. Character creation has no preview, and says why. (No GPU here: the viewport is never made.)
+#[test]
+fn conv_056_a_front_end_previews_its_screens_and_a_broken_one_lists_its_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    front_client(&client);
+    let mut window = front_window(temp.path(), client.clone());
+    let mut headless = Headless::new();
+
+    window.apply(Action::PreviewFeature("front_end".into()));
+    assert!(
+        window.status.text().starts_with("Converting the preview"),
+        "{}",
+        window.status.text()
+    );
+    window.wait_for_preview();
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(preview.shown(), "{:?} {:#?}", preview.subject, preview.report);
+    assert_eq!(
+        preview.screens,
+        ["splash", "login", "nation_select", "character_select", "loading"]
+    );
+    let package = preview.package.clone().unwrap();
+    let converted = package_files(&package);
+    for file in [
+        cs_profile::engine::front::FRONT_FILE,
+        cs_profile::engine::front::SCREENS_FILE,
+        cs_formats::layout::registry::ASSET_ID,
+    ] {
+        assert!(
+            converted.iter().any(|known| known == file),
+            "{file}: {converted:?}"
+        );
+    }
+    for stem in ["ui_us/fe_login_us.", "ui_us/fe_loading_karus_us.", "ui_us/front."] {
+        assert!(
+            converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+    let first = cs_viewer::Subject::FrontScreen {
+        screen: "splash".into(),
+        set: None,
+        ui_scale: None,
+    };
+    assert_eq!(preview.subject.as_ref(), Ok(&first));
+    assert_ne!(window.status.level(), cs_tool_shell::StatusLevel::Error);
+    // The window's frame hands the opened package and the first screen to the pane, which loads it.
+    headless.frame(&mut window, 0);
+    assert!(window.preview.loading(), "{}", window.status.text());
+    assert_eq!(window.preview.handed.as_ref(), Some(&first));
+    // Next screen shows each other screen from the same package, then the first again.
+    for screen in ["login", "nation_select", "character_select", "loading", "splash"] {
+        window.preview.next_screen();
+        headless.frame(&mut window, 0);
+        let expected = cs_viewer::Subject::FrontScreen {
+            screen: screen.into(),
+            set: None,
+            ui_scale: None,
+        };
+        assert_eq!(window.preview.handed.as_ref(), Some(&expected));
+        assert_eq!(
+            window.preview.current.as_ref().unwrap().package.as_deref(),
+            Some(package.as_path())
+        );
+    }
+    assert!(!window.previewing());
+
+    // Character creation is an overlay, not a screen: it says so, citing GST-001.
+    window.apply(Action::PreviewFeature("character_creation".into()));
+    assert!(!window.previewing());
+    assert!(
+        window.status.text().contains("GST-001") && window.status.text().contains("character_select"),
+        "{}",
+        window.status.text()
+    );
+
+    // A front end whose login layout does not read: no front-end profile, and the reason is its report line.
+    let layout = fs::read(client.join("UI_us/fe_login_us.uif")).unwrap();
+    fs::write(client.join("UI_us/fe_login_us.uif"), &layout[..12]).unwrap();
+    let mut window = front_window(&temp.path().join("broken"), client);
+    window.apply(Action::PreviewFeature("front_end".into()));
+    window.wait_for_preview();
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(!preview.shown());
+    assert!(preview.screens.is_empty());
+    let why = preview.subject.as_ref().unwrap_err().clone();
+    assert!(
+        why.starts_with(&format!(
+            "The conversion wrote no front-end profile ({}: ",
+            cs_profile::engine::front::FRONT_FILE
+        )),
+        "{why}"
+    );
+    assert_eq!(window.status.level(), cs_tool_shell::StatusLevel::Error);
+    assert!(
+        window.status.text().contains(why.as_str()),
+        "{}",
+        window.status.text()
+    );
+    headless.frame(&mut window, 0);
+    assert!(!window.preview.loading());
+    let lines = window.preview.report_lines();
+    assert_eq!(lines[0], why);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("ui_us/fe_login_us.uif: ")),
+        "{lines:#?}"
+    );
+}
+
+/// ENG-160: the pane's note on an effect that draws nothing is the engine's reason, one note per reason, and a new
+/// preview starts without one.
+#[test]
+fn eng_160_an_effect_drawing_nothing_is_noted_by_the_engines_reason() {
+    use cs_viewer::NothingDrawn;
+
+    let reasons = [
+        NothingDrawn::NoParts,
+        NothingDrawn::NoPartStarts,
+        NothingDrawn::EmptyFrames,
+        NothingDrawn::NothingVisible,
+    ];
+    let notes: Vec<String> = reasons
+        .iter()
+        .map(|why| preview::nothing_drawn_note(*why))
+        .collect();
+    for (why, note) in reasons.iter().zip(&notes) {
+        assert_eq!(*note, format!("Nothing is drawn: {why}"));
+    }
+    let mut distinct = notes.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), reasons.len());
+    // A preview shown takes the reason of the viewport that loads it, not the one before.
+    let mut tab = preview::PreviewTab::new();
+    tab.nothing_drawn = Some(NothingDrawn::EmptyFrames);
+    tab.show(
+        previews::Preview {
+            title: "t".into(),
+            package: None,
+            subject: Err("none".into()),
+            code: 1,
+            report: Vec::new(),
+            load_warnings: Vec::new(),
+            clips: None,
+            shown_alone: false,
+            worn_by: None,
+            screens: Vec::new(),
+        },
+        None,
+    );
+    assert_eq!(tab.nothing_drawn, None);
+}
+
+/// Asks for the front end's preview as the feature's Preview button does, then draws frames until the window has
+/// taken the preview worker's answer, at most `limit` long; returns the conversion's time.
+fn preview_front_by_frames(headless: &mut Headless, window: &mut StudioWindow, limit: Duration) -> Duration {
+    window.apply(Action::PreviewFeature("front_end".into()));
+    assert!(window.previewing(), "{}", window.status.text());
+    let started = Instant::now();
+    while window.previewing() || window.preview.converting.is_some() {
+        assert!(
+            started.elapsed() < limit,
+            "front end: still \"{}\" after {limit:?}",
+            window.status.text()
+        );
+        headless.frame(window, 0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.last_preview_time.unwrap()
+}
+
+/// The layouts a converted front-end screen's windows name in the package's window registry, and those of them the
+/// package lacks.
+fn screen_layouts(package: &Path, screen: &str) -> (usize, Vec<String>) {
+    use cs_formats::layout::registry::{self as windows, WindowLayout};
+
+    let registry = windows::read(&fs::read(package.join(windows::ASSET_ID)).unwrap()).unwrap();
+    let (_, window) = previews::FRONT_SCREENS
+        .iter()
+        .find(|(id, _)| *id == screen)
+        .unwrap();
+    let ids: Vec<String> = match registry.get(*window).and_then(|entry| entry.layout.as_ref()) {
+        Some(WindowLayout::Shared(id)) => vec![id.clone()],
+        Some(WindowLayout::ByNation(ids)) => ids.values().cloned().collect(),
+        None => Vec::new(),
+    };
+    let missing = ids
+        .iter()
+        .filter(|id| !package.join(id.as_str()).is_file())
+        .cloned()
+        .collect();
+    (ids.len(), missing)
+}
+
+/// CONV-056, CONV-059 (S2), on the client at `CS_KO_CLIENT_DIR`: the front end previews through the window's own
+/// frames, as the feature's Preview button asks for it. It either converts, offers the screens its front-end profile
+/// names (each with its window's layouts in the package) and hands each in turn to the pane as a front-end screen, or
+/// names why not from its report. Only screen IDs, counts, times and paths are printed.
+#[test]
+fn conv_056_stock_front_screens_through_the_window() {
+    let Some(client) = std::env::var_os("CS_KO_CLIENT_DIR").map(PathBuf::from) else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client.clone()));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    let version = window
+        .studio
+        .scan_of(&id)
+        .map(|scan| scan.version.as_str().to_owned())
+        .unwrap_or_default();
+    window.apply(Action::ChooseClient(id));
+    let converted_in = preview_front_by_frames(&mut headless, &mut window, Duration::from_secs(600));
+    let preview = window.preview.current.as_ref().unwrap();
+    eprintln!(
+        "front end of {} ({version}): converted in {} ms, exit code {}, {} report lines",
+        client.display(),
+        converted_in.as_millis(),
+        preview.code,
+        preview.report.len()
+    );
+    if !preview.shown() {
+        let why = preview.subject.as_ref().unwrap_err();
+        let front = cs_profile::engine::front::FRONT_FILE;
+        let own: Vec<&String> = preview
+            .report
+            .iter()
+            .filter(|line| line.starts_with(front))
+            .collect();
+        // The cause's spec ID only: the rest of the line may quote the client's files.
+        let cause = own
+            .first()
+            .and_then(|line| line.split(": ").nth(2))
+            .and_then(|reason| reason.split(':').next())
+            .unwrap_or("none");
+        eprintln!(
+            "front end: not shown; {} report lines of the front-end profile, the first under {cause}",
+            own.len()
+        );
+        // The reason names the profile's own line when there is one.
+        assert!(
+            own.is_empty() || why.contains(&format!("({front}: ")),
+            "the reason names no cause"
+        );
+        return;
+    }
+    let package = preview.package.clone().unwrap();
+    let screens = preview.screens.clone();
+    let missing_strings = preview
+        .load_warnings
+        .iter()
+        .filter(|warning| warning.contains(": missing string "))
+        .count();
+    eprintln!(
+        "front end: {} screens ({}); the package's load gave {} warnings, {missing_strings} of them missing strings",
+        screens.len(),
+        screens.join(", "),
+        preview.load_warnings.len()
+    );
+    assert!(!screens.is_empty());
+    headless.frame(&mut window, 0);
+    for (at, screen) in screens.iter().enumerate() {
+        if at > 0 {
+            window.preview.next_screen();
+            headless.frame(&mut window, 0);
+        }
+        let expected = cs_viewer::Subject::FrontScreen {
+            screen: screen.clone(),
+            set: None,
+            ui_scale: None,
+        };
+        assert_eq!(window.preview.handed.as_ref(), Some(&expected), "{screen}");
+        let (layouts, missing) = screen_layouts(&package, screen);
+        eprintln!(
+            "  {screen}: handed to the pane as a front-end screen; its window names {layouts} layouts, {} missing \
+             from the package",
+            missing.len()
+        );
+        assert!(missing.is_empty(), "{screen}: {missing:?}");
+    }
+    assert_ne!(
+        window.status.level(),
+        cs_tool_shell::StatusLevel::Error,
+        "{}",
+        window.status.text()
+    );
 }
 
 /// Names the test a child process of the test binary runs.

@@ -83,7 +83,7 @@ fn part_value(part: &FxPart) -> Value {
                 max_particles, size_min, size_max, particle_life_min, particle_life_max, spawn_box_min,
                 spawn_box_max, emit_interval, burst_count, emit_direction, particle_speed,
                 particle_acceleration, particle_spin, particle_gravity, colour_keys, texture_spin,
-                growth, no_distance_thinning, upright, thin_near, thin_far
+                growth, no_distance_thinning, upright, thin_near, thin_far, later_grid
             );
             data["emission"] = match &particle.emission {
                 Emission::None => json!({ "kind": "none" }),
@@ -102,7 +102,7 @@ fn part_value(part: &FxPart) -> Value {
             "billboard",
             fields!(billboard;
                 board_count, width, height, loop_frames, camera_pull, upright, grow_rate,
-                grow_acceleration, orientation, on_screen, turning
+                grow_acceleration, orientation, on_screen, turning, later_grid
             ),
         ),
         PartData::Mesh(mesh) => (
@@ -128,7 +128,7 @@ fn part_value(part: &FxPart) -> Value {
 pub(crate) fn bundle_value(bundle: &FxBundle) -> Value {
     let mut value = fields!(bundle;
         version, life, speed, depends_on_target_size, static_flag, quake_flag,
-        quake_delay, consumed_bytes, trailing_bytes
+        quake_delay, consumed_bytes, trailing_bytes, trailing_non_zero
     );
     value["loaded_life"] = json!(bundle.loaded_life());
     // 51e §1.11: the later bundles' long life, and each unsettled field that holds anything but 0.

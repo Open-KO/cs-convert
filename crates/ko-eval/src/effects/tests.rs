@@ -1157,6 +1157,14 @@ fn t_conv_03_t_fxr_09_weapon_glow_element_ties_trail_threshold_and_hit() {
     assert_eq!((visuals.glow, visuals.trail_argb), (40, 0xffffff00));
     item.damage[2] = 3;
     assert_eq!(item.visuals().unwrap().glow, 50);
+    // Q-1896: no fire, ice or lightning damage gives a staff no glow and no tail; the trail and hit stay.
+    item.damage = [0, 0, 0, 3];
+    let visuals = item.visuals().unwrap();
+    assert_eq!(
+        (visuals.glow, visuals.tail, visuals.trail_argb, visuals.hit),
+        (0, None, 0xffff00ff, Some(96))
+    );
+    item.damage = [1, 2, 3, 3];
     item.class = 50;
     assert_eq!(item.visuals().unwrap().glow, 94);
     item.extension_has_base = false;

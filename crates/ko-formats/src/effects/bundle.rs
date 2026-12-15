@@ -2,14 +2,15 @@ use std::io::{self, Read};
 
 use crate::n3vmesh::{Reader, invalid};
 
-use super::{PartData, check_size, read_bytes};
+use super::{PLAIN_GRID, PartData, check_size, read_bytes};
 
 /// The highest bundle version a reader of the later clients reads (51e §1.11); 1534's is 3.
 pub const MAX_BUNDLE_VERSION: i32 = 6;
 /// The highest common-block version (51e §1.11); 1534's is 3.
 pub const MAX_COMMON_VERSION: u8 = 4;
-/// 51e §1.11: at most this many bytes, all zero, may follow a later bundle's last field.
-pub const MAX_LATER_TAIL: usize = 3;
+/// 51e §1.11: the lowest bundle version whose bytes after the last field are reported (Q-1879); a bundle of a lower
+/// version keeps §1.10's reading.
+pub const FIRST_REPORTED_TAIL_VERSION: i32 = 4;
 
 #[derive(Debug, PartialEq)]
 pub struct FxBundle {
@@ -32,6 +33,25 @@ pub struct FxBundle {
     pub later_6: u8,
     pub consumed_bytes: usize,
     pub trailing_bytes: usize,
+    /// Whether any byte after the last field is not 0.
+    pub trailing_non_zero: bool,
+}
+
+/// 51e §1.11 (Q-1879): the bytes after a later bundle's last field, which are not read: how many, and whether any is
+/// not 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaterTail {
+    pub bytes: usize,
+    pub non_zero: bool,
+}
+
+/// 51e §1.11 (Q-1895): a particle type 11 or billboard type 9 whose `later_grid` is not 1, 1, 1: the part's index among
+/// the bundle's parts and the three values as stored. The part draws as its type 10 or type 8 does; the grid is not
+/// applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaterGrid {
+    pub part: usize,
+    pub grid: [u32; 3],
 }
 
 /// 51e §1.11: a stored field whose meaning is not settled, holding something other than 0: where it is (`part` the
@@ -40,6 +60,25 @@ pub struct FxBundle {
 pub struct UnsettledField {
     pub part: Option<usize>,
     pub field: &'static str,
+    pub drawn: Drawn,
+}
+
+/// 51e §1.11: how an unsettled field is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawn {
+    /// A number, drawn as if it held 0.
+    AsZero,
+    /// A second name (`texture_2`, `shape_2`), drawn as absent (Q-1879).
+    Absent,
+}
+
+impl Drawn {
+    fn of(field: &str) -> Self {
+        match field {
+            "texture_2" | "shape_2" => Self::Absent,
+            _ => Self::AsZero,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -146,13 +185,19 @@ impl FxBundle {
             later_6,
             consumed_bytes: bytes.len() - r.0.len(),
             trailing_bytes: r.0.len(),
+            trailing_non_zero: r.0.iter().any(|&byte| byte != 0),
         };
-        // 51e §1.11: up to three zero bytes may follow a later bundle's last field; more, or a non-zero one, fail it.
-        // A bundle of 1534's versions alone is read as 1534 reads it (§1.10: the bytes it never reads are left).
-        if bundle.is_later() && (r.0.len() > MAX_LATER_TAIL || r.0.iter().any(|&byte| byte != 0)) {
-            return Err(invalid("effect bundle has bytes after its last field"));
-        }
+        // 51e §1.10, §1.11 (Q-1879): the bytes after the last field are never read, whatever the version.
         Ok(bundle)
+    }
+
+    /// 51e §1.11 (Q-1879): the bytes after the last field of a bundle of version 4 or above, when it has any; a bundle
+    /// of a lower version follows §1.10.
+    pub fn later_tail(&self) -> Option<LaterTail> {
+        (self.version >= FIRST_REPORTED_TAIL_VERSION && self.trailing_bytes != 0).then_some(LaterTail {
+            bytes: self.trailing_bytes,
+            non_zero: self.trailing_non_zero,
+        })
     }
 
     /// The bundle's life as loaded: clamped to ten seconds unless `long_life` is set (51e §1.2, §1.11).
@@ -180,7 +225,11 @@ impl FxBundle {
         let mut fields: Vec<UnsettledField> = bundle
             .into_iter()
             .filter(|(_, set)| *set)
-            .map(|(field, _)| UnsettledField { part: None, field })
+            .map(|(field, _)| UnsettledField {
+                part: None,
+                field,
+                drawn: Drawn::of(field),
+            })
             .collect();
         for (index, part) in self.parts().enumerate() {
             let common = [("texture_2", !part.common.texture_2.is_empty())];
@@ -192,10 +241,22 @@ impl FxBundle {
                     .map(|(field, _)| UnsettledField {
                         part: Some(index),
                         field,
+                        drawn: Drawn::of(field),
                     }),
             );
         }
         fields
+    }
+
+    /// 51e §1.11 (Q-1895): the parts whose `later_grid` is not 1, 1, 1, in order.
+    pub fn later_grids(&self) -> Vec<LaterGrid> {
+        self.parts()
+            .enumerate()
+            .filter_map(|(index, part)| {
+                let grid = part.data.later_grid()?;
+                (grid != PLAIN_GRID).then_some(LaterGrid { part: index, grid })
+            })
+            .collect()
     }
 
     pub fn parts(&self) -> impl Iterator<Item = &FxPart> {

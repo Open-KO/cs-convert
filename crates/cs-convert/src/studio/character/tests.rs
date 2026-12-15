@@ -4,6 +4,7 @@
 //! Every stock file is built here through the stock layouts (51b, 51g) and read back through the real readers.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -21,6 +22,7 @@ use cs_viewer::{
         Origin, SlotName, UnloadableGlow,
     },
 };
+use cs_world::effects::glow::WeaponVisuals;
 use ko_formats::tbl::{Cell, Column};
 
 use super::*;
@@ -2143,25 +2145,31 @@ const GLOW_PLUG: &str = "item/5_0870_00_0.n3cplug";
 /// row 1, column 5 the effect), the effect table naming a billboard bundle for 801 and 811, a particle tail bundle for
 /// 802, 812 and 822, and for 821 a bundle the client lacks.
 fn effect_client(root: &Path) {
-    let sword = |table: i64, element: i64| {
-        vec![
-            (2, table),
-            (7, 50_870_000),
-            (11, 22),
-            (13, 3),
-            (14, 1),
-            (15, 1),
-            (26, element),
-        ]
-    };
-    character_client_with(
-        root,
-        &[
-            (GLOW_SWORD, sword(1, 0)),
-            (ELEMENT_SWORD, sword(2, 811_000)),
-            (DARK_SWORD, sword(3, 0)),
-        ],
-    );
+    effect_client_with(root, &[]);
+}
+
+/// A hand item's base row of the effect client: extension table `table`, item kind `kind`, element effect `element`.
+fn hand_item(table: i64, kind: i64, element: i64) -> Vec<(usize, i64)> {
+    vec![
+        (2, table),
+        (7, 50_870_000),
+        (11, kind),
+        (13, 3),
+        (14, 1),
+        (15, 1),
+        (26, element),
+    ]
+}
+
+/// The client of [`effect_client`] with the base rows `extra` too (number, numeric cells).
+fn effect_client_with(root: &Path, extra: &[(u32, Vec<(usize, i64)>)]) {
+    let mut bases = vec![
+        (GLOW_SWORD, hand_item(1, 22, 0)),
+        (ELEMENT_SWORD, hand_item(2, 22, 811_000)),
+        (DARK_SWORD, hand_item(3, 22, 0)),
+    ];
+    bases.extend(extra.iter().cloned());
+    character_client_with(root, &bases);
     for (table, effect) in [(1, 801), (2, 801), (3, 821)] {
         let variants = [row(&ITEM_EXTENSION, &[(1, 1), (5, effect)], &[])];
         write(
@@ -2343,10 +2351,10 @@ fn conv_069_an_extension_rows_effect_dresses_and_exports() {
     );
 }
 
-/// CONV-069 C2 (51e §4, FXR-086): a base row whose element effect names glow 811 over its extension row's 801. 51e §4
-/// chooses 811; the dressing gives the hand glow 801, the item's own `glow_effect` (MAP-324), as the dresser falls
-/// back to the item's columns when the profile's `weapon_visuals` rule gives no result (ARCH-052). The dressing says
-/// both.
+/// CONV-069 C2, MAP-162 (51e §4, FXR-086, Q-1883): a base row whose element effect names glow 811 over its extension
+/// row's 801, the extension row naming no base item. 51e §4 chooses 811, and so does the profile's `weapon_visuals`
+/// rule over the converted columns, so the dressing draws glow 811 on the hand, not the item's own `glow_effect` 801
+/// (MAP-324) that the dresser would fall back to if the rule gave no result (ARCH-052).
 #[test]
 fn conv_069_an_item_rows_effect_is_named() {
     let temp = tempfile::tempdir().unwrap();
@@ -2360,11 +2368,286 @@ fn conv_069_an_item_rows_effect_is_named() {
     };
     assert_eq!(
         (effect.effect, effect.named_by, effect.drawn),
-        (811, "item", Some(801))
+        (811, "item", Some(811))
     );
-    assert_eq!(effect.glow.as_deref(), Some("fx/glow/801.csglow"));
-    let why = effect.nothing.as_deref().unwrap_or_default();
-    assert!(why.contains("glow 811") && why.contains("glow 801"), "{why}");
+    assert_eq!(effect.glow.as_deref(), Some("fx/glow/811.csglow"));
+    assert_eq!(effect.nothing, None);
+    assert_eq!(
+        effect
+            .bundles
+            .iter()
+            .map(|bundle| (bundle.row, bundle.role))
+            .collect::<Vec<_>>(),
+        [(811, "main"), (812, "tail")]
+    );
+}
+
+/// The staff (item kind 110) and the sword whose extension row names its base item, of [`visuals_client`].
+const STAFF: u32 = 210_005_000;
+const OWNED_SWORD: u32 = 210_006_000;
+
+/// The effect client with a staff whose element effect names glow 900, on extension table 4, and a sword whose
+/// element effect names glow 811, on extension table 5. Extension rows: 1 the effect (column 5), 3 the base item, 8
+/// the magic kind, 22 to 25 the fire, ice, lightning and poison damage. The staff's row 5 names effect 801 with no fire,
+/// ice or lightning damage, only poison.
+fn visuals_client(root: &Path) {
+    effect_client_with(
+        root,
+        &[
+            (STAFF, hand_item(4, 110, 900_000)),
+            (OWNED_SWORD, hand_item(5, 22, 811_000)),
+        ],
+    );
+    for (table, rows) in [
+        (
+            4,
+            vec![
+                vec![(1, 1), (5, 801), (22, 10), (23, 10), (24, 3)],
+                vec![(1, 2), (5, 801), (22, 5), (23, 70), (24, 9)],
+                vec![(1, 3), (5, 801), (8, 4), (22, 1), (23, 2), (24, 3)],
+                vec![(1, 4), (22, 64)],
+                vec![(1, 5), (5, 801), (25, 70)],
+            ],
+        ),
+        (
+            5,
+            vec![vec![(1, 1), (3, i64::from(OWNED_SWORD)), (5, 801), (25, 64)]],
+        ),
+    ] {
+        let rows: Vec<Vec<Cell>> = rows
+            .iter()
+            .map(|cells| row(&ITEM_EXTENSION, cells, &[]))
+            .collect();
+        write(
+            root,
+            &format!("data/item_ext_{table}_us.tbl"),
+            tbl(&ITEM_EXTENSION, &rows),
+        );
+    }
+}
+
+/// The synthetic visuals client's character data, its model and its dressing view, in `temp`.
+fn visuals_data(temp: &Path) -> (PathBuf, CharacterModel, DressBase) {
+    let client = temp.join("client");
+    visuals_client(&client);
+    let registry = crate::stock_registry().unwrap();
+    let tables = convert_tables(&registry, &client, None, &temp.join("data"), Default::default());
+    let data = tables.package.unwrap_or_else(|| panic!("{:?}", tables.report));
+    let model = CharacterModel::read(&data).unwrap();
+    let base = DressBase::open(&data, &temp.join("dress")).unwrap();
+    (data, model, base)
+}
+
+/// MAP-162 (51e §4, FXR-086, Q-1883): the profile's `weapon_visuals` rule, run by the converter over every item number
+/// of the converted tables through the engine's item views and script host, fails on none and gives 51e §4's visuals
+/// from the converted columns: a staff's glow by its strongest of fire, ice and lightning (a tie going to the earlier:
+/// fire tied with ice gives fire) and no glow when all three are 0 (Q-1896), a sword's element glow only when its
+/// extension row names no base item, else the extension's effect; the trail by element, counting from 64, or from 1 for
+/// magic kind 4; the hit effect two rows past the extension's effect. Its glow is 51e §4's choice (`ko/weapon_effects`)
+/// for every hand item whose extension effect's row names a glow: the staff without a glow has a row without one, which
+/// the item list reads as no glow, and the dressing lists no weapon effect for it unless it gives the hand a glow.
+#[test]
+fn map_162_the_weapon_visuals_rule_reads_the_converted_columns_q_1883() {
+    use std::num::NonZeroU32;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (data, model, base) = visuals_data(temp.path());
+    let numbers = model.item_numbers();
+    assert!(
+        numbers.contains(&GREATSWORD) && numbers.contains(&(STAFF + 4)),
+        "{numbers:?}"
+    );
+    let run = base.weapon_visuals_run(numbers.iter().copied());
+    assert!(run.scripted);
+    assert_eq!(run.items, numbers.len());
+    assert_eq!(
+        (run.failed.as_slice(), run.not_run.as_slice()),
+        (&[][..], &[][..])
+    );
+
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
+    const FIRE: [u8; 4] = [255, 255, 0, 255];
+    const ICE: [u8; 4] = [180, 200, 255, 255];
+    const POISON: [u8; 4] = [255, 0, 255, 255];
+    let visuals = |glow: u32, trail: [u8; 4], hit: u32| WeaponVisuals {
+        glow_effect: NonZeroU32::new(glow),
+        trail_colour: Some(trail),
+        hit_effect: NonZeroU32::new(hit),
+    };
+    for (item, expected) in [
+        (GLOW_SWORD + 1, visuals(801, WHITE, 803)),
+        (ELEMENT_SWORD + 1, visuals(811, WHITE, 803)),
+        // Effect 821's bundle is missing, so the item has no `glow_effect` (MAP-324) and the rule no X.
+        (DARK_SWORD + 1, visuals(0, WHITE, 0)),
+        (STAFF + 1, visuals(900, WHITE, 803)),
+        (STAFF + 2, visuals(910, ICE, 803)),
+        (STAFF + 3, visuals(920, FIRE, 803)),
+        (STAFF + 4, visuals(0, FIRE, 0)),
+        // Q-1896: no fire, ice or lightning damage, so no glow; the poison trail and the hit effect stay.
+        (STAFF + 5, visuals(0, POISON, 803)),
+        (OWNED_SWORD + 1, visuals(801, POISON, 803)),
+        (GREATSWORD + 1, visuals(0, WHITE, 0)),
+    ] {
+        assert_eq!(run.visuals.get(&item), Some(&expected), "item {item}");
+    }
+
+    let table = |name: &str| -> Vec<toml::Value> {
+        let text = fs::read_to_string(data.join(format!("tables/{name}.toml"))).unwrap();
+        let mut doc: toml::Table = toml::from_str(&text).unwrap();
+        doc.remove("row").unwrap().as_array().unwrap().clone()
+    };
+    let glow_rows: BTreeSet<i64> = table("effects")
+        .iter()
+        .filter(|row| row.get("effect").is_some())
+        .filter_map(|row| row["id"].as_integer())
+        .collect();
+    let named = table(crate::raw_table::WEAPON_EFFECTS);
+    let compared: Vec<u32> = named
+        .iter()
+        .filter(|row| glow_rows.contains(&row["extension"].as_integer().unwrap()))
+        .map(|row| {
+            let item = u32::try_from(row["id"].as_integer().unwrap()).unwrap();
+            let chosen = row.get("glow").map(|glow| {
+                NonZeroU32::try_from(u32::try_from(glow.as_integer().unwrap()).unwrap()).unwrap()
+            });
+            let drawn = run.visuals.get(&item).and_then(|visuals| visuals.glow_effect);
+            assert_eq!(drawn, chosen, "item {item}");
+            item
+        })
+        .collect();
+    // Glow sword, element sword, staff rows 1 to 3 and 5, owned sword: the dark sword's effect 821 names no converted
+    // row, and the staff's row 4 names no effect.
+    assert_eq!(
+        compared,
+        [
+            GLOW_SWORD + 1,
+            ELEMENT_SWORD + 1,
+            STAFF + 1,
+            STAFF + 2,
+            STAFF + 3,
+            STAFF + 5,
+            OWNED_SWORD + 1
+        ],
+        "{named:?}"
+    );
+    let staff_row = named
+        .iter()
+        .find(|row| row["id"].as_integer() == Some(i64::from(STAFF + 5)))
+        .unwrap();
+    assert_eq!(
+        (staff_row.get("glow"), staff_row["extension"].as_integer()),
+        (None, Some(801))
+    );
+    let staff = model.base_of(STAFF + 1).unwrap();
+    let effects: std::collections::BTreeMap<u32, Option<u32>> = model
+        .variants_of(staff, 1)
+        .iter()
+        .map(|choice| (choice.number, choice.effect))
+        .collect();
+    assert_eq!(
+        effects.into_iter().collect::<Vec<_>>(),
+        [
+            (STAFF, None),
+            (STAFF + 1, Some(900)),
+            (STAFF + 2, Some(910)),
+            (STAFF + 3, Some(920)),
+            (STAFF + 4, None),
+            (STAFF + 5, None)
+        ]
+    );
+
+    // The dressing: no glow on the hand and no weapon effect listed; a glow the dressing gave (801, converted for the
+    // glow sword first) would be listed as not 51e §4's.
+    let registry = crate::stock_registry().unwrap();
+    let client = temp.path().join("client");
+    let mut dresser = Dresser::new(data.clone(), client.clone(), temp.path().join("dresser"));
+    dresser
+        .dress(
+            &registry,
+            &wielding(&model, &client, GLOW_SWORD + 1),
+            true,
+            Default::default(),
+        )
+        .unwrap();
+    let dressed = dresser
+        .dress(
+            &registry,
+            &wielding(&model, &client, STAFF + 5),
+            true,
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(dressed.result.visuals[0].glow_effect, None);
+    assert_eq!(dressed.effects, []);
+    let mut result = dressed.result.clone();
+    result.visuals[0].glow_effect = Some(801);
+    let listed = super::effects::EffectData::read(&data).unwrap().weapon_effects(
+        &result,
+        &dressed.export.resolver,
+        |_| None,
+        |_| true,
+    );
+    let [effect] = listed.as_slice() else {
+        panic!("{listed:#?}");
+    };
+    assert_eq!(
+        (effect.effect, effect.named_by, effect.drawn),
+        (801, "extension", Some(801))
+    );
+    assert!(
+        effect
+            .nothing
+            .as_deref()
+            .is_some_and(|why| why.contains("51e §4 chooses no glow")),
+        "{effect:#?}"
+    );
+}
+
+/// MAP-162 (ARCH-052, T-CONV-14): the converter's run of the `weapon_visuals` rule lists each item the rule fails on,
+/// and the items left once the engine's host disables a rule that fails too often in a row.
+#[test]
+fn map_162_the_rule_run_lists_the_items_it_fails_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    visuals_client(&client);
+    let registry = crate::stock_registry().unwrap();
+    let tables = convert_tables(
+        &registry,
+        &client,
+        None,
+        &temp.path().join("data"),
+        Default::default(),
+    );
+    let data = tables.package.unwrap_or_else(|| panic!("{:?}", tables.report));
+    let model = CharacterModel::read(&data).unwrap();
+    let rule = data.join("profile/rules/weapon_visuals.luau");
+    assert!(rule.is_file());
+    for (name, script) in [
+        (
+            "one",
+            format!(
+                "return {{weapon_visuals = function(item)\n    if item.id == {} then error('synthetic') end\n    \
+                 return {{}}\nend}}\n",
+                STAFF + 2
+            ),
+        ),
+        (
+            "all",
+            "return {weapon_visuals = function(item) return item.missing + 1 end}\n".to_owned(),
+        ),
+    ] {
+        fs::write(&rule, script).unwrap();
+        let base = DressBase::open(&data, &temp.path().join(name)).unwrap();
+        let run = base.weapon_visuals_run(model.item_numbers());
+        assert!(run.scripted && run.items > 10, "{name}: {}", run.items);
+        if name == "one" {
+            assert_eq!(run.failed, [STAFF + 2]);
+            assert!(run.not_run.is_empty());
+        } else {
+            assert!(!run.failed.is_empty() && !run.not_run.is_empty(), "{run:?}");
+            assert_eq!(run.failed.len() + run.not_run.len(), run.items);
+        }
+    }
 }
 
 /// FXR-085 (Q-1877): whether a hand's glow draws is the dressing's own finding. A glow the dressing lists in

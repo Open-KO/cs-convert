@@ -360,20 +360,25 @@ pub fn conversion_table() -> Vec<u8> {
 }
 
 pub fn conversion_table_with_ids(second: i32, (fifth, fifth_sun_hour): (i32, i32), last: i32) -> Vec<u8> {
-    let mut f = Bytes::default();
-    f.words(&[ZONE_COLUMNS.len() as i32]);
-    for column in ZONE_COLUMNS {
-        f.words(&[column as i32]);
-    }
-    f.words(&[6]);
-    for (id, check, light, sun_hour) in [
+    conversion_table_with_rows(&[
         (0, "unused", "", 0),
         (10, "sample", "", 1),
         (second, "SaMpLe", "", 23),
         (110, "sample", "fixture/sample.glo ", 0),
         (fifth, "sample", "", fifth_sun_hour),
         (last, "sample", "", -1),
-    ] {
+    ])
+}
+
+/// A zones table of the given rows (ID, check name, light file, fixed sun hour), each naming the fixture's zone files.
+pub fn conversion_table_with_rows(rows: &[(i32, &str, &str, i32)]) -> Vec<u8> {
+    let mut f = Bytes::default();
+    f.words(&[ZONE_COLUMNS.len() as i32]);
+    for column in ZONE_COLUMNS {
+        f.words(&[column as i32]);
+    }
+    f.words(&[rows.len() as i32]);
+    for &(id, check, light, sun_hour) in rows {
         f.words(&[id]);
         for field in [
             "fixture/sample.gtd",

@@ -381,6 +381,13 @@ pub(crate) mod n3 {
 #[path = "../tests/character_fixture/mod.rs"]
 pub(crate) mod character_fixture;
 
+/// The synthetic stock zone files, where the front fixture finds them.
+pub(crate) use crate::zone::zone_fixture;
+
+/// The synthetic stock front end the studio's front-end previews use.
+#[path = "../tests/front_fixture/mod.rs"]
+pub(crate) mod front_fixture;
+
 /// `RunOptions` converting every file of the client, referenced or not.
 pub(crate) fn all() -> RunOptions {
     RunOptions {

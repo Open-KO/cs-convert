@@ -12,7 +12,7 @@ use cs_formats::{
 use cs_pack_core::{AssetKind, Role};
 use ko_formats::{
     coordinates::point, // MAP-151 bundle frame (forward = -1).
-    effects::{Billboard, Emission, FxBundle, FxPart, FxSlot, PartData, Particle},
+    effects::{Billboard, Drawn, Emission, FxBundle, FxPart, FxSlot, PartData, Particle},
     n3shape::Shape,
 };
 use serde_json::Value;
@@ -54,17 +54,41 @@ impl Format for EffectFormat {
                 data.slots.len()
             ));
         }
-        if data.trailing_bytes != 0 {
+        // 51e §1.11 (Q-1879): a bundle of version 4 or above reports the bytes after its last field and still draws;
+        // a lower version keeps §1.10's reading.
+        if let Some(tail) = data.later_tail() {
+            known_defects.push(format!(
+                "51e §1.11: {} bytes after the last field, {}; not read",
+                tail.bytes,
+                if tail.non_zero { "some not 0" } else { "all 0" }
+            ));
+        } else if data.trailing_bytes != 0 {
             known_defects.push(format!("ignored {} trailing bundle bytes", data.trailing_bytes));
         }
-        // 51e §1.11: a field whose meaning is not settled is drawn as if 0, and named when it holds anything else.
+        // 51e §1.11: a field whose meaning is not settled is named when it holds anything but 0: a number is drawn as
+        // if 0, a second name as absent (Q-1879).
         for unsettled in data.unsettled() {
             let place = unsettled
                 .part
                 .map_or_else(|| "the bundle".to_owned(), |part| format!("part {part}"));
+            known_defects.push(match unsettled.drawn {
+                Drawn::AsZero => format!(
+                    "51e §1.11: {place}: unsettled field {} is not 0; drawn as if 0",
+                    unsettled.field
+                ),
+                Drawn::Absent => format!(
+                    "51e §1.11: {place}: unsettled field {} names a file; drawn as absent",
+                    unsettled.field
+                ),
+            });
+        }
+        // 51e §1.11 (Q-1895): particle type 11 and billboard type 9 draw as type 10 and type 8; a grid other than
+        // 1, 1, 1 is named with its values and not applied until the reading is settled.
+        for later in data.later_grids() {
+            let [a, b, c] = later.grid;
             known_defects.push(format!(
-                "51e §1.11: {place}: unsettled field {} is not 0; drawn as if 0",
-                unsettled.field
+                "51e §1.11: part {}: unsettled field later_grid is {a}, {b}, {c}, not 1, 1, 1; not applied",
+                later.part
             ));
         }
         // 51e §1.11 (Q-1876): a particle's thinning range has no place in the converted effect; the engine's own
@@ -769,7 +793,8 @@ mod tests {
     /// MAP-160: effect plugs drop the name headers; each entry names its bundle's effect, keeps the joint, mirrors
     /// offset and direction on x (the joint frame), keeps the scale and maps the behaviour. MAP-162: the glow
     /// descriptor's fixed values, with and without a tail, a non-billboard skin refused, and the glow numbers items
-    /// can show (class 110: the strongest element picks G, G + 10 or G + 20) from the stock item tables.
+    /// can show (class 110: the strongest of fire, ice and lightning picks G, G + 10 or G + 20, and none of the three
+    /// no glow, Q-1896) from the stock item tables.
     #[test]
     fn map_160_162_effect_plugs_and_glows() {
         use std::collections::BTreeMap;
@@ -898,11 +923,11 @@ mod tests {
         ))
         .unwrap();
         let base = ItemBaseEffects::from_table(&base).unwrap();
-        let ext = Table::from_slice(include_bytes!(
+        let ext_table = Table::from_slice(include_bytes!(
             "../../../ko-formats/src/effects/fixtures/item_ext_7_us.tbl"
         ))
         .unwrap();
-        let ext = ItemExtensionEffects::from_table(&ext).unwrap();
+        let ext = ItemExtensionEffects::from_table(&ext_table).unwrap();
         assert_eq!((base[0].item_kind, base[0].element_effect / 1000), (110, 9876));
         assert_eq!(ext[0].elemental_damage, [3, 4, 5, 6]);
         let hit = ext[0].weapon_effect + 2;
@@ -910,12 +935,30 @@ mod tests {
         // Lightning (5) beats fire (3) and ice (4): G + 20. The hit effect is X + 2.
         assert_eq!(glow_ids.into_iter().collect::<Vec<_>>(), [9876 + 20]);
         assert_eq!(hits.into_iter().collect::<Vec<_>>(), [hit]);
+        // Q-1896: the same row with no fire, ice or lightning damage (its poison kept) has no glow; the hit stays X + 2.
+        let mut ext = ItemExtensionEffects::from_table(&ext_table).unwrap();
+        ext[0].elemental_damage[..3].fill(0);
+        let extensions = BTreeMap::from([(7, ext)]);
+        let (glow_ids, hits) = glow::item_effects(&base, &extensions);
+        assert_eq!(glow_ids.len(), 0, "{glow_ids:?}");
+        assert_eq!(hits.into_iter().collect::<Vec<_>>(), [hit]);
+        let named = glow::named_effects(&base, &extensions);
+        assert!(
+            !named.is_empty()
+                && named
+                    .iter()
+                    .all(|named| named.glow.is_none() && named.extension + 2 == hit),
+            "{named:?}"
+        );
     }
 
     /// 51e §1.11 (Q-1876): later bundles convert. Version 5's `long_life` keeps the effect's life above ten seconds;
     /// each unsettled field holding anything but 0 is a warning naming the bundle and the field, and the bundle still
-    /// converts; a bundle with more than three bytes after its last field fails. A part's life is clamped to ten
-    /// seconds unless the run reads a client of 2145 or later.
+    /// converts, a second texture or shape drawn as absent (Q-1879). Bytes after a later bundle's last field are a
+    /// warning giving their count and whether any is not 0, and the bundle draws as without them (Q-1879). Particle
+    /// type 11 and billboard type 9 draw as type 10 and type 8: a grid of 1, 1, 1 silently, another named with its
+    /// values and not applied, and inspect shows it (Q-1895). A part's life is clamped to ten seconds unless the run
+    /// reads a client of 2145 or later.
     #[test]
     fn map_150_later_bundles_convert() {
         use cs_formats::effect;
@@ -932,14 +975,34 @@ mod tests {
         let mut unsettled = SyntheticBundle::new(6, 1, 10);
         unsettled.common_version = 4;
         unsettled.unsettled = 3;
+        let mut named = SyntheticBundle::new(6, 3, 9);
+        named.common_version = 4;
         let mut tailed = SyntheticBundle::new(6, 2, 8);
-        tailed.tail = vec![0; 4];
         let client = Client::new();
         client
             .file("fx/long.fxb", long.bytes())
             .file("fx/plain.fxb", SyntheticBundle::new(4, 2, 7).bytes())
             .file("fx/unsettled.fxb", unsettled.bytes())
-            .file("fx/tailed.fxb", tailed.bytes());
+            .file("fx/untailed.fxb", tailed.bytes())
+            .file("fx/object/shape.n3shape", empty_shape())
+            .file("fx/unnamed.fxb", named.bytes());
+        named.unsettled = 3;
+        client.file("fx/named.fxb", named.bytes());
+        for (file, tail) in [("fx/zeros.fxb", vec![0; 4]), ("fx/tailed.fxb", vec![0, 2, 9])] {
+            tailed.tail = tail;
+            client.file(file, tailed.bytes());
+        }
+        // Q-1895: each kind at its type 10 or type 8, and at type 11 or type 9 with a grid of 1, 1, 1 and another.
+        let grids = [("particle", 1, 10, [4, 4, 15]), ("billboard", 2, 8, [8, 8, 20])];
+        for (name, kind, base, grid) in grids {
+            let mut part = SyntheticBundle::new(6, kind, base);
+            part.common_version = 4;
+            client.file(&format!("fx/{name}.fxb"), part.bytes());
+            part.type_version = base + 1;
+            client.file(&format!("fx/{name}_plain.fxb"), part.bytes());
+            part.grid = grid;
+            client.file(&format!("fx/{name}_grid.fxb"), part.bytes());
+        }
         let run = |versions| {
             convert_with(
                 &client,
@@ -978,34 +1041,113 @@ mod tests {
             .map(|warning| warning.reason.as_str())
             .collect();
         for field in [
-            "the bundle: unsettled field later_4a",
-            "the bundle: unsettled field later_4b",
-            "the bundle: unsettled field later_6",
-            "part 0: unsettled field texture_2",
-            "part 0: unsettled field later_8",
-            "part 0: unsettled field later_10",
+            "the bundle: unsettled field later_4a is not 0; drawn as if 0",
+            "the bundle: unsettled field later_4b is not 0; drawn as if 0",
+            "the bundle: unsettled field later_6 is not 0; drawn as if 0",
+            "part 0: unsettled field texture_2 names a file; drawn as absent",
+            "part 0: unsettled field later_8 is not 0; drawn as if 0",
+            "part 0: unsettled field later_10 is not 0; drawn as if 0",
         ] {
             assert!(
                 warned.iter().any(|reason| reason.contains(field)),
                 "{field}: {warned:?}"
             );
         }
-        assert!(
+        assert!(report.warnings.iter().all(|warning| {
+            [
+                "fx/unsettled.fxb",
+                "fx/named.fxb",
+                "fx/particle_grid.fxb",
+                "fx/billboard_grid.fxb",
+            ]
+            .contains(&warning.file.as_str())
+                || !warning.reason.contains("unsettled")
+        }));
+        let warns = |file: &str, text: &str| {
             report
                 .warnings
                 .iter()
-                .all(|warning| warning.file == "fx/unsettled.fxb" || !warning.reason.contains("unsettled"))
+                .any(|warning| warning.file == file && warning.reason.contains(text))
+        };
+        // Q-1879: a mesh part naming a second texture and a second shape draws as the part naming neither, each name
+        // reported.
+        assert_eq!(
+            effect(&package, "fx/named.cseffect"),
+            effect(&package, "fx/unnamed.cseffect")
         );
-        assert!(package.asset(&"fx/tailed.cseffect".parse().unwrap()).is_none());
-        assert!(
-            report
-                .errors
+        for field in ["texture_2", "shape_2"] {
+            assert!(
+                warns(
+                    "fx/named.fxb",
+                    &format!("part 0: unsettled field {field} names a file; drawn as absent")
+                ),
+                "{field}"
+            );
+        }
+        // Q-1879: the bytes after a later bundle's last field are reported, and it draws as without them.
+        let untailed = effect(&package, "fx/untailed.cseffect");
+        for (file, id, text) in [
+            (
+                "fx/zeros.fxb",
+                "fx/zeros.cseffect",
+                "4 bytes after the last field, all 0; not read",
+            ),
+            (
+                "fx/tailed.fxb",
+                "fx/tailed.cseffect",
+                "3 bytes after the last field, some not 0; not read",
+            ),
+        ] {
+            assert_eq!(effect(&package, id), untailed, "{file}");
+            assert!(warns(file, text), "{file}: {:?}", report.warnings);
+        }
+        assert!(!warns("fx/untailed.fxb", "after the last field"));
+        // Q-1895: particle type 11 and billboard type 9 convert to their type 10 and type 8 effect; a grid of 1, 1, 1
+        // is silent, another is named with its values and not applied. inspect shows the grid.
+        for (name, _, _, [a, b, c]) in grids {
+            let drawn = effect(&package, &format!("fx/{name}.cseffect"));
+            assert_eq!(drawn.parts.len(), 1, "{name}");
+            let plain = format!("fx/{name}_plain.fxb");
+            let grid = format!("fx/{name}_grid.fxb");
+            assert_eq!(
+                effect(&package, &format!("fx/{name}_plain.cseffect")),
+                drawn,
+                "{name}"
+            );
+            assert_eq!(
+                effect(&package, &format!("fx/{name}_grid.cseffect")),
+                drawn,
+                "{name}"
+            );
+            assert!(
+                report.warnings.iter().all(|warning| warning.file != plain),
+                "{plain}: {:?}",
+                report.warnings
+            );
+            let reasons: Vec<&str> = report
+                .warnings
                 .iter()
-                .any(|error| error.file == "fx/tailed.fxb"
-                    && error.reason.contains("bytes after its last field")),
-            "{:?}",
-            report.errors
-        );
+                .filter(|warning| warning.file == grid)
+                .map(|warning| warning.reason.as_str())
+                .collect();
+            assert_eq!(
+                reasons,
+                [format!(
+                    "51e §1.11: part 0: unsettled field later_grid is {a}, {b}, {c}, not 1, 1, 1; not applied"
+                )],
+                "{grid}"
+            );
+            let bytes = std::fs::read(client.root().join(&grid)).unwrap();
+            let inspected = crate::cli::effects::bundle_value(
+                &ko_formats::effects::FxBundle::from_slice(&bytes).unwrap(),
+            );
+            assert_eq!(
+                inspected["slots"][0]["data"]["later_grid"],
+                serde_json::json!([a, b, c]),
+                "{grid}"
+            );
+        }
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
 
         // A run that reads a 2145 client keeps the part's life too.
         let later = VersionReport {

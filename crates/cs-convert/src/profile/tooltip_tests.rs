@@ -403,5 +403,8 @@ fn map_410_kop_127_rule_parts_compose_in_line_order_q_1580() {
     let aligns: Vec<_> = lines.iter().map(|line| line.4).collect();
     assert_eq!(&aligns[..2], [Align::Centre, Align::Centre]);
     assert!(aligns[2..].iter().all(|align| *align == Align::Left));
-    assert!(started.elapsed().as_secs_f64() < 1.0, "{:?}", started.elapsed());
+    // A guard against a pathologically slow conversion or rule run, not a performance target: the test times a whole
+    // debug-build conversion and the engine's rule run, which take well under a second alone but several times that
+    // beside a parallel test run on a busy machine.
+    assert!(started.elapsed().as_secs_f64() < 10.0, "{:?}", started.elapsed());
 }
