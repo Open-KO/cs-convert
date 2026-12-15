@@ -163,3 +163,138 @@ fn t_conv_02_plug_names_transforms_and_behaviours() {
     assert!(oversized.entries[0].oversized_name);
     assert_eq!(oversized.entries[0].bundle, entry.bundle);
 }
+
+/// 51e §1.11 (Q-1876): bundle versions 4 to 6 read their later fields after §1.2's, in order; version 5's
+/// `long_life` keeps the bundle's life above ten seconds; version 7 fails with its reason.
+#[test]
+fn map_150_later_bundle_versions() {
+    use fixture::SyntheticBundle;
+    for version in 0..=6 {
+        let mut synthetic = SyntheticBundle::new(version, 2, 7);
+        synthetic.long_life = version >= 5;
+        let bundle =
+            FxBundle::from_slice(&synthetic.bytes()).unwrap_or_else(|error| panic!("{version}: {error}"));
+        assert_eq!(bundle.version, version);
+        assert_eq!(bundle.trailing_bytes, 0, "{version}");
+        assert_eq!(bundle.long_life, version >= 5, "{version}");
+        assert_eq!(
+            bundle.loaded_life(),
+            if version >= 5 { 12.0 } else { 10.0 },
+            "{version}"
+        );
+        assert_eq!(bundle.is_later(), version > 3, "{version}");
+        assert!(matches!(
+            bundle.parts().next().unwrap().data,
+            PartData::Billboard(_)
+        ));
+    }
+    let error = FxBundle::from_slice(&SyntheticBundle::new(7, 2, 7).bytes()).unwrap_err();
+    assert_eq!(error.to_string(), "unsupported effect bundle version");
+}
+
+/// 51e §1.11: the part versions above 1534's (common 4, particle 8 to 10, billboard 8, mesh 9, ground board 3) read,
+/// each later field after the lower versions'; one more fails the bundle with its reason. A particle of version 9
+/// carries its thinning range.
+#[test]
+fn map_150_later_part_versions() {
+    use fixture::SyntheticBundle;
+    for (kind, last) in [(1, 10), (2, 8), (3, 9), (4, 3)] {
+        for version in [last - 1, last] {
+            let bundle = FxBundle::from_slice(&SyntheticBundle::new(3, kind, version).bytes())
+                .unwrap_or_else(|error| panic!("type {kind} version {version}: {error}"));
+            let part = bundle.parts().next().unwrap();
+            assert_eq!(part.type_version, version);
+            let later = match kind {
+                1 => version > 7,
+                2 => version > 7,
+                3 => version > 8,
+                _ => version > 2,
+            };
+            assert_eq!(bundle.is_later(), later, "type {kind} version {version}");
+        }
+        let error = FxBundle::from_slice(&SyntheticBundle::new(3, kind, last + 1).bytes()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unsupported effect part type version",
+            "type {kind}"
+        );
+    }
+    let mut thinned = SyntheticBundle::new(6, 1, 9);
+    thinned.thin = [5.0, 40.0];
+    let bundle = FxBundle::from_slice(&thinned.bytes()).unwrap();
+    let PartData::Particle(particle) = &bundle.parts().next().unwrap().data else {
+        panic!("a particle");
+    };
+    assert_eq!((particle.thin_near, particle.thin_far), (5.0, 40.0));
+    assert_eq!(
+        (particle.particle_life_min, particle.particle_life_max),
+        (1.0, 2.0)
+    );
+
+    let mut common = SyntheticBundle::new(4, 2, 7);
+    common.common_version = 4;
+    let bundle = FxBundle::from_slice(&common.bytes()).unwrap();
+    assert_eq!(bundle.parts().next().unwrap().common.version, 4);
+    common.common_version = 5;
+    let error = FxBundle::from_slice(&common.bytes()).unwrap_err();
+    assert_eq!(error.to_string(), "unsupported effect common part version");
+}
+
+/// 51e §1.11: every unsettled field is read and named when it holds anything but 0, the bundle's then each part's;
+/// at 0 none is named.
+#[test]
+fn map_150_later_unsettled_fields_are_named() {
+    use fixture::SyntheticBundle;
+    let named = |kind, version, common_version| {
+        let mut synthetic = SyntheticBundle::new(6, kind, version);
+        synthetic.common_version = common_version;
+        synthetic.unsettled = 7;
+        let set = FxBundle::from_slice(&synthetic.bytes()).unwrap().unsettled();
+        synthetic.unsettled = 0;
+        assert!(
+            FxBundle::from_slice(&synthetic.bytes())
+                .unwrap()
+                .unsettled()
+                .is_empty()
+        );
+        set.iter()
+            .map(|field| (field.part, field.field))
+            .collect::<Vec<_>>()
+    };
+    let bundle = [(None, "later_4a"), (None, "later_4b"), (None, "later_6")];
+    let with = |part: &[&'static str]| {
+        bundle
+            .iter()
+            .copied()
+            .chain(part.iter().map(|&field| (Some(0), field)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named(1, 10, 4), with(&["texture_2", "later_8", "later_10"]));
+    assert_eq!(named(2, 8, 2), with(&["later_8"]));
+    assert_eq!(named(3, 9, 2), with(&["shape_2"]));
+    assert_eq!(named(4, 3, 2), with(&["later_3"]));
+}
+
+/// 51e §1.11: up to three zero bytes may follow a later bundle's last field; four, or a non-zero byte, fail it. A
+/// bundle of 1534's versions alone keeps the bytes it never reads (§1.10).
+#[test]
+fn map_150_later_bundle_tail() {
+    use fixture::SyntheticBundle;
+    let with_tail = |version, tail: &[u8]| {
+        let mut synthetic = SyntheticBundle::new(version, 2, 7);
+        synthetic.tail = tail.to_vec();
+        FxBundle::from_slice(&synthetic.bytes())
+    };
+    for zeros in 0..=3 {
+        assert_eq!(with_tail(6, &vec![0; zeros]).unwrap().trailing_bytes, zeros);
+    }
+    for tail in [&[0, 0, 0, 0][..], &[1], &[0, 2]] {
+        let error = with_tail(6, tail).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "effect bundle has bytes after its last field",
+            "{tail:?}"
+        );
+    }
+    assert_eq!(with_tail(3, &[1, 2, 3, 4, 5]).unwrap().trailing_bytes, 5);
+}

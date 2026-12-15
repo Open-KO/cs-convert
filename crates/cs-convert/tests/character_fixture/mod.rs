@@ -137,6 +137,51 @@ pub fn plug(mesh: &str, with_trail: bool) -> Vec<u8> {
     bytes
 }
 
+/// A later client's skeletal plug (51b §5.6) on `joint`, carrying the character `character`: a trail of 30 steps, an
+/// embedded effect mesh and one texture block.
+pub fn skeletal_plug(character: &str, joint: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    string(&mut bytes, "bow");
+    integers(&mut bytes, [0, joint as i32]);
+    floats(&mut bytes, OFFSET);
+    floats(&mut bytes, ORIENTATION.into_iter().flatten());
+    floats(&mut bytes, SCALE);
+    material(&mut bytes, 4);
+    string(&mut bytes, "");
+    string(&mut bytes, "");
+    integers(&mut bytes, [30]);
+    bytes.extend(0xFF_80_40_20_u32.to_le_bytes());
+    floats(&mut bytes, [0.25, 1.5]);
+    integers(&mut bytes, [1]);
+    bytes.extend(progressive());
+    string(&mut bytes, character);
+    integers(&mut bytes, [1, 0]);
+    for name in ["", "", "", "", ""] {
+        string(&mut bytes, name);
+    }
+    bytes
+}
+
+/// A skeletal plug's inner character (51b §5.6): `character`'s fields through the split ranges, on `skeleton` with the
+/// part `part` and the clip table `animation`, then a copy of a plug record, which only the split ranges' end tells
+/// apart.
+pub fn inner_character(skeleton: &str, part: &str, animation: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    string(&mut bytes, "inner");
+    floats(&mut bytes, [0.0; 3]);
+    floats(&mut bytes, [0.0, 0.0, 0.0, 1.0]);
+    floats(&mut bytes, [1.0; 3]);
+    integers(&mut bytes, [0, 0, 0, 0, 0]);
+    string(&mut bytes, skeleton);
+    integers(&mut bytes, [1]);
+    string(&mut bytes, part);
+    integers(&mut bytes, [0]);
+    string(&mut bytes, animation);
+    integers(&mut bytes, [-1; 4]);
+    bytes.extend(plug("", false));
+    bytes
+}
+
 pub fn progressive() -> Vec<u8> {
     let mut bytes = Vec::new();
     string(&mut bytes, "effect");

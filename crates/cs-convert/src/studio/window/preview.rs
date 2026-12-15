@@ -1,13 +1,17 @@
 //! CONV-056: the preview side of the window. A converted preview package is shown in the engine's viewport; a failed
 //! conversion shows its report lines. Layouts and the HUD are drawn at a chosen resolution, scaled to fit the pane;
 //! a character can be posed by each clip of its clip table in turn, and one without clips is shown in its rest pose
-//! with a note.
+//! with a note. An effect plays in a loop, started again each time it ends, as the viewport plays it (ENG-160); the
+//! viewport offers no timeline or speed for an effect.
 //!
 //! Never a silent wait (Q-1854): the status line names the step a preview is at (converting, loading, shown) or why
 //! it stopped. A load that has not finished after [`LOAD_NOTE_AFTER`] says what the viewport waits on, and Cancel
 //! then cancels the viewport's load: it shows the last subject it had ready, or nothing.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use cs_platform::window::PixelSize;
 use cs_render::wgpu;
@@ -17,7 +21,8 @@ use cs_tool_shell::{
 use cs_viewer::{Look, Subject, Viewport, ViewportConfig, ViewportRect, ViewportState, viewport::Clip};
 
 use super::{Action, Rows, cells, grid::LineList, label, note, right_cells};
-use crate::studio::preview::Preview;
+use crate::{cli::pack::Warnings, studio::preview::Preview};
+use cs_viewer::package::ProgressSink;
 
 /// The longest time one frame advances the subject by, as in the engine's viewer pane.
 const MAX_STEP: Duration = Duration::from_millis(250);
@@ -53,6 +58,9 @@ pub(crate) struct PreviewPane {
     drag: CameraDrag,
     last_frame: Option<Instant>,
     error: Option<String>,
+    /// The sink of the viewports this pane makes (ENG-164): the warnings of the loads a viewport makes itself, held
+    /// for the window's report and never printed.
+    warnings: Arc<Warnings>,
 }
 
 impl PreviewPane {
@@ -64,7 +72,13 @@ impl PreviewPane {
             drag: CameraDrag::default(),
             last_frame: None,
             error: None,
+            warnings: Arc::default(),
         }
+    }
+
+    /// The warnings the pane's viewports reported since the last call (ENG-164), oldest first.
+    pub(crate) fn take_warnings(&self) -> Vec<String> {
+        self.warnings.take()
     }
 
     /// Shows `subject` of a package the preview worker opened, once it has loaded, drawing the preview shown before
@@ -80,9 +94,29 @@ impl PreviewPane {
             _ => self.previous.take(),
         };
         self.inner = match config {
-            Ok(config) => Inner::Waiting(config, subject),
+            Ok(mut config) => {
+                config.sink = Some(Arc::clone(&self.warnings) as Arc<dyn ProgressSink>);
+                Inner::Waiting(config, subject)
+            }
             Err(error) => Inner::Failed(error),
         };
+    }
+
+    /// Shows `subject` of `config`, the package the viewport shows with assets added (CONV-066): a viewport already
+    /// made takes the new package in place (`Viewport::replace_package`, on its own thread, the camera and the
+    /// renderer kept), and the subject after it; else this is [`Self::open`].
+    pub(crate) fn replace(&mut self, config: Box<ViewportConfig>, subject: Subject) {
+        if let Inner::Ready(viewport) = &mut self.inner
+            && let Some(profile) = config.profile.clone()
+            && viewport
+                .replace_package(Arc::clone(&config.package.resolver), profile)
+                .is_ok()
+        {
+            self.error = None;
+            viewport.set_subject(subject);
+            return;
+        }
+        self.open(Ok(config), subject);
     }
 
     /// Shows another subject of the same package.
@@ -91,6 +125,14 @@ impl PreviewPane {
             Inner::Waiting(_, waiting) => *waiting = subject,
             Inner::Ready(viewport) => viewport.set_subject(subject),
             Inner::Empty | Inner::Failed(_) => {}
+        }
+    }
+
+    /// The pane's viewport, once the window's device made it (never in a headless frame).
+    pub(crate) fn viewport_mut(&mut self) -> Option<&mut Viewport> {
+        match &mut self.inner {
+            Inner::Ready(viewport) => Some(viewport),
+            _ => None,
         }
     }
 
@@ -167,9 +209,11 @@ fn ready<'a>(inner: &'a mut Inner, target: &ViewportTarget<'_>) -> Option<&'a mu
             return None;
         };
         config.target_format = target.format;
+        eprintln!("cs-convert studio: preview viewport: making it");
         *inner = match Viewport::new(target.gpu, *config) {
             Ok(mut viewport) => {
                 viewport.set_subject(subject);
+                eprintln!("cs-convert studio: preview viewport: made, loading");
                 Inner::Ready(Box::new(viewport))
             }
             Err(error) => Inner::Failed(format!("The viewport could not be made: {error}")),
@@ -262,7 +306,11 @@ impl ViewportPane for PreviewPane {
         }
         // Takes the prepared package, starts the subject's load, takes a finished one, or advances the subject shown;
         // the preparation and the load run on the viewport's threads, so it may stay loading for several frames.
+        let before = viewport.state().clone();
         let advanced = viewport.update(step);
+        if *viewport.state() != before {
+            eprintln!("cs-convert studio: preview viewport: {:?}", viewport.state());
+        }
         let drawn = match self.previous.as_mut() {
             Some(previous) if *viewport.state() == ViewportState::Loading => {
                 if previous.resolution() != resolution {
@@ -342,7 +390,8 @@ impl PreviewTab {
         };
     }
 
-    /// The lines listed when a preview shows nothing: why, then the conversion's report lines.
+    /// The lines listed when a preview shows nothing: why, then the conversion's report lines, then the warnings its
+    /// package's load gave.
     #[cfg(test)]
     pub(crate) fn report_lines(&self) -> &[String] {
         &self.report.items
@@ -385,23 +434,27 @@ impl PreviewTab {
         self.current.as_ref()?.clips.as_ref().map(|clips| clips.count)
     }
 
-    /// The note shown with the loaded preview: a layout shown alone (Q-1853), a part shown on a character, or a
-    /// character without clips (Q-1854).
+    /// The note shown with the loaded preview: a layout shown alone (Q-1853), a part shown on a character, a
+    /// character without clips or a subject with nothing to draw (Q-1854), then the warnings its package's load gave
+    /// (ENG-164).
     pub(crate) fn preview_note(&self) -> Option<String> {
-        if let Some(why) = self.current.as_ref()?.alone() {
-            return Some(format!(
+        let preview = self.current.as_ref()?;
+        let mut notes = Vec::new();
+        notes.extend(preview.nothing_to_draw.clone());
+        if let Some(why) = preview.alone() {
+            notes.push(format!(
                 "The layout is shown alone, as the conversion wrote no window registry ({why})"
             ));
+        } else {
+            notes.extend(preview.worn_by.as_deref().map(|character| {
+                format!(
+                    "Shown alone on {character}, the first character file that wears it (its other parts hidden)"
+                )
+            }));
+            notes.extend(self.clips_note().map(str::to_owned));
         }
-        let worn = self.current.as_ref()?.worn_by.as_deref().map(|character| {
-            format!(
-                "Shown alone on {character}, the first character file that wears it (its other parts hidden)"
-            )
-        });
-        match (worn, self.clips_note()) {
-            (Some(worn), Some(clips)) => Some(format!("{worn}. {clips}")),
-            (worn, clips) => worn.or_else(|| clips.map(str::to_owned)),
-        }
+        notes.extend(preview.load_note());
+        (!notes.is_empty()).then(|| notes.join(". "))
     }
 
     /// The note shown beside a character without clips.
@@ -415,6 +468,7 @@ impl PreviewTab {
         self.converting = None;
         self.clip = None;
         self.report.items = preview.report.clone();
+        self.report.items.extend(preview.load_warnings.iter().cloned());
         if let Err(why) = &preview.subject {
             self.report.items.insert(0, why.clone());
         }
@@ -519,6 +573,8 @@ impl PreviewTab {
         let mut loading = false;
         let mut waiting_on = None;
         if let Some(pane) = ui.viewports().get_mut::<PreviewPane>(id) {
+            // ENG-164: what the viewport's own loads warned of goes to the preview's report.
+            self.report.items.extend(pane.take_warnings());
             match self.pending.take() {
                 Some(Pending::Open(config, subject)) => pane.open(config, subject),
                 Some(Pending::Subject(subject)) => pane.set_subject(subject),
@@ -581,7 +637,7 @@ impl PreviewTab {
             note(
                 ui,
                 rows.next(),
-                "Select an index entry or a feature and choose Preview. Effects and front-end screens come later.",
+                "Select an index entry or a feature and choose Preview. Front-end screens come later.",
             );
         }
     }

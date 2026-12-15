@@ -43,6 +43,20 @@ pub(super) fn name<'a>(table: &'a Table, row: &'a Row) -> &'a str {
     }
 }
 
+/// The export's `ITEM.strName` of each item in `ids` that has a row (the first, SVD-115), trimmed (SVD-102).
+pub(crate) fn item_names<'a>(data: &'a ServerData, ids: &BTreeSet<u32>) -> BTreeMap<u32, &'a str> {
+    let table = &data.export.tables["ITEM"];
+    let mut names = BTreeMap::new();
+    for row in &table.rows {
+        if let Ok(id) = u32::try_from(integer(table, row, "Num"))
+            && ids.contains(&id)
+        {
+            names.entry(id).or_insert_with(|| name(table, row));
+        }
+    }
+    names
+}
+
 fn familiar_items(data: &ServerData) -> impl Iterator<Item = (&Table, &Row, u32, u16)> {
     let table = &data.export.tables["ITEM"];
     table.rows.iter().filter_map(move |row| {

@@ -4,10 +4,17 @@ use crate::n3vmesh::{Reader, invalid};
 
 use super::{PartData, check_size, read_bytes};
 
+/// The highest bundle version a reader of the later clients reads (51e §1.11); 1534's is 3.
+pub const MAX_BUNDLE_VERSION: i32 = 6;
+/// The highest common-block version (51e §1.11); 1534's is 3.
+pub const MAX_COMMON_VERSION: u8 = 4;
+/// 51e §1.11: at most this many bytes, all zero, may follow a later bundle's last field.
+pub const MAX_LATER_TAIL: usize = 3;
+
 #[derive(Debug, PartialEq)]
 pub struct FxBundle {
     pub version: i32,
-    /// Lifetime as stored. The stock loader caps it at ten seconds.
+    /// Lifetime as stored. The stock loader caps it at ten seconds unless `long_life` is set.
     pub life: f32,
     pub speed: f32,
     pub depends_on_target_size: bool,
@@ -16,8 +23,23 @@ pub struct FxBundle {
     pub static_flag: bool,
     pub quake_flag: bool,
     pub quake_delay: f32,
+    /// 51e §1.11, bundle version 4: a `u32` and a `u8` whose meaning is not settled (0 when not stored).
+    pub later_4a: u32,
+    pub later_4b: u8,
+    /// 51e §1.11, bundle version 5: the bundle's life is not clamped to ten seconds.
+    pub long_life: bool,
+    /// 51e §1.11, bundle version 6: a `u8` whose meaning is not settled (0 when not stored).
+    pub later_6: u8,
     pub consumed_bytes: usize,
     pub trailing_bytes: usize,
+}
+
+/// 51e §1.11: a stored field whose meaning is not settled, holding something other than 0: where it is (`part` the
+/// part's index among the bundle's parts, `None` for the bundle's own) and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledField {
+    pub part: Option<usize>,
+    pub field: &'static str,
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,6 +79,8 @@ pub struct PartCommon {
     pub fade_in: f32,
     /// Defaults to 0xC7 in common version 1, where alpha_blend is stored separately.
     pub render_flags: u32,
+    /// 51e §1.11, common version 4: a second texture name whose meaning is not settled (empty when not stored).
+    pub texture_2: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,7 +98,7 @@ impl FxBundle {
         check_size(bytes)?;
         let mut r = Reader(bytes);
         let version = r.i32()?;
-        if !(0..=3).contains(&version) {
+        if !(0..=MAX_BUNDLE_VERSION).contains(&version) {
             return Err(invalid("unsupported effect bundle version"));
         }
         let life = r.f32()?;
@@ -102,7 +126,12 @@ impl FxBundle {
         let static_flag = version >= 2 && slots.len() == slot_count && r.bool8()?;
         let quake_flag = version >= 3 && r.bool8()?;
         let quake_delay = if version >= 3 { r.f32()? } else { 0.0 };
-        Ok(Self {
+        // 51e §1.11: each later field follows the lower versions' fields.
+        let later_4a = if version >= 4 { r.u32()? } else { 0 };
+        let later_4b = if version >= 4 { r.byte()? } else { 0 };
+        let long_life = version >= 5 && r.bool8()?;
+        let later_6 = if version >= 6 { r.byte()? } else { 0 };
+        let bundle = Self {
             version,
             life,
             speed,
@@ -111,13 +140,62 @@ impl FxBundle {
             static_flag,
             quake_flag,
             quake_delay,
+            later_4a,
+            later_4b,
+            long_life,
+            later_6,
             consumed_bytes: bytes.len() - r.0.len(),
             trailing_bytes: r.0.len(),
-        })
+        };
+        // 51e §1.11: up to three zero bytes may follow a later bundle's last field; more, or a non-zero one, fail it.
+        // A bundle of 1534's versions alone is read as 1534 reads it (§1.10: the bytes it never reads are left).
+        if bundle.is_later() && (r.0.len() > MAX_LATER_TAIL || r.0.iter().any(|&byte| byte != 0)) {
+            return Err(invalid("effect bundle has bytes after its last field"));
+        }
+        Ok(bundle)
     }
 
+    /// The bundle's life as loaded: clamped to ten seconds unless `long_life` is set (51e §1.2, §1.11).
     pub fn loaded_life(&self) -> f32 {
-        self.life.min(10.0)
+        if self.long_life {
+            self.life
+        } else {
+            self.life.min(10.0)
+        }
+    }
+
+    /// 51e §1.11: whether the bundle or one of its parts has a version only the later clients read.
+    pub fn is_later(&self) -> bool {
+        self.version > 3 || self.parts().any(FxPart::is_later)
+    }
+
+    /// 51e §1.11: the stored fields whose meaning is not settled that hold something other than 0, the bundle's first,
+    /// then each part's in order.
+    pub fn unsettled(&self) -> Vec<UnsettledField> {
+        let bundle = [
+            ("later_4a", self.later_4a != 0),
+            ("later_4b", self.later_4b != 0),
+            ("later_6", self.later_6 != 0),
+        ];
+        let mut fields: Vec<UnsettledField> = bundle
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .map(|(field, _)| UnsettledField { part: None, field })
+            .collect();
+        for (index, part) in self.parts().enumerate() {
+            let common = [("texture_2", !part.common.texture_2.is_empty())];
+            fields.extend(
+                common
+                    .into_iter()
+                    .chain(part.data.unsettled())
+                    .filter(|(_, set)| *set)
+                    .map(|(field, _)| UnsettledField {
+                        part: Some(index),
+                        field,
+                    }),
+            );
+        }
+        fields
     }
 
     pub fn parts(&self) -> impl Iterator<Item = &FxPart> {
@@ -129,6 +207,11 @@ impl FxBundle {
 }
 
 impl FxPart {
+    /// 51e §1.11: whether the part's common block or type block has a version only the later clients read.
+    pub fn is_later(&self) -> bool {
+        self.common.version > 3 || self.data.is_later(self.type_version)
+    }
+
     fn read(r: &mut Reader<'_>, kind: u8) -> io::Result<Self> {
         let start_time = r.f32()?;
         let type_version = r.byte()?;
@@ -146,7 +229,7 @@ impl FxPart {
 impl PartCommon {
     fn read(r: &mut Reader<'_>, kind: u8) -> io::Result<Self> {
         let version = r.byte()?;
-        if !(1..=3).contains(&version) {
+        if !(1..=MAX_COMMON_VERSION).contains(&version) {
             return Err(invalid("unsupported effect common part version"));
         }
         let life = r.f32()?;
@@ -178,6 +261,12 @@ impl PartCommon {
         let fade_out = r.f32()?;
         let fade_in = r.f32()?;
         let render_flags = if version >= 2 { r.u32()? } else { 0xc7 };
+        // 51e §1.11: common version 4's second texture name follows the render flags.
+        let texture_2 = if version >= 4 {
+            r.fixed_name()?
+        } else {
+            String::new()
+        };
         let alpha_blend = if version >= 2 {
             render_flags & 1 != 0
         } else {
@@ -201,9 +290,11 @@ impl PartCommon {
             fade_out,
             fade_in,
             render_flags,
+            texture_2,
         })
     }
 
+    /// The part's life as 1534 loads it: clamped to ten seconds (51e §1.3; from 2145 on it is not, §1.11).
     pub fn loaded_life(&self) -> f32 {
         self.life.min(10.0)
     }

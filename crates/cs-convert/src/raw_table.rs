@@ -25,6 +25,8 @@ use crate::{
 
 mod columns;
 
+/// The namespace of the stock profile's raw tables: each is the table `<NAMESPACE>/<name>`.
+pub(crate) const NAMESPACE: &str = "ko";
 pub(crate) const BASE: &str = "item_org";
 pub(crate) const EXTENSIONS: &str = "item_ext";
 pub(crate) const CREATION: &str = "newchrvalue";
@@ -32,6 +34,43 @@ pub(crate) const SET_PIECES: &str = "ko/set_pieces";
 pub(crate) const SET_BONUSES: &str = "ko/set_bonuses";
 /// CONV-062: the client version a package converted from another client version than 1534 records.
 pub(crate) const CLIENT_VERSION: &str = "ko/client";
+/// CONV-070 (51b §5.6): the later client's hand items that load a skeletal plug, for the character studio.
+pub(crate) const SKELETAL_PLUGS: &str = "ko/skeletal_plugs";
+/// CONV-066 (51e §4): the weapon effects each hand item number's rows name, for the character studio's run only.
+pub(crate) const WEAPON_EFFECTS: &str = "ko/weapon_effects";
+/// 51g §2.6: the base table's stock name.
+const ITEM_BASE_FILE: &str = "data/item_org_us.tbl";
+
+/// 51b §5.6: a hand item whose base row carries the skeletal-plug flag, or one of its variants that overrides its
+/// model (Q-1873): its model number and the `.n3chrplug` that names it, when the client has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkeletalPlug {
+    /// The base row's key.
+    pub(crate) item: u32,
+    /// The item number: the base row's key, or a variant's number (the base row's key + the variant key mod 1000).
+    pub(crate) number: u32,
+    pub(crate) model: u32,
+    pub(crate) plug: Option<String>,
+}
+
+impl SkeletalPlug {
+    /// Whether this is a variant overriding the base row's model, not the base row itself.
+    pub(crate) fn is_variant(&self) -> bool {
+        self.number != self.item
+    }
+}
+
+/// 51b §5.6: the client file of a skeletal plug, named, as a rigid plug is, by the digits of the item's model number
+/// (`item/<digits>.n3chrplug`); a model number of any size gives its digits.
+pub(crate) fn skeletal_plug_file(model: u32) -> String {
+    format!(
+        "item/{}_{:04}_{:02}_{}.n3chrplug",
+        model / 10_000_000,
+        model / 1000 % 10_000,
+        model / 10 % 100,
+        model % 10,
+    )
+}
 
 /// MAP-410: the string id of a set's name.
 pub(crate) fn set_name_id(id: u32) -> String {
@@ -79,6 +118,8 @@ pub(crate) struct Sources {
     /// CONV-061: per table, the 1534 columns the client's version lacks; null in its `ko/` table.
     absent: BTreeMap<&'static str, Vec<usize>>,
     version: crate::version::ClientVersion,
+    /// CONV-070 (51b §5.6): the base table's hand items flagged as skeletal plugs, in a later client's layout.
+    skeletal: Vec<SkeletalPlug>,
 }
 
 impl Sources {
@@ -88,12 +129,10 @@ impl Sources {
             ..Self::default()
         };
         for spec in columns::TABLES {
-            let count = if spec.name == EXTENSIONS {
-                ko_formats::tables::items::EXTENSION_TABLES
-            } else {
-                1
-            };
-            for ext in 0..count {
+            // 51g §1.5.1 (Q-1867): a client's extension tables are the `Item_Ext_N` tables it ships (43 in 1534; 2145
+            // and later add 43 and 44), with no fixed count.
+            let count = if spec.name == EXTENSIONS { u8::MAX } else { 0 };
+            for ext in 0..=count {
                 let file = spec.path(ext);
                 let loaded = index.open(&file).and_then(Table::read).and_then(|table| {
                     if table.columns.len() != spec.column_count() {
@@ -142,6 +181,14 @@ impl Sources {
                 }
             }
         }
+        sources.skeletal = skeletal_plugs(index, sources.table(BASE));
+        let variants = skeletal_variants(
+            index,
+            sources.table(BASE),
+            sources.extensions(),
+            &sources.skeletal,
+        );
+        sources.skeletal.extend(variants);
         sources
     }
 
@@ -159,6 +206,12 @@ impl Sources {
         Some(&self.tables.get(name)?.first()?.1)
     }
 
+    /// CONV-070 (51b §5.6): the base table's hand items that load a skeletal plug, then their variants that override
+    /// the model (Q-1873); empty but for a later client.
+    pub(crate) fn skeletal(&self) -> &[SkeletalPlug] {
+        &self.skeletal
+    }
+
     pub(crate) fn extensions(&self) -> &[(u8, Table)] {
         self.tables.get(EXTENSIONS).map_or(&[], Vec::as_slice)
     }
@@ -168,7 +221,7 @@ impl Sources {
             let Some(tables) = self.tables.get(spec.name) else {
                 continue;
             };
-            let name = format!("ko/{}", spec.name);
+            let name = format!("{NAMESPACE}/{}", spec.name);
             let (assets, counts) = self.convert(spec, &name, tables)?;
             package.add(assets)?;
             for (ext, _) in tables {
@@ -178,7 +231,39 @@ impl Sources {
         }
         self.write_set_pieces(package)?;
         self.write_set_bonuses(package)?;
+        self.write_skeletal_plugs(package)?;
         self.write_client_version(package)
+    }
+
+    /// CONV-070 (51b §5.6): `ko/skeletal_plugs`, a row per item number that loads a skeletal plug (`id`): each flagged
+    /// base row and each of its variants that overrides the model (Q-1873), with its base row's key (`base`), its model
+    /// number and the client's `.n3chrplug` for it (empty when the client has none). A variant of key 0 is the base
+    /// row's number and takes its row. Written for a later client whose base table has the flag only.
+    fn write_skeletal_plugs(&self, package: &mut Package) -> FormatResult<()> {
+        let by_number: BTreeMap<u32, &SkeletalPlug> =
+            self.skeletal.iter().map(|plug| (plug.number, plug)).collect();
+        let rows = by_number
+            .values()
+            .map(|plug| {
+                toml::Value::Table(toml::Table::from_iter([
+                    ("id".to_owned(), i64::from(plug.number).into()),
+                    ("base".to_owned(), i64::from(plug.item).into()),
+                    ("model".to_owned(), i64::from(plug.model).into()),
+                    ("plug".to_owned(), plug.plug.clone().unwrap_or_default().into()),
+                ]))
+            })
+            .collect();
+        self.write_client_table(
+            package,
+            SKELETAL_PLUGS,
+            vec![
+                Definition::scalar("id", "u32", true),
+                Definition::scalar("base", "u32", false),
+                Definition::scalar("model", "u32", false),
+                Definition::scalar("plug", "string", false),
+            ],
+            rows,
+        )
     }
 
     /// CONV-062: `ko/client`, one row (`id` 1) naming the client version, for a client of another version than 1534.
@@ -294,31 +379,7 @@ impl Sources {
         columns: Vec<Definition>,
         rows: Vec<toml::Value>,
     ) -> FormatResult<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let schema = ValidatedAsset::toml(
-            &cs_profile::schema_file_id(name),
-            AssetKind::Profile,
-            Role::Client,
-            &Definitions { column: columns },
-        )?;
-        let source = ValidatedAsset::toml(
-            &format!("tables/{name}.toml"),
-            AssetKind::Table,
-            Role::Client,
-            &toml::Table::from_iter([("row".to_owned(), toml::Value::Array(rows))]),
-        )?;
-        compile(
-            schema.asset().id.as_str(),
-            &schema.asset().bytes,
-            source.asset().id.as_str(),
-            &source.asset().bytes,
-            &NoResolver,
-            &SourceOptions::default(),
-        )
-        .map_err(|errors| format!("{name}: {errors:?}"))?;
-        package.add(vec![schema, source])
+        package.add(client_table(name, columns, rows)?)
     }
 
     fn convert(
@@ -487,6 +548,94 @@ fn type_name(ty: Column) -> &'static str {
 #[derive(Serialize)]
 struct Definitions {
     column: Vec<Definition>,
+}
+
+/// 51b §5.6: the hand items (wear position 0 to 4, column 13) of the base table `base` whose skeletal-plug flag
+/// (`version::SKELETAL_PLUG`, a later column) is not zero, each with the `.n3chrplug` of its model when the client has
+/// one. Empty for a client whose base table has no such column.
+fn skeletal_plugs(index: &ClientIndex, base: Option<&Table>) -> Vec<SkeletalPlug> {
+    let (Some(flags), Some(base)) = (
+        index.later_column(ITEM_BASE_FILE, crate::version::SKELETAL_PLUG),
+        base,
+    ) else {
+        return Vec::new();
+    };
+    flags
+        .iter()
+        .filter(|(_, flag)| **flag != 0)
+        .filter_map(|(key, _)| {
+            let row = base.rows.get(key)?;
+            let (Some(Cell::U32(model)), Some(Cell::U8(wear))) = (row.get(6), row.get(12)) else {
+                return None;
+            };
+            (*wear <= 4).then(|| {
+                let file = skeletal_plug_file(*model);
+                SkeletalPlug {
+                    item: *key,
+                    number: *key,
+                    model: *model,
+                    plug: index.lookup(&file).map(|found| found.key().to_owned()),
+                }
+            })
+        })
+        .collect()
+}
+
+/// 51b §5.6 (Q-1873): the variants of the flagged items `flagged` that override the model. The flag is the base row's,
+/// so such a variant stays a skeletal plug: of the `.n3chrplug` that names its own model, none meaning nothing drawn
+/// (Q-1867). A base row of number B reaches the keys k of its extension table with k ÷ 1000 = B ÷ 10⁹ (51g §1.5.1),
+/// each as the number B + k mod 1000. A costume row (column 8 = 8) names no hand model and is not one.
+fn skeletal_variants(
+    index: &ClientIndex,
+    base: Option<&Table>,
+    extensions: &[(u8, Table)],
+    flagged: &[SkeletalPlug],
+) -> Vec<SkeletalPlug> {
+    use ko_formats::tables::items::{ItemBaseTable, ItemExtensionTable};
+
+    let Some(Ok(base)) = base
+        .filter(|_| !flagged.is_empty())
+        .map(ItemBaseTable::from_table)
+    else {
+        return Vec::new();
+    };
+    let shipped: BTreeSet<u8> = extensions.iter().map(|(set, _)| *set).collect();
+    let mut by_table: BTreeMap<u8, Vec<u32>> = BTreeMap::new();
+    for row in base.kept_rows() {
+        if flagged.iter().any(|plug| plug.item == row.item_id)
+            && let Some(table) = crate::items::base_table(row, &shipped)
+        {
+            by_table.entry(table).or_default().push(row.item_id);
+        }
+    }
+    let mut variants = Vec::new();
+    for (set, table) in extensions {
+        let Some(items) = by_table.get(set) else {
+            continue;
+        };
+        let Ok(table) = ItemExtensionTable::from_table(table) else {
+            continue;
+        };
+        for row in table
+            .rows
+            .iter()
+            .filter(|row| row.model_resource != 0 && row.variant_kind != 8)
+        {
+            for &item in items {
+                if row.extension_id / 1000 != item / 1_000_000_000 {
+                    continue;
+                }
+                let file = skeletal_plug_file(row.model_resource);
+                variants.push(SkeletalPlug {
+                    item,
+                    number: item + row.extension_id % 1000,
+                    model: row.model_resource,
+                    plug: index.lookup(&file).map(|found| found.key().to_owned()),
+                });
+            }
+        }
+    }
+    variants
 }
 
 #[derive(Serialize)]
@@ -659,6 +808,65 @@ pub(crate) fn source_value(value: toml::Value) -> FormatResult<InputValue> {
         ),
         Value::Datetime(_) | Value::Table(_) => return Err("unsupported table cell value".into()),
     })
+}
+
+/// CONV-066 (51e §4): `ko/weapon_effects`, for the character studio's run: a row per hand item number (`id`) whose
+/// extension row names a weapon effect, with the glow 51e §4 chooses (`glow`) and the extension row's effect
+/// (`extension`). Its schema and source; none when no row names one.
+pub(crate) fn weapon_effects(named: &[crate::glow::NamedEffect]) -> FormatResult<Vec<ValidatedAsset>> {
+    let rows = named
+        .iter()
+        .map(|effect| {
+            toml::Value::Table(toml::Table::from_iter([
+                ("id".to_owned(), i64::from(effect.item).into()),
+                ("glow".to_owned(), i64::from(effect.glow).into()),
+                ("extension".to_owned(), i64::from(effect.extension).into()),
+            ]))
+        })
+        .collect();
+    client_table(
+        WEAPON_EFFECTS,
+        vec![
+            Definition::scalar("id", "u32", true),
+            Definition::scalar("glow", "u32", false),
+            Definition::scalar("extension", "u32", false),
+        ],
+        rows,
+    )
+}
+
+/// A client table `name` of `columns` with `rows`: its schema and its source, compiled to check them; none when it has
+/// no rows.
+fn client_table(
+    name: &str,
+    columns: Vec<Definition>,
+    rows: Vec<toml::Value>,
+) -> FormatResult<Vec<ValidatedAsset>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let schema = ValidatedAsset::toml(
+        &cs_profile::schema_file_id(name),
+        AssetKind::Profile,
+        Role::Client,
+        &Definitions { column: columns },
+    )?;
+    let source = ValidatedAsset::toml(
+        &format!("tables/{name}.toml"),
+        AssetKind::Table,
+        Role::Client,
+        &toml::Table::from_iter([("row".to_owned(), toml::Value::Array(rows))]),
+    )?;
+    compile(
+        schema.asset().id.as_str(),
+        &schema.asset().bytes,
+        source.asset().id.as_str(),
+        &source.asset().bytes,
+        &NoResolver,
+        &SourceOptions::default(),
+    )
+    .map_err(|errors| format!("{name}: {errors:?}"))?;
+    Ok(vec![schema, source])
 }
 
 #[cfg(test)]

@@ -76,26 +76,7 @@ impl Character {
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
         let mut input = Cursor::new(bytes)?;
-        let mut character = Self {
-            name: input.name()?,
-            position: input.floats()?,
-            rotation: input.floats()?,
-            scale: input.floats()?,
-            position_keys: Track::read(&mut input)?,
-            rotation_keys: Track::read(&mut input)?,
-            scale_keys: Track::read(&mut input)?,
-            collision_volume: input.path()?,
-            climb_volume: input.path()?,
-            skeleton: input.path()?,
-            parts: slots(&mut input)?,
-            plugs: slots(&mut input)?,
-            animation: input.path()?,
-            split_starts: [input.i32()?, input.i32()?],
-            split_ends: [input.i32()?, input.i32()?],
-            effect_plug: String::new(),
-            collision_skin: String::new(),
-            unread_tail_bytes: 0,
-        };
+        let mut character = Self::head(&mut input)?;
         if input.remaining().is_empty() {
             return Ok(character);
         }
@@ -111,6 +92,39 @@ impl Character {
             input.finish()?;
         }
         Ok(character)
+    }
+
+    /// A skeletal plug's inner character (51b §5.6): read through its split ranges; what follows (a copy of the plug
+    /// record) is not read, and its length is `unread_tail_bytes`, counted in the report (Q-1873).
+    pub fn from_slice_head(bytes: &[u8]) -> Result<Self> {
+        let mut input = Cursor::new(bytes)?;
+        let mut character = Self::head(&mut input)?;
+        character.unread_tail_bytes = input.remaining().len();
+        Ok(character)
+    }
+
+    /// 51b §1.2 up to the split ranges.
+    fn head(input: &mut Cursor<'_>) -> Result<Self> {
+        Ok(Self {
+            name: input.name()?,
+            position: input.floats()?,
+            rotation: input.floats()?,
+            scale: input.floats()?,
+            position_keys: Track::read(input)?,
+            rotation_keys: Track::read(input)?,
+            scale_keys: Track::read(input)?,
+            collision_volume: input.path()?,
+            climb_volume: input.path()?,
+            skeleton: input.path()?,
+            parts: slots(input)?,
+            plugs: slots(input)?,
+            animation: input.path()?,
+            split_starts: [input.i32()?, input.i32()?],
+            split_ends: [input.i32()?, input.i32()?],
+            effect_plug: String::new(),
+            collision_skin: String::new(),
+            unread_tail_bytes: 0,
+        })
     }
 }
 

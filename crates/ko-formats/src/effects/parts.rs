@@ -34,6 +34,13 @@ pub struct Particle {
     pub growth: [f32; 2],
     pub no_distance_thinning: bool,
     pub upright: bool,
+    /// 51e §1.11, type version 8: a `u8` and three `u32` whose meaning is not settled (0 when not stored).
+    pub later_8: (u8, [u32; 3]),
+    /// 51e §1.11, type version 9: the distances distance thinning runs between; 0 keeps 10 and 30 m.
+    pub thin_near: f32,
+    pub thin_far: f32,
+    /// 51e §1.11, type version 10: a `u32` and a `u8` whose meaning is not settled (0 when not stored).
+    pub later_10: (u32, u8),
 }
 
 #[derive(Debug, PartialEq)]
@@ -63,6 +70,8 @@ pub struct Billboard {
     pub orientation: Option<[f32; 16]>,
     pub on_screen: bool,
     pub turning: bool,
+    /// 51e §1.11, type version 8: a `u8` and three `u32` whose meaning is not settled (0 when not stored).
+    pub later_8: (u8, [u32; 3]),
 }
 
 #[derive(Debug, PartialEq)]
@@ -80,6 +89,8 @@ pub struct Mesh {
     pub loop_shape: bool,
     pub face_camera: bool,
     pub blink_fade: bool,
+    /// 51e §1.11, type version 9: a second shape name whose meaning is not settled (empty when not stored).
+    pub shape_2: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,16 +102,43 @@ pub struct GroundBoard {
     pub loop_frames: bool,
     pub lift: f32,
     pub on_objects: bool,
+    /// 51e §1.11, type version 3: a `u8` whose meaning is not settled (0 when not stored).
+    pub later_3: u8,
 }
 
 impl PartData {
     pub(super) fn read(r: &mut Reader<'_>, kind: u8, version: u8) -> io::Result<Self> {
         match (kind, version) {
-            (1, 3..=7) => Particle::read(r, version).map(Self::Particle),
-            (2, 0..=7) => Billboard::read(r, version).map(Self::Billboard),
-            (3, 1..=8) => Mesh::read(r, version).map(Self::Mesh),
-            (4, 0..=2) => GroundBoard::read(r, version).map(Self::GroundBoard),
+            // 51e §1.4–1.7 and, above 1534's, §1.11.
+            (1, 3..=10) => Particle::read(r, version).map(Self::Particle),
+            (2, 0..=8) => Billboard::read(r, version).map(Self::Billboard),
+            (3, 1..=9) => Mesh::read(r, version).map(Self::Mesh),
+            (4, 0..=3) => GroundBoard::read(r, version).map(Self::GroundBoard),
             _ => Err(invalid("unsupported effect part type version")),
+        }
+    }
+
+    /// 51e §1.11: whether type version `version` is one only the later clients read.
+    pub(super) fn is_later(&self, version: u8) -> bool {
+        match self {
+            Self::Particle(_) => version > 7,
+            Self::Billboard(_) => version > 7,
+            Self::Mesh(_) => version > 8,
+            Self::GroundBoard(_) => version > 2,
+        }
+    }
+
+    /// 51e §1.11: the type block's fields whose meaning is not settled, each with whether it holds anything but 0.
+    pub(super) fn unsettled(&self) -> Vec<(&'static str, bool)> {
+        let later_8 = |(byte, words): (u8, [u32; 3])| byte != 0 || words.iter().any(|&word| word != 0);
+        match self {
+            Self::Particle(p) => vec![
+                ("later_8", later_8(p.later_8)),
+                ("later_10", p.later_10 != (0, 0)),
+            ],
+            Self::Billboard(b) => vec![("later_8", later_8(b.later_8))],
+            Self::Mesh(m) => vec![("shape_2", !m.shape_2.is_empty())],
+            Self::GroundBoard(g) => vec![("later_3", g.later_3 != 0)],
         }
     }
 
@@ -113,6 +151,11 @@ impl PartData {
             Self::Billboard(_) | Self::GroundBoard(_) => None,
         }
     }
+}
+
+/// 51e §1.11: the `u8` and three `u32` of a particle's or billboard's type version 8.
+fn later_8(r: &mut Reader<'_>) -> io::Result<(u8, [u32; 3])> {
+    Ok((r.byte()?, [r.u32()?, r.u32()?, r.u32()?]))
 }
 
 impl Particle {
@@ -176,6 +219,14 @@ impl Particle {
             growth: if version >= 5 { r.floats()? } else { [0.0; 2] },
             no_distance_thinning: version >= 6 && r.bool8()?,
             upright: version >= 7 && r.bool8()?,
+            later_8: if version >= 8 { later_8(r)? } else { (0, [0; 3]) },
+            thin_near: if version >= 9 { r.f32()? } else { 0.0 },
+            thin_far: if version >= 9 { r.f32()? } else { 0.0 },
+            later_10: if version >= 10 {
+                (r.u32()?, r.byte()?)
+            } else {
+                (0, 0)
+            },
         })
     }
 }
@@ -194,6 +245,7 @@ impl Billboard {
             orientation: (version >= 5).then(|| r.floats()).transpose()?,
             on_screen: version >= 6 && r.bool8()?,
             turning: version >= 7 && r.bool8()?,
+            later_8: if version >= 8 { later_8(r)? } else { (0, [0; 3]) },
         })
     }
 }
@@ -213,6 +265,11 @@ impl Mesh {
             loop_shape: version >= 6 && r.bool8()?,
             face_camera: version >= 7 && r.bool8()?,
             blink_fade: version >= 8 && r.bool8()?,
+            shape_2: if version >= 9 {
+                r.fixed_name()?
+            } else {
+                String::new()
+            },
         })
     }
 }
@@ -227,6 +284,7 @@ impl GroundBoard {
             loop_frames: r.bool8()?,
             lift: if version >= 1 { r.f32()? } else { 0.0 },
             on_objects: version >= 2 && r.bool8()?,
+            later_3: if version >= 3 { r.byte()? } else { 0 },
         })
     }
 }

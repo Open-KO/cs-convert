@@ -5,6 +5,7 @@
 //! path it is given, and refuses either inside a source.
 
 mod catalogue;
+pub mod character;
 mod check;
 mod choices;
 pub(crate) mod detect;
@@ -73,6 +74,44 @@ impl Workspace {
     /// The folder recipes are saved in by default.
     pub fn recipes_dir(&self) -> PathBuf {
         self.dir.join("recipes")
+    }
+
+    /// The folder looks are saved in by default (CONV-067).
+    pub fn looks_dir(&self) -> PathBuf {
+        self.dir.join("looks")
+    }
+
+    /// The studio's settings, from `settings.toml` in the workspace; the defaults when it is missing or unreadable.
+    pub fn settings(&self) -> Settings {
+        Settings::read(&self.dir)
+    }
+
+    /// Saves the studio's settings to `settings.toml` in the workspace.
+    pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        let text =
+            toml::to_string(settings).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        fs::write(self.dir.join(SETTINGS), text)
+    }
+}
+
+/// The studio's settings file in the workspace.
+pub const SETTINGS: &str = "settings.toml";
+
+/// The studio's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    /// The Blender program the character export saves its `.blend` with (CONV-068).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blender: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The settings of the workspace folder `dir`, without creating it; the defaults when there are none.
+    pub fn read(dir: &Path) -> Self {
+        fs::read_to_string(dir.join(SETTINGS))
+            .ok()
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -451,6 +490,12 @@ impl Studio {
 }
 
 /// A source's path made canonical, for [`Studio::add_resolved_source`]; run off the window's thread (CONV-050).
+/// `count` with its noun: `one` for 1, `many` for any other count ("1 file", "2 files"). Every count the studio
+/// says goes through it.
+pub(crate) fn counted(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 pub fn resolve_source_path(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }

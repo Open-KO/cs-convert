@@ -4,7 +4,7 @@
 //! kinds. The scope is internal: `convert` has no option for it.
 //!
 //! S1 previews a layout window, the whole HUD, a model, a character with a clip, and a zone from its start position
-//! (CONV-059). Effects and front-end screens come later.
+//! (CONV-059). S2 adds an effect bundle, played in a loop; front-end screens come later.
 
 use std::{
     ffi::OsString,
@@ -21,7 +21,7 @@ use std::{
 
 use cs_engine::assets::RuntimeProfile;
 use cs_render::wgpu;
-use cs_viewer::ViewportConfig;
+use cs_viewer::{ViewportConfig, package::ProgressSink};
 
 use cs_formats::layout::registry::{self as windows, WindowLayout};
 use cs_profile::engine::hud::WindowRole;
@@ -33,6 +33,7 @@ use super::{Entry, Source, SourceKind, Studio, Workspace};
 mod clips;
 mod part;
 use crate::{
+    cli::pack::Warnings,
     plugin::Registry,
     sharing::{Gate, Sharing, limit_beside_preview},
 };
@@ -56,6 +57,10 @@ const ZONE_KINDS: &[&str] = &[
     "n3sky",
 ];
 
+/// An effect bundle with the effect shapes, their meshes and the textures its parts draw (51e §1.1). A bundle names
+/// no sound: the effect table gives an effect its sound, and an effect previewed alone plays none.
+const EFFECT_KINDS: &[&str] = &["fxb", "n3shape", "n3pmesh", "texture"];
+
 /// What a preview shows, before its package exists: what the converted package is then asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewSubject {
@@ -75,6 +80,8 @@ pub enum PreviewSubject {
     Character { character: String, clip: Option<usize> },
     /// A zone of the converted zones table, from its start camera; `None` is the table's first zone.
     Zone { id: Option<u32> },
+    /// An effect bundle asset, started again each time it ends.
+    Effect { asset: String },
 }
 
 /// Which files a preview converts, within its kinds (Q-1816).
@@ -182,8 +189,24 @@ impl PreviewRequest {
                 )
             }
             format if format == crate::zone::KIND => Self::zone(client, title("Zones of")),
-            "fxb" | "n3fxplug" | "effects" => {
-                return Err(no("Effect previews are not available yet."));
+            "fxb" => request(
+                title("Effect"),
+                EFFECT_KINDS,
+                PreviewSubject::Effect { asset: asset()? },
+            ),
+            // The viewport plays an effect bundle at a point; a plug places bundles on a character's joints.
+            "n3fxplug" => {
+                return Err(no(format!(
+                    "{} places effects on a character's joints and has no preview of its own: preview an effect \
+                     bundle (.fxb) it names.",
+                    entry.name
+                )));
+            }
+            "effects" => {
+                return Err(no(format!(
+                    "{} is the effect table and has no preview of its own: preview an effect bundle (.fxb) it names.",
+                    entry.name
+                )));
             }
             _ => return Err(no(format!("{} has no preview.", entry.name))),
         })
@@ -250,11 +273,17 @@ impl PreviewRequest {
                 entries: [path.clone()].into(),
                 hud: false,
                 context,
+                files_only: false,
+                front: false,
+                glows: Default::default(),
             }),
             PreviewScope::Hud => Some(crate::pipeline::Scope {
                 entries: Default::default(),
                 hud: true,
                 context,
+                files_only: false,
+                front: false,
+                glows: Default::default(),
             }),
         }
     }
@@ -284,14 +313,21 @@ pub struct Preview {
     pub subject: Result<Subject, String>,
     /// The conversion's exit code (CONV-004).
     pub code: u8,
-    /// The run's errors from `report.json`, and anything it printed on failure.
+    /// The run's errors from `report.json`, and anything it printed on failure. When the subject is not shown, also
+    /// its warnings and missing references, those of the preview's own files first (see `not_shown`).
     pub report: Vec<String>,
+    /// The warnings the engine gave as it opened the package for the viewport (ENG-164), in its order and wording;
+    /// a missing required string, for one. They are listed with the report lines, noted on the status line when they
+    /// matter to what is shown ([`Preview::noted_load_warnings`]), and never printed.
+    pub load_warnings: Vec<String>,
     /// A character's clips, and why it has none (Q-1854); `None` for other subjects.
     pub clips: Option<CharacterClips>,
     /// A layout shown alone, through a preview-only one-window registry (Q-1853); [`Preview::alone`] says why.
     pub shown_alone: bool,
     /// For a part or plug, the character file it is shown on.
     pub worn_by: Option<String>,
+    /// Why the subject shown has nothing to draw, when it loads but draws nothing: an effect without parts.
+    pub nothing_to_draw: Option<String>,
 }
 
 impl Preview {
@@ -304,6 +340,138 @@ impl Preview {
     /// Whether the preview has something to show.
     pub fn shown(&self) -> bool {
         self.package.is_some() && self.subject.is_ok()
+    }
+
+    /// Whether the viewport draws text for this preview: a layout or the HUD. Only these show a missing string.
+    fn draws_text(&self) -> bool {
+        matches!(
+            self.subject,
+            Ok(Subject::LayoutWindow { .. } | Subject::HudSet { .. })
+        )
+    }
+
+    /// The warnings the package's load gave (ENG-164) that matter to what is shown. A preview package carries only
+    /// its subject, so it never has the client's strings: a missing required string is listed in the report but
+    /// noted only for a preview that draws text.
+    pub fn noted_load_warnings(&self) -> impl Iterator<Item = &str> {
+        let draws_text = self.draws_text();
+        self.load_warnings
+            .iter()
+            .map(String::as_str)
+            .filter(move |warning| draws_text || !warning.contains(": missing string "))
+    }
+
+    /// The note on the warnings the package's load gave (ENG-164) that matter to what is shown: how many, and the
+    /// first.
+    pub fn load_note(&self) -> Option<String> {
+        let mut noted = self.noted_load_warnings();
+        let first = noted.next()?;
+        let first = first.strip_prefix("warning: ").unwrap_or(first);
+        Some(match 1 + noted.count() {
+            1 => format!("Opening the package gave a warning: {first}"),
+            count => format!("Opening the package gave {count} warnings, the first: {first}"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod load_note_tests {
+    use super::*;
+
+    fn preview(subject: Result<Subject, String>, load_warnings: &[&str]) -> Preview {
+        Preview {
+            title: "t".into(),
+            package: None,
+            subject,
+            code: 0,
+            report: Vec::new(),
+            load_warnings: load_warnings.iter().map(|line| (*line).to_owned()).collect(),
+            clips: None,
+            shown_alone: false,
+            worn_by: None,
+            nothing_to_draw: None,
+        }
+    }
+
+    const MISSING: &str =
+        "warning: strings/ui.toml: missing string ui.ok (STR-001): the client shows [ui.ok]";
+    const OTHER: &str = "warning: textures/a.toml: something else";
+
+    #[test]
+    fn eng_164_a_missing_string_is_noted_only_where_text_is_drawn() {
+        let hud = Subject::HudSet {
+            set: None,
+            ui_scale: None,
+        };
+        let noted = preview(Ok(hud), &[MISSING]);
+        assert_eq!(
+            noted.load_note().as_deref(),
+            Some(
+                "Opening the package gave a warning: strings/ui.toml: missing string ui.ok (STR-001): the client shows [ui.ok]"
+            )
+        );
+        let not_shown = preview(Err("none".into()), &[MISSING]);
+        assert_eq!(not_shown.load_note(), None);
+        let other = preview(Err("none".into()), &[MISSING, OTHER, OTHER]);
+        assert_eq!(
+            other.load_note().as_deref(),
+            Some("Opening the package gave 2 warnings, the first: textures/a.toml: something else")
+        );
+    }
+}
+
+#[cfg(test)]
+mod not_shown_tests {
+    use super::*;
+
+    fn summary(warnings: &[&str], missing: &[&str]) -> ReportSummary {
+        let lines = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+        ReportSummary {
+            warnings: lines(warnings),
+            missing_references: lines(missing),
+            ..ReportSummary::default()
+        }
+    }
+
+    const WHY: &str = "The conversion did not write demo/a.cschr: see its report lines.";
+
+    /// CONV-056: a subject that is not shown lists every entry of the report, warnings and missing references
+    /// included, its own file's first, and its reason names the first of them.
+    #[test]
+    fn conv_056_a_subject_not_shown_lists_the_report_its_own_entries_first() {
+        let summary = summary(
+            &["demo/b.n3pmesh: known defect: b", "Demo/A.n3chr: known defect: a"],
+            &["demo/a.n3chr: Demo\\A.N3Joint: not indexed"],
+        );
+        let errors = ["demo/c.dxt: read: c".to_owned()];
+        let (why, lines) = not_shown(WHY.into(), &errors, &summary, &["demo/a.n3chr".into()]);
+        assert_eq!(
+            why,
+            "The conversion did not write demo/a.cschr (Demo/A.n3chr: known defect: a): see its report lines."
+        );
+        assert_eq!(
+            lines,
+            [
+                "Demo/A.n3chr: known defect: a",
+                "demo/a.n3chr: Demo\\A.N3Joint: not indexed",
+                "demo/c.dxt: read: c",
+                "demo/b.n3pmesh: known defect: b",
+            ]
+        );
+        // No entry of its own file: every entry is listed, and the reason points to them.
+        let (why, lines) = not_shown(WHY.into(), &errors, &summary, &["demo/d.n3chr".into()]);
+        assert_eq!(why, WHY);
+        assert_eq!(lines.len(), 4);
+        // A file whose name only begins with the entry's is not the entry's.
+        let (why, _) = not_shown(WHY.into(), &[], &summary, &["demo/a.n3".into()]);
+        assert_eq!(why, WHY);
+        // A report with no entry says so.
+        let (why, lines) = not_shown(WHY.into(), &[], &ReportSummary::default(), &[]);
+        assert_eq!(
+            why,
+            "The conversion did not write demo/a.cschr: its report has no entry."
+        );
+        assert!(lines.is_empty());
     }
 }
 
@@ -362,9 +530,16 @@ pub(crate) fn convert_shared(
         subject: Err(line.clone()),
         code: 1,
         report: vec![line],
+        load_warnings: Vec::new(),
         clips: None,
         shown_alone: false,
         worn_by: None,
+        nothing_to_draw: None,
+    };
+    // The client files the preview is of: its entry, and the character a part is worn by.
+    let mut own_files: Vec<String> = match &request.scope {
+        PreviewScope::Entry(entry) => vec![entry.clone()],
+        _ => Vec::new(),
     };
     // A part or plug converts with a character that wears it, and is shown alone on it.
     let mut worn_by = None;
@@ -389,6 +564,7 @@ pub(crate) fn convert_shared(
                 },
                 ..request.clone()
             };
+            own_files.push(wearer.path.clone());
             worn_by = Some(wearer.path);
             &worn
         }
@@ -405,7 +581,7 @@ pub(crate) fn convert_shared(
         sharing,
     );
     let summary = read_report(&out.join("report.json")).unwrap_or_default();
-    let mut report = summary.errors;
+    let mut report = summary.errors.clone();
     let code = match result {
         Ok(code) => code,
         Err((code, error)) => {
@@ -434,6 +610,11 @@ pub(crate) fn convert_shared(
         Some(package) if code != 2 => resolve(package, &request.subject),
         _ => Err("The conversion wrote no package: see its report lines.".to_owned()),
     };
+    let subject = subject.map_err(|why| {
+        let (why, lines) = not_shown(why, &report, &summary, &own_files);
+        report = lines;
+        why
+    });
     let clips = match (&package, &subject) {
         (Some(package), Ok(Subject::Character(look))) => Some(
             clips::read(package, look.character.as_str(), &summary.warnings).unwrap_or_else(|why| {
@@ -445,16 +626,32 @@ pub(crate) fn convert_shared(
         ),
         _ => None,
     };
+    let nothing_to_draw = match (&package, &subject) {
+        (Some(package), Ok(Subject::Effect(id))) => effect_without_parts(package, id.as_str()),
+        _ => None,
+    };
     Preview {
         title: request.title.clone(),
         package,
         subject,
         code,
         report,
+        load_warnings: Vec::new(),
         clips,
         shown_alone,
         worn_by,
+        nothing_to_draw,
     }
+}
+
+/// CONV-056 (Q-1854): why the converted effect `id` has nothing to draw: it has no parts. `None` when it has parts, or
+/// when it does not read (the viewport's load then names why).
+fn effect_without_parts(package: &Path, id: &str) -> Option<String> {
+    let effect = cs_formats::effect::read(&fs::read(package.join(id)).ok()?).ok()?;
+    effect
+        .parts
+        .is_empty()
+        .then(|| "The effect has no parts: it has nothing to draw".to_owned())
 }
 
 /// CONV-056 (Q-1853): the report line that says why a run wrote no window registry, or a pointer to the report.
@@ -463,6 +660,45 @@ fn no_registry_reason(report: &[String]) -> &str {
         .iter()
         .find(|line| line.contains(crate::layout::NO_REGISTRY))
         .map_or("see its report lines", String::as_str)
+}
+
+/// The tail of a reason that leaves the cause to the report lines.
+const SEE_REPORT: &str = ": see its report lines.";
+
+/// CONV-056: what a preview whose subject is not shown says, and the report lines it lists. A preview converts its
+/// subject and what that refers to, so every entry of its report (errors, then warnings, then missing references,
+/// after `errors`'s other lines) concerns them, and all are listed: the cause is never left in `report.json` alone.
+/// The entries of the preview's own files (`own_files`, client-relative) come first, and the first of them is named in
+/// the reason. A report with no entry at all is said to have none.
+fn not_shown(
+    why: String,
+    errors: &[String],
+    summary: &ReportSummary,
+    own_files: &[String],
+) -> (String, Vec<String>) {
+    let own = |line: &str| {
+        own_files.iter().any(|file| {
+            line.get(..file.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(file))
+                && line[file.len()..].starts_with(": ")
+        })
+    };
+    let mut lines: Vec<String> = errors
+        .iter()
+        .chain(&summary.warnings)
+        .chain(&summary.missing_references)
+        .cloned()
+        .collect();
+    lines.sort_by_key(|line| !own(line));
+    let Some(head) = why.strip_suffix(SEE_REPORT) else {
+        return (why, lines);
+    };
+    let why = match lines.first() {
+        Some(first) if own(first) => format!("{head} ({first}){SEE_REPORT}"),
+        Some(_) => why,
+        None => format!("{head}: its report has no entry."),
+    };
+    (why, lines)
 }
 
 /// CONV-056 (Q-1853): gives a preview package that has no window registry a preview-only one: one window, named after
@@ -614,6 +850,14 @@ pub fn resolve(package: &Path, subject: &PreviewSubject) -> Result<Subject, Stri
         PreviewSubject::Part { character: None, .. } => {
             return Err("No character to show the part on was found.".to_owned());
         }
+        PreviewSubject::Effect { asset: id } => {
+            if !package.join(id).is_file() {
+                return Err(format!(
+                    "The conversion did not write {id}: see its report lines."
+                ));
+            }
+            Subject::Effect(asset(id)?)
+        }
         PreviewSubject::Zone { id } => {
             let zones = zone_ids(package)?;
             let id = match id {
@@ -713,7 +957,15 @@ pub struct PreviewWorker {
     current: Option<(u64, Arc<AtomicBool>)>,
     next: u64,
     handle: Option<JoinHandle<()>>,
+    /// The step the worker is at, for the window's status line (CONV-056, Q-1854).
+    step: Arc<std::sync::Mutex<&'static str>>,
 }
+
+/// The worker's steps, as the status line names them.
+const IDLE: &str = "waiting for a request";
+const CONVERTING: &str = "converting the files";
+const OPENING: &str = "opening the converted package for the viewport";
+const CLEARING: &str = "removing older preview folders";
 
 impl PreviewWorker {
     /// Starts the worker on `workspace`. Preview folders a previous window left are removed first. While a preview
@@ -733,6 +985,8 @@ impl PreviewWorker {
     ) -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, results) = mpsc::channel();
+        let step = Arc::new(std::sync::Mutex::new(IDLE));
+        let worker_step = Arc::clone(&step);
         let handle = std::thread::Builder::new()
             .name("cs-convert preview".into())
             .spawn(move || {
@@ -749,15 +1003,53 @@ impl PreviewWorker {
                         });
                         job = newer;
                     }
-                    let finished = run_job(
-                        &registry,
-                        &workspace,
-                        &scan_gate,
-                        cores,
-                        job,
-                        hook.as_ref(),
-                        &mut shown,
-                    );
+                    // A request that panics on the worker is answered as failed, and the worker goes on: the window
+                    // never waits for an answer that cannot come.
+                    let (id, title) = (job.id, job.request.title.clone());
+                    let started = Instant::now();
+                    let set_step = |step| {
+                        if let Ok(mut current) = worker_step.lock() {
+                            *current = step;
+                        }
+                    };
+                    let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_job(
+                            (&registry, &workspace, &scan_gate, cores),
+                            job,
+                            hook.as_ref(),
+                            &mut shown,
+                            &set_step,
+                        )
+                    }))
+                    .unwrap_or_else(|panic| {
+                        scan_gate.set_limit(cores);
+                        let why = panic
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("a panic");
+                        let line = format!("The preview worker stopped on this preview: {why}");
+                        Finished {
+                            id,
+                            outcome: Outcome::Converted {
+                                preview: Box::new(Preview {
+                                    title,
+                                    package: None,
+                                    subject: Err(line.clone()),
+                                    code: 1,
+                                    report: vec![line],
+                                    load_warnings: Vec::new(),
+                                    clips: None,
+                                    shown_alone: false,
+                                    worn_by: None,
+                                    nothing_to_draw: None,
+                                }),
+                                config: None,
+                            },
+                            converted_in: started.elapsed(),
+                        }
+                    });
+                    set_step(IDLE);
                     if outbox.send(finished).is_err() {
                         break;
                     }
@@ -770,7 +1062,13 @@ impl PreviewWorker {
             current: None,
             next: 0,
             handle: Some(handle),
+            step,
         }
+    }
+
+    /// The step the worker is at: converting, opening the package, or waiting for a request.
+    pub fn step(&self) -> &'static str {
+        self.step.lock().map_or(IDLE, |step| *step)
     }
 
     /// Asks for a preview; a request still converting is cancelled. Returns the request's number.
@@ -844,13 +1142,11 @@ impl Drop for PreviewWorker {
 /// One request on the worker: converts with the scan's gate lowered, then opens the package. Every preview folder but
 /// the one answered last (`shown`) is removed.
 fn run_job(
-    registry: &Registry,
-    workspace: &Workspace,
-    scan_gate: &Gate,
-    cores: usize,
+    (registry, workspace, scan_gate, cores): (&Registry, &Workspace, &Gate, usize),
     job: Job,
     hook: Option<&JobHook>,
     shown: &mut Option<PathBuf>,
+    step: &dyn Fn(&'static str),
 ) -> Finished {
     let cancelled = |converted_in| Finished {
         id: job.id,
@@ -872,17 +1168,20 @@ fn run_job(
         gate: None,
         cancel: Some(Arc::clone(&job.cancel)),
     };
-    let preview = convert_shared(registry, workspace, &job.request, sharing);
+    step(CONVERTING);
+    let mut preview = convert_shared(registry, workspace, &job.request, sharing);
     let converted_in = started.elapsed();
     scan_gate.set_limit(cores);
     if job.cancel.load(Ordering::Relaxed) {
         let _ = clear_previews(workspace, shown.as_deref());
         return cancelled(converted_in);
     }
+    step(OPENING);
     let config = match (&preview.package, &preview.subject) {
-        (Some(package), Ok(_)) => Some(open_package(package).map(Box::new)),
+        (Some(package), Ok(_)) => Some(open_package(package, &mut preview.load_warnings).map(Box::new)),
         _ => None,
     };
+    step(CLEARING);
     let _ = clear_previews(workspace, preview.package.as_deref());
     shown.clone_from(&preview.package);
     Finished {
@@ -896,14 +1195,27 @@ fn run_job(
 }
 
 /// The viewport configuration of a folder package, read as the viewer reads one in developer mode, with its runtime
-/// profile loaded (so the viewport's creation reads no profile).
-pub fn open_package(package: &Path) -> Result<ViewportConfig, String> {
-    let opened = cs_viewer::package::open_folder(package, cs_pack::cs_pack_core::Limits::default())
-        .map_err(|error| format!("The preview package does not open: {error}"))?;
+/// profile loaded (so the viewport's creation reads no profile). The warnings the package's build and its profile's
+/// load give (ENG-164: a missing string, a quest without a step 1) are added to `warnings` as `warning: <message>`, in
+/// the engine's order; nothing is printed, also when the package or its profile does not open.
+pub fn open_package(package: &Path, warnings: &mut Vec<String>) -> Result<ViewportConfig, String> {
+    let sink = Arc::new(Warnings::default());
+    let opened = cs_viewer::package::open_folder_with(
+        package,
+        cs_pack::cs_pack_core::Limits::default(),
+        Some(Arc::clone(&sink) as Arc<dyn ProgressSink>),
+    );
+    warnings.extend(sink.take());
+    let opened = opened.map_err(|error| format!("The preview package does not open: {error}"))?;
     let mut config = ViewportConfig::new(opened, wgpu::TextureFormat::Rgba8UnormSrgb)
         .map_err(|error| format!("The viewport settings do not load: {error}"))?;
-    let profile = RuntimeProfile::load(&config.package.resolver, &config.profile_overrides)
-        .map_err(|error| format!("The preview package's profile does not load: {error}"))?;
+    let (profile, loaded) = cs_profile::collect_warnings(|| {
+        RuntimeProfile::load(&config.package.resolver, &config.profile_overrides)
+    });
+    warnings.extend(loaded.iter().map(|warning| format!("warning: {warning}")));
+    let profile = profile.map_err(|error| format!("The preview package's profile does not load: {error}"))?;
     config.profile = Some(profile);
+    // The viewport's own loads (a reload) report to a sink too; the pane that shows it gives its own.
+    config.sink = Some(sink);
     Ok(config)
 }

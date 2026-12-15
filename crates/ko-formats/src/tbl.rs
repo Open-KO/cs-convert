@@ -222,6 +222,14 @@ impl Column {
         }
     }
 
+    /// Whether cells of this type are integers (51g §1.3, §1.5).
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::I32 | Self::U32 | Self::I64
+        )
+    }
+
     fn min_bytes(self) -> usize {
         match self {
             Self::I8 | Self::U8 => 1,
@@ -259,6 +267,9 @@ impl Column {
 pub enum Fill {
     /// The source table's column with this index (from 0), whose type must equal the target column's.
     Column(usize),
+    /// The source table's integer column with this index, its value written in the target column's integer type; a
+    /// value that type cannot hold is refused.
+    Convert(usize),
     /// The type's zero: 0, or an empty string.
     Zero,
 }
@@ -266,7 +277,8 @@ pub enum Fill {
 /// Rewrites a stock table (51g §1) into another column layout: the source must have exactly `source` columns, and
 /// the result has `target` columns, each filled as `fill` says. Every stored row is rewritten in source order,
 /// duplicate keys and bytes after the last row included, so the result reads as the source would, in the target
-/// layout. The result is obfuscated as stock tables are.
+/// layout. The source may be in any container the reader takes (51g §1.2, §1.5); the result is obfuscated as stock
+/// tables are (51g §1.2).
 pub fn adapt(bytes: &[u8], source: &[Column], target: &[Column], fill: &[Fill]) -> io::Result<Vec<u8>> {
     if bytes.len() > MAX_BYTES {
         return Err(invalid("table exceeds the reader size limit"));
@@ -278,13 +290,18 @@ pub fn adapt(bytes: &[u8], source: &[Column], target: &[Column], fill: &[Fill]) 
         return Err(invalid("invalid table adaptation"));
     }
     for (column, fill) in target.iter().zip(fill) {
-        if let Fill::Column(index) = fill
-            && source.get(*index) != Some(column)
-        {
+        let valid = match fill {
+            Fill::Column(index) => source.get(*index) == Some(column),
+            Fill::Convert(index) => {
+                column.is_integer() && source.get(*index).is_some_and(|source| source.is_integer())
+            }
+            Fill::Zero => true,
+        };
+        if !valid {
             return Err(invalid("invalid table adaptation"));
         }
     }
-    let plain = deobfuscate(bytes.to_vec());
+    let plain = layout_bytes(bytes, source)?;
     let mut fields = plain.as_slice();
     let column_count = count(&mut fields)?;
     if column_count != source.len() || column_count > fields.len() / 4 {
@@ -314,12 +331,60 @@ pub fn adapt(bytes: &[u8], source: &[Column], target: &[Column], fill: &[Fill]) 
         for (column, fill) in target.iter().zip(fill) {
             match fill {
                 Fill::Column(index) => out.extend_from_slice(cells[*index]),
+                Fill::Convert(index) => convert(cells[*index], source[*index], *column, &mut out)?,
                 Fill::Zero => out.extend(std::iter::repeat_n(0, column.min_bytes())),
             }
         }
     }
     out.extend_from_slice(fields);
     Ok(obfuscate(out))
+}
+
+/// 51g §1.2, §1.5: a table file's 1.3 layout, from the later container when its magic and length rule hold, else
+/// from 1.2's stream, else from the later stream alone when only that gives `source`'s header.
+fn layout_bytes(bytes: &[u8], source: &[Column]) -> io::Result<Vec<u8>> {
+    if is_later(bytes) {
+        let plain = crate::later::unwrap_table(bytes).map_err(later_failure)?;
+        return plain
+            .get(crate::later::TABLE_HEADER..)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| later_failure("truncated"));
+    }
+    let stock = deobfuscate(bytes.to_vec());
+    let has_source = |plain: &[u8]| header_columns(plain).is_ok_and(|found| found == source);
+    if !has_source(&stock) {
+        let streamed = crate::later::later_stream(bytes);
+        if has_source(&streamed) {
+            return Ok(streamed);
+        }
+    }
+    Ok(stock)
+}
+
+/// One integer cell of type `from`, written as type `to`; a value `to` cannot hold is refused.
+fn convert(mut cell: &[u8], from: Column, to: Column, out: &mut Vec<u8>) -> io::Result<()> {
+    let value = match from.read_cell(&mut cell)? {
+        Cell::I8(value) => i64::from(value),
+        Cell::U8(value) => i64::from(value),
+        Cell::I16(value) => i64::from(value),
+        Cell::U16(value) => i64::from(value),
+        Cell::I32(value) => i64::from(value),
+        Cell::U32(value) => i64::from(value),
+        Cell::I64(value) => value,
+        _ => return Err(invalid("invalid table adaptation")),
+    };
+    let range = || invalid("table cell out of range for the adapted column type");
+    match to {
+        Column::I8 => out.extend(i8::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::U8 => out.extend(u8::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::I16 => out.extend(i16::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::U16 => out.extend(u16::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::I32 => out.extend(i32::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::U32 => out.extend(u32::try_from(value).map_err(|_| range())?.to_le_bytes()),
+        Column::I64 => out.extend(value.to_le_bytes()),
+        _ => return Err(invalid("invalid table adaptation")),
+    }
+    Ok(())
 }
 
 /// 51g §1.2: the table obfuscation, as the stock tables are stored.
@@ -535,6 +600,50 @@ mod tests {
             assert_eq!(decoded.columns, expected.columns);
             assert_eq!(decoded.rows, expected.rows);
         }
+    }
+
+    // CONV-070, 51g §1.5: a table in the later container or the later stream alone adapts as a 1.2 table does, into
+    // a 1.2 table; an integer column converts to the target's integer type, and a value it cannot hold is refused.
+    #[test]
+    fn adapt_reads_the_later_containers_and_converts_integers() {
+        let source = [Column::U32, Column::String, Column::U32];
+        let mut cells = 7_u32.to_le_bytes().to_vec();
+        cells.extend_from_slice(&1_i32.to_le_bytes());
+        cells.push(b'a');
+        cells.extend_from_slice(&300_u32.to_le_bytes());
+        let stock = table(&source, &[cells], &[]);
+        let plain = deobfuscate(stock.clone());
+        let mut framed = vec![0; crate::later::TABLE_HEADER];
+        framed.extend_from_slice(&plain);
+        let target = [Column::U32, Column::I32, Column::String];
+        let fill = [Fill::Column(0), Fill::Convert(2), Fill::Column(1)];
+        for bytes in [
+            stock,
+            crate::later::wrap_table(&framed),
+            crate::later::later_stream_encode(&plain),
+        ] {
+            let adapted = adapt(&bytes, &source, &target, &fill).unwrap();
+            assert_eq!(Container::of(&adapted), Container::Stock);
+            let adapted = Table::from_slice(&adapted).unwrap();
+            assert_eq!(
+                adapted.rows[&7],
+                [Cell::U32(7), Cell::I32(300), Cell::String(b"a".to_vec())]
+            );
+            let narrow = [Column::U32, Column::U8];
+            let error = adapt(&bytes, &source, &narrow, &[Fill::Column(0), Fill::Convert(2)]).unwrap_err();
+            assert!(error.to_string().contains("out of range"), "{error}");
+        }
+        // A string is no integer to convert.
+        let bytes = table(&source, &[], &[]);
+        assert!(
+            adapt(
+                &bytes,
+                &source,
+                &target,
+                &[Fill::Column(0), Fill::Convert(1), Fill::Column(1)]
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -3,12 +3,15 @@
 
 use std::{
     env, fs,
+    io::Write,
     num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use cs_pack::{
-    BuildOptions, PackError, PackageSpec, ReleaseOptions, ReleaseReport, build_package, compose_release,
+    BuildOptions, PackError, PackageSpec, ProgressSink, ReleaseOptions, ReleaseReport, build_package,
+    compose_release,
     cs_pack_core::{Channel, RealmId},
     time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339},
 };
@@ -107,20 +110,66 @@ impl Release {
         Ok(())
     }
 
-    /// Builds the package folder in `out` into the release store `out/store` and composes the release of it.
-    pub(crate) fn pack(&self, out: &Path, jobs: Option<NonZeroUsize>) -> Result<ReleaseReport, PackError> {
+    /// Builds the package folder in `out` into the release store `out/store` and composes the release of it. The
+    /// packing library's warnings (ENG-164) are written to `warnings`, one per line, in the order it gives them, as
+    /// `cs-pack build` and `cs-pack release` print them; they are written once the packing is done, before any error.
+    pub(crate) fn pack(
+        &self,
+        out: &Path,
+        jobs: Option<NonZeroUsize>,
+        warnings: &mut dyn Write,
+    ) -> Result<ReleaseReport, PackError> {
+        let sink = Arc::new(Warnings::default());
+        let result = self.pack_reporting(out, jobs, &sink);
+        for warning in sink.take() {
+            let _ = writeln!(warnings, "{warning}");
+        }
+        result
+    }
+
+    fn pack_reporting(
+        &self,
+        out: &Path,
+        jobs: Option<NonZeroUsize>,
+        sink: &Arc<Warnings>,
+    ) -> Result<ReleaseReport, PackError> {
         let store = out.join(STORE);
         let mut build = BuildOptions::new(out.join(PACKAGE_NAME), &store);
         build.jobs = jobs;
+        build.progress = Some(Arc::clone(sink) as Arc<dyn ProgressSink>);
         let built = build_package(&build)?;
-        compose_release(&ReleaseOptions::new(
+        let mut release = ReleaseOptions::new(
             store,
             self.realm.clone(),
             self.channel.clone(),
             self.number,
             self.created,
             vec![built.package],
-        ))
+        );
+        release.progress = Some(Arc::clone(sink) as Arc<dyn ProgressSink>);
+        compose_release(&release)
+    }
+}
+
+/// The warnings the engine's packing library reports to its progress sink (ENG-164), held in the order they come.
+/// The library drops its warnings without a sink, and a sink must be shareable across threads, so they are held here
+/// and written where the caller's own messages go.
+#[derive(Default)]
+pub(crate) struct Warnings(Mutex<Vec<String>>);
+
+impl Warnings {
+    /// The warnings held so far, oldest first; they are no longer held.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl ProgressSink for Warnings {
+    fn diagnostic(&self, message: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message.to_owned());
     }
 }
 
@@ -245,6 +294,59 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.starts_with("--created \"yesterday\""), "{error}");
+    }
+
+    /// ENG-164: the packing library drops its warnings without a sink; `--pack` gives it one, and writes what it
+    /// reports to the command's standard error, in the library's order and wording. A string whose text uses a
+    /// placeholder it does not declare (STR-005A) is one such warning.
+    #[test]
+    fn eng_164_the_packing_warnings_go_to_the_commands_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let folder = out.join(PACKAGE_NAME);
+        fs::create_dir_all(folder.join("strings/en")).unwrap();
+        fs::write(
+            folder.join("package.toml"),
+            format!("name = '{PACKAGE_NAME}'\nversion = '1.0.0'\n"),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("strings/en/demo.toml"),
+            "demo.met = { text = \"{one} met {two}\", args = [\"one\"] }\n",
+        )
+        .unwrap();
+        let release = Release {
+            realm: "my-realm".parse().unwrap(),
+            channel: "live".parse().unwrap(),
+            number: NonZeroU64::MIN,
+            created: OffsetDateTime::UNIX_EPOCH,
+        };
+        let mut stderr = Vec::new();
+        release.pack(&out, None, &mut stderr).unwrap();
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(
+            stderr.lines().any(|line| line
+                .contains("string demo.met (en): placeholder {two} is not among its declared args")),
+            "{stderr}"
+        );
+
+        // The lines are those the library reports to a sink of its own, in its order.
+        let reference = Arc::new(Warnings::default());
+        let store = dir.path().join("reference-store");
+        let mut build = BuildOptions::new(&folder, &store);
+        build.progress = Some(Arc::clone(&reference) as Arc<dyn ProgressSink>);
+        let built = build_package(&build).unwrap();
+        let mut options = ReleaseOptions::new(
+            &store,
+            release.realm.clone(),
+            release.channel.clone(),
+            release.number,
+            release.created,
+            vec![built.package],
+        );
+        options.progress = Some(Arc::clone(&reference) as Arc<dyn ProgressSink>);
+        compose_release(&options).unwrap();
+        assert_eq!(stderr.lines().collect::<Vec<_>>(), reference.take());
     }
 
     /// The release store may not overlap a source.

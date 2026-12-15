@@ -67,6 +67,11 @@ impl<'a> Cursor<'a> {
         Ok(records)
     }
 
+    /// The bytes not read yet.
+    pub(super) fn remaining(&self) -> &'a [u8] {
+        self.0
+    }
+
     pub(super) fn finish(self) -> Result<()> {
         if !self.0.is_empty() {
             return Err(MeshError::Invalid("unexpected trailing mesh or material bytes"));

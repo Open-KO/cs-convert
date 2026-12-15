@@ -1201,6 +1201,7 @@ control = "fixture_two"
             splash_groups_off: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),
             formats: BTreeMap::new(),
+            later: None,
             warnings: Vec::new(),
         });
         report

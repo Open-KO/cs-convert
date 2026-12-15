@@ -7,7 +7,7 @@ use crate::index::DataFile;
 use cs_formats::table::{self, NoResolver, SourceOptions};
 use cs_pack_core::{AssetId, AssetKind, Role};
 use ko_formats::{
-    effects::{FxRow, FxTable, ItemBaseEffects, ItemExtensionEffects},
+    effects::{FxBundle, FxRow, FxTable, ItemBaseEffects, ItemExtensionEffects, PartData},
     tbl::{Cell, Column, Table},
 };
 use serde::Serialize;
@@ -120,6 +120,7 @@ pub(crate) fn write(
     });
     let mut glows = BTreeSet::new();
     let mut hits = BTreeSet::new();
+    let mut named = Vec::new();
     if let Some(base) = base {
         let extensions: BTreeMap<_, _> = base
             .iter()
@@ -135,6 +136,9 @@ pub(crate) fn write(
             })
             .collect();
         (glows, hits) = glow::item_effects(&base, &extensions);
+        if crate::pipeline::looks_on_demand(&report.options) {
+            named = glow::named_effects(&base, &extensions);
+        }
     }
     let mut ordinary = hits;
     if !glows.is_empty() {
@@ -158,16 +162,21 @@ pub(crate) fn write(
         return Ok(BTreeSet::new());
     }
 
-    let bundles: BTreeMap<_, _> = data
+    // CONV-066: the Character tab's run names every bundle the client holds, converted or not; a dressing converts
+    // those it draws, and the glows of its weapons (`write_glows`), when it first needs them.
+    let on_demand = crate::pipeline::looks_on_demand(&report.options);
+    let keys: BTreeMap<u32, &str> = data
         .rows
         .iter()
-        .filter_map(|row| {
-            let key = index.lookup(row.bundle_reference()?)?.key();
-            let id = Target::Effect.asset_id(key).ok()?;
-            package.asset(&id)?;
-            Some((row.id, id))
-        })
+        .filter_map(|row| Some((row.id, index.lookup(row.bundle_reference()?)?.key())))
         .collect();
+    let bundles: BTreeMap<_, _> = if on_demand {
+        keys.iter()
+            .filter_map(|(&row, key)| Some((row, Target::Effect.asset_id(key).ok()?)))
+            .collect()
+    } else {
+        converted_bundles(data, index, package)
+    };
     let mut counts = EffectCounts {
         rows: data.rows.len(),
         ..EffectCounts::default()
@@ -185,27 +194,19 @@ pub(crate) fn write(
                 format!("MAP-162: row {id} is used as both a glow and an ordinary effect"),
             );
         }
-        let Some(skin) = bundles.get(&id) else {
-            counts.skipped_glows += 1;
-            warn(report, format!("MAP-162: glow {id} has no available skin bundle"));
-            continue;
-        };
-        let bytes = &package.asset(skin).ok_or("glow skin asset is unavailable")?.bytes;
-        if !glow::has_billboard(bytes)? {
-            counts.skipped_glows += 1;
-            warn(report, format!("MAP-162: glow {id} part 0 is not a billboard"));
+        if on_demand {
+            // The glow's skin is read from the client here; its descriptor is written with its bundles, on demand.
+            if client_skin(id, &keys, index, report)? {
+                glow_ids.insert(id, glow::asset_id(id)?);
+            } else {
+                counts.skipped_glows += 1;
+            }
             continue;
         }
-        let tail = if id == CLAN_RANK_GLOW {
-            None
-        } else {
-            id.checked_add(1).and_then(|next| bundles.get(&next))
+        let Some(asset) = glow_from(id, &bundles, package, report)? else {
+            counts.skipped_glows += 1;
+            continue;
         };
-        if tail.is_none() && id != CLAN_RANK_GLOW {
-            warn(report, format!("MAP-162: glow {id} has no available tail bundle"));
-        }
-        let tail_count = if id == CLAN_RANK_GLOW { 0 } else { 2 };
-        let asset = glow::asset(id, skin, tail, tail_count, package)?;
         glow_ids.insert(id, asset.asset().id.clone());
         assets.push(asset);
     }
@@ -251,7 +252,9 @@ pub(crate) fn write(
                 label: label(row),
                 effect,
                 sound,
-                preload: true,
+                // CONV-066: the Character tab's bundles are converted when a dressing first draws them, so none is
+                // loaded ahead.
+                preload: !on_demand,
                 trail: LINE_TRAILS.contains(&row.id).then_some(Trail {
                     line_length: 6.0,
                     line_head: [250, 141, 16, 255],
@@ -278,10 +281,131 @@ pub(crate) fn write(
             .join("\n")
     })?;
     assets.push(source);
+    // CONV-066: the Character tab's run says which effects each hand item's rows name (51e §4), drawn or not.
+    assets.extend(crate::raw_table::weapon_effects(&named)?);
     package.add(assets)?;
     report.effects = Some(counts);
     report.kinds.entry(KIND).or_default().converted += 1;
     Ok(data.rows.iter().map(|row| row.id).collect())
+}
+
+/// The bundles of the effect table's rows that the run converted, by row.
+fn converted_bundles(data: &FxTable, index: &ClientIndex, package: &Package) -> BTreeMap<u32, AssetId> {
+    data.rows
+        .iter()
+        .filter_map(|row| {
+            let key = index.lookup(row.bundle_reference()?)?.key();
+            let id = Target::Effect.asset_id(key).ok()?;
+            package.asset(&id)?;
+            Some((row.id, id))
+        })
+        .collect()
+}
+
+/// MAP-162: glow `id`'s descriptor from the converted `bundles`: its skin is row `id`'s bundle, whose part 0 must be a
+/// billboard, and its tail is row `id` + 1's (none for the clan-rank glow). `None`, with the warning, when it is
+/// skipped.
+fn glow_from(
+    id: u32,
+    bundles: &BTreeMap<u32, AssetId>,
+    package: &Package,
+    report: &mut Report,
+) -> FormatResult<Option<ValidatedAsset>> {
+    let Some(skin) = bundles.get(&id) else {
+        warn(report, format!("MAP-162: glow {id} has no available skin bundle"));
+        return Ok(None);
+    };
+    let bytes = &package.asset(skin).ok_or("glow skin asset is unavailable")?.bytes;
+    if !glow::has_billboard(bytes)? {
+        warn(report, format!("MAP-162: glow {id} part 0 is not a billboard"));
+        return Ok(None);
+    }
+    let tail = if id == CLAN_RANK_GLOW {
+        None
+    } else {
+        id.checked_add(1).and_then(|next| bundles.get(&next))
+    };
+    if tail.is_none() && id != CLAN_RANK_GLOW {
+        warn(report, format!("MAP-162: glow {id} has no available tail bundle"));
+    }
+    let tail_count = if id == CLAN_RANK_GLOW { 0 } else { 2 };
+    glow::asset(id, skin, tail, tail_count, package).map(Some)
+}
+
+/// CONV-066: whether glow `id` can be written once its bundles are converted: the client holds row `id`'s bundle and
+/// its part 0 is a billboard, read from the client file (MAP-162's checks, made before the bundle converts). Warns as
+/// MAP-162 does when not.
+fn client_skin(
+    id: u32,
+    keys: &BTreeMap<u32, &str>,
+    index: &ClientIndex,
+    report: &mut Report,
+) -> FormatResult<bool> {
+    let Some(key) = keys.get(&id) else {
+        warn(report, format!("MAP-162: glow {id} has no available skin bundle"));
+        return Ok(false);
+    };
+    let bundle = match index.open(key).and_then(FxBundle::read) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            // The run that converts it would not convert it either, so the glow has no available skin bundle.
+            warn(
+                report,
+                format!("MAP-162: glow {id} has no available skin bundle: {key} does not read: {error}"),
+            );
+            return Ok(false);
+        }
+    };
+    let billboard = bundle
+        .parts()
+        .next()
+        .is_some_and(|part| matches!(part.data, PartData::Billboard(_)));
+    if !billboard {
+        warn(report, format!("MAP-162: glow {id} part 0 is not a billboard"));
+    }
+    Ok(billboard)
+}
+
+/// CONV-066: the client files a dressing converts for the glows `glows` (MAP-162): each glow's skin bundle (its row's)
+/// and tail bundle (the next row's), as the client's effect table names them.
+pub(crate) fn glow_entries(index: &ClientIndex, glows: &BTreeSet<u32>) -> FormatResult<BTreeSet<String>> {
+    if glows.is_empty() || index.lookup(STOCK).is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let table = FxTable::read(index.open(STOCK)?)?;
+    let wanted: BTreeSet<u32> = glows
+        .iter()
+        .flat_map(|&id| [Some(id), id.checked_add(1).filter(|_| id != CLAN_RANK_GLOW)])
+        .flatten()
+        .collect();
+    Ok(table
+        .rows
+        .iter()
+        .filter(|row| wanted.contains(&row.id))
+        .filter_map(|row| row.bundle_reference().map(str::to_owned))
+        .collect())
+}
+
+/// CONV-066: the glows `glows` written as the whole client's run writes them (MAP-162), from the bundles this run
+/// converted: a dressing's own run, which converts the glows' bundles with its other files ([`glow_entries`]).
+pub(crate) fn write_glows(
+    glows: &BTreeSet<u32>,
+    index: &ClientIndex,
+    report: &mut Report,
+    package: &mut Package,
+) -> FormatResult<()> {
+    if glows.is_empty() || index.lookup(STOCK).is_none() {
+        return Ok(());
+    }
+    let table = FxTable::read(index.open(STOCK)?)?;
+    let bundles = converted_bundles(&table, index, package);
+    let mut assets = Vec::new();
+    for &id in glows {
+        if let Some(asset) = glow_from(id, &bundles, package, report)? {
+            assets.push(asset);
+        }
+    }
+    package.add(assets)
 }
 
 fn label(row: &FxRow) -> String {

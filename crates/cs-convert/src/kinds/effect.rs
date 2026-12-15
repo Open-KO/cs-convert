@@ -57,6 +57,30 @@ impl Format for EffectFormat {
         if data.trailing_bytes != 0 {
             known_defects.push(format!("ignored {} trailing bundle bytes", data.trailing_bytes));
         }
+        // 51e §1.11: a field whose meaning is not settled is drawn as if 0, and named when it holds anything else.
+        for unsettled in data.unsettled() {
+            let place = unsettled
+                .part
+                .map_or_else(|| "the bundle".to_owned(), |part| format!("part {part}"));
+            known_defects.push(format!(
+                "51e §1.11: {place}: unsettled field {} is not 0; drawn as if 0",
+                unsettled.field
+            ));
+        }
+        // 51e §1.11 (Q-1876): a particle's thinning range has no place in the converted effect; the engine's own
+        // range is used.
+        for (index, part) in data.parts().enumerate() {
+            if let PartData::Particle(particle) = &part.data
+                && !particle.no_distance_thinning
+                && (particle.thin_near != 0.0 || particle.thin_far != 0.0)
+            {
+                known_defects.push(format!(
+                    "51e §1.11: part {index}: thinning range {} to {} m not carried (the effect format has no field \
+                     for it)",
+                    particle.thin_near, particle.thin_far
+                ));
+            }
+        }
         for (slot, entry) in data.slots.iter().enumerate() {
             match entry {
                 FxSlot::Unknown(kind) => {
@@ -211,7 +235,12 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
             src_factor,
             dst_factor,
             start_time: part.start_time,
-            life: stock.loaded_life(),
+            // 51e §1.11: from 2145 on a part's life is not clamped.
+            life: if unclamped_parts(context) {
+                stock.life
+            } else {
+                stock.loaded_life()
+            },
             fade_in: stock.fade_in,
             fade_out: stock.fade_out,
             hide_time,
@@ -226,6 +255,18 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
         },
         kind,
     })
+}
+
+/// 51e §1.11: whether the run reads a client of 2145 or later, whose parts' lives are not clamped to ten seconds: the
+/// character studio's run on such a client (CONV-070). Every other run reads the client as 1534 does.
+fn unclamped_parts(context: &ConversionContext<'_>) -> bool {
+    use crate::version::LaterLayouts;
+    context
+        .options
+        .versions
+        .as_ref()
+        .and_then(|versions| versions.later.as_ref())
+        .is_some_and(|later| matches!(later.layouts, LaterLayouts::Ko2145 | LaterLayouts::Ko2613))
 }
 
 fn flags(low: bool, high: bool) -> u8 {
@@ -323,6 +364,9 @@ fn particle(p: &Particle, context: &ConversionContext<'_>) -> FormatResult<Parti
         keys,
         emitter_shape,
         emitter_rate,
+        // The profile's thinning range: a part's own range (effect format 2) is not converted here.
+        thin_near: 0.0,
+        thin_far: 0.0,
     })
 }
 
@@ -377,6 +421,7 @@ fn turn_axis(orientation: Option<[f32; 16]>) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::turn_axis;
+    use crate::test_support::fx_bundle as bundle;
 
     // MAP-156 (Q-1255): a rotation of angle θ about a unit axis u has quaternion vector part u sin(θ / 2); the
     // converted axis is that vector, unnormalised, with x and y negated by the Z mirror.
@@ -409,55 +454,6 @@ mod tests {
         let mut half_turn = identity;
         (half_turn[0], half_turn[5]) = (-1.0, -1.0);
         assert_eq!(turn_axis(Some(half_turn)), [0.0; 3]);
-    }
-
-    /// A stock bundle (51e §1) of one part of `kind` (1 particle, 2 billboard) with type version `version`, common
-    /// version 2 and the given source blend factor; render flags 0x1fc7 include the unknown bit 0x800.
-    fn bundle(kind: u8, version: u8, blend: u32) -> Vec<u8> {
-        let floats =
-            |bytes: &mut Vec<u8>, values: &[f32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
-        let mut bytes = 0_i32.to_le_bytes().to_vec();
-        floats(&mut bytes, &[12.0, 3.0]);
-        bytes.push(1);
-        bytes.extend(u32::from(kind).to_le_bytes());
-        floats(&mut bytes, &[0.25]);
-        bytes.extend([version, 2]);
-        floats(&mut bytes, &[11.0]);
-        bytes.push(kind);
-        floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
-        bytes.push(1);
-        floats(&mut bytes, &[10.0, 11.0, 12.0]);
-        bytes.extend(u32::from(kind == 2).to_le_bytes());
-        floats(&mut bytes, &[16.0]);
-        let mut texture = [0; 260];
-        texture[..8].copy_from_slice(b"fx/frame");
-        bytes.extend(texture);
-        bytes.extend(blend.to_le_bytes());
-        bytes.extend(9_u32.to_le_bytes());
-        floats(&mut bytes, &[0.5, 0.75]);
-        bytes.extend(0x1fc7_u32.to_le_bytes());
-        match kind {
-            1 => {
-                bytes.extend(8_u32.to_le_bytes());
-                floats(&mut bytes, &[0.5, 1.0, 2.0]);
-                floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.25]);
-                bytes.extend([0; 8]);
-                floats(&mut bytes, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-                bytes.push(1);
-                bytes.extend(1_u32.to_le_bytes());
-                bytes.extend(0x8012_3456_u32.to_le_bytes());
-                bytes.push(0);
-            }
-            _ => {
-                bytes.extend(1_u32.to_le_bytes());
-                floats(&mut bytes, &[2.0, 3.0]);
-                bytes.push(1);
-                floats(&mut bytes, &[0.5]);
-            }
-        }
-        bytes.extend(99_u32.to_le_bytes());
-        bytes.extend([0; 6 * 4]);
-        bytes
     }
 
     /// A stock `.n3shape` (51a §5) with no parts, the legacy one-integer trailer.
@@ -914,5 +910,112 @@ mod tests {
         // Lightning (5) beats fire (3) and ice (4): G + 20. The hit effect is X + 2.
         assert_eq!(glow_ids.into_iter().collect::<Vec<_>>(), [9876 + 20]);
         assert_eq!(hits.into_iter().collect::<Vec<_>>(), [hit]);
+    }
+
+    /// 51e §1.11 (Q-1876): later bundles convert. Version 5's `long_life` keeps the effect's life above ten seconds;
+    /// each unsettled field holding anything but 0 is a warning naming the bundle and the field, and the bundle still
+    /// converts; a bundle with more than three bytes after its last field fails. A part's life is clamped to ten
+    /// seconds unless the run reads a client of 2145 or later.
+    #[test]
+    fn map_150_later_bundles_convert() {
+        use cs_formats::effect;
+        use ko_formats::effects::fixture::SyntheticBundle;
+
+        use crate::{
+            report::RunOptions,
+            test_support::{Client, convert_with},
+            version::{LaterLayouts, LaterReport, VersionReport},
+        };
+
+        let mut long = SyntheticBundle::new(5, 2, 7);
+        long.long_life = true;
+        let mut unsettled = SyntheticBundle::new(6, 1, 10);
+        unsettled.common_version = 4;
+        unsettled.unsettled = 3;
+        let mut tailed = SyntheticBundle::new(6, 2, 8);
+        tailed.tail = vec![0; 4];
+        let client = Client::new();
+        client
+            .file("fx/long.fxb", long.bytes())
+            .file("fx/plain.fxb", SyntheticBundle::new(4, 2, 7).bytes())
+            .file("fx/unsettled.fxb", unsettled.bytes())
+            .file("fx/tailed.fxb", tailed.bytes());
+        let run = |versions| {
+            convert_with(
+                &client,
+                RunOptions {
+                    all: true,
+                    only: ["fxb".to_owned()].into(),
+                    versions,
+                    ..RunOptions::default()
+                },
+            )
+        };
+        let (package, report) = run(None);
+        let effect = |package: &crate::writer::Package, id: &str| {
+            effect::read(
+                &package
+                    .asset(&id.parse().unwrap())
+                    .unwrap_or_else(|| panic!("{id}"))
+                    .bytes,
+            )
+            .unwrap()
+        };
+        let long = effect(&package, "fx/long.cseffect");
+        assert_eq!(long.life, 12.0, "long_life keeps the bundle's life");
+        assert_eq!(
+            long.parts[0].common.life, 10.0,
+            "a 1534 run clamps the part's life"
+        );
+        assert_eq!(effect(&package, "fx/plain.cseffect").life, 10.0);
+        // Drawn as if 0: the unsettled names are left out, the bundle converts and each field is named.
+        let converted = effect(&package, "fx/unsettled.cseffect");
+        assert_eq!(converted.parts.len(), 1);
+        let warned: Vec<&str> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.file == "fx/unsettled.fxb")
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        for field in [
+            "the bundle: unsettled field later_4a",
+            "the bundle: unsettled field later_4b",
+            "the bundle: unsettled field later_6",
+            "part 0: unsettled field texture_2",
+            "part 0: unsettled field later_8",
+            "part 0: unsettled field later_10",
+        ] {
+            assert!(
+                warned.iter().any(|reason| reason.contains(field)),
+                "{field}: {warned:?}"
+            );
+        }
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| warning.file == "fx/unsettled.fxb" || !warning.reason.contains("unsettled"))
+        );
+        assert!(package.asset(&"fx/tailed.cseffect".parse().unwrap()).is_none());
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.file == "fx/tailed.fxb"
+                    && error.reason.contains("bytes after its last field")),
+            "{:?}",
+            report.errors
+        );
+
+        // A run that reads a 2145 client keeps the part's life too.
+        let later = VersionReport {
+            later: Some(LaterReport {
+                layouts: LaterLayouts::Ko2145,
+                tables: Default::default(),
+            }),
+            ..VersionReport::default()
+        };
+        let (package, _) = run(Some(later));
+        assert_eq!(effect(&package, "fx/long.cseffect").parts[0].common.life, 12.0);
     }
 }

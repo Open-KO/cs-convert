@@ -284,7 +284,7 @@ fn q_1853_a_layout_preview_opens_in_every_client() {
             .package
             .as_deref()
             .filter(|_| converted.shown())
-            .map(preview::open_package);
+            .map(|package| preview::open_package(package, &mut Vec::new()));
         let result = match (&converted.subject, &opened, converted.alone()) {
             (Ok(_), Some(Ok(_)), None) => "opens in its registry window".to_owned(),
             // The converter's own reason: the UI table's file name and column counts, no file contents.

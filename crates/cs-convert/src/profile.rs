@@ -360,7 +360,14 @@ pub(crate) fn write(
     // CHA-010: an engine table, found by the packer without a profile schema (like `skills`).
     package.add(vec![stats::asset()?])?;
     // KOP-127: the set-piece index is generated data; raw_tables describes source files.
-    for generated in [crate::raw_table::SET_PIECES, crate::raw_table::SET_BONUSES] {
+    // CONV-070: a later client's skeletal-plug items, for the character studio; CONV-066: the hand items' weapon
+    // effects, for the character studio's run.
+    for generated in [
+        crate::raw_table::SET_PIECES,
+        crate::raw_table::SET_BONUSES,
+        crate::raw_table::SKELETAL_PLUGS,
+        crate::raw_table::WEAPON_EFFECTS,
+    ] {
         if package
             .asset(&cs_profile::schema_file_id(generated).parse()?)
             .is_some()

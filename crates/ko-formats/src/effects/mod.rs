@@ -1,6 +1,8 @@
 //! Stock effect bundles, attachment plugs and table columns (51e and 51g).
 
 mod bundle;
+/// Synthetic bundles of every version the readers read, for tests (51e §1.11).
+pub mod fixture;
 mod parts;
 mod plug;
 mod tables;

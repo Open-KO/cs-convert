@@ -43,7 +43,18 @@ impl Format for CharacterFormat {
     }
 
     fn read(&self, file: DataFile) -> FormatResult<Parsed<StockCharacter>> {
-        let data = StockCharacter::read(file)?;
+        let mut bytes = Vec::new();
+        // The reader refuses more than its 16 MiB limit; one byte past it is enough to tell.
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, 16 * 1024 * 1024 + 1), &mut bytes)?;
+        // 51b §5.6 (Q-1873): a skeletal plug's inner character is read through its split ranges; the copy of the plug
+        // record after them is not read, and its length is reported. A character that reads whole is read as before.
+        let (data, inner) = match StockCharacter::from_slice(&bytes) {
+            Ok(data) => (data, false),
+            Err(error) => match StockCharacter::from_slice_head(&bytes) {
+                Ok(data) if data.unread_tail_bytes != 0 => (data, true),
+                _ => return Err(error.into()),
+            },
+        };
         let references = std::iter::once(&data.skeleton)
             .chain(&data.parts)
             .chain(&data.plugs)
@@ -58,7 +69,13 @@ impl Format for CharacterFormat {
             .cloned()
             .collect();
         let mut known_defects = Vec::new();
-        if data.unread_tail_bytes != 0 {
+        if inner {
+            known_defects.push(format!(
+                "51b §5.6: read through the split ranges as a skeletal plug's inner character; ignored the {} bytes \
+                 after them",
+                data.unread_tail_bytes
+            ));
+        } else if data.unread_tail_bytes != 0 {
             known_defects.push(format!(
                 "ignored {} bytes past the character's two empty tail references",
                 data.unread_tail_bytes

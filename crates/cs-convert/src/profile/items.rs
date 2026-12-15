@@ -29,6 +29,9 @@ struct Slot {
     armour_sound: &'static str,
 }
 
+/// The client's cloak slot's key: ITM-076's `back` slot (Q-1859).
+pub(crate) const CLOAK_SLOT: &str = "cloak";
+
 fn equipment() -> Slots {
     let rows = [
         ("right_ear", "other", None, &[][..], false, "none"),
@@ -45,7 +48,7 @@ fn equipment() -> Slots {
         ("hands", "body", Some("hands"), &[], true, "none"),
         ("feet", "body", Some("feet"), &[], true, "none"),
         ("shoulder", "other", None, &[], false, "none"),
-        ("cloak", "other", None, &[], false, "none"),
+        (CLOAK_SLOT, "other", None, &[], false, "none"),
         ("costume_head", "costume", None, &[1], true, "none"),
         ("costume_right", "costume", None, &[RIGHT], true, "none"),
         ("costume_left", "costume", None, &[LEFT], true, "none"),
@@ -65,6 +68,11 @@ fn equipment() -> Slots {
             })
             .collect(),
     }
+}
+
+/// The equipment slots' keys, in slot order (ITM-030): the slots a look may dress (CONV-067).
+pub(crate) fn slot_keys() -> Vec<&'static str> {
+    equipment().row.into_iter().map(|slot| slot.key).collect()
 }
 
 pub(crate) fn wear_slots(position: u8) -> (&'static [u8], &'static [u8]) {

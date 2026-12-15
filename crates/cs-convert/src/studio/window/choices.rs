@@ -5,7 +5,7 @@
 use cs_tool_shell::{Button, Rect, Ui};
 
 use super::{Action, Rows, cells, grid::LineList, label, note};
-use crate::studio::{Layer, Mismatch, NumberKind, Studio};
+use crate::studio::{Layer, Mismatch, NumberKind, Studio, counted};
 
 pub(crate) struct ChoicesTab {
     layers: Vec<(Layer, Button)>,
@@ -123,12 +123,12 @@ pub(crate) fn check_lines(studio: &Studio) -> Vec<String> {
         Err(error) => return vec![format!("Not checked: {error}")],
     };
     let mut lines = vec![format!(
-        "Compared {} items, {} monsters and {} NPCs: {} errors, {} notes.",
-        check.items,
-        check.monsters,
-        check.npcs,
-        check.errors().count(),
-        check.notes().count()
+        "Compared {}, {} and {}: {}, {}.",
+        counted(check.items, "item", "items"),
+        counted(check.monsters, "monster", "monsters"),
+        counted(check.npcs, "NPC", "NPCs"),
+        counted(check.errors().count(), "error", "errors"),
+        counted(check.notes().count(), "note", "notes")
     )];
     let line = |prefix: &str, mismatch: &Mismatch| {
         format!(

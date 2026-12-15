@@ -250,7 +250,11 @@ impl IndexTab {
         self.preview.enabled = selected.is_some();
         let (count, table) = rows.rest().split_top(ui.px(ui.theme().metrics.row_height));
         let (shown, total) = self.shown;
-        label(ui, count, &format!("{shown} of {total} entries"));
+        label(
+            ui,
+            count,
+            &format!("{shown} of {}", crate::studio::counted(total, "entry", "entries")),
+        );
         let response = self.table.show(ui, table, &mut self.rows);
         let activated = response
             .activated

@@ -279,6 +279,25 @@ impl Grid {
         }
     }
 
+    /// Widens `column` to its widest cell among all the rows, never narrowing it, until the operator resizes a column
+    /// (then their widths stand). The table scrolls sideways when its columns outgrow the panel, as for any width.
+    pub(crate) fn grow_to_fit(&mut self, ui: &mut Ui<'_>, column: usize, source: &mut dyn RowSource) {
+        if self.touched || column >= self.columns.len() {
+            return;
+        }
+        let padding = ui.px(ui.theme().metrics.padding);
+        let scale = ui.scale();
+        let mut widest: f32 = 0.0;
+        for row in 0..source.row_count() {
+            let text = source.cell(row, column);
+            widest = widest.max(self.measure(ui.painter(), &text).width);
+        }
+        let width = ((widest + 2.0 * padding) / scale).ceil();
+        if width > self.columns[column].width {
+            self.columns[column].width = width;
+        }
+    }
+
     /// Draws the table. A header click sorts (again reverses); a press on a header edge drags it, a double-click on
     /// it fits the column; a row click selects, a double click activates; the wheel and the bars scroll.
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, rect: Rect, source: &mut dyn RowSource) -> TableResponse {
@@ -604,6 +623,8 @@ impl RowSource for Lines<'_> {
 pub(crate) struct LineList {
     pub(crate) items: Vec<String>,
     pub(crate) grid: Grid,
+    /// The column widens to its longest line ([`Grid::grow_to_fit`]).
+    fit: bool,
 }
 
 impl LineList {
@@ -611,10 +632,21 @@ impl LineList {
         Self {
             items,
             grid: Grid::new(name, super::columns(&[(title, width)])),
+            fit: false,
         }
     }
 
+    /// The list with its column widened to its longest line until the operator resizes it, for a short list whose
+    /// lines should show whole.
+    pub(crate) fn fitting(mut self) -> Self {
+        self.fit = true;
+        self
+    }
+
     pub(crate) fn show(&mut self, ui: &mut Ui<'_>, rect: Rect) -> TableResponse {
+        if self.fit {
+            self.grid.grow_to_fit(ui, 0, &mut Lines(&self.items));
+        }
         self.grid.show(ui, rect, &mut Lines(&self.items))
     }
 }

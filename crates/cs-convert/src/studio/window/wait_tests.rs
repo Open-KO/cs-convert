@@ -689,3 +689,800 @@ fn q_1854_a_rigid_character_previews_at_rest_and_a_long_load_says_what_it_waits_
         report.warnings
     );
 }
+
+/// CONV-056: a character whose skeleton is in no source is not written, and its preview names why. The report's
+/// warning on the character and its missing skeleton reference are listed in the pane, below the reason, and the
+/// reason and the status line name the first; never the bare "see its report lines" alone.
+#[test]
+fn conv_056_a_character_not_written_lists_the_cause_from_its_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    fs::create_dir_all(client.join("Demo")).unwrap();
+    // The character names `Demo\Rig.N3Joint`, which the client does not have.
+    fs::write(client.join("Demo/Boneless.N3Chr"), rigid_character("")).unwrap();
+    let mut window = StudioWindow::with_cores(Studio::open(workspace(temp.path())), registry(), 4);
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+
+    preview_entry(&mut window, "demo/boneless.n3chr");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(!preview.shown());
+    let why = preview.subject.as_ref().unwrap_err();
+    assert!(
+        why.starts_with("The conversion did not write demo/boneless.cschr (demo/boneless.n3chr: ")
+            && why.contains("skeleton"),
+        "{why}"
+    );
+    assert!(
+        window.status.text().contains(why.as_str()),
+        "{}",
+        window.status.text()
+    );
+    let lines = window.preview.report_lines();
+    assert_eq!(lines[0], *why);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("demo/boneless.n3chr: known defect: ") && line.contains("skeleton")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "demo/boneless.n3chr: Demo\\Rig.N3Joint: not indexed"),
+        "{lines:#?}"
+    );
+}
+
+/// Every file of a preview package, by its path in it.
+fn package_files(package: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = vec![package.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(package).unwrap().to_string_lossy();
+                files.push(name.replace('\\', "/"));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// CONV-056, CONV-059 (S2): an effect bundle previews through the window's own frames. Selecting it converts the
+/// bundle and the frame it draws, not the client's other effects and textures, and the pane opens the package with
+/// the bundle as its effect subject, with no error. A bundle without parts loads but says it has nothing to draw. A
+/// bundle that does not read is not shown: the reason names its own report line, and the pane lists the report. An
+/// effect plug names the bundles to preview instead. (No GPU here: the viewport is never made.)
+#[test]
+fn conv_056_an_effect_previews_through_the_window_and_a_broken_one_lists_its_report() {
+    use crate::zone::zone_fixture;
+
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    let write = |path: &str, bytes: &[u8]| {
+        let path = client.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    let spark = zone_fixture::billboard_bundle("FX\\Spark");
+    write("FX/Spark.fxb", &spark);
+    write("FX/Spark0000.dxt", &zone_fixture::dxt());
+    write("FX/Other.fxb", &zone_fixture::billboard_bundle("FX\\Other"));
+    write("FX/Other0000.dxt", &zone_fixture::dxt());
+    write("FX/Empty.fxb", &zone_fixture::empty_bundle());
+    // Cut inside its part's common block.
+    write("FX/Broken.fxb", &spark[..40]);
+    // An effect plug (51e §3.2) of one entry hanging the bundle on joint 0.
+    let sized = |text: &str| [&(text.len() as i32).to_le_bytes()[..], text.as_bytes()].concat();
+    let mut plug = sized("plug");
+    plug.extend(1_i32.to_le_bytes());
+    plug.extend(sized("entry"));
+    plug.extend(sized("FX\\Spark.fxb"));
+    plug.extend(0_i32.to_le_bytes());
+    plug.extend(
+        [0.0_f32, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes()),
+    );
+    plug.extend((-1_i32).to_le_bytes());
+    write("Chr/Glow.n3fxplug", &plug);
+    let mut window = StudioWindow::with_cores(Studio::open(workspace(temp.path())), registry(), 4);
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+
+    preview_entry(&mut window, "fx/spark.fxb");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+    assert_eq!(preview.code, 0, "{:?}", preview.report);
+    let Ok(cs_viewer::Subject::Effect(effect)) = preview.subject.clone() else {
+        panic!("{:?}", preview.subject);
+    };
+    assert_eq!(effect.as_str(), "fx/spark.cseffect");
+    assert_eq!(preview.nothing_to_draw, None);
+    let converted = package_files(preview.package.as_deref().unwrap());
+    for stem in ["fx/spark.", "fx/spark0000."] {
+        assert!(
+            converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+    for stem in ["fx/other", "fx/empty.", "fx/broken.", "chr/"] {
+        assert!(
+            !converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+    assert_eq!(
+        window.status.text(),
+        "Converted; loading the preview: Effect fx/spark.fxb..."
+    );
+    // The window's frames hand the opened package and the effect subject to the pane, which loads it.
+    headless.frame(&mut window, 0);
+    assert!(window.preview.loading());
+    assert_eq!(window.preview.subject(), Some(cs_viewer::Subject::Effect(effect)));
+    assert_ne!(window.status.level(), cs_tool_shell::StatusLevel::Error);
+    assert!(
+        window.preview.preview_note().is_none(),
+        "{:?}",
+        window.preview.preview_note()
+    );
+
+    // A bundle without parts loads, and says it has nothing to draw.
+    preview_entry(&mut window, "fx/empty.fxb");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+    headless.frame(&mut window, 0);
+    let note = window.preview.preview_note().unwrap();
+    assert!(
+        note.contains("no parts") && note.contains("nothing to draw"),
+        "{note}"
+    );
+
+    // A bundle that does not read: the reason names its read error, and the pane lists it below the reason.
+    preview_entry(&mut window, "fx/broken.fxb");
+    let preview = window.preview.current.as_ref().unwrap();
+    assert!(!preview.shown());
+    let why = preview.subject.as_ref().unwrap_err().clone();
+    assert!(
+        why.starts_with("The conversion did not write fx/broken.cseffect (fx/broken.fxb: "),
+        "{why}"
+    );
+    assert_eq!(window.status.level(), cs_tool_shell::StatusLevel::Error);
+    assert!(
+        window.status.text().contains(why.as_str()),
+        "{}",
+        window.status.text()
+    );
+    headless.frame(&mut window, 0);
+    assert!(!window.preview.loading());
+    let lines = window.preview.report_lines();
+    assert_eq!(lines[0], why);
+    assert!(
+        lines.iter().any(|line| line.starts_with("fx/broken.fxb: read: ")),
+        "{lines:#?}"
+    );
+
+    // An effect plug has no preview of its own: the status line says to preview a bundle it names.
+    let plug = window
+        .catalogue
+        .entries()
+        .iter()
+        .position(|entry| entry.name.eq_ignore_ascii_case("chr/glow.n3fxplug"))
+        .unwrap();
+    window.apply(Action::PreviewEntry(plug));
+    assert!(!window.previewing());
+    assert!(
+        window
+            .status
+            .text()
+            .contains("preview an effect bundle (.fxb) it names"),
+        "{}",
+        window.status.text()
+    );
+}
+
+/// Previews the catalogue entry `name` the way a click does, then draws frames until the window has taken the
+/// preview worker's answer, at most `limit` long; returns the status line then.
+fn preview_by_frames(
+    headless: &mut Headless,
+    window: &mut StudioWindow,
+    name: &str,
+    limit: Duration,
+) -> String {
+    let position = window
+        .catalogue
+        .entries()
+        .iter()
+        .position(|entry| entry.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no index entry {name}"));
+    window.apply(Action::PreviewEntry(position));
+    assert!(window.previewing(), "{}", window.status.text());
+    let started = Instant::now();
+    while window.previewing() || window.preview.converting.is_some() {
+        assert!(
+            started.elapsed() < limit,
+            "{name}: still \"{}\" after {limit:?}",
+            window.status.text()
+        );
+        headless.frame(window, 1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let status = window.status.text().to_owned();
+    eprintln!("{name}: {status} ({:?})", started.elapsed());
+    status
+}
+
+/// CONV-056 (Q-1854): on the 1534 client, a character and a layout preview through the window's own frames, as a
+/// click asks for them, and the window takes the worker's answer: the status line leaves "Converting".
+#[test]
+fn conv_056_stock_previews_leave_converting_through_the_window() {
+    let Some(client) = std::env::var_os("CS_KO_CLIENT_DIR").map(PathBuf::from) else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    let layout = window
+        .catalogue
+        .entries()
+        .iter()
+        .find(|entry| entry.format == "uif" && entry.name.contains("login"))
+        .map(|entry| entry.name.clone())
+        .unwrap();
+    for name in [
+        "chr/npc_patric_upc.n3chr",
+        layout.as_str(),
+        "chr/npc_patric_upc.n3chr",
+    ] {
+        let status = preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(60));
+        assert!(
+            status.starts_with("Converted") || status.starts_with("Preview"),
+            "{name}: {status}"
+        );
+    }
+}
+
+/// CONV-056, on the 1534 client: `chr/ch_m_quag.n3chr` previews through the window, or its preview names why not:
+/// the reason names a report entry of the character's own file, and the pane lists that entry. Only paths, counts
+/// and the converter's own words are printed.
+#[test]
+fn conv_056_stock_ch_m_quag_shows_or_names_its_cause() {
+    let Some(client) = std::env::var_os("CS_KO_CLIENT_DIR").map(PathBuf::from) else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    let name = "chr/ch_m_quag.n3chr";
+    preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(120));
+    let preview = window.preview.current.as_ref().unwrap();
+    if preview.shown() {
+        return;
+    }
+    let why = preview.subject.as_ref().unwrap_err();
+    let own = |line: &str| line.starts_with(&format!("{name}: "));
+    assert!(
+        why.contains(&format!("({name}: ")),
+        "the reason names no entry of {name}"
+    );
+    let lines = window.preview.report_lines();
+    let causes = lines.iter().filter(|line| own(line)).count();
+    assert!(causes > 0, "no report line of {name}");
+    eprintln!(
+        "{name}: not shown; {} report lines, {causes} of its own file",
+        lines.len() - 1
+    );
+}
+
+/// The assets a converted effect's parts read when the viewport loads it (its frames, mesh shapes and emitter
+/// shapes) that its preview package lacks.
+fn effect_assets_missing(package: &Path, effect: &str) -> Result<Vec<String>, String> {
+    use cs_formats::effect::{self, PartKind};
+
+    let bytes = fs::read(package.join(effect)).map_err(|error| format!("{effect}: {error}"))?;
+    let effect = effect::read(&bytes).map_err(|error| format!("{effect}: {error}"))?;
+    let mut missing: Vec<String> = effect
+        .parts
+        .iter()
+        .flat_map(|part| {
+            let shape = match &part.kind {
+                PartKind::Mesh(mesh) => Some(mesh.shape.clone()),
+                PartKind::Particle(particle) => particle.emitter_shape.clone(),
+                _ => None,
+            };
+            part.common.frames.iter().flatten().cloned().chain(shape)
+        })
+        .filter(|id| !package.join(id).is_file())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    Ok(missing)
+}
+
+/// CONV-056, CONV-059 (S2), on the 1534 client: a sample of 20 effect bundles, spread evenly over the index's bundles
+/// in name order, preview through the window's own frames. Each one either converts, is shown with every asset its
+/// parts read in its package and is handed to the pane as an effect subject, or names why not from its report. Only
+/// paths, counts and the converter's own words are printed.
+#[test]
+fn conv_056_stock_effect_previews_through_the_window() {
+    const SAMPLE: usize = 20;
+    let Some(client) = std::env::var_os("CS_KO_CLIENT_DIR").map(PathBuf::from) else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    let entries = window.catalogue.entries();
+    let effects: Vec<&crate::studio::Entry> = entries
+        .iter()
+        .filter(|entry| entry.kind == crate::studio::EntryKind::Effect)
+        .collect();
+    let mut bundles: Vec<String> = effects
+        .iter()
+        .filter(|entry| entry.format == "fxb")
+        .map(|entry| entry.name.clone())
+        .collect();
+    bundles.sort();
+    let count = |format: &str| effects.iter().filter(|entry| entry.format == format).count();
+    eprintln!(
+        "effect entries: {} ({} bundles, {} plugs, {} effect tables)",
+        effects.len(),
+        bundles.len(),
+        count("n3fxplug"),
+        count("effects")
+    );
+    assert!(!bundles.is_empty());
+    let sample: Vec<String> = (0..SAMPLE.min(bundles.len()))
+        .map(|i| bundles[i * bundles.len() / SAMPLE.min(bundles.len())].clone())
+        .collect();
+    let mut previewed = 0;
+    let mut failures = Vec::new();
+    for name in &sample {
+        let status = preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(120));
+        // The pane takes the package and the subject at the next frame.
+        headless.frame(&mut window, 0);
+        let preview = window.preview.current.as_ref().unwrap();
+        let failure = match &preview.subject {
+            Ok(cs_viewer::Subject::Effect(effect)) if preview.shown() => {
+                let missing = effect_assets_missing(preview.package.as_deref().unwrap(), effect.as_str());
+                match missing {
+                    Ok(missing) if missing.is_empty() && status.starts_with("Converted; loading") => None,
+                    Ok(missing) if missing.is_empty() => Some(status),
+                    Ok(missing) => Some(format!("not in the package: {}", missing.join(", "))),
+                    Err(why) => Some(why),
+                }
+            }
+            Ok(subject) => Some(format!("shown as {subject:?}")),
+            Err(why) => {
+                // Never a silent failure: the reason or the listed report names the cause.
+                assert!(
+                    !window.preview.report_lines().is_empty(),
+                    "{name}: not shown with no report line"
+                );
+                Some(why.clone())
+            }
+        };
+        match failure {
+            None => previewed += 1,
+            Some(why) => failures.push(format!("{name}: {why}")),
+        }
+    }
+    eprintln!(
+        "effect previews: {previewed} of {} converted and handed to the viewport without error",
+        sample.len()
+    );
+    for failure in &failures {
+        eprintln!("  failed: {failure}");
+    }
+}
+
+/// Names the test a child process of the test binary runs.
+const CHILD: &str = "CS_CONVERT_TEST_CHILD";
+
+/// In the child process that runs `test` (given as `concat!(module_path!(), "::<test name>")`), `None`. In any other
+/// process, runs that test alone in a child process of the test binary, asserts that it ran and passed, and returns
+/// its output, so that its standard error can be read.
+fn in_child(test: &str) -> Option<std::process::Output> {
+    let name = test.split_once("::").map_or(test, |(_, path)| path);
+    if std::env::var(CHILD).is_ok_and(|child| child == name) {
+        return None;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{name} in its own process: {output:?}"
+    );
+    Some(output)
+}
+
+/// ENG-164: a preview opens its package with a sink of its own. A character's preview package holds no strings, so
+/// its load warns of missing required strings: the warnings are in the preview's report lines and its note, and none
+/// goes to standard error, which the user of the window does not see. The Character tab's packages too: character
+/// data with a server source holds the converter's own hidden quest 50, which has no step 1 by design (Q-1720), so
+/// its runtime profile's load warns of it; the warning is in the dressing's report ("What was used"), once. The window
+/// runs in a child process, whose standard error is read.
+#[test]
+fn eng_164_a_preview_package_s_load_warnings_are_in_its_report_not_on_stderr() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_a_preview_package_s_load_warnings_are_in_its_report_not_on_stderr"
+    )) else {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path().join("client");
+        fingerprinted_client(&client);
+        fs::create_dir_all(client.join("Demo")).unwrap();
+        fs::write(client.join("Demo/Rig.N3Joint"), rig()).unwrap();
+        fs::write(client.join("Demo/Rigid.N3Chr"), rigid_character("")).unwrap();
+        let mut window = StudioWindow::with_cores(Studio::open(workspace(temp.path())), registry(), 4);
+        window.apply(Action::AddSource(SourceKind::Client, client));
+        window.wait_for_work();
+        window.wait_for_scan();
+        let id = window.studio.sources()[0].id.clone();
+        window.apply(Action::ChooseClient(id));
+        preview_entry(&mut window, "demo/rigid.n3chr");
+        let preview = window.preview.current.as_ref().unwrap();
+        assert!(preview.shown(), "{:?} {:?}", preview.subject, preview.report);
+        let warnings = &preview.load_warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.starts_with("warning: ") && warning.contains(": missing string ")),
+            "{warnings:#?}"
+        );
+        let lines = window.preview.report_lines();
+        assert!(
+            warnings.iter().all(|warning| lines.contains(warning)),
+            "{lines:#?}"
+        );
+        // A character draws no text, so its package's missing strings are listed but not noted.
+        let note = window.preview.preview_note().unwrap_or_default();
+        assert!(!note.contains("missing string"), "{note}");
+
+        // The Character tab, with a server source: its data run, the data's opening for dressing and the dressing.
+        let root = temp.path().join("character");
+        let client = root.join("client");
+        crate::studio::character::tests::character_client(&client);
+        let server = root.join("server");
+        crate::studio::tests::export(&server, &[], &[], &[]);
+        // KOP-062: a class coefficient row for every class the client's tables emit.
+        let coefficient = ko_formats::server_export::known_tables()
+            .find(|table| table.name == "COEFFICIENT")
+            .unwrap();
+        let path = server.join("COEFFICIENT.csv");
+        let mut csv = fs::read_to_string(&path).unwrap();
+        let columns: Vec<String> = csv
+            .lines()
+            .next()
+            .unwrap()
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        for class in (101..=112).chain(201..=212) {
+            let cells: Vec<String> = columns
+                .iter()
+                .map(|column| {
+                    if *column == coefficient.key[0] {
+                        class.to_string()
+                    } else {
+                        "1".into()
+                    }
+                })
+                .collect();
+            csv += &(cells.join(",") + "\n");
+        }
+        fs::write(&path, csv).unwrap();
+        let mut window = StudioWindow::with_cores(Studio::open(workspace(&root)), registry(), 4);
+        window.apply(Action::AddSource(SourceKind::Client, client));
+        window.apply(Action::AddSource(SourceKind::Server, server));
+        window.wait_for_work();
+        window.wait_for_scan();
+        let sources = window.studio.sources().to_vec();
+        let id = |kind| {
+            sources
+                .iter()
+                .find(|source| source.kind == kind)
+                .unwrap()
+                .id
+                .clone()
+        };
+        window.apply(Action::Choose(
+            crate::studio::Layer::Server,
+            id(SourceKind::Server),
+        ));
+        window.apply(Action::ChooseClient(id(SourceKind::Client)));
+        let mut headless = Headless::new();
+        for _ in 0..4 {
+            headless.frame(&mut window, CHARACTER_TAB);
+            window.wait_for_character();
+        }
+        let Some(data) = window.character.ready() else {
+            panic!("no character data: {}", window.status.text());
+        };
+        assert!(data.server.is_some() && data.dressing.is_some());
+        assert!(
+            matches!(window.character.dress, super::character::DressState::Ready),
+            "{:?}",
+            window.character.dress
+        );
+        let quest = "Report: warning: tables/quests.cstbl row 50: quest has no step 1";
+        let used = &window.character.used.items;
+        assert_eq!(
+            used.iter().filter(|line| line.as_str() == quest).count(),
+            1,
+            "{used:#?}"
+        );
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("missing string")
+            && !stderr.contains("quest has no step 1")
+            && !stderr.lines().any(|line| line.starts_with("warning")),
+        "the studio wrote to standard error:\n{stderr}"
+    );
+}
+
+/// CONV-056 (Q-1854): a character preview asked for as a click asks for it is taken by the window within its frames:
+/// the status line leaves "Converting" for "Converted; loading" (no GPU here, so the viewport is never made).
+#[test]
+fn conv_056_a_character_preview_leaves_converting_through_the_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    fingerprinted_client(&client);
+    fs::create_dir_all(client.join("Demo")).unwrap();
+    fs::write(client.join("Demo/Rig.N3Joint"), rig()).unwrap();
+    fs::write(client.join("Demo/Rigid.N3Chr"), rigid_character("")).unwrap();
+    let mut window = StudioWindow::with_cores(Studio::open(workspace(temp.path())), registry(), 4);
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    for _ in 0..2 {
+        let status = preview_by_frames(
+            &mut headless,
+            &mut window,
+            "demo/rigid.n3chr",
+            Duration::from_secs(60),
+        );
+        assert!(status.starts_with("Converted; loading the preview"), "{status}");
+        assert!(
+            window
+                .preview
+                .current
+                .as_ref()
+                .is_some_and(|preview| preview.shown())
+        );
+    }
+}
+
+/// CONV-056 (Q-1854): a conversion is never a silent wait. Past 30 s the status line says what the preview worker is
+/// at, once; the answer then ends it.
+#[test]
+fn conv_056_a_long_conversion_says_what_the_worker_is_at() {
+    let temp = tempfile::tempdir().unwrap();
+    let (workspace, request) = hud_request(temp.path());
+    let mut window = StudioWindow::with_cores(Studio::open(workspace.clone()), registry(), 4);
+    let (hook, taken, release) = holding_hook();
+    window.preview_worker = PreviewWorker::start_with_hook(
+        registry(),
+        workspace,
+        Arc::clone(&window.scan_gate),
+        4,
+        Some(hook),
+    );
+    let mut headless = Headless::new();
+    window.start_preview(Ok(request));
+    assert_eq!(taken.recv().unwrap(), 1);
+    headless.frame(&mut window, 0);
+    assert!(
+        window.status.text().starts_with("Converting the preview"),
+        "{}",
+        window.status.text()
+    );
+    let (since, _) = window.converting_since.unwrap();
+    window.converting_since = Some((since - previews_note_after(), false));
+    headless.frame(&mut window, 0);
+    let text = window.status.text().to_owned();
+    assert!(
+        text.starts_with("Still converting the preview after 30 s") && text.contains("the preview worker is"),
+        "{text}"
+    );
+    headless.frame(&mut window, 0);
+    assert_eq!(window.status.text(), text);
+    release.send(()).unwrap();
+    frames_until(&mut headless, &mut window, Duration::from_secs(60), |window| {
+        !window.previewing()
+    });
+    assert!(window.converting_since.is_none());
+    assert!(
+        !window.status.text().starts_with("Still converting"),
+        "{}",
+        window.status.text()
+    );
+}
+
+fn previews_note_after() -> Duration {
+    super::preview::LOAD_NOTE_AFTER + Duration::from_secs(1)
+}
+
+/// CONV-056: a request that panics on the preview worker is answered as failed, naming why, and the worker goes on
+/// to answer the next one: the window never waits for an answer that cannot come.
+#[test]
+fn conv_056_a_preview_that_panics_is_answered_and_the_worker_goes_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let (workspace, request) = hud_request(temp.path());
+    let hook: previews::JobHook = Arc::new(|id| {
+        if id == 1 {
+            panic!("a synthetic failure");
+        }
+    });
+    let mut worker =
+        PreviewWorker::start_with_hook(registry(), workspace, Arc::new(Gate::new(4)), 4, Some(hook));
+    worker.request(request.clone());
+    let answer = worker.wait().unwrap();
+    let Outcome::Converted { preview, config } = answer.outcome else {
+        panic!("the request was not answered");
+    };
+    assert!(config.is_none());
+    let why = preview.subject.unwrap_err();
+    assert!(
+        why.contains("stopped") && why.contains("a synthetic failure"),
+        "{why}"
+    );
+    assert_eq!(worker.step(), "waiting for a request");
+    worker.request(request);
+    let Outcome::Converted { preview, .. } = worker.wait().unwrap().outcome else {
+        panic!("the next request was not answered");
+    };
+    assert!(preview.package.is_some(), "{:?}", preview.report);
+}
+
+/// CONV-056 (Q-1854), with `CS_KO_CLIENT_DIR` and `CS_KO_CLIENTS_DIR`: a 1534 character preview asked for while other
+/// clients' scans run, and again during a rescan, is taken by the window within its frames.
+#[test]
+fn conv_056_stock_character_preview_during_other_scans() {
+    let (Some(client), Some(clients)) = (
+        std::env::var_os("CS_KO_CLIENT_DIR").map(PathBuf::from),
+        std::env::var_os("CS_KO_CLIENTS_DIR").map(PathBuf::from),
+    ) else {
+        eprintln!("SKIPPED: CS_KO_CLIENT_DIR or CS_KO_CLIENTS_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    window.apply(Action::AddSource(SourceKind::Client, client));
+    window.wait_for_work();
+    window.wait_for_scan();
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    let name = "chr/npc_patric_upc.n3chr";
+    // Other clients are added: each is scanned at once, one after the other.
+    for version in ["2613", "usko-steam", "1097"] {
+        window.apply(Action::AddSource(
+            SourceKind::Client,
+            clients.join(version).join("client"),
+        ));
+    }
+    let started = Instant::now();
+    while window.studio.sources().len() < 4 {
+        assert!(started.elapsed() < Duration::from_secs(60));
+        headless.frame(&mut window, 1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(window.scanning(), "{}", window.status.text());
+    for round in 0..3 {
+        let status = preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(120));
+        eprintln!("round {round}: scanning {}: {status}", window.scanning());
+        assert!(
+            status.starts_with("Converted") || status.starts_with("Preview"),
+            "{status}"
+        );
+    }
+    // A rescan of every source, and the preview again while it runs.
+    window.apply(Action::Scan);
+    assert!(window.scanning(), "{}", window.status.text());
+    let status = preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(120));
+    eprintln!("during the rescan: scanning {}: {status}", window.scanning());
+    assert!(
+        status.starts_with("Converted") || status.starts_with("Preview"),
+        "{status}"
+    );
+}
+
+/// CONV-056 (Q-1854), with `CS_KO_CLIENTS_DIR`: every client added at once; a 1534 character previewed as soon as the
+/// index shows it, while the other scans and reference walks run, is taken by the window within its frames.
+#[test]
+fn conv_056_stock_character_preview_while_every_client_scans() {
+    let Some(clients) = std::env::var_os("CS_KO_CLIENTS_DIR").map(PathBuf::from) else {
+        eprintln!("SKIPPED: CS_KO_CLIENTS_DIR is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
+    let mut headless = Headless::new();
+    let mut versions: Vec<_> = fs::read_dir(&clients)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path().join("client");
+            path.is_dir().then_some(path)
+        })
+        .collect();
+    versions.sort();
+    // The 1534 client first, so its entries come first.
+    versions.sort_by_key(|path| !path.to_string_lossy().contains("/1534/"));
+    for client in &versions {
+        window.apply(Action::AddSource(SourceKind::Client, client.clone()));
+    }
+    let name = "chr/npc_patric_upc.n3chr";
+    let started = Instant::now();
+    while !window
+        .catalogue
+        .entries()
+        .iter()
+        .any(|entry| entry.name.eq_ignore_ascii_case(name))
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(600),
+            "{}",
+            window.status.text()
+        );
+        headless.frame(&mut window, 1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let id = window.studio.sources()[0].id.clone();
+    window.apply(Action::ChooseClient(id));
+    eprintln!(
+        "index after {:?}; {} sources; scanning {}",
+        started.elapsed(),
+        window.studio.sources().len(),
+        window.scanning()
+    );
+    for round in 0..4 {
+        let status = preview_by_frames(&mut headless, &mut window, name, Duration::from_secs(120));
+        eprintln!("round {round}: scanning {}: {status}", window.scanning());
+        assert!(
+            status.starts_with("Converted") || status.starts_with("Preview"),
+            "{status}"
+        );
+    }
+}

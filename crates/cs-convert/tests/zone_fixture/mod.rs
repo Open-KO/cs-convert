@@ -169,6 +169,39 @@ pub fn empty_bundle() -> Vec<u8> {
     vec![0; 4 + 8 + 1 + 8 * 4]
 }
 
+/// A current (version 3) effect bundle (51e §1.2) of one billboard part (type 2, type version 0, common version 2)
+/// that draws one frame, `<texture_base>0000.dxt`, for a second, then 25 empty slots and the trailer.
+pub fn billboard_bundle(texture_base: &str) -> Vec<u8> {
+    let mut f = Bytes::default();
+    f.words(&[3]); // bundle_version
+    f.float(&[2.0, 0.0]); // life, speed
+    f.0.push(0); // depends_on_target_size
+    f.words(&[2]); // slot type: billboard
+    f.float(&[0.0]); // start time
+    f.0.extend([0, 2]); // type version, common version
+    f.float(&[1.0]); // part life
+    f.0.push(2); // part type
+    f.zeros(9 * 4); // velocity, acceleration, spin
+    f.0.push(0); // on ground
+    f.zeros(3 * 4); // offset
+    f.words(&[1]); // texture count
+    f.float(&[10.0]); // frames per second
+    let mut name = [0; 260];
+    name[..texture_base.len()].copy_from_slice(texture_base.as_bytes());
+    f.0.extend(name);
+    f.words(&[5, 2]); // source and destination blend: source alpha, one
+    f.float(&[0.0, 0.0]); // fade out, fade in
+    f.words(&[0xc7]); // render flags
+    f.words(&[1]); // board count
+    f.float(&[1.0, 1.0]); // width, height
+    f.0.push(1); // loop frames
+    f.float(&[0.0]); // camera pull
+    f.zeros(25 * 4); // empty slots
+    f.0.extend([0, 0]); // static flag, quake flag
+    f.float(&[0.0]); // quake delay
+    f.0
+}
+
 pub fn sound_table(ids: &[i32]) -> Vec<u8> {
     let mut f = Bytes::default();
     f.words(&[4, 6, 7, 5, 5, ids.len() as i32]);

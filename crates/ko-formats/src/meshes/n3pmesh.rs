@@ -41,6 +41,16 @@ impl ProgressiveMesh {
     }
 
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
+        let (mesh, rest) = Self::from_prefix(bytes)?;
+        if rest != 0 {
+            return Err(MeshError::Invalid("unexpected trailing mesh or material bytes"));
+        }
+        Ok(mesh)
+    }
+
+    /// Reads a progressive mesh at the start of `bytes` that other records follow (an embedded effect mesh, 51b
+    /// §5.4, before a skeletal plug's character name, §5.6), and how many bytes follow it.
+    pub fn from_prefix(bytes: &[u8]) -> Result<(Self, usize)> {
         let mut input = mesh_cursor(bytes)?;
         let name_length = input.i32()?.max(0) as usize;
         if name_length >= 256 {
@@ -133,18 +143,21 @@ impl ProgressiveMesh {
                 vertex_count,
             })
         })?;
-        input.finish()?;
-        Ok(Self {
-            name,
-            vertices,
-            indices,
-            min_vertices,
-            min_indices,
-            records,
-            index_positions,
-            lod,
-            negative_positions_starts,
-        })
+        let rest = input.remaining().len();
+        Ok((
+            Self {
+                name,
+                vertices,
+                indices,
+                min_vertices,
+                min_indices,
+                records,
+                index_positions,
+                lod,
+                negative_positions_starts,
+            },
+            rest,
+        ))
     }
 }
 

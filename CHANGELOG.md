@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.1.6
 
+- **Engine 0.1.9.** `cs-convert` is built against the Crescent Siege engine 0.1.9; pack and serve its packages with
+  0.1.9 or later. Engine 0.1.9 refuses a profile without the `effect_plug_left` column, which this release writes, so
+  packages from cs-convert 0.1.5 need converting again.
+- **Known:** the profile's `weapon_visuals` rule still falls back to the converted effect columns for every item; the
+  columns it reads come in a later release.
+- **The engine's `effect_plug_left` column.** The converted `items` and `item_variants` tables and their schemas
+  have the engine's new `effect_plug_left` column, the effect plug an item uses in the left hand. It stays empty
+  unless a mapping fills it. Pack and serve these packages with an engine that has the column.
+- **Costume effect plugs.** A costume item (wear position 100 and above) now names its effect plugs on its `items`
+  row: the plug ending in `_1` (the costume panel's right hand) as `effect_plug` and the one ending in `_2` (its left
+  hand) as `effect_plug_left`, with `effect_plug_gated` set, so they show only while the weapon's effects are on. Its
+  variants name none. A plug file the client lacks leaves its column empty without a warning, and the report's `items`
+  section counts the plugs named (`costume_effect_plugs`) and the files missing (`costume_effect_plugs_missing`). In
+  the 1534 client, 8 costume items name 16 plugs.
 - **Studio tables and the client's own build.** Every table in the studio (sources, index, features, choices and
   the report) has columns you can resize by dragging the edge of their header, down to the width of their title. A
   double-click on the edge fits the column to its widest visible cell. The widths are kept per table in the
@@ -133,6 +147,18 @@
   before. Previews have a worker of their own: a preview starts at once, even during a scan, and the newest one asked
   for replaces one still converting (or **Cancel** stops it); while it converts, the scan uses at most two cores
   fewer than the machine has, and at least one. A frame that takes longer than 100 ms is logged.
+
+### Fixes
+
+- **Weapon glows that cannot load.** In the character studio, a weapon glow that the dressing cannot load (its
+  effect mesh, glow descriptor or one of its bundles is missing, unreadable or empty) is listed under "What was used"
+  with the asset and the reason. The weapon is still drawn, without the glow, and keeps its trail colour.
+- **Untranslated item names.** An item or item extension name in the client's tables whose bytes are Korean (cp949)
+  double-byte text, which the stock US client shows as Latin-1 garbage, is now written empty and listed in the
+  report, one warning per item or extension. An extension that replaces its item's name then shows the base item's
+  name. A base item whose name is emptied takes the server source's `strName` for that item when the server has it in
+  plain text, and otherwise stays empty. Names that are valid Latin text are unchanged. In the 1534 client this affects
+  279 extension names and 42 base names; 31 of those base names come from the server export.
 
 ## 0.1.5
 

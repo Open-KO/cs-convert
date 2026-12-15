@@ -240,7 +240,7 @@ lights = [
         .ok_or_else(|| "cloak template has no cloak".into())
 }
 
-fn rotation(stock: [[f32; 4]; 4]) -> FormatResult<[f32; 4]> {
+pub(super) fn rotation(stock: [[f32; 4]; 4]) -> FormatResult<[f32; 4]> {
     let [a, b, c, d] = coordinates::model_matrix(stock).map(|column| column.map(f64::from));
     let tolerance = 0.0005;
     let dot = |u: [f64; 4], v: [f64; 4]| (0..3).map(|i| u[i] * v[i]).sum::<f64>();

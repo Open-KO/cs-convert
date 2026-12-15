@@ -1,5 +1,5 @@
-//! T-CONV-10 (CONV-056): the studio's previews of a layout window, the HUD, a character and a zone, from a synthetic
-//! client.
+//! T-CONV-10 (CONV-056): the studio's previews of a layout window, the HUD, a character, a zone and (S2, CONV-059) an
+//! effect, from a synthetic client.
 //!
 //! Each preview converts with `convert`'s own code and its `--only` scope into a folder package in the workspace;
 //! the package opens as the viewer opens a folder package, its runtime profile loads, and the subject it is asked
@@ -17,7 +17,13 @@ mod program;
 mod skeleton_support;
 mod zone_fixture;
 
-use std::{fs, io::Write, path::Path, time::Duration};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use cs_convert::studio::{
     Cancel, Entry, SourceKind, Studio, Workspace,
@@ -30,7 +36,7 @@ use cs_platform::window::PixelSize;
 use cs_render::{GpuDevice, OffscreenTarget, RgbaImage, wgpu};
 use cs_viewer::{
     Look, Subject, Viewport, ViewportConfig, ViewportState,
-    package::{OpenedPackage, open_folder, open_unsigned},
+    package::{OpenedPackage, ProgressSink, open_folder_with, open_unsigned},
     viewport::Clip,
 };
 use ko_formats::{tables::uis::COLUMN_COUNT, zones::Layout};
@@ -244,6 +250,9 @@ fn client(root: &Path) {
         ("fixture/sample.opdext", zone_fixture::conversion_extra()),
         ("fixture/sample.opdsub", zone_fixture::effects(Layout::Current)),
         ("fixture/flame.fxb", zone_fixture::empty_bundle()),
+        ("FX/Spark.fxb", zone_fixture::billboard_bundle("FX\\Spark")),
+        ("FX/Spark0000.dxt", zone_fixture::dxt()),
+        ("FX/Other0000.dxt", zone_fixture::dxt()),
         ("fixture/sample.n3sky", zone_fixture::sky()),
         ("fixture/sample.glo", zone_fixture::lights()),
         ("fixture/conversion.flag", zone_fixture::conversion_flags()),
@@ -303,7 +312,25 @@ fn convert_with(studio: &Studio, request: &PreviewRequest) -> (Converted, previe
         "{}",
         package.display()
     );
-    let opened = open_folder(&package, Limits::default()).unwrap();
+    // The folder's build reports to a sink of the test's own, as the studio's own load does (`preview::open_package`),
+    // so nothing reaches standard error.
+    let sink = Arc::new(Warnings::default());
+    let opened = open_folder_with(
+        &package,
+        Limits::default(),
+        Some(Arc::clone(&sink) as Arc<dyn ProgressSink>),
+    )
+    .unwrap();
+    // A preview converts only its subject, so the strings the profile's roles name for the rest of the client (the
+    // settings messages, the front end's, the HUD's and the like) are not in its package: every one is reported missing.
+    // Those are expected here and dropped; any other warning is not.
+    let warnings = sink.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let unexpected: Vec<_> = warnings
+        .iter()
+        .filter(|warning| !warning.contains(": missing string "))
+        .collect();
+    assert!(unexpected.is_empty(), "{}: {unexpected:?}", request.title);
+    drop(warnings);
     let profile = RuntimeProfile::load(&opened.resolver, &[]).unwrap();
     let subject = preview.subject.clone().unwrap();
     (
@@ -315,6 +342,19 @@ fn convert_with(studio: &Studio, request: &PreviewRequest) -> (Converted, previe
         },
         preview,
     )
+}
+
+/// The warnings a folder's build gives, held instead of printed.
+#[derive(Default)]
+struct Warnings(Mutex<Vec<String>>);
+
+impl ProgressSink for Warnings {
+    fn diagnostic(&self, message: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message.to_owned());
+    }
 }
 
 /// The environment asset the converted zones table gives zone `id`.
@@ -369,7 +409,7 @@ fn window_registry(converted: &Converted) -> registry::WindowRegistry {
 }
 
 #[test]
-fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
+fn t_conv_10_previews_of_a_layout_the_hud_a_character_a_zone_and_an_effect() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("client");
     client(&root);
@@ -530,8 +570,29 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
         files(&zone.package)
     );
 
-    // Effects and front-end screens have no preview in S1; nothing was written into the client.
-    assert!(PreviewRequest::for_entry(&studio, entry(entries, "fixture/flame.fxb")).is_err());
+    // An effect (S2): the bundle and the frame it draws, as an effect subject; not the zone's bundle, the other
+    // frame or any other kind's file.
+    let request = PreviewRequest::for_entry(&studio, entry(entries, "fx/spark.fxb")).unwrap();
+    assert_eq!(request.scope, PreviewScope::Entry("fx/spark.fxb".into()));
+    let effect = convert(&studio, &request);
+    let Subject::Effect(id) = &effect.subject else {
+        panic!("{:?}", effect.subject);
+    };
+    assert_eq!(id.as_str(), "fx/spark.cseffect");
+    assert!(effect.opened.resolver.get(id).is_some());
+    let converted = files(&effect.package);
+    assert!(
+        converted.iter().any(|file| file.starts_with("fx/spark0000.")),
+        "{converted:?}"
+    );
+    for stem in ["fx/other", "fixture/", "demo/", "ui_us/"] {
+        assert!(
+            !converted.iter().any(|file| file.starts_with(stem)),
+            "{stem}: {converted:?}"
+        );
+    }
+
+    // Front-end screens have no preview yet; nothing was written into the client.
     assert!(PreviewRequest::for_feature(&studio, "front_end").is_err());
     assert_eq!(fs::read_dir(&root).unwrap().count(), before);
     assert!(!root.join("ko1534.base").exists());
@@ -576,6 +637,7 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_and_a_zone() {
     capture(&gpu, part.opened, &part.subject, size);
     capture(&gpu, model.opened, &model.subject, size);
     capture(&gpu, zone.opened, &zone.subject, size);
+    capture(&gpu, effect.opened, &effect.subject, size);
 }
 
 /// The headless GPU device, or `None` (the captures are skipped) when the machine has no adapter.
@@ -783,7 +845,7 @@ fn conv_056_a_layout_without_a_window_registry_is_shown_alone() {
     assert_eq!(shown.place, registry::Placement::File);
     assert!(!shown.template && shown.styles.is_empty());
     // The package opens as the viewer opens one, with its profile.
-    preview::open_package(&package).unwrap();
+    preview::open_package(&package, &mut Vec::new()).unwrap();
 
     // The HUD needs the roles: it fails, naming the reason.
     let request = PreviewRequest::for_feature(&studio, "hud").unwrap();

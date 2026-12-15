@@ -226,12 +226,27 @@ impl Seek for DataFile {
     }
 }
 
+/// CONV-070: what the report names of a table rewritten into the 1534 layout (`ClientIndex::adapted_columns`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AdaptedColumns {
+    /// The 1534 columns the table lacks, by name: zero for the converter's steps, null in its `ko/` table.
+    pub absent: Vec<String>,
+    /// The version's columns no 1534 column takes, by number from 1 (CONV-070: those that do not align).
+    pub left_out: Vec<usize>,
+    /// The version's columns 1534 lacks that the spec names, by name, with their number from 1 (`later_column`).
+    pub named: BTreeMap<String, usize>,
+}
+
 /// CONV-061: a table of the client's version rewritten into the 1534 layout, or why it could not be.
 #[derive(Debug)]
 pub(crate) struct AdaptedTable {
     pub(crate) bytes: Result<Arc<[u8]>, String>,
     pub(crate) absent: Vec<usize>,
     pub(crate) derived: Vec<usize>,
+    /// CONV-070: the version's columns no 1534 column takes.
+    pub(crate) left_out: Vec<usize>,
+    /// CONV-070: the version's named columns, each with its number and the value of each row, by key.
+    pub(crate) named: BTreeMap<&'static str, (usize, BTreeMap<u32, i64>)>,
 }
 
 #[derive(Debug)]
@@ -492,16 +507,39 @@ impl ClientIndex {
     pub fn set_version(&mut self, version: ClientVersion) {
         self.version = version;
         self.adapted.clear();
-        for table in version.tables() {
+        self.adapt_tables(&version.to_string(), version.tables());
+    }
+
+    /// CONV-070: reads a later client's tables in its layouts, for the character studio: each table of `layouts` is
+    /// rewritten into the 1534 layout, as `set_version` rewrites a version's. The client is still read as `ko1534`
+    /// (CONV-065); `convert` and `build` never call this.
+    pub fn set_later(&mut self, layouts: crate::version::LaterLayouts) {
+        self.version = ClientVersion::Ko1534;
+        self.adapted.clear();
+        self.adapt_tables(&format!("{layouts} client"), layouts.tables());
+    }
+
+    fn adapt_tables(&mut self, version: &str, tables: &[crate::version::VersionTable]) {
+        for (table, file) in tables
+            .iter()
+            .flat_map(|table| table.files().into_iter().map(move |file| (table, file)))
+        {
             // CONV-060 (Q-1853): the version's table as the client's tail names it.
-            let Some(file) = self.files.get(self.tailed(table.file).as_ref()) else {
+            let Some(file) = self.files.get(self.tailed(&file).as_ref()) else {
                 continue;
             };
             let adaptation = table.adaptation();
-            let (absent, derived) = adaptation
+            let (absent, derived, left_out) = adaptation
                 .as_ref()
-                .map(|adaptation| (adaptation.absent.clone(), adaptation.derived.clone()))
+                .map(|adaptation| {
+                    (
+                        adaptation.absent.clone(),
+                        adaptation.derived.clone(),
+                        adaptation.left_out.clone(),
+                    )
+                })
                 .unwrap_or_default();
+            let mut named = BTreeMap::new();
             let bytes = adaptation.and_then(|adaptation| {
                 let mut bytes = Vec::new();
                 self.open_stored(file)
@@ -515,6 +553,18 @@ impl ClientIndex {
                         found.len()
                     ));
                 }
+                if !adaptation.named.is_empty() {
+                    let table =
+                        ko_formats::tbl::Table::from_slice(&bytes).map_err(|error| error.to_string())?;
+                    for (name, column) in &adaptation.named {
+                        let values = table
+                            .rows
+                            .iter()
+                            .filter_map(|(key, row)| Some((*key, integer(&row[*column])?)))
+                            .collect();
+                        named.insert(*name, (*column, values));
+                    }
+                }
                 ko_formats::tbl::adapt(&bytes, &adaptation.source, &adaptation.target, &adaptation.fill)
                     .map(Arc::from)
                     .map_err(|error| error.to_string())
@@ -525,9 +575,17 @@ impl ClientIndex {
                     bytes,
                     absent,
                     derived,
+                    left_out,
+                    named,
                 },
             );
         }
+    }
+
+    /// CONV-070: the values, by row key, of a later table's column that 1534 lacks and the spec names (such as
+    /// `version::SKELETAL_PLUG` in `Item_Org`), when `set_later` read the table in a layout that has it.
+    pub fn later_column(&self, reference: &str, name: &str) -> Option<&BTreeMap<u32, i64>> {
+        self.adapted(reference)?.named.get(name).map(|(_, values)| values)
     }
 
     /// CONV-063: the audio files another file of the same asset ID supersedes. Of a `.mp3` and a `.wav` of one
@@ -567,6 +625,42 @@ impl ClientIndex {
                 })
                 .collect()
         })
+    }
+
+    /// CONV-070: per table `set_version` or `set_later` rewrote, what the report names: the 1534 columns it lacks,
+    /// by name, and the version's own columns no 1534 column takes, by number from 1.
+    pub fn adapted_columns(&self) -> BTreeMap<String, AdaptedColumns> {
+        self.adapted
+            .iter()
+            .map(|(key, adapted)| {
+                let stock = self.stock_name(key).unwrap_or_else(|| key.clone());
+                let names = crate::raw_table::column_names(&stock).unwrap_or_default();
+                let absent = adapted
+                    .absent
+                    .iter()
+                    .map(|column| {
+                        names
+                            .get(*column)
+                            .cloned()
+                            .unwrap_or_else(|| format!("column {}", column + 1))
+                    })
+                    .collect();
+                let left_out = adapted.left_out.iter().map(|column| column + 1).collect();
+                let named = adapted
+                    .named
+                    .iter()
+                    .map(|(name, (column, _))| ((*name).to_owned(), column + 1))
+                    .collect();
+                (
+                    key.clone(),
+                    AdaptedColumns {
+                        absent,
+                        left_out,
+                        named,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// The table `set_version` rewrote for `reference` (a stock name reads the client's tail), if any.
@@ -799,6 +893,21 @@ pub fn own_tail(found: &[String]) -> &str {
 }
 
 /// The `<name>` of a tailed table's stock name, `data/<name>_us.tbl`.
+/// An integer cell's value.
+fn integer(cell: &ko_formats::tbl::Cell) -> Option<i64> {
+    use ko_formats::tbl::Cell;
+    Some(match *cell {
+        Cell::I8(value) => value.into(),
+        Cell::U8(value) => value.into(),
+        Cell::I16(value) => value.into(),
+        Cell::U16(value) => value.into(),
+        Cell::I32(value) => value.into(),
+        Cell::U32(value) => value.into(),
+        Cell::I64(value) => value,
+        Cell::String(_) | Cell::F32(_) | Cell::F64(_) => return None,
+    })
+}
+
 fn tailed_stem(key: &str) -> Option<&str> {
     let stem = key
         .strip_prefix("data/")?

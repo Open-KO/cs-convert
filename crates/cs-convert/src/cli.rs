@@ -4,13 +4,14 @@ use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs,
-    io::Write,
+    io::{Read, Write},
     num::{NonZeroU64, NonZeroUsize},
     path::{Path, PathBuf},
 };
 
 pub mod audio;
 mod bak;
+mod character;
 pub(crate) mod effects;
 pub(crate) mod pack;
 mod server_maps;
@@ -51,6 +52,9 @@ enum Command {
     /// features, choose a source per layer, preview, and save, load or build a recipe. Nothing is written into a
     /// source.
     Studio(StudioArgs),
+    /// Dress a player character from a look saved by the studio's Character tab and export it as a glTF binary
+    /// (`.glb`), as the tab's Export does.
+    Character(character::CharacterArgs),
     /// Print the parsed contents of one file as JSON.
     Inspect { file: PathBuf },
     /// Verify numeric equivalence against a converted package.
@@ -318,8 +322,9 @@ where
     };
     let result = match cli.command {
         Command::Convert(args) => convert(registry, *args),
-        Command::Build(args) => build(registry, &args),
+        Command::Build(args) => build(registry, &args, stderr),
         Command::Studio(args) => studio(args),
+        Command::Character(args) => character::run(registry, &args, stdout, stderr),
         Command::Inspect { file } => inspect(registry, &file, stdout)
             .map(|()| 0)
             .map_err(|error| (1, error)),
@@ -440,12 +445,15 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         writer::check_input_overlap(&out, root, "server programs").map_err(|error| (2, error))?;
     }
     // The game's own wording, from the user's programs: for the stock profile, when the strings are written.
-    let program_texts = if registry.cover_all_by_default && (only.is_empty() || args.server.is_some()) {
-        let files = server_programs.map(|(_, files)| files).unwrap_or_default();
-        crate::program_text::scan(&index, &files).map_err(|error| (1, error))?
-    } else {
-        Default::default()
-    };
+    // CONV-066: a run of the scope's own files only writes no strings.
+    let files_only = args.scope.as_ref().is_some_and(|scope| scope.files_only);
+    let program_texts =
+        if registry.cover_all_by_default && (only.is_empty() || args.server.is_some()) && !files_only {
+            let files = server_programs.map(|(_, files)| files).unwrap_or_default();
+            crate::program_text::scan(&index, &files).map_err(|error| (1, error))?
+        } else {
+            Default::default()
+        };
     let program_texts = std::sync::Arc::new(program_texts);
     let server_supplied = args.server.is_some();
     // Custom format registries exercise the generic converter without stock data tables.
@@ -503,6 +511,25 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
     } else {
         None
     };
+    // CONV-070: the character studio's runs (a scope) read a later client's tables in its own layouts; `convert` and
+    // `build` never do, and a later client converts there as `ko1534` (CONV-065).
+    let versions = match versions {
+        Some(mut versions)
+            if args.scope.is_some()
+                && args.client_version.is_none()
+                && versions.client_detected == "unknown" =>
+        {
+            if let Some(layouts) = crate::version::LaterLayouts::detect(&index) {
+                index.set_later(layouts);
+                versions.later = Some(crate::version::LaterReport {
+                    layouts,
+                    tables: index.adapted_columns(),
+                });
+            }
+            Some(versions)
+        }
+        versions => versions,
+    };
     let options = RunOptions {
         all: args.all,
         strict: args.strict,
@@ -546,23 +573,25 @@ fn detected_server_version(
 }
 
 /// CONV-057: a recipe stands for one `convert` command line, which runs as `convert` itself would run it; with
-/// `--pack`, the package it writes is then packed into a release.
-fn build(registry: &Registry, args: &BuildArgs) -> CommandResult {
+/// `--pack`, the package it writes is then packed into a release, and the packing's warnings go to `stderr`.
+fn build(registry: &Registry, args: &BuildArgs, stderr: &mut impl Write) -> CommandResult {
     let recipe = crate::studio::Recipe::load(&args.recipe).map_err(|error| (2, error.into()))?;
     let pack = args
         .pack
         .then(|| pack::Release::from_recipe(&recipe, args.number, args.created.as_deref()))
         .transpose()
         .map_err(|error| (2, error.into()))?;
-    build_recipe(registry, &recipe, pack.as_ref())
+    build_recipe(registry, &recipe, pack.as_ref(), stderr)
 }
 
-/// CONV-057: builds a recipe as `cs-convert build` does, and with `pack` packs the package into a release. The
-/// studio's build calls this too, so both write the same bytes.
+/// CONV-057: builds a recipe as `cs-convert build` does, and with `pack` packs the package into a release; the
+/// packing's warnings (ENG-164) are written to `warnings`. The studio's build calls this too, so both write the same
+/// bytes.
 pub(crate) fn build_recipe(
     registry: &Registry,
     recipe: &crate::studio::Recipe,
     pack: Option<&pack::Release>,
+    warnings: &mut dyn Write,
 ) -> CommandResult {
     let args = recipe.convert_args().map_err(|error| (2, error.into()))?;
     if let Some(pack) = pack {
@@ -593,7 +622,7 @@ pub(crate) fn build_recipe(
                 .into(),
         ));
     }
-    pack.pack(&converted.out, jobs)
+    pack.pack(&converted.out, jobs, warnings)
         .map_err(|error| (1, format!("packing: {error}").into()))?;
     Ok(converted.code)
 }
@@ -603,13 +632,32 @@ fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatR
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("invalid inspection filename")?;
-    let key = fold(name);
+    let key = stock_table_name(&fold(name));
     if let Some(kind @ ("gtd" | "tct" | "tlt")) = extension(&key) {
         return terrain::inspect(kind, open_data_file(path)?, stdout);
     }
-    let value = if let Some(value) = ui::inspect(&key, path)? {
+    // CONV-061, CONV-070: a table in another known version's layout reads in the 1534 layout; one of the tables the
+    // later layouts cover in no known layout stops, naming the column that cannot be settled.
+    let adapted = if extension(&key) == Some("tbl") {
+        let mut bytes = Vec::new();
+        open_data_file(path)?
+            .take(TABLE_INSPECTION_LIMIT)
+            .read_to_end(&mut bytes)?;
+        let stock = format!("data/{key}");
+        if let Some(why) = ko_formats::tbl::columns(&bytes)
+            .ok()
+            .and_then(|found| crate::version::unsettled(&stock, &found))
+        {
+            return Err(why.into());
+        }
+        crate::version::adapt_known(&stock, &bytes)
+    } else {
+        None
+    };
+    let bytes = adapted.as_ref().map(|adapted| adapted.bytes.as_slice());
+    let mut value = if let Some(value) = ui::inspect(&key, path, bytes)? {
         value
-    } else if let Some(value) = effects::inspect(&key, path)? {
+    } else if let Some(value) = effects::inspect(&key, path, bytes)? {
         value
     } else if let Some(value) = zones::inspect(&key, path)? {
         value
@@ -623,9 +671,57 @@ fn inspect(registry: &Registry, path: &Path, stdout: &mut impl Write) -> FormatR
             .ok_or("no stock format registered for this file")?;
         format.inspect(&key, open_data_file(path)?.into())?
     };
+    // CONV-070: an adapted table names the layout it was read in, the 1534 columns it lacks and its own columns left
+    // out, by number from 1.
+    if let (Some(adapted), Some(object)) = (&adapted, value.as_object_mut()) {
+        let numbers = |columns: &[usize]| columns.iter().map(|column| column + 1).collect::<Vec<_>>();
+        object.insert(
+            "layout".into(),
+            serde_json::json!({
+                "version": adapted.layout,
+                "columns_absent": numbers(&adapted.adaptation.absent),
+                "columns_left_out": numbers(&adapted.adaptation.left_out),
+                "columns_named": adapted
+                    .adaptation
+                    .named
+                    .iter()
+                    .map(|(name, column)| (name.to_string(), column + 1))
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            }),
+        );
+    }
     serde_json::to_writer_pretty(&mut *stdout, &value)?;
     writeln!(stdout)?;
     Ok(())
+}
+
+/// A table file to inspect: `adapted`, the file rewritten into the 1534 layout, when there is one, else the file.
+fn open_table<'a>(path: &Path, adapted: Option<&'a [u8]>) -> std::io::Result<Box<dyn Read + 'a>> {
+    Ok(match adapted {
+        Some(bytes) => Box::new(bytes),
+        None => Box::new(open_data_file(path)?),
+    })
+}
+
+/// The most of a table file `inspect` reads: the table reader's own limit, and one byte to tell a longer file.
+const TABLE_INSPECTION_LIMIT: u64 = 16 * 1024 * 1024 + 1;
+
+/// CONV-060 (Q-1853): the stock name (`<name>_us.tbl`) of a table file named with another tail (`Item_Org_st.tbl`),
+/// when the 1534 client has a table of that name; any other name as it is.
+fn stock_table_name(key: &str) -> String {
+    let stock = key.strip_suffix(".tbl").and_then(|stem| {
+        let (name, tail) = stem.rsplit_once('_')?;
+        let tail_like = (2..=3).contains(&tail.len()) && tail.bytes().all(|byte| byte.is_ascii_lowercase());
+        let stock = format!("{name}{}.tbl", crate::index::STOCK_TAIL);
+        // The later clients' extension tables 43 and 44 (CONV-070) have no 1534 counterpart.
+        let known = name.starts_with("item_ext_")
+            || crate::studio::detect::fingerprints()
+                .iter()
+                .filter(|fingerprint| fingerprint.version == crate::studio::Version::Ko1534)
+                .any(|fingerprint| fingerprint.tables.contains_key(&format!("data/{stock}")));
+        (tail_like && known).then_some(stock)
+    });
+    stock.unwrap_or_else(|| key.to_owned())
 }
 
 /// `--client` takes the client folder only: the one that holds `KnightOnLine.exe` and the game's data folders. An

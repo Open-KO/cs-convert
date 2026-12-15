@@ -21,6 +21,8 @@ pub enum Target {
     Clips,
     Part,
     Plug,
+    /// A skeletal plug (51b §5.6, CHR-035), apart from a rigid plug of the same stem.
+    SkeletalPlug,
     Character,
     Terrain,
     Layout,
@@ -43,6 +45,7 @@ impl Target {
             Self::Clips => "csclips",
             Self::Part => "part.glb",
             Self::Plug => "csplug",
+            Self::SkeletalPlug => "skeletal.csplug",
             Self::Character => "cschr",
             Self::Terrain => "csterrain",
             Self::Layout => "cslayout",

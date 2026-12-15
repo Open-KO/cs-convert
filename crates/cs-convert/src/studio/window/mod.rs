@@ -1,6 +1,7 @@
 //! CONV-050: the import studio's window, on the engine's tool shell (ENG-162), driving the studio model.
 //!
-//! The window is a set of tabs on the left (sources, index, features, choices, recipe, report) and the preview on
+//! The window is a set of tabs on the left (sources, index, features, choices, recipe, report, character) and the
+//! preview on
 //! the right (CONV-056), with a status line along the bottom. Each tab draws itself and returns what the operator
 //! asked for as an [`Action`]; the window carries the actions out on the model, so they can also be run without a
 //! display.
@@ -16,6 +17,9 @@
 //!   engine's viewport then prepares the package (zones table, caches, renderer) and loads the subject on threads of
 //!   its own;
 //! - builds on a thread of their own;
+//! - the Character tab's character data on a worker of its own, each dressing of its choices (with the items'
+//!   assets it needs converted and the package opened) on another, and its looks saved and loaded on short threads
+//!   of their own (CONV-066, CONV-067); while the tab is selected the preview side shows its dressed character;
 //! - the tables' column widths, read when the window opens and written after the operator resizes a column, on short
 //!   threads of their own (CONV-051).
 //!
@@ -23,6 +27,7 @@
 //! [`FRAME_BUDGET`] is logged on standard error. The engine's tool shell also times each whole frame, viewport and
 //! drawing included, and logs one over the same budget.
 
+pub(crate) mod character;
 mod choices;
 mod features;
 mod grid;
@@ -53,6 +58,7 @@ use cs_tool_shell::{
 use super::{
     Index, Layer, OptionValue, Output, Progress, Recipe, ScanError, ScanJob, SourceKind, SourceScan, Studio,
     StudioError, Workspace,
+    character::{DataRequest, DataWorker, DressWorker},
     picker::{HostPicker, PickerWorker},
     preview::{Finished, Outcome, PreviewRequest, PreviewWorker},
 };
@@ -60,6 +66,7 @@ use crate::{
     plugin::Registry,
     sharing::{Gate, cores},
 };
+pub use character::CharacterAction;
 
 /// The longest a frame's own work may take (T-CONV-11).
 pub const FRAME_BUDGET: Duration = Duration::from_millis(100);
@@ -67,6 +74,9 @@ pub const FRAME_BUDGET: Duration = Duration::from_millis(100);
 const TABS: PaneId = PaneId(1);
 const PREVIEW: PaneId = PaneId(2);
 const STATUS: PaneId = PaneId(3);
+
+/// The Character tab's place among the tabs.
+pub(crate) const CHARACTER_TAB: usize = 6;
 
 /// Opens the studio window on `workspace`, with the sources given on the command line, and runs it until it is
 /// closed. The sources given are scanned at once.
@@ -123,6 +133,12 @@ pub enum PickPurpose {
     SaveRecipe,
     /// A recipe to load.
     LoadRecipe,
+    /// Where to save the Character tab's look (CONV-067).
+    SaveLook,
+    /// A look to load into the Character tab.
+    LoadLook,
+    /// Where to export the Character tab's dressed look (CONV-068).
+    ExportGlb,
 }
 
 /// Whether the dialog's buttons may open it.
@@ -159,6 +175,8 @@ pub enum Action {
     SaveRecipe(PathBuf),
     LoadRecipe(PathBuf),
     Build,
+    /// The Character tab's choices (CONV-066 to CONV-068).
+    Character(CharacterAction),
 }
 
 /// A source's scan state (CONV-051).
@@ -279,7 +297,7 @@ pub struct StudioWindow {
     pub(crate) studio: Studio,
     registry: Arc<Registry>,
     panes: PaneTree,
-    tabs: Tabs,
+    pub(crate) tabs: Tabs,
     pub(crate) status: StatusLine,
     pub(crate) sources: sources::SourcesTab,
     pub(crate) index: index::IndexTab,
@@ -288,6 +306,13 @@ pub struct StudioWindow {
     pub(crate) recipe: recipe::RecipeTab,
     pub(crate) report: report::ReportTab,
     pub(crate) preview: preview::PreviewTab,
+    pub(crate) character: character::CharacterTab,
+    /// The Character tab's worker: the chosen client's character data (CONV-066).
+    character_worker: DataWorker,
+    /// The source and scan whose character data was asked for last.
+    character_requested: Option<(String, Arc<SourceScan>, Option<Arc<SourceScan>>)>,
+    /// The Character tab's dressing worker: each dressing of its choices, items' assets converted on demand (CONV-066).
+    dress_worker: DressWorker,
     /// The catalogue of the last scan.
     pub(crate) catalogue: Index,
     pub(crate) scan_states: BTreeMap<String, ScanState>,
@@ -301,6 +326,8 @@ pub struct StudioWindow {
     preview_worker: PreviewWorker,
     /// How long the last preview took to convert on the preview worker.
     pub(crate) last_preview_time: Option<Duration>,
+    /// Since when the newest preview converts, and whether the status line said what the worker is at (Q-1854).
+    pub(crate) converting_since: Option<(Instant, bool)>,
     picker: Option<PickerWorker<PickPurpose>>,
     adding: Vec<Adding>,
     recipe_io: Option<JoinHandle<RecipeIo>>,
@@ -329,15 +356,31 @@ impl StudioWindow {
         panes.split(TABS, Axis::Horizontal, 0.55, PREVIEW);
         panes.split(TABS, Axis::Vertical, 0.96, STATUS);
         let recipe = recipe::RecipeTab::new(&studio);
+        let character = character::CharacterTab::new(&studio);
+        let character_worker = DataWorker::start(
+            Arc::clone(&registry),
+            studio.workspace().clone(),
+            Arc::clone(&scan_gate),
+            cores,
+        );
+        let dress_worker = DressWorker::start(Arc::clone(&registry), Arc::clone(&scan_gate), cores);
         let column_widths = ColumnWidths::open(studio.workspace());
         Self {
             studio,
             registry,
             panes,
             tabs: Tabs::new(
-                ["Sources", "Index", "Features", "Choices", "Recipe", "Report"]
-                    .map(str::to_owned)
-                    .into(),
+                [
+                    "Sources",
+                    "Index",
+                    "Features",
+                    "Choices",
+                    "Recipe",
+                    "Report",
+                    "Character",
+                ]
+                .map(str::to_owned)
+                .into(),
             ),
             status: StatusLine::new(),
             sources: sources::SourcesTab::new(),
@@ -347,6 +390,10 @@ impl StudioWindow {
             recipe,
             report: report::ReportTab::new(),
             preview: preview::PreviewTab::new(),
+            character,
+            character_worker,
+            character_requested: None,
+            dress_worker,
             catalogue: Index::default(),
             scan_states: BTreeMap::new(),
             scan: None,
@@ -356,6 +403,7 @@ impl StudioWindow {
             last_build: None,
             preview_worker,
             last_preview_time: None,
+            converting_since: None,
             picker: None,
             adding: Vec::new(),
             recipe_io: None,
@@ -417,10 +465,17 @@ impl StudioWindow {
             || self.recipe_io.is_some()
             || self.indexing.is_some()
             || self.column_widths.busy()
+            || self.character.io.is_some()
+    }
+
+    /// Whether the Character tab's data or dressing is still being converted or read.
+    pub fn character_busy(&self) -> bool {
+        self.character_worker.busy() || self.dress_worker.busy() || self.character.exporting()
     }
 
     /// Every table of the window (CONV-051).
-    fn grids(&mut self) -> [&mut grid::Grid; 7] {
+    fn grids(&mut self) -> [&mut grid::Grid; 12] {
+        let [slots, items, variants, clips, used] = self.character.grids();
         [
             &mut self.sources.table,
             &mut self.index.table,
@@ -429,6 +484,11 @@ impl StudioWindow {
             &mut self.choices.check.grid,
             &mut self.report.list.grid,
             &mut self.preview.report.grid,
+            slots,
+            items,
+            variants,
+            clips,
+            used,
         ]
     }
 
@@ -563,13 +623,19 @@ impl StudioWindow {
             Action::SaveRecipe(path) => self.start_saving(path),
             Action::LoadRecipe(path) => self.start_loading(path),
             Action::Build => self.start_build(),
+            Action::Character(action) => {
+                if let Some((level, text)) = self.character.apply(action) {
+                    self.status.set(level, text);
+                }
+            }
         }
     }
 
     /// Opens the system's dialog on its own thread; its path is taken by `poll` once it closes.
     fn open_picker(&mut self, purpose: PickPurpose) {
-        let Some((kind, request)) =
-            sources::SourcesTab::request(purpose).or_else(|| self.recipe.request(purpose))
+        let Some((kind, request)) = sources::SourcesTab::request(purpose)
+            .or_else(|| self.recipe.request(purpose))
+            .or_else(|| self.character.request(purpose))
         else {
             return;
         };
@@ -597,6 +663,13 @@ impl StudioWindow {
             PickPurpose::Output | PickPurpose::SaveRecipe | PickPurpose::LoadRecipe => {
                 let mut actions = Vec::new();
                 self.recipe.picked(purpose, path, &mut actions);
+                for action in actions {
+                    self.apply(action);
+                }
+            }
+            PickPurpose::SaveLook | PickPurpose::LoadLook | PickPurpose::ExportGlb => {
+                let mut actions = Vec::new();
+                self.character.picked(purpose, path, &mut actions);
                 for action in actions {
                     self.apply(action);
                 }
@@ -818,8 +891,162 @@ impl StudioWindow {
         }
         if let Some(finished) = self.preview_worker.poll() {
             self.finish_preview(finished);
+        } else if let Some((since, false)) = self.converting_since
+            && since.elapsed() >= preview::LOAD_NOTE_AFTER
+        {
+            // CONV-056 (Q-1854): a conversion is never a silent wait either: past 30 s the status line says what the
+            // preview worker is at.
+            self.converting_since = Some((since, true));
+            let title = self.preview.converting.clone().unwrap_or_default();
+            self.status.set(
+                StatusLevel::Warning,
+                format!(
+                    "Still converting the preview after {} s: {title}, the preview worker is {}. Cancel stops it.",
+                    preview::LOAD_NOTE_AFTER.as_secs(),
+                    self.preview_worker.step()
+                ),
+            );
         }
+        self.poll_character();
         self.keep_column_widths();
+    }
+
+    /// CONV-066: takes the Character tab's data and looks, and once the tab was shown, asks the worker for the chosen
+    /// client's data whenever the choice or its scan changed. Never waits.
+    fn poll_character(&mut self) {
+        if self.character.io.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(handle) = self.character.io.take()
+        {
+            match handle.join() {
+                Ok(io) => {
+                    let (level, text) = self.character.finish_io(io);
+                    self.status.set(level, text);
+                }
+                Err(_) => self.error("Saving or loading the look stopped unexpectedly."),
+            }
+        }
+        if let Some(finished) = self.character_worker.poll() {
+            let source = self
+                .character_requested
+                .as_ref()
+                .map(|(id, _, _)| id.clone())
+                .unwrap_or_default();
+            eprintln!(
+                "cs-convert studio: character data of {source}: answered after {} ms",
+                finished.took.as_millis()
+            );
+            match character::finished_state(&source, finished.outcome) {
+                Some(character::DataState::Ready(data)) => {
+                    let reused = data.reused;
+                    let warning = data.warnings.first().cloned();
+                    self.character.take_data(data);
+                    let ready = if reused {
+                        format!("The character data of {source} is ready (kept in the workspace).")
+                    } else {
+                        format!("The character data of {source} is converted and ready.")
+                    };
+                    match warning {
+                        // A missing front-end profile is a warning, never an error (Q-1859).
+                        Some(warning) => self
+                            .status
+                            .set(StatusLevel::Warning, format!("{ready} Warning: {warning}.")),
+                        None => self.info(ready),
+                    }
+                }
+                Some(state) => {
+                    if let character::DataState::Failed(_, why) = &state {
+                        self.error(format!("The character data of {source} did not convert: {why}"));
+                    }
+                    self.character.data = state;
+                    self.character.refresh();
+                }
+                None => {}
+            }
+        }
+        if let Some((level, text)) = self.character.poll_export() {
+            self.status.set(level, text);
+        }
+        if let Some(finished) = self.dress_worker.poll() {
+            eprintln!(
+                "cs-convert studio: character dressing: answered after {} ms",
+                finished.took.as_millis()
+            );
+            if let Some((level, text)) = self.character.take_dressed(finished.outcome) {
+                self.status.set(level, text);
+            }
+        }
+        if !self.character.opened {
+            return;
+        }
+        if let Some(request) = self.character.dress_request() {
+            self.dress_worker.request(request);
+        }
+        let wanted = self.studio.choices().client().ok().flatten().and_then(|id| {
+            let source = self.studio.source(id)?.clone();
+            let scan = self
+                .studio
+                .scans()
+                .iter()
+                .find(|scan| scan.source.id == id)
+                .cloned()?;
+            Some((source, scan))
+        });
+        // A chosen server source's items come with the data (Q-1859), once its scan is there.
+        let server = self.studio.choices().server().and_then(|id| {
+            self.studio
+                .scans()
+                .iter()
+                .find(|scan| scan.source.id == id)
+                .cloned()
+        });
+        let Some((source, scan)) = wanted else {
+            if self.character_requested.take().is_some() {
+                self.character_worker.cancel();
+                self.character.data = character::DataState::None;
+                self.character.refresh();
+            }
+            return;
+        };
+        let asked = self
+            .character_requested
+            .as_ref()
+            .is_some_and(|(id, known, known_server)| {
+                *id == source.id
+                    && Arc::ptr_eq(known, &scan)
+                    && match (known_server, &server) {
+                        (None, None) => true,
+                        (Some(known), Some(server)) => Arc::ptr_eq(known, server),
+                        _ => false,
+                    }
+            });
+        if asked {
+            return;
+        }
+        self.character_requested = Some((source.id.clone(), Arc::clone(&scan), server.clone()));
+        // Data of the same source stays shown while its new scan's data is read.
+        let shown = self
+            .character
+            .ready()
+            .is_some_and(|data| data.source.id == source.id);
+        if !shown {
+            self.character.data = character::DataState::Converting(source.id.clone());
+            self.character.refresh();
+        }
+        self.character_worker
+            .request(DataRequest { source, scan, server });
+    }
+
+    /// Waits for the Character tab's data and looks (for callers without frames).
+    pub fn wait_for_character(&mut self) {
+        self.poll();
+        while self.character_worker.busy()
+            || self.dress_worker.busy()
+            || self.character.io.is_some()
+            || self.character.exporting()
+        {
+            std::thread::sleep(Duration::from_millis(5));
+            self.poll();
+        }
     }
 
     fn finish_scan(&mut self) {
@@ -847,7 +1074,10 @@ impl StudioWindow {
                     None => self.refresh(),
                 }
                 let entries = self.catalogue.entries().len();
-                self.info(format!("Scan finished: {entries} index entries."));
+                self.info(format!(
+                    "Scan finished: {}.",
+                    crate::studio::counted(entries, "index entry", "index entries")
+                ));
             }
             Err(error) => {
                 // A failed or cancelled scan keeps the last finished scans: a source that has one stays scanned.
@@ -919,8 +1149,9 @@ impl StudioWindow {
         };
         let registry = Arc::clone(&self.registry);
         let output = recipe.output.dir.clone();
+        // The packing's warnings go to standard error, as `cs-convert build --pack` prints them.
         let handle = std::thread::spawn(move || {
-            crate::cli::build_recipe(&registry, &recipe, pack.as_ref())
+            crate::cli::build_recipe(&registry, &recipe, pack.as_ref(), &mut std::io::stderr())
                 .map_err(|(_, error)| error.to_string())
         });
         self.build = Some(RunningBuild { output, handle });
@@ -972,11 +1203,30 @@ impl StudioWindow {
         };
         self.info(format!("Converting the preview: {}...", request.title));
         self.preview.converting(&request.title);
-        self.preview_worker.request(request);
+        let id = self.preview_worker.request(request);
+        self.converting_since = Some((Instant::now(), false));
+        eprintln!("cs-convert studio: preview {id}: converting");
     }
 
     fn finish_preview(&mut self, finished: Finished) {
         self.last_preview_time = Some(finished.converted_in);
+        self.converting_since = None;
+        // The hand-off's steps go to standard error, so that a preview that stops can be told apart: the worker's
+        // answer, then the viewport's load (the pane logs it).
+        eprintln!(
+            "cs-convert studio: preview {}: answered after {} ms: {}",
+            finished.id,
+            finished.converted_in.as_millis(),
+            match &finished.outcome {
+                Outcome::Cancelled => "cancelled".to_owned(),
+                Outcome::Converted { preview, config } => match (&preview.subject, config) {
+                    (Ok(_), Some(Ok(_))) => "converted, the package opens".to_owned(),
+                    (Ok(_), Some(Err(why))) => format!("converted, the package does not open: {why}"),
+                    (Ok(_), None) => "converted, no package".to_owned(),
+                    (Err(why), _) => format!("not shown: {why}"),
+                },
+            }
+        );
         let (preview, config) = match finished.outcome {
             Outcome::Converted { preview, config } => (*preview, config),
             Outcome::Cancelled => {
@@ -1044,8 +1294,15 @@ impl StudioWindow {
                         4 => self
                             .recipe
                             .show(ui, body, self.build.is_some(), picking, &mut actions),
+                        CHARACTER_TAB => {
+                            self.character.show(ui, body, &self.studio, picking, &mut actions);
+                        }
                         _ => self.report.show(ui, body),
                     }
+                }
+                // CONV-066: while the Character tab is selected, the preview side shows its dressed character.
+                PREVIEW if self.tabs.selected == CHARACTER_TAB => {
+                    self.character.show_viewport(ui, rect, &mut actions);
                 }
                 PREVIEW => self.preview.show_pane(ui, rect, &mut actions),
                 _ => self.status.show(ui, rect),

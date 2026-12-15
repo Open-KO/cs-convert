@@ -19,11 +19,13 @@ macro_rules! fields {
     }};
 }
 
-pub(super) fn inspect(key: &str, path: &Path) -> FormatResult<Option<Value>> {
-    let open = || open_data_file(path);
+/// `adapted`: the table rewritten into the 1534 layout from another version's (CONV-061, CONV-070), read in place of
+/// the file.
+pub(super) fn inspect(key: &str, path: &Path, adapted: Option<&[u8]>) -> FormatResult<Option<Value>> {
+    let open = || super::open_table(path, adapted);
     let value = match crate::index::extension(key) {
-        Some("fxb") => bundle_value(&FxBundle::read(open()?)?),
-        Some("n3fxplug") => plug_value(&FxPlug::read(open()?)?),
+        Some("fxb") => bundle_value(&FxBundle::read(open_data_file(path)?)?),
+        Some("n3fxplug") => plug_value(&FxPlug::read(open_data_file(path)?)?),
         Some("tbl") if key == "fx.tbl" => table_value(&FxTable::read(open()?)?),
         Some("tbl") if key == "item_org_us.tbl" => {
             let table = Table::read(open()?)?;
@@ -81,7 +83,7 @@ fn part_value(part: &FxPart) -> Value {
                 max_particles, size_min, size_max, particle_life_min, particle_life_max, spawn_box_min,
                 spawn_box_max, emit_interval, burst_count, emit_direction, particle_speed,
                 particle_acceleration, particle_spin, particle_gravity, colour_keys, texture_spin,
-                growth, no_distance_thinning, upright
+                growth, no_distance_thinning, upright, thin_near, thin_far
             );
             data["emission"] = match &particle.emission {
                 Emission::None => json!({ "kind": "none" }),
@@ -129,6 +131,15 @@ pub(crate) fn bundle_value(bundle: &FxBundle) -> Value {
         quake_delay, consumed_bytes, trailing_bytes
     );
     value["loaded_life"] = json!(bundle.loaded_life());
+    // 51e §1.11: the later bundles' long life, and each unsettled field that holds anything but 0.
+    value["long_life"] = json!(bundle.long_life);
+    value["unsettled"] = json!(
+        bundle
+            .unsettled()
+            .iter()
+            .map(|field| json!({ "part": field.part, "field": field.field }))
+            .collect::<Vec<_>>()
+    );
     value["slots"] = json!(
         bundle
             .slots
@@ -174,6 +185,88 @@ mod tests {
         index::{ClientIndex, FileClass, extension, fold},
         plugin::Registry,
     };
+
+    /// CONV-070: `inspect` reads a later client's base, extension and effect tables in their layouts, named with the
+    /// client's tail, and says which layout it read and what it left out; a table in no known layout stops with a
+    /// message naming the table and the column that cannot be settled.
+    #[test]
+    fn conv_070_inspect_reads_later_layouts_and_names_an_unsettled_column() {
+        use ko_formats::tbl::{Cell, Column};
+
+        let root = tempfile::tempdir().unwrap();
+        let inspect = |name: &str, bytes: &[u8]| {
+            let file = root.path().join(name);
+            fs::write(&file, bytes).unwrap();
+            let mut output = Vec::new();
+            let mut diagnostic = Vec::new();
+            let code = crate::cli::run(
+                &Registry::default(),
+                ["cs-convert".as_ref(), "inspect".as_ref(), file.as_os_str()],
+                &mut output,
+                &mut diagnostic,
+            );
+            (code, output, String::from_utf8_lossy(&diagnostic).into_owned())
+        };
+        // Every cell holds its column's number from 1; the key is 1000.
+        let table = |layout: &str| {
+            let columns = crate::studio::expand::layout(layout).unwrap();
+            let row = columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    let number = index + 1;
+                    match column {
+                        Column::U32 if index == 0 => Cell::U32(1000),
+                        Column::U32 => Cell::U32(number as u32),
+                        Column::I32 => Cell::I32(number as i32),
+                        Column::I16 => Cell::I16(number as i16),
+                        Column::U8 => Cell::U8(number as u8),
+                        Column::I8 => Cell::I8(number as i8),
+                        Column::String => Cell::String(format!("c{number}").into_bytes()),
+                        other => panic!("{other:?}"),
+                    }
+                })
+                .collect();
+            crate::test_support::later_tbl(&columns, &[row])
+        };
+        let base_2613 = "u32 u8 s s u32 u8 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 i8 9×u8 i32 i16 u32 u8";
+        let bytes = table(base_2613);
+        let (code, output, diagnostic) = inspect("Item_Org_st.tbl", &bytes);
+        assert_eq!(code, 0, "{diagnostic}");
+        let base: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(base["rows"][0]["item_kind"], 11);
+        assert_eq!(base["rows"][0]["wear_position"], 13);
+        assert_eq!(base["rows"][0]["element_effect"], 26);
+        assert_eq!(base["layout"]["version"], "2613");
+        assert_eq!(base["layout"]["columns_absent"], json!([4, 27, 28, 39]));
+        assert_eq!(base["layout"]["columns_left_out"], json!([4, 27, 28, 39, 41]));
+        assert_eq!(base["layout"]["columns_named"], json!({"skeletal_plug": 40}));
+
+        let bytes = table("u32 s u32 s u32 u32 u32 u8 14×i16 9×u8 13×i16 u32 u32 8×i16 u8 i16");
+        let (code, output, diagnostic) = inspect("Item_Ext_44_us.tbl", &bytes);
+        assert_eq!(code, 0, "{diagnostic}");
+        let ext: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(ext["rows"][0]["weapon_effect"], 5);
+        assert_eq!(ext["rows"][0]["elemental_damage"], json!([23, 24, 25, 26]));
+        assert_eq!(ext["layout"]["columns_left_out"], json!([4, 17, 31, 55, 56]));
+
+        let bytes = table("u32 s s u32 u8 u8");
+        let (code, output, diagnostic) = inspect("fx.tbl", &bytes);
+        assert_eq!(code, 0, "{diagnostic}");
+        let fx: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(fx["rows"][0]["bundle"], "c3");
+        assert_eq!(fx["rows"][0]["sound_id"], 4);
+
+        // One column more than any known layout: the table and that column are named.
+        let bytes = table(&format!("{base_2613} u8"));
+        let (code, output, diagnostic) = inspect("Item_Org_us.tbl", &bytes);
+        assert_ne!(code, 0);
+        assert!(output.is_empty());
+        assert!(
+            diagnostic.contains("CONV-070: data/item_org_us.tbl: column 42 (type 2) cannot be settled"),
+            "{diagnostic}"
+        );
+    }
 
     #[test]
     fn conv_002_inspects_stock_effect_layouts() {

@@ -89,6 +89,11 @@ pub(crate) struct VersionTable {
     pub(crate) moved: &'static [(usize, usize)],
     /// 1534 columns with no counterpart, each derived from the version's column given (`docs/versions`).
     pub(crate) derived: &'static [(usize, usize)],
+    /// Further runs of 1534 columns, each taken from the version's columns from the index given on.
+    pub(crate) shifted: &'static [(std::ops::Range<usize>, usize)],
+    /// CONV-070: integer columns 1534 lacks that the spec names (51g §1.5.1, 51b §5.6), each by name and the version's
+    /// column: settled from its type and position, kept beside the 1534 layout, not left out.
+    pub(crate) named: &'static [(&'static str, usize)],
 }
 
 /// How a version's table becomes the 1534 layout.
@@ -101,6 +106,11 @@ pub(crate) struct Adaptation {
     pub(crate) absent: Vec<usize>,
     /// 1534 columns with no counterpart, derived from another column.
     pub(crate) derived: Vec<usize>,
+    /// The version's columns no 1534 column takes and the spec does not name (CONV-070: those that cannot be aligned
+    /// are left out).
+    pub(crate) left_out: Vec<usize>,
+    /// The version's named columns (`VersionTable::named`).
+    pub(crate) named: Vec<(&'static str, usize)>,
 }
 
 impl VersionTable {
@@ -121,12 +131,42 @@ impl VersionTable {
         for index in self.same.clone() {
             fill[index] = Fill::Column(index);
         }
+        for (run, from) in self.shifted {
+            for (offset, to) in run.clone().enumerate() {
+                fill[to] = Fill::Column(from + offset);
+            }
+        }
         for &(to, from) in self.moved.iter().chain(self.derived) {
             fill[to] = Fill::Column(from);
+        }
+        // CONV-070: an integer column whose type differs from the 1534 column's converts to it.
+        for (to, fill) in fill.iter_mut().enumerate() {
+            if let Fill::Column(from) = *fill {
+                let (found, wanted) = (*source.get(from).ok_or("column outside the layout")?, target[to]);
+                if found != wanted {
+                    if !(found.is_integer() && wanted.is_integer()) {
+                        return Err(format!("{}: column {from} cannot become column {to}", self.file));
+                    }
+                    *fill = Fill::Convert(from);
+                }
+            }
         }
         let derived = self.derived.iter().map(|(to, _)| *to).collect();
         let absent = (0..target.len())
             .filter(|index| fill[*index] == Fill::Zero)
+            .collect();
+        for (name, column) in self.named {
+            if !source.get(*column).is_some_and(|column| column.is_integer()) {
+                return Err(format!("{}: {name} is not an integer column", self.file));
+            }
+        }
+        let left_out = (0..source.len())
+            .filter(|index| {
+                !fill
+                    .iter()
+                    .any(|fill| matches!(fill, Fill::Column(from) | Fill::Convert(from) if from == index))
+                    && !self.named.iter().any(|(_, column)| column == index)
+            })
             .collect();
         Ok(Adaptation {
             source,
@@ -134,7 +174,14 @@ impl VersionTable {
             fill,
             absent,
             derived,
+            left_out,
+            named: self.named.to_vec(),
         })
+    }
+
+    /// The client files the entry stands for: its path, or each path of its `{m..n}` pattern.
+    pub(crate) fn files(&self) -> Vec<String> {
+        crate::studio::expand::names(self.file).unwrap_or_default()
     }
 }
 
@@ -164,6 +211,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..5,
         moved: &[],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.6: no national-point price (37) and no fixed shop slot (38).
     VersionTable {
@@ -173,6 +222,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..37,
         moved: &[],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.23: no portrait (2) and no sound (3).
     VersionTable {
@@ -182,6 +233,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..2,
         moved: &[],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.13: no allowed nation (28).
     VersionTable {
@@ -191,6 +244,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..28,
         moved: &[],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.12: no pet auto-use flag (30) and no skill level (31); the icon number (32) is the skill ID (0).
     VersionTable {
@@ -200,6 +255,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..30,
         moved: &[],
         derived: &[(32, 0)],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.4: windows 0–143 as in 1534, the last column is 1534's 153; the rest are absent.
     VersionTable {
@@ -209,6 +266,8 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..144,
         moved: &[(153, 144)],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
     // 51g §2.5: no monster preload list (24).
     VersionTable {
@@ -218,8 +277,236 @@ const KO1298_TABLES: &[VersionTable] = &[
         same: 0..24,
         moved: &[],
         derived: &[],
+        shifted: &[],
+        named: &[],
     },
 ];
+
+/// CONV-070 (Q-1864): the table layouts of a later client (51g §1.5), which the character studio reads; `convert`
+/// and `build` do not. A later client stays unknown under CONV-060 and converts as `ko1534`; for the studio, its
+/// tables are rewritten into the 1534 layout as a version's are (`ClientIndex::set_later`). Each layout was settled
+/// from the table's column types and by aligning its columns with 1534's on rows both clients hold; a column that
+/// does not align is left out, never guessed. `docs/versions/<version>.md` gives the evidence for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum LaterLayouts {
+    /// The 1861 client.
+    Ko1861,
+    /// The 2145 client.
+    Ko2145,
+    /// The 2613 client, and the Steam client, whose tables have the same layouts and align the same way.
+    Ko2613,
+}
+
+impl LaterLayouts {
+    pub const ALL: [Self; 3] = [Self::Ko1861, Self::Ko2145, Self::Ko2613];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ko1861 => "1861",
+            Self::Ko2145 => "2145",
+            Self::Ko2613 => "2613",
+        }
+    }
+
+    /// The tables whose layout differs from 1534, or whose columns do not all align with 1534's.
+    pub(crate) fn tables(self) -> &'static [VersionTable] {
+        match self {
+            Self::Ko1861 => KO1861_TABLES,
+            Self::Ko2145 => KO2145_TABLES,
+            Self::Ko2613 => KO2613_TABLES,
+        }
+    }
+
+    /// The later layouts a client's tables have: the first set each of whose tables with a layout of its own (not
+    /// 1534's) has it in the client, where the client holds it, with at least one held. `None` for a client of
+    /// another version.
+    pub fn detect(index: &ClientIndex) -> Option<Self> {
+        Self::ALL.into_iter().find(|layouts| {
+            let mut held = false;
+            let all = layouts.tables().iter().all(|table| {
+                let Ok(adaptation) = table.adaptation() else {
+                    return false;
+                };
+                if adaptation.source == adaptation.target {
+                    return true;
+                }
+                table.files().iter().all(|file| match header(index, file) {
+                    None => true,
+                    Some(found) => {
+                        held = true;
+                        found.is_ok_and(|found| found == adaptation.source)
+                    }
+                })
+            });
+            all && held
+        })
+    }
+}
+
+impl fmt::Display for LaterLayouts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The column types of the client's table `file` (a stock name reads the client's tail): `None` without the file.
+fn header(index: &ClientIndex, file: &str) -> Option<Result<Vec<Column>, String>> {
+    let found = index.lookup(file)?;
+    let mut bytes = Vec::new();
+    Some(
+        index
+            .open_stored(found)
+            .and_then(|mut opened| opened.read_to_end(&mut bytes))
+            .and_then(|_| tbl::columns(&bytes))
+            .map_err(|error| error.to_string()),
+    )
+}
+
+/// 51g §2.6 and §2.7: the 1534 layout of every extension table, which also stands for the later clients' tables 43
+/// and 44, which 1534 does not have.
+const EXTENSION_1534: &str = "u32 s u32 s u32 u32 u32 u8 13×i16 9×u8 13×i16 u32 u32 8×i16";
+/// 51g §2.11: the 1534 layout of the new character values.
+const CREATION_1534: &str = "u32 s 6×i32 12×u32";
+
+/// CONV-070: the 1861 layouts (`docs/versions/ko1861.md`). Column numbers are from 0. Its new character values
+/// and texts have 1534's layouts and every column aligns, so they are read as they are.
+const KO1861_TABLES: &[VersionTable] = &[
+    // 51g §2.6: no description (3), minimum and maximum level (26, 27) or fixed shop slot (38) align; the
+    // version's 3, 26, 27 and 38 are left out.
+    VersionTable {
+        file: "data/item_org_us.tbl",
+        layout: "u32 u8 s s u32 u8 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 i8 9×u8 i32 u8",
+        target: None,
+        same: 0..3,
+        moved: &[],
+        derived: &[],
+        shifted: &[(4..26, 4), (28..38, 28)],
+        named: &[],
+    },
+    // 51g §2.7: every 1534 column aligns; the version's 53 and 54 are new and left out.
+    VersionTable {
+        file: "data/item_ext_{0..42}_us.tbl",
+        layout: "u32 s u32 s u32 u32 u32 u8 13×i16 9×u8 13×i16 u32 u32 8×i16 u8 u8",
+        target: Some(EXTENSION_1534),
+        same: 0..53,
+        moved: &[],
+        derived: &[],
+        shifted: &[],
+        named: &[],
+    },
+    LATER_LOOKS,
+    // 51g §2.18: 1534's layout; the name (1) does not align.
+    VersionTable {
+        file: "data/fx.tbl",
+        layout: "u32 s s i32 u8",
+        target: None,
+        same: 0..1,
+        moved: &[],
+        derived: &[],
+        shifted: &[(2..5, 2)],
+        named: &[],
+    },
+];
+
+/// CONV-070: the 2145 layouts (`docs/versions/ko2145.md`). Column numbers are from 0. Its texts have 1534's layout
+/// and every column aligns, so they are read as they are.
+const KO2145_TABLES: &[VersionTable] = &[
+    // 51g §2.6: as 1861's; the version's 3, 26, 27 and 38 are left out and its 39 is 51b §5.6's skeletal-plug flag.
+    VersionTable {
+        file: "data/item_org_us.tbl",
+        layout: "u32 u8 s s u32 u8 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 i8 9×u8 i32 i16 u32",
+        target: None,
+        same: 0..3,
+        moved: &[],
+        derived: &[],
+        shifted: &[(4..26, 4), (28..38, 28)],
+        named: &[(SKELETAL_PLUG, 39)],
+    },
+    LATER_EXTENSIONS,
+    LATER_LOOKS,
+    LATER_CREATION,
+    LATER_EFFECTS,
+];
+
+/// 51b §5.6: the later `Item_Org` column whose non-zero value makes a hand item load a skeletal plug (2145's column
+/// 40).
+pub const SKELETAL_PLUG: &str = "skeletal_plug";
+
+/// CONV-070: the 2613 layouts, which the Steam client's tables also have (`docs/versions/ko2613.md`,
+/// `docs/versions/usko-steam.md`). Column numbers are from 0. As 2145's but for the base table, which has one more
+/// column.
+const KO2613_TABLES: &[VersionTable] = &[
+    // 51g §2.6: as 2145's; the version's 3, 26, 27, 38 and 40 are left out and its 39 is the skeletal-plug flag.
+    VersionTable {
+        file: "data/item_org_us.tbl",
+        layout: "u32 u8 s s u32 u8 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 i8 9×u8 i32 i16 u32 u8",
+        target: None,
+        same: 0..3,
+        moved: &[],
+        derived: &[],
+        shifted: &[(4..26, 4), (28..38, 28)],
+        named: &[(SKELETAL_PLUG, 39)],
+    },
+    LATER_EXTENSIONS,
+    LATER_LOOKS,
+    LATER_CREATION,
+    LATER_EFFECTS,
+];
+
+/// 51g §2.7: the version's 16 is new; 1534's designer note (3) and grade addend (29) do not align, and the
+/// version's 3, 16, 30, 54 and 55 are left out. The attribute (7) and 51g §1.5.1's grade (the version's 44) are
+/// 1534's 7 and 43. Tables 43 and 44 have the same layout.
+const LATER_EXTENSIONS: VersionTable = VersionTable {
+    file: "data/item_ext_{0..44}_us.tbl",
+    layout: EXTENSION_LATER,
+    target: Some(EXTENSION_1534),
+    same: 0..3,
+    moved: &[],
+    derived: &[],
+    shifted: &[(4..16, 4), (16..29, 17), (30..53, 31)],
+    named: &[],
+};
+
+/// 51g §2.10: 1534's layout; the label (1) and three sound numbers (23, 24, 27) do not align.
+const LATER_LOOKS: VersionTable = VersionTable {
+    file: "data/upc_defaultlooks.tbl",
+    layout: "u32 16×s 18×i32 3×u8",
+    target: None,
+    same: 0..1,
+    moved: &[],
+    derived: &[],
+    shifted: &[(2..23, 2), (25..27, 25), (28..38, 28)],
+    named: &[],
+};
+
+/// 51g §2.11: 1534's layout; the starting items (8 to 11, 13 to 15) do not align, the face entry (12) and the four
+/// extra entries (16 to 19) do.
+const LATER_CREATION: VersionTable = VersionTable {
+    file: "data/newchrvalue.tbl",
+    layout: CREATION_1534,
+    target: Some(CREATION_1534),
+    same: 0..8,
+    moved: &[(12, 12)],
+    derived: &[],
+    shifted: &[(16..20, 16)],
+    named: &[],
+};
+
+/// 51g §2.18: the sound number (3) is a `u32`, converted to 1534's `i32`; the name (1) does not align and the
+/// version's 1 and 5 are left out.
+const LATER_EFFECTS: VersionTable = VersionTable {
+    file: "data/fx.tbl",
+    layout: "u32 s s u32 u8 u8",
+    target: None,
+    same: 0..1,
+    moved: &[],
+    derived: &[],
+    shifted: &[(2..5, 2)],
+    named: &[],
+};
+
+/// 51g §2.7: the extension layout from 2145 on.
+const EXTENSION_LATER: &str = "u32 s u32 s u32 u32 u32 u8 14×i16 9×u8 13×i16 u32 u32 8×i16 u8 i16";
 
 /// CONV-063: files damaged in the 1.298 client as shipped.
 const KO1298_DEFECTS: &[(&str, &str)] = &[(
@@ -289,19 +576,92 @@ pub(crate) fn hotkey_layouts(version: ClientVersion) -> Option<toml::Value> {
 /// CONV-061: a table file whose header has another known version's layout of that table, rewritten into the 1534
 /// layout; `None` for any other file. The studio reads each file before the source's version is settled.
 pub(crate) fn adapt_any(key: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut tables = [ClientVersion::Ko1298]
+    adapt_known(key, bytes).map(|adapted| adapted.bytes)
+}
+
+/// A table rewritten into the 1534 layout from the layout its header shows (`adapt_known`).
+pub(crate) struct Adapted {
+    pub(crate) bytes: Vec<u8>,
+    /// The version whose layout it has: `ko1298`, or a later client's layouts (`1861`, `2145`, `2613`).
+    pub(crate) layout: String,
+    pub(crate) adaptation: Adaptation,
+}
+
+/// Every known layout of another version than 1534 a header can tell apart: the 1.298 layouts, and the later
+/// layouts (CONV-070) other than 1534's own column list, which the header alone cannot tell from 1534's table.
+fn known_layouts() -> impl Iterator<Item = (String, &'static VersionTable)> {
+    let older = ClientVersion::Ko1298
+        .tables()
         .iter()
-        .flat_map(|version| version.tables())
-        .filter(|table| table.file == key)
+        .map(|table| (ClientVersion::Ko1298.to_string(), table));
+    let later = LaterLayouts::ALL.into_iter().flat_map(|layouts| {
+        layouts
+            .tables()
+            .iter()
+            .filter(|table| {
+                table
+                    .adaptation()
+                    .is_ok_and(|adaptation| adaptation.source != adaptation.target)
+            })
+            .map(move |table| (layouts.to_string(), table))
+    });
+    older.chain(later)
+}
+
+/// CONV-061, CONV-070: `adapt_any` with the layout it read and how: the table `key` (its stock name) rewritten from
+/// the known layout its header has.
+pub(crate) fn adapt_known(key: &str, bytes: &[u8]) -> Option<Adapted> {
+    let mut tables = known_layouts()
+        .filter(|(_, table)| table.files().iter().any(|file| file == key))
         .peekable();
     tables.peek()?;
     let found = tbl::columns(bytes).ok()?;
     tables
-        .filter_map(|table| table.adaptation().ok())
-        .find(|adaptation| adaptation.source == found)
-        .and_then(|adaptation| {
-            tbl::adapt(bytes, &adaptation.source, &adaptation.target, &adaptation.fill).ok()
+        .filter_map(|(layout, table)| Some((layout, table.adaptation().ok()?)))
+        .find(|(_, adaptation)| adaptation.source == found)
+        .and_then(|(layout, adaptation)| {
+            let bytes = tbl::adapt(bytes, &adaptation.source, &adaptation.target, &adaptation.fill).ok()?;
+            Some(Adapted {
+                bytes,
+                layout,
+                adaptation,
+            })
         })
+}
+
+/// CONV-070: why the table `key` (its stock name), of the columns `found`, cannot be read, when it is one of the
+/// tables the later layouts cover and its columns are neither 1534's nor any known version's: the table and the first
+/// column no known layout of it has at that place. `None` when a known layout reads it.
+pub(crate) fn unsettled(key: &str, found: &[Column]) -> Option<String> {
+    let covered: Vec<Vec<Column>> = [ClientVersion::Ko1298.tables()]
+        .into_iter()
+        .chain(LaterLayouts::ALL.map(LaterLayouts::tables))
+        .flatten()
+        .filter(|table| table.files().iter().any(|file| file == key))
+        .filter_map(|table| table.adaptation().ok())
+        .flat_map(|adaptation| [adaptation.source, adaptation.target])
+        .collect();
+    let later = LaterLayouts::ALL
+        .into_iter()
+        .flat_map(LaterLayouts::tables)
+        .any(|table| table.files().iter().any(|file| file == key));
+    if !later || covered.iter().any(|layout| layout == found) {
+        return None;
+    }
+    let settled = covered
+        .iter()
+        .map(|layout| layout.iter().zip(found).take_while(|(a, b)| a == b).count())
+        .max()
+        .unwrap_or(0);
+    let column = match found.get(settled) {
+        Some(column) => format!("column {} (type {})", settled + 1, *column as u32),
+        None => format!("the end after column {settled}"),
+    };
+    Some(format!(
+        "CONV-070: {key}: {column} cannot be settled: the table's {} columns have no known layout \
+         (1534's, 1.298's or a later client's)",
+        found.len()
+    ))
 }
 
 /// CONV-060, CONV-064: the version a server database's schema shape shows, from its catalog's tables and their
@@ -479,6 +839,7 @@ pub(crate) fn settle(
         splash_groups_off: BTreeSet::new(),
         effects_dropped: BTreeSet::new(),
         formats,
+        later: None,
         warnings,
     })
 }
@@ -516,7 +877,7 @@ fn miss(index: &ClientIndex, files: &[String], tables: &BTreeMap<String, Vec<u32
 }
 
 /// What the report records of the versions used (CONV-060).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct VersionReport {
     pub(crate) client: ClientVersion,
     /// The version the fingerprints settled, `unknown` when none matched.
@@ -551,9 +912,20 @@ pub(crate) struct VersionReport {
     /// CONV-065: for a client no fingerprint matches, the formats found, each with its file count.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) formats: BTreeMap<String, usize>,
+    /// CONV-070: for the character studio's run on a later client, the layouts its tables were read in and, per table,
+    /// the 1534 columns it lacks and its own columns left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) later: Option<LaterReport>,
     /// Override warnings, moved into the report's warnings.
     #[serde(skip)]
     pub(crate) warnings: Vec<String>,
+}
+
+/// CONV-070: what the character studio's run on a later client reports of its layouts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct LaterReport {
+    pub(crate) layouts: LaterLayouts,
+    pub(crate) tables: BTreeMap<String, crate::index::AdaptedColumns>,
 }
 
 #[cfg(test)]
@@ -919,6 +1291,342 @@ mod tests {
         assert_eq!(adaptation.target.len(), 226);
         assert_eq!(adaptation.fill[153], Fill::Column(144));
         assert_eq!(adaptation.absent.len(), 226 - 145);
+    }
+
+    /// The value a synthetic later table holds in its column `index` (from 0): the column's number, or `c<number>`.
+    fn later_cell(column: Column, index: usize) -> Cell {
+        let number = index as i64 + 1;
+        match column {
+            Column::I8 => Cell::I8(number as i8),
+            Column::U8 => Cell::U8(number as u8),
+            Column::I16 => Cell::I16(number as i16),
+            Column::U16 => Cell::U16(number as u16),
+            Column::I32 => Cell::I32(number as i32),
+            Column::U32 if index == 0 => Cell::U32(1),
+            Column::U32 => Cell::U32(number as u32),
+            Column::I64 => Cell::I64(number),
+            Column::String => Cell::String(format!("c{number}").into_bytes()),
+            Column::F32 => Cell::F32(number as f32),
+            Column::F64 => Cell::F64(number as f64),
+        }
+    }
+
+    /// A synthetic later client holding each table of `layouts` (the first and the last of a numbered set) in the
+    /// later container, one row keyed 1 whose every cell names its column.
+    fn later_client(layouts: LaterLayouts) -> tempfile::TempDir {
+        let client = tempfile::tempdir().unwrap();
+        write_program(client.path());
+        for table in layouts.tables() {
+            let source = crate::studio::expand::layout(table.layout).unwrap();
+            let row = || -> Vec<Cell> {
+                source
+                    .iter()
+                    .enumerate()
+                    .map(|(index, column)| later_cell(*column, index))
+                    .collect()
+            };
+            let files = table.files();
+            for file in [files.first().unwrap(), files.last().unwrap()] {
+                let path = client.path().join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, crate::test_support::later_tbl(&source, &[row()])).unwrap();
+            }
+        }
+        // A table every column of which aligns has no entry, and is read as it is.
+        let creation = client.path().join("data/newchrvalue.tbl");
+        if !creation.exists() {
+            let source = crate::studio::expand::layout(CREATION_1534).unwrap();
+            let row: Vec<Cell> = source
+                .iter()
+                .enumerate()
+                .map(|(index, column)| later_cell(*column, index))
+                .collect();
+            std::fs::write(creation, crate::test_support::later_tbl(&source, &[row])).unwrap();
+        }
+        client
+    }
+
+    /// CONV-070: every later layout reads in the 1534 layout: each 1534 column holds the cell of the later column it
+    /// aligns with (an integer converted to the 1534 type), and a column without one is zero; the client's layouts
+    /// are told from its tables.
+    #[test]
+    fn conv_070_each_later_layout_reads_in_the_1534_layout() {
+        use ko_formats::{
+            effects::FxTable,
+            tables::{
+                creation::CreationTable,
+                items::{ItemBaseTable, ItemExtensionTable},
+            },
+        };
+
+        for layouts in LaterLayouts::ALL {
+            let client = later_client(layouts);
+            let mut index = ClientIndex::build(client.path()).unwrap();
+            assert_eq!(LaterLayouts::detect(&index), Some(layouts));
+            index.set_later(layouts);
+            assert_eq!(index.version(), ClientVersion::Ko1534);
+            for table in layouts.tables() {
+                let adaptation = table.adaptation().unwrap();
+                for file in [table.files().first().unwrap(), table.files().last().unwrap()] {
+                    let read = Table::read(index.open(file).unwrap())
+                        .unwrap_or_else(|error| panic!("{file}: {error}"));
+                    assert_eq!(read.columns, adaptation.target, "{layouts} {file}");
+                    for (to, fill) in adaptation.fill.iter().enumerate() {
+                        let expected = match fill {
+                            Fill::Column(from) | Fill::Convert(from) => {
+                                match (adaptation.target[to], later_cell(adaptation.source[*from], *from)) {
+                                    (Column::I32, Cell::U32(value)) => Cell::I32(value as i32),
+                                    (_, cell) => cell,
+                                }
+                            }
+                            Fill::Zero => match adaptation.target[to] {
+                                Column::String => Cell::String(Vec::new()),
+                                Column::U8 => Cell::U8(0),
+                                Column::I8 => Cell::I8(0),
+                                Column::I16 => Cell::I16(0),
+                                Column::I32 => Cell::I32(0),
+                                Column::U32 => Cell::U32(0),
+                                other => panic!("{other:?}"),
+                            },
+                        };
+                        assert_eq!(read.rows[&1][to], expected, "{layouts} {file} column {to}");
+                    }
+                }
+            }
+
+            // The fields the character studio reads, by name. Column numbers below are the later tables', from 1.
+            let items = ItemBaseTable::read(index.open("data/item_org_us.tbl").unwrap()).unwrap();
+            let item = &items.rows[0];
+            assert_eq!(
+                (
+                    item.extension_table,
+                    item.model_resource,
+                    item.item_kind,
+                    item.wear_position
+                ),
+                (2, 7, 11, 13)
+            );
+            assert_eq!((item.race, item.class, item.element_effect), (14, 15, 26));
+            assert_eq!(
+                (item.description.as_str(), item.level_min, item.level_max),
+                ("", 0, 0)
+            );
+            assert_eq!((item.grade, item.fixed_shop_slot), (37, 0));
+            // 51b §5.6's skeletal-plug flag is 2145's column 40; 1861 has none.
+            assert_eq!(
+                index.later_column("data/item_org_us.tbl", SKELETAL_PLUG),
+                (layouts != LaterLayouts::Ko1861)
+                    .then(|| BTreeMap::from([(1, 40)]))
+                    .as_ref()
+            );
+            let shift = usize::from(layouts != LaterLayouts::Ko1861);
+            for set in [0, if shift == 1 { 44 } else { 42 }] {
+                let file = format!("data/item_ext_{set}_us.tbl");
+                let variants = ItemExtensionTable::read(index.open(&file).unwrap()).unwrap();
+                let variant = &variants.rows[0];
+                assert_eq!(
+                    (
+                        variant.owning_base_item,
+                        variant.weapon_effect,
+                        variant.model_resource,
+                        variant.variant_kind
+                    ),
+                    (3, 5, 6, 8)
+                );
+                let at = |number: usize| (number + shift) as u8;
+                assert_eq!(variant.weapon_defence[0], 16);
+                assert_eq!(variant.weapon_defence[1], i16::from(at(17)));
+                assert_eq!(variant.elemental_damage, [at(22), at(23), at(24), at(25)]);
+                // 51g §1.5.1's grade column (2145's 45) and the attribute (8) reach the 1534 fields.
+                assert_eq!(variant.skill_or_grade, u32::from(at(44)));
+                assert_eq!(variant.grade_addend, if shift == 1 { 0 } else { 30 });
+                assert_eq!(variant.designer_note, if shift == 1 { "" } else { "c4" });
+            }
+            let effects = FxTable::read(index.open("data/fx.tbl").unwrap()).unwrap();
+            let effect = &effects.rows[0];
+            assert_eq!((effect.description.as_str(), effect.bundle.as_str()), ("", "c3"));
+            assert_eq!((effect.sound_id, effect.area_flag), (4, 5));
+            let creation = CreationTable::read(index.open("data/newchrvalue.tbl").unwrap()).unwrap();
+            let start = &creation.rows[0];
+            assert_eq!((start.stats, start.free_points), ([3, 4, 5, 6, 7], 8));
+            if layouts == LaterLayouts::Ko1861 {
+                assert_eq!((start.right_hand, start.body_items[0]), (9, 11));
+            } else {
+                assert_eq!(
+                    (start.right_hand, start.body_items[0], start.body_items[2]),
+                    (0, 0, 13)
+                );
+            }
+        }
+    }
+
+    /// CONV-070: a later column that does not align is left out, never read as a 1534 column, and the index names
+    /// it with the 1534 columns the table lacks.
+    #[test]
+    fn conv_070_an_unaligned_column_is_reported_not_used() {
+        use ko_formats::tables::items::ItemBaseTable;
+
+        let client = tempfile::tempdir().unwrap();
+        write_program(client.path());
+        let layout = crate::studio::expand::layout(KO2613_TABLES[0].layout).unwrap();
+        // The levels (27, 28) and the new columns (39 to 41) hold values a guess would read as 1534's.
+        let path = client.path().join("data/Item_Org_us.tbl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            crate::test_support::later_tbl(
+                &layout,
+                &[layout
+                    .iter()
+                    .enumerate()
+                    .map(|(index, column)| later_cell(*column, index))
+                    .collect()],
+            ),
+        )
+        .unwrap();
+        let mut index = ClientIndex::build(client.path()).unwrap();
+        assert_eq!(LaterLayouts::detect(&index), Some(LaterLayouts::Ko2613));
+        index.set_later(LaterLayouts::Ko2613);
+        let item = &ItemBaseTable::read(index.open("data/item_org_us.tbl").unwrap())
+            .unwrap()
+            .rows[0];
+        assert_eq!((item.level_min, item.level_max, item.fixed_shop_slot), (0, 0, 0));
+        assert_eq!(item.national_point_price, 38);
+        let columns = index.adapted_columns();
+        let columns = &columns["data/item_org_us.tbl"];
+        assert_eq!(columns.left_out, [4, 27, 28, 39, 41]);
+        assert_eq!(
+            columns.absent,
+            ["description", "level_min", "level_max", "fixed_shop_slot"]
+        );
+        // 51b §5.6's flag has no 1534 column: it is kept by name, at its own position.
+        assert_eq!(columns.named, BTreeMap::from([(SKELETAL_PLUG.to_owned(), 40)]));
+        assert_eq!(
+            index.later_column("data/item_org_us.tbl", SKELETAL_PLUG),
+            Some(&BTreeMap::from([(1, 40)]))
+        );
+        assert_eq!(index.later_column("data/item_org_us.tbl", "unknown"), None);
+    }
+
+    /// CONV-070: the header alone picks a later layout only where it differs from 1534's, and later layouts with one
+    /// header read it one way; a 1534 table is never rewritten by its header.
+    #[test]
+    fn conv_070_a_header_names_one_reading() {
+        let mut readings: BTreeMap<(String, Vec<u32>), Vec<Fill>> = BTreeMap::new();
+        for (_, table) in known_layouts() {
+            let adaptation = table.adaptation().unwrap();
+            let codes: Vec<u32> = adaptation.source.iter().map(|column| *column as u32).collect();
+            for file in table.files() {
+                if let Some(fill) = readings.insert((file.clone(), codes.clone()), adaptation.fill.clone()) {
+                    assert_eq!(fill, adaptation.fill, "{file}");
+                }
+            }
+        }
+        let fingerprint = crate::studio::detect::fingerprints()
+            .iter()
+            .find(|fingerprint| fingerprint.version == Version::Ko1534)
+            .unwrap();
+        for (file, layout) in &fingerprint.tables {
+            let columns: Vec<Column> = layout.iter().map(|code| column(*code).unwrap()).collect();
+            let bytes = sparse_tbl(&columns, &[&[(1, 1)]]);
+            assert!(adapt_any(file, &bytes).is_none(), "{file}");
+            assert_eq!(unsettled(file, &columns), None, "{file}");
+        }
+        // Neither a 1534 nor a 1.298 client has later layouts.
+        for version in [Version::Ko1534, Version::Ko1298] {
+            let client = tempfile::tempdir().unwrap();
+            fingerprinted(client.path(), version);
+            assert_eq!(
+                LaterLayouts::detect(&ClientIndex::build(client.path()).unwrap()),
+                None
+            );
+        }
+        // A base table in no known layout names its first column no layout has.
+        let mut odd = crate::studio::expand::layout(KO2613_TABLES[0].layout).unwrap();
+        odd.push(Column::F32);
+        assert_eq!(
+            unsettled("data/item_org_us.tbl", &odd).unwrap(),
+            "CONV-070: data/item_org_us.tbl: column 42 (type 8) cannot be settled: the table's 42 columns have no \
+             known layout (1534's, 1.298's or a later client's)"
+        );
+    }
+
+    /// CONV-070 (T-CONV-15's tables): each later client's tables read with its layouts. Reads
+    /// `CS_KO_CLIENTS_DIR/<version>/client`; skipped without it. Prints counts only.
+    #[test]
+    fn conv_070_stock_later_clients_read_with_their_layouts() {
+        use ko_formats::{
+            effects::FxTable,
+            tables::{
+                creation::CreationTable,
+                items::{ItemBaseTable, ItemExtensionTable},
+                texts::TextTable,
+            },
+        };
+
+        let Some(clients) = std::env::var_os("CS_KO_CLIENTS_DIR") else {
+            eprintln!("SKIPPED: CS_KO_CLIENTS_DIR is not set");
+            return;
+        };
+        let clients = Path::new(&clients);
+        for (version, layouts) in [
+            ("1861", LaterLayouts::Ko1861),
+            ("2145", LaterLayouts::Ko2145),
+            ("2613", LaterLayouts::Ko2613),
+            ("usko-steam", LaterLayouts::Ko2613),
+        ] {
+            let root = clients.join(version).join("client");
+            if !root.is_dir() {
+                eprintln!("SKIPPED: {version}: no client");
+                continue;
+            }
+            let mut index = ClientIndex::build(&root).unwrap();
+            assert_eq!(LaterLayouts::detect(&index), Some(layouts), "{version}");
+            index.set_later(layouts);
+            let items = ItemBaseTable::read(index.open("data/item_org_us.tbl").unwrap()).unwrap();
+            let mut variants = 0;
+            let mut sets = 0;
+            for set in 0..=44 {
+                let file = format!("data/item_ext_{set}_us.tbl");
+                if index.lookup(&file).is_none() {
+                    continue;
+                }
+                variants += ItemExtensionTable::read(index.open(&file).unwrap())
+                    .unwrap_or_else(|error| panic!("{version} {file}: {error}"))
+                    .rows
+                    .len();
+                sets += 1;
+            }
+            let effects = FxTable::read(index.open("data/fx.tbl").unwrap()).unwrap();
+            let creation = CreationTable::read(index.open("data/newchrvalue.tbl").unwrap()).unwrap();
+            let texts = TextTable::read(index.open("data/texts_us.tbl").unwrap()).unwrap();
+            let looks = Table::read(index.open("data/upc_defaultlooks.tbl").unwrap()).unwrap();
+            let fingerprint = crate::studio::detect::fingerprints()
+                .iter()
+                .find(|fingerprint| fingerprint.version == Version::Ko1534)
+                .unwrap();
+            assert!(
+                looks
+                    .columns
+                    .iter()
+                    .map(|column| *column as u32)
+                    .eq(fingerprint.tables["data/upc_defaultlooks.tbl"].iter().copied())
+            );
+            let skeletal = index
+                .later_column("data/item_org_us.tbl", SKELETAL_PLUG)
+                .map(|values| values.values().filter(|value| **value != 0).count());
+            assert_eq!(skeletal.is_some(), layouts != LaterLayouts::Ko1861, "{version}");
+            eprintln!(
+                "{version} ({layouts} layouts): items {} ({} with the skeletal-plug flag), extension tables \
+                 {sets} with {variants} rows, effects {}, character values {}, texts {}, player looks {}",
+                items.rows.len(),
+                skeletal.map_or("none".to_owned(), |count| count.to_string()),
+                effects.rows.len(),
+                creation.rows.len(),
+                texts.rows.len(),
+                looks.rows.len()
+            );
+        }
     }
 
     #[test]

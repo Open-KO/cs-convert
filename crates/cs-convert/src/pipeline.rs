@@ -44,6 +44,28 @@ pub(crate) struct Scope {
     pub(crate) entries: BTreeSet<String>,
     pub(crate) hud: bool,
     pub(crate) context: Vec<&'static str>,
+    /// CONV-066: the entries' own files only, with what they refer to: none of the steps a run without `--only` adds
+    /// for a whole client (its tables, the profile they feed, the fixed-name files). The Character tab converts a
+    /// chosen item's files so.
+    pub(crate) files_only: bool,
+    /// CONV-066 (Q-1859): the entries also take the front end's own inputs (the select rigs, the select scenes'
+    /// inputs, the front-end sounds and its windows' layouts, with the UI table as context), so that a run that writes
+    /// the front-end profile has what it needs and the nation and race names come from the client. A client without
+    /// a front end is left as it is.
+    pub(crate) front: bool,
+    /// CONV-066: the weapon glows (effect table rows, MAP-162) a dressing draws: the entries also take each glow's skin
+    /// and tail bundles, and the glows are written from them as the whole client's run writes them.
+    pub(crate) glows: BTreeSet<u32>,
+}
+
+/// CONV-066: whether a run is the character tab's: a scoped run without `--only`. Its tables convert whole, as
+/// `convert` converts them, and its files are only the scope's; its item looks rows name every part and plug the
+/// client holds, converted or not, since the tab converts each chosen item's files on demand.
+pub(crate) fn looks_on_demand(options: &RunOptions) -> bool {
+    options
+        .scope
+        .as_ref()
+        .is_some_and(|scope| !scope.files_only && options.only.is_empty())
 }
 
 pub(crate) fn run(
@@ -142,7 +164,13 @@ fn run_until(
         .as_ref()
         .and_then(|server| server.export.backup.as_ref())
         .map(crate::report::BackupReport::from);
-    report.full_client = registry.cover_all_by_default && report.options.only.is_empty();
+    // CONV-066: the scope's own files only: no zones, sky roots, unused list, tables or profile.
+    let files_only = report
+        .options
+        .scope
+        .as_ref()
+        .is_some_and(|scope| scope.files_only);
+    report.full_client = registry.cover_all_by_default && report.options.only.is_empty() && !files_only;
     let front = profile::front::Sources::load(index, report.full_client);
     root_references.retain(|key| {
         index
@@ -210,18 +238,22 @@ fn run_until(
             .cloned(),
     );
     let lookups = references::Lookups::default();
-    let zones =
-        if !report.stopped_early && registry.cover_all_by_default && selected(&report.options, zone::KIND) {
-            zone::Sources::load(index, &mut report)
-        } else {
-            zone::Sources::default()
-        };
+    let zones = if !report.stopped_early
+        && !files_only
+        && registry.cover_all_by_default
+        && selected(&report.options, zone::KIND)
+    {
+        zone::Sources::load(index, &mut report)
+    } else {
+        zone::Sources::default()
+    };
     root_references.extend(
         zones
             .dependencies()
             .filter(|reference| data_key(index, reference).is_none_or(|key| inputs.contains_key(key))),
     );
     let read_sky_roots = !report.stopped_early
+        && !files_only
         && registry.has_kind(SkyFormat::KIND)
         && selected(&report.options, SkyFormat::KIND)
         && index.lookup(sky::ZONES_TABLE).is_some();
@@ -242,8 +274,15 @@ fn run_until(
     let mut context = BTreeSet::new();
     if let Some(scope) = report.options.scope.clone() {
         let mut entries = scope.entries;
+        entries.extend(effects_table::glow_entries(index, &scope.glows)?);
         if scope.hud {
             entries.extend(layout::hud_layouts(index)?);
+        }
+        // The front end's window registry comes from the UI table, read as context.
+        let mut kinds = scope.context.clone();
+        if scope.front && front.enabled {
+            entries.extend(front.inputs(index)?);
+            kinds.push(UiTableFormat::KIND);
         }
         let entries: BTreeSet<_> = entries
             .iter()
@@ -251,7 +290,7 @@ fn run_until(
             .collect();
         context = registry
             .formats()
-            .filter(|format| scope.context.contains(&format.kind()))
+            .filter(|format| kinds.contains(&format.kind()))
             .flat_map(|format| format.roots(index))
             .filter_map(|reference| data_key(index, &reference))
             .filter(|key| !entries.contains(key))
@@ -305,6 +344,7 @@ fn run_until(
         report.unused_files.extend(
             index
                 .files()
+                .filter(|_| !files_only)
                 .filter(|file| {
                     file.class() == FileClass::Data
                         && (!reachable.contains(file.key()) || front.omitted.contains(file.key()))
@@ -376,8 +416,26 @@ fn run_until(
         {
             counts.converted += 1;
         }
+        // CONV-066: the glows of a dressing's weapons, from the bundles it converted.
+        let glows = report
+            .options
+            .scope
+            .as_ref()
+            .map(|scope| scope.glows.clone())
+            .unwrap_or_default();
+        if !report.stopped_early
+            && let Err(error) = effects_table::write_glows(&glows, index, &mut report, &mut package)
+        {
+            report.fail(
+                effects_table::KIND,
+                effects_table::STOCK,
+                ErrorStage::Output,
+                error.to_string(),
+            );
+            report.stopped_early = report.options.strict;
+        }
     }
-    if !report.stopped_early {
+    if !report.stopped_early && !files_only {
         let emit_looks = report.looks.is_some() && selected(&report.options, LooksFormat::KIND);
         if emit_looks {
             looks::write_table(

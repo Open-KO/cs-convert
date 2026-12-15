@@ -1,4 +1,4 @@
-//! Stock animation tables (51b §3).
+//! Stock animation tables (51b §3), and the later clients' framed clip tables (51b §5.6, [`crate::later_clips`]).
 
 use std::io::{self, Read};
 
@@ -31,10 +31,21 @@ impl AnimationTable {
         Self::from_slice(&read_bytes(reader, MAX_BYTES)?)
     }
 
+    /// Reads a clip table: 51b §3.2's layout, else a framed table (51b §5.6: "a clip table that is not framed is read
+    /// as §3.2"). The plain layout is tried first, so every table that read before reads as it did.
     pub fn from_slice(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("animation table exceeds the reader size limit"));
         }
+        Self::plain(bytes).or_else(|error| {
+            crate::later_clips::read_framed(bytes, MAX_BYTES)
+                .map(|clips| Self { clips })
+                .map_err(|_| error)
+        })
+    }
+
+    /// 51b §3.2's layout.
+    fn plain(bytes: &[u8]) -> io::Result<Self> {
         let mut fields = Fields(bytes);
         let count = usize::try_from(fields.i32()?).map_err(|_| invalid("negative clip count"))?;
         if count > fields.0.len() / RECORD_MIN_BYTES {

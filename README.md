@@ -558,13 +558,15 @@ The window has six tabs on the left and the preview on the right:
 - **Report:** what each source's scan found, the last build's `report.json` (errors, warnings and missing
   references), and the index's unknown and damaged entries.
 
-Layouts, the UI table (for the HUD), characters, models and the zones table have previews. A preview converts only
-the selected file and what it refers to, with `convert`'s own code: a layout with its images, the UI table that
-registers it and the texts; the HUD's windows the same way; a model or character with its parts, textures and clips.
+Layouts, the UI table (for the HUD), characters, models, the zones table and effect bundles (`.fxb`) have previews. A
+preview converts only the selected file and what it refers to, with `convert`'s own code: a layout with its images,
+the UI table that registers it and the texts; the HUD's windows the same way; a model or character with its parts,
+textures and clips; an effect bundle with its effect shapes and the textures its parts draw.
 A zone preview converts the zones table with all its zones, since the table converts them together. The result goes
 into a temporary package in the workspace's `previews` folder, and the preview shows it with the engine's viewport:
 a layout window or the whole HUD at a resolution you choose, a model, a character in its default pose or in each of
-its clips, or a zone from its start position. Drag to turn the camera, drag with the middle button to move it and
+its clips, a zone from its start position, or an effect, played in a loop. An effect plug (`.n3fxplug`) and the
+effect table have no preview of their own: preview the bundles they name. Drag to turn the camera, drag with the middle button to move it and
 use the wheel to zoom. While the next preview converts and loads, the one before stays shown. A preview starts at
 once, even during a scan; choosing another preview, or **Cancel**, stops the one still converting. If the conversion
 fails, the preview lists its report lines instead. When a layout's conversion writes no window registry (the client
@@ -585,7 +587,7 @@ name; hold the pointer over it to see the whole text.
 For now:
 
 - A build takes one client folder: every client part of the game must name the same client source.
-- Effects and front-end screens have no preview yet.
+- Front-end screens have no preview yet, and an effect preview plays no sound and has no timeline or speed controls.
 - The window needs a desktop session. On Linux the folder and file dialog is the desktop portal's
   (`xdg-desktop-portal`); without one, type the paths instead.
 

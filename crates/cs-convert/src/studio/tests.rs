@@ -786,3 +786,12 @@ fn conv_065_a_later_clients_formats_are_found() {
     assert_eq!(sound.format, "audio");
     assert!(sound.sha256.is_some());
 }
+
+/// The studio's counts take the singular for one ("1 file converted", not "1 files").
+#[test]
+fn a_count_of_one_is_singular() {
+    assert_eq!(counted(0, "file", "files"), "0 files");
+    assert_eq!(counted(1, "file", "files"), "1 file");
+    assert_eq!(counted(2, "index entry", "index entries"), "2 index entries");
+    assert_eq!(counted(1, "index entry", "index entries"), "1 index entry");
+}

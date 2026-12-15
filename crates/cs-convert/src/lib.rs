@@ -28,6 +28,8 @@ pub mod part;
 pub mod plug;
 pub mod plugin;
 pub mod report;
+#[path = "kinds/skeletal_plug.rs"]
+pub mod skeletal_plug;
 #[path = "kinds/skeleton.rs"]
 pub mod skeleton;
 #[path = "kinds/skin.rs"]
@@ -80,6 +82,7 @@ pub fn stock_registry() -> plugin::FormatResult<plugin::Registry> {
     registry.register(looks::LooksFormat)?;
     registry.register(part::PartFormat)?;
     registry.register(plug::PlugFormat)?;
+    registry.register(skeletal_plug::SkeletalPlugFormat)?;
     registry.register(skin::CollisionSkinFormat)?;
     registry.register(skin::SkinSetFormat)?;
     registry.register(sky::SkyFormat)?;

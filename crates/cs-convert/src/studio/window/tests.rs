@@ -128,7 +128,7 @@ fn conv_050_the_window_drives_the_studio_model() {
     assert_eq!(window.studio.choices().complete_client(), Ok(client.as_str()));
     let check = choices::check_lines(&window.studio);
     assert!(
-        check[0].starts_with("Compared 1 items, 1 monsters and 1 NPCs"),
+        check[0].starts_with("Compared 1 item, 1 monster and 1 NPC: "),
         "{check:?}"
     );
     assert!(check.iter().any(|line| line.starts_with("error:")), "{check:?}");
@@ -378,7 +378,7 @@ fn conv_056_previews_without_a_display() {
         ui_scale: None,
     };
     pane.open(
-        crate::studio::preview::open_package(first.as_deref().unwrap()).map(Box::new),
+        crate::studio::preview::open_package(first.as_deref().unwrap(), &mut Vec::new()).map(Box::new),
         hud,
     );
     assert!(pane.loading());
@@ -405,7 +405,7 @@ fn conv_050_every_tab_draws_without_a_display() {
     let mut context = Context::new(Theme::neutral()).unwrap();
     let mut platform = HeadlessPlatform::default();
     let mut frame = |window: &mut StudioWindow| {
-        for tab in 0..6 {
+        for tab in 0..7 {
             window.tabs.selected = tab;
             let mut list = UiDrawList::default();
             context.frame(

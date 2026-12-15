@@ -41,7 +41,7 @@ fn character_preview(client: &Path, name: &str) -> CharacterClips {
     assert_eq!(converted.code, 0, "{:?}", converted.report);
     assert!(converted.shown(), "{:?}", converted.subject);
     let started = Instant::now();
-    preview::open_package(converted.package.as_deref().unwrap()).unwrap();
+    preview::open_package(converted.package.as_deref().unwrap(), &mut Vec::new()).unwrap();
     let clips = converted.clips.unwrap();
     writeln!(
         std::io::stdout().lock(),
@@ -114,7 +114,7 @@ fn conv_056_a_1534_part_previews_on_a_character_that_wears_it() {
         panic!("{:?}", converted.subject);
     };
     assert!(look.parts.iter().all(|(_, part)| part.is_none()));
-    preview::open_package(converted.package.as_deref().unwrap()).unwrap();
+    preview::open_package(converted.package.as_deref().unwrap(), &mut Vec::new()).unwrap();
     writeln!(
         std::io::stdout().lock(),
         "{name}: on {}, {} other part slots emptied, converted and opened in {:?}",
@@ -151,7 +151,7 @@ fn conv_056_a_1534_zone_preview_has_its_environment() {
         panic!("{:?}", converted.subject);
     };
     let package = converted.package.as_deref().unwrap();
-    let config = preview::open_package(package).unwrap();
+    let config = preview::open_package(package, &mut Vec::new()).unwrap();
     let zones: toml::Table =
         toml::from_str(&std::fs::read_to_string(package.join("tables/zones.toml")).unwrap()).unwrap();
     let rows = zones["row"].as_array().unwrap();

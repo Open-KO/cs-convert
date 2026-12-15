@@ -428,6 +428,21 @@ pub(crate) fn write(
         }
     }
     if stock.is_none() && export.is_empty() {
+        // CONV-070: a later client's skill table has no settled layout, so it does not read. Its clips bind by 51b
+        // §8.2's slot indices (§5.6, Q-1873), so the player bindings MAP-352 gives those slots are written, with no
+        // skill rows, for the character studio to name its clip slots; the clips past them are listed by index
+        // (`clip_<index>`) and bound to nothing until a profile names them.
+        let later = report
+            .options
+            .versions
+            .as_ref()
+            .is_some_and(|versions| versions.later.is_some());
+        if later {
+            let form_sit_effect = package_rows(package, "effects")?
+                .iter()
+                .any(|row| row.get("id").and_then(Value::as_integer) == Some(FORM_SIT_EFFECT));
+            write_bindings(BTreeSet::new(), &BTreeSet::new(), form_sit_effect, package)?;
+        }
         return Ok(());
     }
 
@@ -2202,6 +2217,10 @@ fn stock_entity_values() -> Table {
     ])
 }
 
+/// The player binding action of a weapon's stance idle A (51b §8.2), one row per weapon kind: the Character
+/// tab's default clip slot is `stance_idle_<weapon>_0` (CONV-066).
+pub(crate) const STANCE_IDLE: &str = "stance_idle";
+
 /// MAP-352 (player) and MAP-353 (NPC and monster) bindings from the stock clip slots of 51b §8.2, by index.
 fn stock_bindings() -> Vec<Table> {
     // The weapon stance groups g start at 32 + 6g (stance A, attacks + 1 and + 2); 9 is unarmed and 10 the bow
@@ -2243,19 +2262,19 @@ fn stock_bindings() -> Vec<Table> {
     // `none` row, ENT-056 step 4); the weapon stance is `stance_idle`.
     rows.push(row("idle", &[0], "none", false, false));
     for (weapon, g) in GROUPS {
-        rows.push(row("stance_idle", &[32 + 6 * g], weapon, false, false));
+        rows.push(row(STANCE_IDLE, &[32 + 6 * g], weapon, false, false));
     }
     // Stance B of the heavy kinds (MAP-354's `min_weight`), in their light kinds' groups.
     for (weapon, g) in HEAVY {
-        rows.push(row("stance_idle", &[35 + 6 * g], weapon, false, false));
+        rows.push(row(STANCE_IDLE, &[35 + 6 * g], weapon, false, false));
     }
     for weapon in UNARMED {
-        rows.push(row("stance_idle", &[86], weapon, false, false));
+        rows.push(row(STANCE_IDLE, &[86], weapon, false, false));
     }
     for (weapon, clip) in ARCHERY.into_iter().zip([92, 93, 94]) {
-        rows.push(row("stance_idle", &[clip], weapon, false, false));
+        rows.push(row(STANCE_IDLE, &[clip], weapon, false, false));
     }
-    rows.push(row("stance_idle", &[0], "staff", false, false));
+    rows.push(row(STANCE_IDLE, &[0], "staff", false, false));
     for (action, clip) in [("walk", 1), ("run", 2), ("walk_back", 3), ("guard", 7)] {
         rows.push(row(action, &[clip], "none", false, false));
     }

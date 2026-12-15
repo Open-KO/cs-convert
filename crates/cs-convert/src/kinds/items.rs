@@ -34,6 +34,37 @@ mod creation;
 const BASE_FILE: &str = "data/item_org_us.tbl";
 const RESOURCE_LIMIT: u32 = 100_000_000;
 
+/// 51g §1.5.1 (Q-1866, Q-1867): item numbers from 10⁹ on reach their extension row by the key
+/// N ÷ 10⁹ × 1000 + N mod 1000, in their base row's table.
+const HIGH_ITEM: u32 = 1_000_000_000;
+
+/// 51g §1.5.1: the variant row of key `key` in the extension table `set`. The engine resolves an item number N by its
+/// base row's variant set s and N mod 1000 (ITM-001), so a key k of 1000 or more, reached by the numbers of
+/// N ÷ 10⁹ = k ÷ 1000, is the row of set `set` + 1000 × (k ÷ 1000), which [`variant_set`] gives the base rows of those
+/// numbers. Keys below 1000 keep set `set`. `None` for a key no item number reaches (k ÷ 1000 above u32's 4).
+fn variant_id(set: u8, key: u32) -> Option<u32> {
+    let high = key / VARIANT_DIVISOR;
+    (high <= u32::MAX / HIGH_ITEM)
+        .then(|| (u32::from(set) + VARIANT_DIVISOR * high) * VARIANT_DIVISOR + key % VARIANT_DIVISOR)
+}
+
+/// 51g §1.5.1: the variant set of a base row of number `id` naming the extension table `set` (see [`variant_id`]).
+fn variant_set(id: u32, set: u8) -> u16 {
+    // At most 255 + 1000 × 4, within u16.
+    (u32::from(set) + VARIANT_DIVISOR * (id / HIGH_ITEM)) as u16
+}
+
+/// 51g §1.5.1 (Q-1867): the extension table a base row names, as its variant set's table: the tables 1534 has, and
+/// any further table the client ships (2145 and later ship 43 and 44). A row naming a table the client does not ship
+/// keeps it when 1534 has it, and is reported either way.
+pub(crate) fn base_table(row: &ItemBase, shipped: &BTreeSet<u8>) -> Option<u8> {
+    row.variant_set().or_else(|| {
+        shipped
+            .contains(&row.extension_table)
+            .then_some(row.extension_table)
+    })
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct Counts {
     base_rows_read: usize,
@@ -44,6 +75,9 @@ pub(crate) struct Counts {
     missing_parts: BTreeSet<String>,
     missing_plugs: BTreeSet<String>,
     invalid_variant_sets: usize,
+    /// 51g §1.5.1 (Q-1867): base rows naming an extension table the client does not ship, by row key.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    unshipped_extension_tables: BTreeSet<u32>,
     /// MAP-324 (Q-968): variant rows no weapon or shield references, whose glow and trail are left null.
     unweaponed_visual_rows: usize,
     copied_variant_sets: usize,
@@ -67,6 +101,19 @@ pub(crate) struct Counts {
     unknown_creation_items: BTreeSet<u32>,
     default_clothing_known: usize,
     creation_rows: usize,
+    /// CONV-070 (Q-1873): creation rows of a race the stock profile does not have (a later client's), left out, by key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    creation_rows_unknown_race: Vec<u32>,
+    /// MAP-344 (Q-1878, Q-1882): the costume bases' effect plugs named on their `items` rows, and the plug files that
+    /// do not exist (counted, not warned).
+    #[serde(skip_serializing_if = "is_zero")]
+    costume_effect_plugs: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    costume_effect_plugs_missing: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Default)]
@@ -93,6 +140,13 @@ struct Base {
     familiar_food: u16,
     variant_set: Option<u16>,
     model: Option<u32>,
+    /// MAP-344 (Q-1878, Q-1882): a costume base's effect plugs, `_1` and `_2` of its column 7, gated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_plug: Option<AssetId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect_plug_left: Option<AssetId>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    effect_plug_gated: bool,
     slots: &'static [u8],
     blocks: &'static [u8],
     grade: u8,
@@ -284,6 +338,11 @@ impl RobeLook {
     }
 }
 
+/// MAP-344: the effect plug `Chr\A_BBBB_CC_D_<hand>.n3fxplug` of a costume's resource digits (51g §2.6).
+fn costume_plug_file(digits: &str, hand: u8) -> String {
+    format!("chr/{digits}_{hand}.n3fxplug")
+}
+
 fn digits(resource: u32) -> Option<String> {
     (resource < RESOURCE_LIMIT).then(|| {
         format!(
@@ -311,6 +370,17 @@ struct Conversion<'a, 'b> {
     hotkey_skills: BTreeSet<u32>,
     effects: EffectReferences,
     hands: BTreeSet<u32>,
+    /// CONV-070 (51b §5.6): the base items that load a skeletal plug, with their models.
+    skeletal: BTreeMap<u32, u32>,
+    /// 51b §5.6 (Q-1873): the models the variants of those items override theirs with, which stay skeletal plugs.
+    skeletal_variants: BTreeSet<u32>,
+    /// The models of the skeletal-plug items and variants converted, whose looks rows name a skeletal plug.
+    skeletal_hands: BTreeSet<u32>,
+    /// 51g §1.5.1 (Q-1867): the extension tables the client ships.
+    shipped: BTreeSet<u8>,
+    /// MAP-673 (Q-1872): the client base rows whose own name is untranslated, each with the name written in its
+    /// place: the server source's plain-text `strName` for the item, else empty.
+    untranslated: BTreeMap<u32, String>,
 }
 
 pub(crate) fn write(
@@ -326,21 +396,41 @@ pub(crate) fn write(
     };
     let base = ItemBaseTable::from_table(base)?;
     let (parts, robe_kinds) = part_models(&base);
+    let shipped: BTreeSet<u8> = sources.extensions().iter().map(|(set, _)| *set).collect();
     let hand_sets: BTreeSet<_> = base
         .kept_rows()
         .filter(|row| row.wear_position <= 4)
-        .filter_map(ItemBase::variant_set)
+        .filter_map(|row| base_table(row, &shipped))
         .collect();
     let body_sets: BTreeSet<_> = base
         .kept_rows()
         .filter(|row| (5..=9).contains(&row.wear_position))
-        .filter_map(ItemBase::variant_set)
+        .filter_map(|row| base_table(row, &shipped))
         .collect();
 
     let resurrection_skills =
         server.map_or_else(BTreeSet::new, crate::server::ServerData::self_resurrection_skills);
     let unsellable_group =
         server.map_or_else(BTreeSet::new, crate::server::ServerData::unsellable_group_items);
+    let untranslated_bases: BTreeSet<u32> = base
+        .rows
+        .iter()
+        .filter(|row| untranslated(&row.name))
+        .map(|row| row.item_id)
+        .collect();
+    let server_names = server.map_or_else(BTreeMap::new, |server| {
+        crate::server::companions::item_names(server, &untranslated_bases)
+    });
+    let untranslated_bases = untranslated_bases
+        .into_iter()
+        .map(|id| {
+            let name = server_names
+                .get(&id)
+                .filter(|name| plain_text(name))
+                .map_or_else(String::new, |name| (*name).to_owned());
+            (id, name)
+        })
+        .collect();
     let mut conversion = Conversion {
         context,
         package,
@@ -377,6 +467,21 @@ pub(crate) fn write(
             .collect(),
         effects: EffectReferences::from_package(package)?,
         hands: BTreeSet::new(),
+        skeletal: sources
+            .skeletal()
+            .iter()
+            .filter(|plug| !plug.is_variant())
+            .map(|plug| (plug.item, plug.model))
+            .collect(),
+        skeletal_variants: sources
+            .skeletal()
+            .iter()
+            .filter(|plug| plug.is_variant())
+            .map(|plug| plug.model)
+            .collect(),
+        skeletal_hands: BTreeSet::new(),
+        shipped,
+        untranslated: untranslated_bases,
     };
     let mut variants = Vec::new();
     let mut copied = BTreeSet::new();
@@ -388,7 +493,7 @@ pub(crate) fn write(
         let mut has_model_override = false;
         let mut has_costume = false;
         for row in &extension.rows {
-            if row.extension_id >= VARIANT_DIVISOR {
+            if variant_id(*set, row.extension_id).is_none() {
                 conversion.counts.skipped_variant_rows += 1;
                 conversion.warn(
                     &file,
@@ -532,6 +637,7 @@ pub(crate) fn write(
             }
         }
         conversion.counts.creation_rows = creation.rows.len();
+        conversion.counts.creation_rows_unknown_race = creation::unknown_races(&creation);
         assets.extend(creation::write(
             &creation,
             &mut conversion.text.ko,
@@ -562,10 +668,11 @@ pub(crate) fn references(
         return Ok(paths);
     };
     let base = ItemBaseTable::from_table(base)?;
+    let shipped: BTreeSet<u8> = sources.extensions().iter().map(|(set, _)| *set).collect();
     let hand_sets: BTreeSet<_> = base
         .kept_rows()
         .filter(|row| row.wear_position <= 4)
-        .filter_map(ItemBase::variant_set)
+        .filter_map(|row| base_table(row, &shipped))
         .collect();
     let mut icons = BTreeSet::new();
     let mut hands = BTreeSet::new();
@@ -575,37 +682,43 @@ pub(crate) fn references(
         .flat_map(crate::server::companions::server_items)
         .filter(|item| !known.contains(&item.item_id))
         .collect();
+    let skeletal: BTreeSet<u32> = sources.skeletal().iter().map(|plug| plug.item).collect();
+    // 51b §5.6 (Q-1873): the models of the skeletal-plug items' overriding variants load a `.n3chrplug`, not a rigid plug.
+    let skeletal_models: BTreeSet<u32> = sources
+        .skeletal()
+        .iter()
+        .filter(|plug| plug.is_variant())
+        .map(|plug| plug.model)
+        .collect();
     for row in base.kept_rows().chain(&server_items) {
         icons.insert(row.icon_resource);
-        if row.model_resource < RESOURCE_LIMIT && row.wear_position <= 4 && row.model_resource != 0 {
+        if row.model_resource < RESOURCE_LIMIT
+            && row.wear_position <= 4
+            && row.model_resource != 0
+            && !skeletal.contains(&row.item_id)
+        {
             hands.insert(row.model_resource);
         }
     }
-    // CONV-012 (Q-1567), MAP-344: a costume extension (column 8 = 8) names the effect plugs
-    // `Chr\A_BBBB_CC_D_<1|2>.n3fxplug` of its resource number: the extension's model number when not 0, else the
-    // base row's column 7 (51g §2.6).
-    let mut costumes = BTreeSet::new();
+    // CONV-012 (Q-1567), MAP-344 (Q-1882): a costume base (wear position 100 and above) names the effect plugs
+    // `Chr\A_BBBB_CC_D_<1|2>.n3fxplug` of its column 7 (51g §2.6) on its `items` row.
+    let costumes: BTreeSet<u32> = base
+        .kept_rows()
+        .chain(&server_items)
+        .filter(|row| row.wear_position >= 100 && row.model_resource != 0)
+        .map(|row| row.model_resource)
+        .collect();
     for (set, table) in sources.extensions() {
         for row in ItemExtensionTable::from_table(table)?.rows {
-            if row.extension_id >= VARIANT_DIVISOR {
+            if variant_id(*set, row.extension_id).is_none() {
                 continue;
-            }
-            if row.variant_kind == 8 {
-                costumes.extend(
-                    base.kept_rows()
-                        .chain(&server_items)
-                        .filter(|base| base.variant_set() == Some(*set))
-                        .map(|base| match row.model_resource {
-                            0 => base.model_resource,
-                            model => model,
-                        }),
-                );
             }
             icons.insert(row.icon_resource);
             if row.variant_kind != 8
                 && row.model_resource < RESOURCE_LIMIT
                 && row.model_resource != 0
                 && hand_sets.contains(set)
+                && !skeletal_models.contains(&row.model_resource)
             {
                 hands.insert(row.model_resource);
             }
@@ -624,11 +737,13 @@ pub(crate) fn references(
             .filter_map(digits)
             .map(|digits| format!("item/{digits}.n3cplug")),
     );
+    // CONV-070 (51b §5.6): the skeletal plugs the client has for its flagged hand items and their overriding variants.
+    paths.extend(sources.skeletal().iter().filter_map(|plug| plug.plug.clone()));
     paths.extend(
         costumes
             .into_iter()
             .filter_map(digits)
-            .flat_map(|digits| [1, 2].map(|slot| format!("chr/{digits}_{slot}.n3fxplug"))),
+            .flat_map(|digits| [1, 2].map(|hand| costume_plug_file(&digits, hand))),
     );
     let bodies = player_bodies(sources.table("upc_defaultlooks"));
     for model in base
@@ -842,6 +957,24 @@ fn base_flags(id: u32, race: u8, sale_kind: i32, kind: u8) -> BTreeSet<&'static 
     flags
 }
 
+/// MAP-673 (Q-1872): "an item or extension name in a `_us` (or other non-Korean) table whose bytes are cp949
+/// double-byte text (the stock US client shows it as Latin-1 garbage, MAP-325) is likewise mapped empty and listed in
+/// the report." The name was read as Windows-1252 (MAP-325), which maps each byte to one character, so its own bytes
+/// are tested. Names that are valid Latin text are untouched. It holds whatever tail the tables are read with
+/// (CONV-060): 51g §1.1 names no tail as Korean, and MAP-325 reads every tail's names as Windows-1252.
+fn untranslated(name: &str) -> bool {
+    ko_formats::text::encode_windows1252(name)
+        .is_some_and(|bytes| ko_formats::text::is_cp949_double_byte_text(&bytes))
+}
+
+/// MAP-673 (Q-1872): a server `strName` "in plain text": not empty, and text the client's code page holds (Windows-1252,
+/// MAP-325) that is not itself cp949 double-byte text.
+fn plain_text(name: &str) -> bool {
+    !name.is_empty()
+        && ko_formats::text::encode_windows1252(name)
+            .is_some_and(|bytes| !ko_formats::text::is_cp949_double_byte_text(&bytes))
+}
+
 fn text(value: &str) -> String {
     escape_braces(&rewrite_markup(value)).replace("<selfname>", "{selfname}")
 }
@@ -880,14 +1013,26 @@ impl Conversion<'_, '_> {
                 ),
             );
         }
-        let variant_set = row.variant_set().map(|set| {
-            u16::from(set)
+        let table = base_table(row, &self.shipped);
+        let variant_set = table.map(|set| {
+            variant_set(id, set)
                 + if (5..=9).contains(&row.wear_position) && copied.contains(&set) {
                     100
                 } else {
                     0
                 }
         });
+        // 51g §1.5.1 (Q-1867): a client's extension tables are those it ships; a row naming another is reported.
+        if table.is_some_and(|set| !self.shipped.contains(&set)) && !self.shipped.is_empty() {
+            self.counts.unshipped_extension_tables.insert(id);
+            self.warn(
+                BASE_FILE,
+                format!(
+                    "51g §1.5.1: item {id} names extension table {}, which the client does not ship",
+                    row.extension_table,
+                ),
+            );
+        }
         if variant_set.is_none() {
             self.counts.invalid_variant_sets += 1;
             self.warn(
@@ -898,7 +1043,11 @@ impl Conversion<'_, '_> {
                 ),
             );
         }
-        let model = if row.model_resource >= RESOURCE_LIMIT {
+        let model = if let Some(&model) = self.skeletal.get(&id) {
+            // 51b §5.6: a skeletal plug's file is named by the model's digits, whatever its size.
+            self.skeletal_hands.insert(model);
+            Some(model)
+        } else if row.model_resource >= RESOURCE_LIMIT {
             self.invalid_model(BASE_FILE, id);
             None
         } else if row.wear_position <= 4 && row.model_resource != 0 {
@@ -944,9 +1093,27 @@ impl Conversion<'_, '_> {
                 );
             }
         }
+        // MAP-673 (Q-1872): an untranslated name is mapped empty; it takes the server source's plain-text `strName`
+        // for the item when there is one, else it stays empty. Either way it is reported.
+        let name = match self.untranslated.get(&id).cloned() {
+            Some(name) => {
+                let written = if name.is_empty() {
+                    "written empty"
+                } else {
+                    "written with the server's strName"
+                };
+                self.warn(
+                    BASE_FILE,
+                    format!("MAP-673: item {id}: untranslated cp949 name; {written}"),
+                );
+                name
+            }
+            None => row.name.clone(),
+        };
+        let [effect_plug, effect_plug_left] = self.costume_plugs(row)?;
         Ok(Base {
             id,
-            name: insert_text(&mut self.text.ko, format!("ko.item.{id}.name"), text(&row.name)),
+            name: insert_text(&mut self.text.ko, format!("ko.item.{id}.name"), text(&name)),
             description: (!row.description.is_empty()).then(|| {
                 insert_text(
                     &mut self.text.ko,
@@ -966,6 +1133,9 @@ impl Conversion<'_, '_> {
             familiar_food: crate::server::companions::food(row.item_kind, id),
             variant_set,
             model,
+            effect_plug_gated: effect_plug.is_some() || effect_plug_left.is_some(),
+            effect_plug,
+            effect_plug_left,
             slots,
             blocks,
             grade: row.grade,
@@ -1027,9 +1197,14 @@ impl Conversion<'_, '_> {
     }
 
     fn variant(&mut self, file: &str, set: u8, row: &ItemExtension, hand: bool) -> FormatResult<Variant> {
-        let id = u32::from(set) * VARIANT_DIVISOR + row.extension_id;
+        let id = variant_id(set, row.extension_id).ok_or("MAP-323: extension key out of range")?;
         let model = if row.variant_kind == 8 {
             Some(0)
+        } else if row.model_resource != 0 && self.skeletal_variants.contains(&row.model_resource) {
+            // 51b §5.6 (Q-1873): a variant of a skeletal-plug item that overrides its model stays skeletal, of the
+            // `.n3chrplug` that names the overridden model, whatever its size.
+            self.skeletal_hands.insert(row.model_resource);
+            Some(row.model_resource)
         } else if row.model_resource >= RESOURCE_LIMIT {
             self.invalid_model(file, id);
             None
@@ -1075,9 +1250,18 @@ impl Conversion<'_, '_> {
                 [255, 0, 255, 255],
             ])
             .find_map(|(damage, colour)| (damage >= min_element).then_some(colour));
+        // MAP-673 (Q-1872): an untranslated name is mapped empty, so the row has no name, and a replace-mode row shows
+        // its base item's name, as an extension without a name does.
+        let untranslated = untranslated(&row.name);
+        if untranslated {
+            self.warn(
+                file,
+                format!("MAP-673: extension {id}: untranslated cp949 name; written without a name"),
+            );
+        }
         Ok(Variant {
             id,
-            name: (!row.name.is_empty())
+            name: (!row.name.is_empty() && !untranslated)
                 .then(|| insert_text(&mut self.text.ko, format!("ko.itemext.{id}"), text(&row.name))),
             name_mode: if matches!(row.variant_kind, 3 | 4 | 6 | 12) {
                 "replace"
@@ -1155,6 +1339,38 @@ impl Conversion<'_, '_> {
         Ok(None)
     }
 
+    /// MAP-344 (Q-1878, Q-1882): a costume base's (wear position 100 and above) effect plugs, `_1` (the costume panel's
+    /// right hand) and `_2` (its left), the `Chr\A_BBBB_CC_D_<1|2>.n3fxplug` of its column 7 (51g §2.6) converted by
+    /// MAP-160. A file that does not exist leaves its column null and is counted, not warned.
+    fn costume_plugs(&mut self, row: &ItemBase) -> FormatResult<[Option<AssetId>; 2]> {
+        let mut plugs = [None, None];
+        if row.wear_position < 100 || row.model_resource == 0 {
+            return Ok(plugs);
+        }
+        let Some(digits) = digits(row.model_resource) else {
+            return Ok(plugs);
+        };
+        for (plug, hand) in plugs.iter_mut().zip([1, 2]) {
+            let path = costume_plug_file(&digits, hand);
+            let id = Target::EffectPlug.asset_id(&path)?;
+            if self.holds(&id, &path) {
+                *plug = Some(id);
+                self.counts.costume_effect_plugs += 1;
+            } else {
+                self.counts.costume_effect_plugs_missing += 1;
+            }
+        }
+        Ok(plugs)
+    }
+
+    /// Whether an item looks row names `asset`, converted from the client file `path`: when the asset converted, or, in
+    /// the character tab's run (CONV-066), when the client holds the file.
+    fn holds(&self, asset: &AssetId, path: &str) -> bool {
+        self.package.asset(asset).is_some()
+            || crate::pipeline::looks_on_demand(self.context.options)
+                && self.context.index.lookup(path).is_some()
+    }
+
     fn looks(
         &mut self,
         parts: &BTreeMap<PartModel, u32>,
@@ -1162,11 +1378,29 @@ impl Conversion<'_, '_> {
         bodies: &BTreeSet<u32>,
     ) -> FormatResult<Vec<Look>> {
         let mut rows = Vec::new();
-        for &model in &self.hands {
+        // CONV-070 (51b §5.6): a skeletal-plug item's model names its `.n3chrplug`; one the client lacks is listed
+        // with the missing plugs, and its hand draws nothing, as in the stock client.
+        for &model in &self.skeletal_hands {
+            let path = crate::raw_table::skeletal_plug_file(model);
+            let plug = Target::SkeletalPlug.asset_id(&path)?;
+            if self.holds(&plug, &path) {
+                rows.push(Look {
+                    id: 0,
+                    model,
+                    body: 0,
+                    part: None,
+                    plug: Some(plug),
+                    hides: &[],
+                });
+            } else {
+                self.counts.missing_plugs.insert(path);
+            }
+        }
+        for &model in self.hands.difference(&self.skeletal_hands) {
             let Some(digits) = digits(model) else { continue };
             let path = format!("item/{digits}.n3cplug");
             let plug = Target::Plug.asset_id(&path)?;
-            if self.package.asset(&plug).is_some() {
+            if self.holds(&plug, &path) {
                 rows.push(Look {
                     id: 0,
                     model,
@@ -1186,7 +1420,7 @@ impl Conversion<'_, '_> {
                     continue;
                 };
                 let part = Target::Part.asset_id(&path)?;
-                if self.package.asset(&part).is_some() {
+                if self.holds(&part, &path) {
                     // MAP-341 (Q-1572): robes hide the lower body except the stock exceptions.
                     let robe = RobeLook::of(part_model, body, robe_kinds);
                     robe.record(&mut self.counts, model, body, robe_kinds.get(&part_model));
@@ -1205,7 +1439,7 @@ impl Conversion<'_, '_> {
         }
         for (model, body, path) in crate::server::clans::clan_plugs() {
             let plug = Target::Plug.asset_id(&path)?;
-            if self.package.asset(&plug).is_some() {
+            if self.holds(&plug, &path) {
                 rows.push(Look {
                     id: 0,
                     model,
@@ -1402,83 +1636,38 @@ mod tests {
         assert!(flags(110_110_001, 0, 0, 11).is_empty());
     }
 
-    /// CONV-012 (Q-1567), MAP-344: a costume extension (column 8 = 8) names the effect plugs
-    /// `Chr\A_BBBB_CC_D_<1|2>.n3fxplug` of its resource number, its column 6 or else the base row's column 7 (51g
-    /// §2.6); an ordinary extension names none. Synthetic `item_org` and `item_ext` tables (51g §1, §2.6, §2.7) go
-    /// through the stock readers.
+    /// CONV-012 (Q-1567), MAP-344 (Q-1882): a costume base (wear position 100 and above) names the effect plugs
+    /// `Chr\A_BBBB_CC_D_<1|2>.n3fxplug` of its column 7 (51g §2.6), whatever its set's rows hold; a body base on the
+    /// same set and a costume extension's column 6 name none. Synthetic `item_org` and `item_ext` tables (51g §1,
+    /// §2.6, §2.7) go through the stock readers.
     #[test]
-    fn conv_012_map_344_costume_extensions_name_their_effect_plugs() {
-        use ko_formats::tbl::Column::{self, I8, I16, I32, String, U8, U32};
+    fn conv_012_map_344_costume_bases_name_their_effect_plugs() {
+        use crate::test_support::{ITEM_BASE, ITEM_EXTENSION, sparse_tbl};
 
-        const BASE: [Column; 39] = [
-            U32, U8, String, String, U32, U8, U32, U32, U32, U32, U8, U8, U8, U8, U8, I16, I16, I16, I16,
-            I16, I32, I32, I16, U8, U32, U32, I8, I8, U8, U8, U8, U8, U8, U8, U8, U8, U8, I32, I16,
-        ];
-        const EXTENSION: [Column; 53] = [
-            U32, String, U32, String, U32, U32, U32, U8, I16, I16, I16, I16, I16, I16, I16, I16, I16, I16,
-            I16, I16, I16, U8, U8, U8, U8, U8, U8, U8, U8, U8, I16, I16, I16, I16, I16, I16, I16, I16, I16,
-            I16, I16, I16, I16, U32, U32, I16, I16, I16, I16, I16, I16, I16, I16,
-        ];
-        // Rows of (column, value) cells, 1-based; the others are 0 or empty.
-        let table = |columns: &[Column], rows: &[&[(usize, u32)]]| {
-            let mut bytes: Vec<u8> = (columns.len() as u32).to_le_bytes().into();
-            for column in columns {
-                bytes.extend((*column as u32).to_le_bytes());
-            }
-            bytes.extend((rows.len() as u32).to_le_bytes());
-            for cells in rows {
-                for (index, column) in columns.iter().enumerate() {
-                    let value = cells
-                        .iter()
-                        .find(|(named, _)| *named == index + 1)
-                        .map_or(0, |(_, value)| *value);
-                    match column {
-                        I8 | U8 => bytes.push(u8::try_from(value).unwrap()),
-                        I16 => bytes.extend([0; 2]),
-                        _ => bytes.extend(value.to_le_bytes()),
-                    }
-                }
-            }
-            let mut key = 0x0816_u16;
-            for byte in &mut bytes {
-                *byte ^= (key >> 8) as u8;
-                key = key
-                    .wrapping_add(u16::from(*byte))
-                    .wrapping_mul(0x6081)
-                    .wrapping_add(0x1608);
-            }
-            bytes
-        };
-        let directory = tempfile::tempdir().unwrap();
-        std::fs::create_dir(directory.path().join("data")).unwrap();
-        // Base rows of sets 4 and 5 (column 2) with resource numbers 50,860,000 and 50,860,001 (column 7).
-        std::fs::write(
-            directory.path().join(BASE_FILE),
-            table(
-                &BASE,
-                &[
-                    &[(1, 1_000), (2, 4), (7, 50_860_000)],
-                    &[(1, 2_000), (2, 5), (7, 50_860_001)],
-                ],
-            ),
-        )
-        .unwrap();
-        // Set 4: a costume without a model number of its own, and one with 50,860,003 (column 6).
-        std::fs::write(
-            directory.path().join("data/item_ext_4_us.tbl"),
-            table(
-                &EXTENSION,
-                &[&[(1, 1), (8, 8)], &[(1, 2), (6, 50_860_003), (8, 8)]],
-            ),
-        )
-        .unwrap();
-        // Set 5: an ordinary extension.
-        std::fs::write(
-            directory.path().join("data/item_ext_5_us.tbl"),
-            table(&EXTENSION, &[&[(1, 1)]]),
-        )
-        .unwrap();
-        let index = crate::index::ClientIndex::build(directory.path()).unwrap();
+        let client = crate::test_support::Client::new();
+        // Bases (column 1) of sets 4 and 5 (column 2) with resource numbers (column 7) and wear positions (column 13).
+        client
+            .file(
+                BASE_FILE,
+                sparse_tbl(
+                    &ITEM_BASE,
+                    &[
+                        &[(1, 1_000), (2, 4), (7, 50_860_000), (13, 100)],
+                        &[(1, 2_000), (2, 4), (7, 50_860_001), (13, 5)],
+                        &[(1, 3_000), (2, 5), (7, 50_860_003), (13, 105)],
+                    ],
+                ),
+            )
+            // Set 4: a costume row with a model number of its own (column 6), which names no plug.
+            .file(
+                "data/item_ext_4_us.tbl",
+                sparse_tbl(&ITEM_EXTENSION, &[&[(1, 1), (6, 50_860_009), (8, 8)]]),
+            )
+            .file(
+                "data/item_ext_5_us.tbl",
+                sparse_tbl(&ITEM_EXTENSION, &[&[(1, 1)]]),
+            );
+        let index = client.index();
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
         let sources = Sources::load(&index, &mut report);
         let plugs: Vec<_> = references(&sources, None)
@@ -1494,6 +1683,113 @@ mod tests {
                 "chr/5_0860_00_3_1.n3fxplug",
                 "chr/5_0860_00_3_2.n3fxplug",
             ]
+        );
+    }
+
+    /// MAP-344 (Q-1878, Q-1882): a costume base's `items` row names its converted `_1` plug as `effect_plug` and its
+    /// `_2` plug as `effect_plug_left`, gated; a plug file the client lacks leaves its column null and is counted, not
+    /// warned; a costume base without either file is not gated; a body base on the same set and every variant row
+    /// name none. A default run over synthetic stock tables and effect plugs (51e §3.2), through the compiled tables.
+    #[test]
+    fn map_344_costume_bases_name_their_effect_plugs_q_1882() {
+        use crate::test_support::{ITEM_BASE, ITEM_EXTENSION, convert, fx_bundle, sparse_tbl};
+
+        let sized = |text: &str| {
+            let mut bytes = (text.len() as i32).to_le_bytes().to_vec();
+            bytes.extend(text.as_bytes());
+            bytes
+        };
+        // An effect plug (51e §3.2) of one entry hanging `Fx\Board.fxb` on joint 9.
+        let mut plug = sized("plug name");
+        plug.extend(1_i32.to_le_bytes());
+        plug.extend(sized("entry name"));
+        plug.extend(sized("Fx\\Board.fxb"));
+        plug.extend(9_i32.to_le_bytes());
+        plug.extend(
+            [1.0_f32, 2.0, 3.0, 3.0, 2.0, 1.0, 0.5]
+                .iter()
+                .flat_map(|v| v.to_le_bytes()),
+        );
+        plug.extend((-1_i32).to_le_bytes());
+        let client = crate::test_support::Client::new();
+        client
+            .file(
+                BASE_FILE,
+                sparse_tbl(
+                    &ITEM_BASE,
+                    &[
+                        &[(1, 1_000), (2, 4), (7, 50_860_000), (13, 100)],
+                        &[(1, 2_000), (2, 4), (7, 50_860_000), (13, 5)],
+                        &[(1, 3_000), (2, 4), (7, 50_860_003), (13, 100)],
+                        &[(1, 4_000), (2, 4), (7, 50_860_004), (13, 108)],
+                    ],
+                ),
+            )
+            .file(
+                "data/item_ext_4_us.tbl",
+                sparse_tbl(&ITEM_EXTENSION, &[&[(1, 1), (8, 8)]]),
+            )
+            .file("chr/5_0860_00_0_1.n3fxplug", &plug)
+            .file("chr/5_0860_00_0_2.n3fxplug", &plug)
+            .file("chr/5_0860_00_3_1.n3fxplug", &plug)
+            .file("fx/board.fxb", fx_bundle(2, 0, 5));
+        let (package, report) = convert(&client);
+        let plugs = |name: &str| -> BTreeMap<u32, (Option<String>, Option<String>, bool)> {
+            let asset = package.asset(&compiled_table_id(name).unwrap()).unwrap();
+            let table = cs_formats::table::Table::from_bytes(&asset.bytes).unwrap();
+            let asset = |value: Option<cs_formats::table::Value<'_>>| match value {
+                Some(cs_formats::table::Value::Asset(id)) => Some(id.to_owned()),
+                Some(cs_formats::table::Value::Null) | None => None,
+                Some(other) => panic!("{other:?}"),
+            };
+            table
+                .rows()
+                .map(|row| {
+                    let cs_formats::table::KeyRef::U32(id) = row.key() else {
+                        panic!("key type")
+                    };
+                    let gated = match row.get("effect_plug_gated") {
+                        Some(cs_formats::table::Value::Bool(gated)) => gated,
+                        other => panic!("{other:?}"),
+                    };
+                    (
+                        id,
+                        (
+                            asset(row.get("effect_plug")),
+                            asset(row.get("effect_plug_left")),
+                            gated,
+                        ),
+                    )
+                })
+                .collect()
+        };
+        let id = |hand: &str| Some(format!("chr/5_0860_00_{hand}.csfxplug"));
+        assert_eq!(
+            plugs(ITEMS),
+            BTreeMap::from([
+                (1_000, (id("0_1"), id("0_2"), true)),
+                (2_000, (None, None, false)),
+                (3_000, (id("3_1"), None, true)),
+                (4_000, (None, None, false)),
+            ])
+        );
+        // Set 4 and its copy, set 104, for the body base (MAP-343).
+        assert_eq!(
+            plugs(ITEM_VARIANTS),
+            BTreeMap::from([(4_001, (None, None, false)), (104_001, (None, None, false))])
+        );
+        let counts = report.items.as_ref().unwrap();
+        assert_eq!(
+            (counts.costume_effect_plugs, counts.costume_effect_plugs_missing),
+            (3, 3)
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.file.contains("n3fxplug") && !warning.reason.contains("MAP-344")),
+            "{:#?}",
+            report.warnings
         );
     }
 
@@ -1606,6 +1902,256 @@ mod tests {
                 "key {id} attribute {kind} column 44 {grade}"
             );
         }
+    }
+
+    /// A conversion's item texts, variant names by key and MAP-673 report reasons.
+    type Map673Names = (
+        BTreeMap<String, String>,
+        BTreeMap<u32, Option<String>>,
+        Vec<String>,
+    );
+
+    /// Two cp949 Hangul syllables, and a Latin name that is not cp949 ("Caf", byte e9, " blade").
+    const KOREAN: &[u8] = &[0xb0, 0xa1, 0xb3, 0xaa];
+    const LATIN: &[u8] = &[0x43, 0x61, 0x66, 0xe9, 0x20, 0x62, 0x6c, 0x61, 0x64, 0x65];
+
+    /// MAP-673 (Q-1872) fixture: synthetic stock tables (51g §2.6, §2.7) and, `with_server`, a synthetic server export
+    /// (SVD-100), through the stock readers and `write`. Bases 1000, 2000 and 3000 of set 4 have untranslated names,
+    /// 4000 a Latin one; extensions 260 (untranslated) and 261 (Latin) are replace-mode (attribute 4). The export
+    /// names item 1000 in plain text and 3000 in Korean, and has no row 2000.
+    fn map_673_names(with_server: bool) -> Map673Names {
+        use ko_formats::{
+            server_export::ServerExport,
+            tbl::{Cell, Column},
+        };
+
+        use crate::{
+            server::{NpcHostility, ServerData},
+            test_support::{ITEM_BASE, ITEM_EXTENSION, tbl},
+        };
+
+        // A stock row: the given 1-based cells, the others 0 or empty.
+        let row = |columns: &[Column], cells: Vec<(usize, Cell)>| -> Vec<Cell> {
+            let mut cells: BTreeMap<usize, Cell> = cells.into_iter().collect();
+            columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    cells.remove(&(index + 1)).unwrap_or(match column {
+                        Column::I8 => Cell::I8(0),
+                        Column::U8 => Cell::U8(0),
+                        Column::I16 => Cell::I16(0),
+                        Column::U16 => Cell::U16(0),
+                        Column::I32 => Cell::I32(0),
+                        Column::U32 => Cell::U32(0),
+                        Column::String => Cell::String(Vec::new()),
+                        Column::F32 => Cell::F32(0.0),
+                        Column::F64 => Cell::F64(0.0),
+                        Column::I64 => Cell::I64(0),
+                    })
+                })
+                .collect()
+        };
+        // Bases (column 1 key, 2 extension table, 3 name) of set 4: 1000, 2000 and 3000 untranslated, 4000 Latin.
+        let base = |id: u32, name: &[u8]| {
+            row(
+                &ITEM_BASE,
+                vec![
+                    (1, Cell::U32(id)),
+                    (2, Cell::U8(4)),
+                    (3, Cell::String(name.to_vec())),
+                ],
+            )
+        };
+        // Extensions (column 1 key, 2 name, 8 attribute): 260 untranslated and 261 Latin, both replace-mode (4).
+        let extension = |id: u32, name: &[u8]| {
+            row(
+                &ITEM_EXTENSION,
+                vec![
+                    (1, Cell::U32(id)),
+                    (2, Cell::String(name.to_vec())),
+                    (8, Cell::U8(4)),
+                ],
+            )
+        };
+        let client = tempfile::tempdir().unwrap();
+        std::fs::create_dir(client.path().join("data")).unwrap();
+        std::fs::write(
+            client.path().join(BASE_FILE),
+            tbl(
+                &ITEM_BASE,
+                &[
+                    base(1_000, KOREAN),
+                    base(2_000, KOREAN),
+                    base(3_000, KOREAN),
+                    base(4_000, LATIN),
+                ],
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            client.path().join("data/item_ext_4_us.tbl"),
+            tbl(&ITEM_EXTENSION, &[extension(260, KOREAN), extension(261, LATIN)]),
+        )
+        .unwrap();
+        // The server export (cp949): item 1000 named in plain text, 3000 in Korean, 2000 absent.
+        let server = tempfile::tempdir().unwrap();
+        let csv = |name: &str, text: &[u8]| {
+            std::fs::write(server.path().join(format!("{name}.csv")), text).unwrap()
+        };
+        std::fs::write(
+            server.path().join("export.toml"),
+            "format = 1\nencoding = \"cp949\"\n",
+        )
+        .unwrap();
+        let template = "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,\
+            sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,\
+            byAttackRange,bySearchRange,byTracingRange,byDirectAttack\n";
+        csv("K_MONSTER", template.as_bytes());
+        csv("K_NPC", template.as_bytes());
+        csv(
+            "K_NPCPOS",
+            b"ZoneID,NpcID,ActType,RegenType,DungeonFamily,LeftX,TopZ,RightX,BottomZ,LimitMinZ,LimitMinX,LimitMaxX,\
+              LimitMaxZ,NumNPC,RegTime,DotCnt,path\n",
+        );
+        csv("ZONE_INFO", b"ZoneNo,strZoneName,InitX,InitZ\n");
+        csv(
+            "HOME",
+            b"Nation,ElmoZoneX,ElmoZoneZ,ElmoZoneLX,ElmoZoneLZ,KarusZoneX,KarusZoneZ,KarusZoneLX,KarusZoneLZ,\
+              FreeZoneX,FreeZoneZ,FreeZoneLX,FreeZoneLZ,BattleZoneX,BattleZoneZ,BattleZoneLX,BattleZoneLZ\n",
+        );
+        csv("EVENT", b"ZoneNum,EventNum,Type,Exec1,Exec2,Exec3\n");
+        csv("LEVEL_UP", b"level,Exp\n1,50\n");
+        csv(
+            "COEFFICIENT",
+            b"sClass,ShortSword,Sword,Axe,Club,Spear,Staff,Bow,Hp,Mp,Sp,Ac,Hitrate,Evasionrate\n",
+        );
+        let mut items = b"Num,strName,Kind,Slot,Damage,Delay,Range,Duration,Ac,Hitrate,Evasionrate,FireDamage,\
+            IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,\
+            MaxMpB\n"
+            .to_vec();
+        let zeros = b",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n";
+        for (id, name) in [(1_000, &b"Server name"[..]), (3_000, KOREAN)] {
+            items.extend(format!("{id},").as_bytes());
+            items.extend(name);
+            items.extend(zeros);
+        }
+        csv("ITEM", &items);
+        let server = ServerData::new(
+            server.path().to_owned(),
+            ServerExport::open(server.path(), None).unwrap(),
+            NpcHostility::Literal,
+        );
+
+        let run = |server: Option<&ServerData>| -> Map673Names {
+            let index = crate::index::ClientIndex::build(client.path()).unwrap();
+            let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+            let sources = Sources::load(&index, &mut report);
+            let context = ConversionContext {
+                index: &index,
+                parsed: &BTreeMap::new(),
+                texture_uses: &BTreeMap::new(),
+                options: &Default::default(),
+                package: None,
+                unresolved: None,
+            };
+            let mut package = Package::default();
+            let text = write(&sources, &context, None, server, &mut report, &mut package).unwrap();
+            let asset = package.asset(&compiled_table_id(ITEM_VARIANTS).unwrap()).unwrap();
+            let variants = cs_formats::table::Table::from_bytes(&asset.bytes).unwrap();
+            let names: BTreeMap<u32, Option<String>> = variants
+                .rows()
+                .map(|row| {
+                    let cs_formats::table::KeyRef::U32(id) = row.key() else {
+                        panic!("variant key type")
+                    };
+                    let name = match row.get("name") {
+                        Some(cs_formats::table::Value::Text(name) | cs_formats::table::Value::Str(name)) => {
+                            Some(name.to_owned())
+                        }
+                        _ => None,
+                    };
+                    (id, name)
+                })
+                .collect();
+            let reasons: Vec<String> = report
+                .warnings
+                .iter()
+                .map(|warning| warning.reason.clone())
+                .filter(|reason| reason.starts_with("MAP-673"))
+                .collect();
+            (text.ko, names, reasons)
+        };
+        run(with_server.then_some(&server))
+    }
+
+    fn latin() -> String {
+        ko_formats::text::decode_windows1252(LATIN).into_owned()
+    }
+
+    /// MAP-673 (Q-1872): an untranslated replace-mode extension name is mapped empty, so the row has no name and shows
+    /// its base item's name, as an extension without a name does; the report lists it.
+    #[test]
+    fn map_673_an_untranslated_extension_has_no_name_q_1872() {
+        let (texts, variants, reasons) = map_673_names(false);
+        assert_eq!(variants[&4_260], None);
+        assert!(!texts.contains_key("ko.itemext.4260"));
+        assert!(
+            reasons.contains(
+                &"MAP-673: extension 4260: untranslated cp949 name; written without a name".to_owned()
+            ),
+            "{reasons:?}"
+        );
+    }
+
+    /// MAP-673 (Q-1872): an untranslated base name takes the server source's `strName` for the item when it is plain
+    /// text; the report lists it.
+    #[test]
+    fn map_673_an_untranslated_base_takes_the_server_name_q_1872() {
+        let (texts, _, reasons) = map_673_names(true);
+        assert_eq!(texts["ko.item.1000.name"], "Server name");
+        assert!(
+            reasons.contains(
+                &"MAP-673: item 1000: untranslated cp949 name; written with the server's strName".to_owned()
+            ),
+            "{reasons:?}"
+        );
+    }
+
+    /// MAP-673 (Q-1872): an untranslated base name without a plain-text server name stays empty and is reported:
+    /// without a server source, without the item's row in it, or with a Korean `strName`.
+    #[test]
+    fn map_673_an_untranslated_base_without_a_server_name_is_empty_q_1872() {
+        let (texts, _, reasons) = map_673_names(true);
+        assert_eq!(texts["ko.item.2000.name"], "");
+        assert_eq!(texts["ko.item.3000.name"], "");
+        assert_eq!(
+            reasons,
+            [
+                "MAP-673: extension 4260: untranslated cp949 name; written without a name",
+                "MAP-673: item 1000: untranslated cp949 name; written with the server's strName",
+                "MAP-673: item 2000: untranslated cp949 name; written empty",
+                "MAP-673: item 3000: untranslated cp949 name; written empty",
+            ]
+        );
+        let (texts, _, reasons) = map_673_names(false);
+        assert_eq!(texts["ko.item.1000.name"], "");
+        assert_eq!(reasons.len(), 4, "{reasons:?}");
+    }
+
+    /// MAP-673 (Q-1872): names that are valid Latin text are untouched, on the base and the extension.
+    #[test]
+    fn map_673_latin_names_are_untouched_q_1872() {
+        let (texts, variants, reasons) = map_673_names(true);
+        assert_eq!(texts["ko.item.4000.name"], latin());
+        assert_eq!(variants[&4_261].as_deref(), Some("ko.itemext.4261"));
+        assert_eq!(texts["ko.itemext.4261"], latin());
+        assert!(
+            !reasons
+                .iter()
+                .any(|reason| reason.contains("4000") || reason.contains("4261")),
+            "{reasons:?}"
+        );
     }
 
     /// KOP-267: supply item 700016000 has no effect. A synthetic `item_org` row (51g §2.6) through the
@@ -2180,6 +2726,135 @@ mod tests {
                 choose(&emissive, view),
                 expected,
                 "extension {id} attribute {kind} column 44 {grade}"
+            );
+        }
+    }
+
+    /// 51g §1.5.1 (Q-1866, Q-1867) on a later client's tables, synthetic, through the stock readers and a run in
+    /// process: the extension tables are those the client ships (0, 37 and 44 here), so a base row naming 44 has
+    /// variant set 44; a base row naming 40, which is not shipped, is reported. Whether a row glows is the row's own:
+    /// any attribute 11 or 12 row on any table (here 0 and 44) glows by g = grade mod 100 (g ≤ 4 pulse 1x, 5 to 10
+    /// steady 1x, 11 to 20 pulse 2x, from 21 steady 2x; grade 0 pulses 1x); attribute 4 on table 37 does not. An item
+    /// number N from 10⁹ on reaches the key N ÷ 10⁹ × 1000 + N mod 1000 of its base row's table: 1110044501 is key
+    /// 1501 of table 44, not key 501, which 110044501 reaches.
+    #[test]
+    fn conv_070_later_extension_tables_keys_and_glow_bands() {
+        use cs_profile::engine::items::{Emissive, EmissiveMode};
+        use cs_world::items::{ItemAudience, ItemCatalog, emissive::choose};
+
+        use crate::test_support::{Client, ITEM_BASE, ITEM_EXTENSION, convert, sparse_tbl};
+
+        let client = Client::new();
+        // (item number, column 2's table); column 11 kind 11, column 13 wear position 1.
+        let bases = [
+            (110_001_000, 0),
+            (258_001_000, 37),
+            (110_044_000, 44),
+            (1_110_044_000, 44),
+            (120_040_000, 40),
+        ];
+        let base_rows: Vec<Vec<(usize, i64)>> = bases
+            .iter()
+            .map(|&(id, table)| vec![(1, id), (2, table), (11, 11), (13, 1)])
+            .collect();
+        let base_rows: Vec<&[(usize, i64)]> = base_rows.iter().map(Vec::as_slice).collect();
+        client.file(BASE_FILE, sparse_tbl(&ITEM_BASE, &base_rows));
+        let pulse = |brighten| Emissive {
+            mode: EmissiveMode::Pulse,
+            brighten,
+        };
+        let steady = |brighten| Emissive {
+            mode: EmissiveMode::Steady,
+            brighten,
+        };
+        // (table, key, column 8, column 44, the item number that reaches it, the emissive row's result).
+        let rows = [
+            (0, 1, 12, 0, 110_001_001, Some(pulse(false))),
+            (0, 2, 11, 100, 110_001_002, Some(pulse(false))),
+            (37, 30, 4, 30, 258_001_030, None),
+            (37, 31, 11, 21, 258_001_031, Some(steady(true))),
+            (44, 4, 11, 4, 110_044_004, Some(pulse(false))),
+            (44, 5, 11, 5, 110_044_005, Some(steady(false))),
+            (44, 10, 12, 10, 110_044_010, Some(steady(false))),
+            (44, 11, 11, 11, 110_044_011, Some(pulse(true))),
+            (44, 20, 12, 220, 110_044_020, Some(pulse(true))),
+            (44, 21, 11, 21, 110_044_021, Some(steady(true))),
+            (44, 30, 11, 1130, 110_044_030, Some(steady(true))),
+            (44, 501, 1, 0, 110_044_501, None),
+            (44, 1501, 12, 1130, 1_110_044_501, Some(steady(true))),
+            (44, 1504, 11, 104, 1_110_044_504, Some(pulse(false))),
+        ];
+        for table in [0, 37, 44] {
+            let sparse: Vec<Vec<(usize, i64)>> = rows
+                .iter()
+                .filter(|row| row.0 == table)
+                .map(|&(_, key, kind, grade, ..)| vec![(1, key), (8, kind), (44, grade)])
+                .collect();
+            let sparse: Vec<&[(usize, i64)]> = sparse.iter().map(Vec::as_slice).collect();
+            client.file(
+                &format!("data/item_ext_{table}_us.tbl"),
+                sparse_tbl(&ITEM_EXTENSION, &sparse),
+            );
+        }
+        let (package, report) = convert(&client);
+
+        let counts = report.items.as_ref().unwrap();
+        assert_eq!(counts.unshipped_extension_tables, BTreeSet::from([120_040_000]));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("item 120040000 names extension table 40")),
+            "{:?}",
+            report.warnings
+        );
+        let compiled = |name| {
+            cs_formats::table::Table::from_bytes(
+                &package.asset(&compiled_table_id(name).unwrap()).unwrap().bytes,
+            )
+            .unwrap()
+        };
+        let items = compiled(ITEMS);
+        for (id, set) in [
+            (110_001_000, 0),
+            (258_001_000, 37),
+            (110_044_000, 44),
+            (1_110_044_000, 1044),
+        ] {
+            assert_eq!(
+                items.get(id).unwrap().get("variant_set"),
+                Some(cs_formats::table::Value::UInt(set)),
+                "{id}"
+            );
+        }
+        let variants = compiled(ITEM_VARIANTS);
+        assert!(variants.get(44_501).is_some() && variants.get(1_044_501).is_some());
+
+        let mut source = cs_profile::MemorySource::new().with_deferred_references();
+        for id in package.ids() {
+            source.insert(id.as_str(), package.asset(id).unwrap().bytes.clone());
+        }
+        let profile = crate::verify::load_item_profile(&source, Default::default()).unwrap();
+        let emissive = profile.emissive().to_vec();
+        let id = "tables/equipment_slots.toml";
+        let slots = cs_formats::table::compile_with_schema(
+            profile.profile().tables().schema("equipment_slots").unwrap(),
+            id,
+            &package.asset(&id.parse().unwrap()).unwrap().bytes,
+            &cs_formats::table::NoResolver,
+            &Default::default(),
+        )
+        .unwrap();
+        source.insert(cs_profile::compiled_table_id("equipment_slots"), slots.bytes);
+        let catalog = ItemCatalog::open(profile, &source, ItemAudience::Server).unwrap();
+        for (table, key, kind, grade, number, expected) in rows {
+            let view = catalog
+                .resolve(number)
+                .unwrap_or_else(|| panic!("{number} does not resolve"));
+            assert_eq!(
+                choose(&emissive, view),
+                expected,
+                "table {table} key {key} attribute {kind} column 44 {grade}: item {number}"
             );
         }
     }

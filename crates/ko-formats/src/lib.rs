@@ -9,6 +9,7 @@ pub mod coordinates;
 pub mod cursors;
 pub mod effects;
 pub mod later;
+pub mod later_clips;
 pub mod light;
 pub mod meshes;
 pub mod n3anim;

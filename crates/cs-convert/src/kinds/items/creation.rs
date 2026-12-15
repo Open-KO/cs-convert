@@ -69,6 +69,29 @@ struct RaceLook {
     looks: u32,
 }
 
+/// The races of the stock profile (MAP-196): id, nation, help text and default class.
+const RACES: [(u32, u8, u32, u32); 7] = [
+    (1, 1, 3211, 101),
+    (2, 1, 3216, 102),
+    (3, 1, 3218, 103),
+    (4, 1, 3214, 104),
+    (11, 2, 3203, 201),
+    (12, 2, 3206, 202),
+    (13, 2, 3204, 204),
+];
+
+/// CONV-070: the keys of the creation rows whose race is none of the stock profile's (a later client's new races, the
+/// Steam client's 6 and 14), which `write` leaves out and the report counts: they wait for the profile to have those
+/// races (Q-1873).
+pub(super) fn unknown_races(table: &CreationTable) -> Vec<u32> {
+    table
+        .rows
+        .iter()
+        .filter(|row| !RACES.iter().any(|(id, ..)| *id == row.race()))
+        .map(|row| row.key)
+        .collect()
+}
+
 pub(super) fn write(
     table: &CreationTable,
     strings: &mut BTreeMap<String, String>,
@@ -81,7 +104,8 @@ pub(super) fn write(
     let has_front = front::select_scene(package, 1)?.is_some();
     let mut rows = Vec::new();
     let mut race_names = BTreeMap::new();
-    for row in &table.rows {
+    let unknown = unknown_races(table);
+    for row in table.rows.iter().filter(|row| !unknown.contains(&row.key)) {
         let mut parts = row.body_items;
         parts[2] = 0;
         race_names.entry(row.race()).or_insert(&row.race_name);
@@ -115,38 +139,30 @@ pub(super) fn write(
         })
         .into_iter()
         .collect::<FormatResult<Vec<_>>>()?;
-    let races = [
-        (1, 1, 3211, 101),
-        (2, 1, 3216, 102),
-        (3, 1, 3218, 103),
-        (4, 1, 3214, 104),
-        (11, 2, 3203, 201),
-        (12, 2, 3206, 202),
-        (13, 2, 3204, 204),
-    ]
-    .map(|(id, nation, help, default_class)| {
-        let name = if has_front {
-            format!("ko.front.race.{id}")
-        } else {
-            race_names.get(&id).filter(|name| !name.is_empty()).map_or_else(
-                || text_ref(help),
-                |name| super::insert_text(strings, format!("ko.front.race.{id}"), super::text(name)),
-            )
-        };
-        Ok(Race {
-            id,
-            nation,
-            name,
-            help: text_ref(help),
-            default_class,
-            looks: if has_looks { id } else { 0 },
-            face_count: 4,
-            hair_count: 3,
-            select_character: front::select_character(package, id)?,
+    let races = RACES
+        .map(|(id, nation, help, default_class)| {
+            let name = if has_front {
+                format!("ko.front.race.{id}")
+            } else {
+                race_names.get(&id).filter(|name| !name.is_empty()).map_or_else(
+                    || text_ref(help),
+                    |name| super::insert_text(strings, format!("ko.front.race.{id}"), super::text(name)),
+                )
+            };
+            Ok(Race {
+                id,
+                nation,
+                name,
+                help: text_ref(help),
+                default_class,
+                looks: if has_looks { id } else { 0 },
+                face_count: 4,
+                hair_count: 3,
+                select_character: front::select_character(package, id)?,
+            })
         })
-    })
-    .into_iter()
-    .collect::<FormatResult<Vec<_>>>()?;
+        .into_iter()
+        .collect::<FormatResult<Vec<_>>>()?;
     let mut classes = Vec::new();
     for (nation, help, mastery) in [
         (

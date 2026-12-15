@@ -50,8 +50,11 @@ pub(crate) fn write(
         movement.remove("npc_never_collide");
     }
     // CONV-062: a client of another version lacks some NPC looks the 1534 lists name (the 1.298 client has no look
-    // 30200); a list keeps only the looks the package has, and each left out is a warning.
-    if context.index.version() != crate::version::ClientVersion::Ko1534
+    // 30200); a list keeps only the looks the package has, and each left out is a warning. A scoped run (CONV-056,
+    // CONV-066) converts only the looks rows its entries reach, so its lists keep only those too, silently.
+    let other_version = context.index.version() != crate::version::ClientVersion::Ko1534;
+    let scoped = report.options.scope.is_some();
+    if (other_version || scoped)
         && let Some(looks) = &looks
     {
         let movement = group_mut(&mut doc, "move")?;
@@ -61,7 +64,7 @@ pub(crate) fn write(
             };
             ids.retain(|id| {
                 let present = id.as_integer().is_some_and(|id| looks.contains(&id));
-                if !present {
+                if !present && other_version {
                     report.warnings.insert(crate::report::Warning {
                         file: "profile/controls/controls.toml".into(),
                         class: crate::report::WarningClass::Absent,

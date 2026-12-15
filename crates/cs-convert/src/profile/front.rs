@@ -105,12 +105,55 @@ impl Sources {
         Self { enabled, omitted }
     }
 
+    /// CONV-066 (Q-1859): the front end's own inputs for a scoped run: its roots, the select scenes' inputs, the
+    /// sounds it names and its windows' layouts; empty when the client has no front end.
+    pub(crate) fn inputs(&self, index: &ClientIndex) -> FormatResult<Vec<String>> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        let windows = windows()?;
+        let layouts = crate::layout::window_layouts(index, |name| windows.contains(name));
+        let scenes = index
+            .files()
+            .map(|file| file.key())
+            .filter(|key| {
+                key.starts_with("chrselect/") && (scene::is_scene_input(key) || scene::is_select_rig(key))
+            })
+            .map(str::to_owned);
+        let sounds = SOUNDS
+            .into_iter()
+            .filter_map(|sound| index.lookup(sound).map(|file| file.key().to_owned()));
+        Ok(self.roots().chain(scenes).chain(sounds).chain(layouts).collect())
+    }
+
     pub(crate) fn roots(&self) -> impl Iterator<Item = String> + '_ {
         scene::SELECT_RIGS
             .into_iter()
             .filter(|_| self.enabled)
             .flat_map(|(_, race)| ["n3joint", "n3anim"].map(|suffix| scene::rig_source(race, suffix)))
     }
+}
+
+/// The front end's windows (MAP-198): its screens, the loading screens (KOP-078) and the splash's window.
+fn windows() -> FormatResult<BTreeSet<String>> {
+    let screens: Table = toml::from_str(include_str!("front/screens.toml"))?;
+    let splash: Table = toml::from_str(include_str!("front/splash.toml"))?;
+    let splash = splash.get("window").and_then(Value::as_str).unwrap_or("splash");
+    let loading = loading_values()?;
+    let variants = loading
+        .get("variants")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|variant| variant.get("window").and_then(Value::as_str));
+    Ok(screens
+        .keys()
+        .map(String::as_str)
+        .chain(variants)
+        .chain(LOADING_WINDOWS)
+        .chain(["loading", splash])
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(crate) fn select_character(package: &Package, race: u32) -> FormatResult<Option<AssetId>> {
@@ -1007,6 +1050,7 @@ mod tests {
             splash_groups_off: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),
             formats: BTreeMap::new(),
+            later: None,
             warnings: Vec::new(),
         });
         screen_roles_off(&mut screens, &package, &mut report, ClientVersion::Ko1298).unwrap();

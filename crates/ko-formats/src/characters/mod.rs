@@ -2,6 +2,7 @@
 
 mod binary;
 pub mod n3chr;
+pub mod n3chrplug;
 pub mod n3cpart;
 pub mod n3cplug;
 pub mod n3cskin;

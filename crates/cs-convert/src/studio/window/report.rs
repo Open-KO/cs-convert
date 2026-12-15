@@ -58,8 +58,8 @@ pub(crate) fn lines(studio: &Studio, index: &Index, build: Option<&BuildResult>)
                 .count()
         };
         lines.push(format!(
-            "  {} files: {} understood, {} unused, {} unknown, {} damaged",
-            scan.files.len(),
+            "  {}: {} understood, {} unused, {} unknown, {} damaged",
+            crate::studio::counted(scan.files.len(), "file", "files"),
             count(StatusKind::Understood),
             count(StatusKind::Unused),
             count(StatusKind::Unknown),
@@ -83,10 +83,14 @@ pub(crate) fn lines(studio: &Studio, index: &Index, build: Option<&BuildResult>)
                     lines.push("  the conversion stopped early; no package was written".into());
                 }
                 lines.push(format!(
-                    "  {} errors, {} warnings, {} missing references",
-                    report.errors.len(),
-                    report.warnings.len(),
-                    report.missing_references.len()
+                    "  {}, {}, {}",
+                    crate::studio::counted(report.errors.len(), "error", "errors"),
+                    crate::studio::counted(report.warnings.len(), "warning", "warnings"),
+                    crate::studio::counted(
+                        report.missing_references.len(),
+                        "missing reference",
+                        "missing references"
+                    )
                 ));
                 for (title, section) in [
                     ("error", &report.errors),

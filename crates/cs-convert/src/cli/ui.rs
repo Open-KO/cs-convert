@@ -33,18 +33,20 @@ macro_rules! fields {
     }};
 }
 
-pub(super) fn inspect(key: &str, path: &Path) -> FormatResult<Option<Value>> {
-    let open = || open_data_file(path);
+/// `adapted`: a table rewritten into the 1534 layout from another version's (CONV-061, CONV-070), read in place of
+/// the file.
+pub(super) fn inspect(key: &str, path: &Path, adapted: Option<&[u8]>) -> FormatResult<Option<Value>> {
+    let open = || super::open_table(path, adapted);
     let value = match (extension(key), key) {
         (Some("uif"), _) => {
-            let layout = Layout::read_as(open()?, root_kind(key))?;
+            let layout = Layout::read_as(open_data_file(path)?, root_kind(key))?;
             json!({
                 "node_count": layout.root.preorder().count(),
                 "root": node(&layout.root),
             })
         }
-        (Some("n3camera"), _) => camera(&Camera::read(open()?)?),
-        (Some("n3light"), _) => light(&Light::read(open()?)?),
+        (Some("n3camera"), _) => camera(&Camera::read(open_data_file(path)?)?),
+        (Some("n3light"), _) => light(&Light::read(open_data_file(path)?)?),
         (
             Some("tbl"),
             "skill_magic_main_us.tbl"

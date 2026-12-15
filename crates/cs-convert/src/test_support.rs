@@ -14,6 +14,19 @@ use crate::{
 
 /// A stock table file (51g §1): column count and types, row count and rows, with the stock XOR cipher applied.
 pub(crate) fn tbl(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
+    ko_formats::tbl::obfuscate(table_fields(columns, rows))
+}
+
+/// A table in the later container (51g §1.5): its five leading bytes, then the layout of `tbl`, framed by the
+/// container's synthetic-fixture encoder.
+pub(crate) fn later_tbl(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
+    let mut plain = vec![0; ko_formats::later::TABLE_HEADER];
+    plain.extend(table_fields(columns, rows));
+    ko_formats::later::wrap_table(&plain)
+}
+
+/// A table's 51g §1.3 layout, before any container.
+fn table_fields(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend((columns.len() as u32).to_le_bytes());
     for column in columns {
@@ -40,14 +53,6 @@ pub(crate) fn tbl(columns: &[Column], rows: &[Vec<Cell>]) -> Vec<u8> {
             }
         }
     }
-    let mut key = 0x0816_u16;
-    for byte in &mut bytes {
-        *byte ^= (key >> 8) as u8;
-        key = key
-            .wrapping_add(u16::from(*byte))
-            .wrapping_mul(0x6081)
-            .wrapping_add(0x1608);
-    }
     bytes
 }
 
@@ -69,6 +74,79 @@ pub(crate) const ITEM_EXTENSION: [Column; 53] = {
         I16, I16, U32, U32, I16, I16, I16, I16, I16, I16, I16, I16,
     ]
 };
+
+/// A stock bundle (51e §1) of one part of `kind` (1 particle, 2 billboard) with type version `version`, common
+/// version 2 and the given source blend factor; render flags 0x1fc7 include the unknown bit 0x800.
+pub(crate) fn fx_bundle(kind: u8, version: u8, blend: u32) -> Vec<u8> {
+    let floats =
+        |bytes: &mut Vec<u8>, values: &[f32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    let mut bytes = 0_i32.to_le_bytes().to_vec();
+    floats(&mut bytes, &[12.0, 3.0]);
+    bytes.push(1);
+    bytes.extend(u32::from(kind).to_le_bytes());
+    floats(&mut bytes, &[0.25]);
+    bytes.extend([version, 2]);
+    floats(&mut bytes, &[11.0]);
+    bytes.push(kind);
+    floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    bytes.push(1);
+    floats(&mut bytes, &[10.0, 11.0, 12.0]);
+    bytes.extend(u32::from(kind == 2).to_le_bytes());
+    floats(&mut bytes, &[16.0]);
+    let mut texture = [0; 260];
+    texture[..8].copy_from_slice(b"fx/frame");
+    bytes.extend(texture);
+    bytes.extend(blend.to_le_bytes());
+    bytes.extend(9_u32.to_le_bytes());
+    floats(&mut bytes, &[0.5, 0.75]);
+    bytes.extend(0x1fc7_u32.to_le_bytes());
+    match kind {
+        1 => {
+            bytes.extend(8_u32.to_le_bytes());
+            floats(&mut bytes, &[0.5, 1.0, 2.0]);
+            floats(&mut bytes, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.25]);
+            bytes.extend([0; 8]);
+            floats(&mut bytes, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+            bytes.push(1);
+            bytes.extend(1_u32.to_le_bytes());
+            bytes.extend(0x8012_3456_u32.to_le_bytes());
+            bytes.push(0);
+        }
+        _ => {
+            bytes.extend(1_u32.to_le_bytes());
+            floats(&mut bytes, &[2.0, 3.0]);
+            bytes.push(1);
+            floats(&mut bytes, &[0.5]);
+        }
+    }
+    bytes.extend(99_u32.to_le_bytes());
+    bytes.extend([0; 6 * 4]);
+    bytes
+}
+
+/// A stock effect table (51e §5.1, `fx.tbl`) of rows (number, bundle file).
+pub(crate) fn fx_table(rows: &[(u32, &str)]) -> Vec<u8> {
+    let columns = [
+        Column::U32,
+        Column::String,
+        Column::String,
+        Column::I32,
+        Column::U8,
+    ];
+    let rows: Vec<Vec<Cell>> = rows
+        .iter()
+        .map(|&(id, bundle)| {
+            vec![
+                Cell::U32(id),
+                text("synthetic effect"),
+                text(bundle),
+                Cell::I32(0),
+                Cell::U8(0),
+            ]
+        })
+        .collect();
+    tbl(&columns, &rows)
+}
 
 /// A stock table of `columns` whose rows set the given 1-based numeric cells; the others are 0 or empty.
 pub(crate) fn sparse_tbl(columns: &[Column], rows: &[&[(usize, i64)]]) -> Vec<u8> {
@@ -206,6 +284,9 @@ pub(crate) fn registry() -> Registry {
     registry.register(crate::looks::LooksFormat).unwrap();
     registry.register(crate::part::PartFormat).unwrap();
     registry.register(crate::plug::PlugFormat).unwrap();
+    registry
+        .register(crate::skeletal_plug::SkeletalPlugFormat)
+        .unwrap();
     registry.register(crate::skin::CollisionSkinFormat).unwrap();
     registry.register(crate::skin::SkinSetFormat).unwrap();
     registry.register(crate::sky::SkyFormat).unwrap();

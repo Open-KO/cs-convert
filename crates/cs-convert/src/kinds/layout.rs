@@ -761,26 +761,31 @@ mod windows;
 
 /// CONV-056: the layouts the UI table names for the HUD's windows (the engine's HUD roles), for a preview of the HUD.
 pub(crate) fn hud_layouts(index: &ClientIndex) -> FormatResult<Vec<String>> {
-    // A UI table that is missing or does not read gives no HUD; the run's report says why (CONV-056, Q-1853).
-    let Ok(table) = index.open(UI_TABLE).and_then(UiTable::read) else {
-        return Ok(Vec::new());
-    };
     let roles: BTreeSet<&str> = cs_profile::engine::hud::WindowRole::ALL
         .iter()
         .map(|role| role.name())
         .collect();
+    Ok(window_layouts(index, |name| roles.contains(name)))
+}
+
+/// The layout files the UI table names for the windows `wanted` takes, by the window names MAP-198 registers.
+pub(crate) fn window_layouts(index: &ClientIndex, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    // A UI table that is missing or does not read gives no layouts; the run's report says why (CONV-056, Q-1853).
+    let Ok(table) = index.open(UI_TABLE).and_then(UiTable::read) else {
+        return Vec::new();
+    };
     let paths: BTreeSet<String> = table
         .rows
         .iter()
         .flat_map(|row| {
             (2..=COLUMN_COUNT)
-                .filter(|&column| windows::window_name(column).is_some_and(|name| roles.contains(name)))
+                .filter(|&column| windows::window_name(column).is_some_and(&wanted))
                 .filter_map(move |column| row.path(column))
         })
         .filter(|path| !path.is_empty())
         .map(str::to_owned)
         .collect();
-    Ok(paths.into_iter().collect())
+    paths.into_iter().collect()
 }
 
 /// CONV-056 (Q-1853): the words that open the report line of a run that converts the UI table and wrote no window

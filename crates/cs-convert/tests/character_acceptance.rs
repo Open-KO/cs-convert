@@ -520,3 +520,162 @@ fn plug_map_067_round_trips_simple_and_cloth_cloaks() {
     }
     assert!(report(&out)["deviations"].as_array().unwrap().is_empty());
 }
+
+/// The format each plug of the converted folder package `out` is recorded at when the package is compiled (PKG-051).
+fn plug_formats(out: &Path) -> Vec<(String, u32)> {
+    let compiled = cs_pack::load_folder_with(
+        &out.join("ko1534.base"),
+        None,
+        &cs_pack::cs_pack_core::Limits::default(),
+        &cs_viewer::package::supported_formats(),
+        Some(std::sync::Arc::new(Silent) as std::sync::Arc<dyn cs_pack::ProgressSink>),
+    )
+    .unwrap();
+    compiled
+        .assets_for(cs_pack::cs_pack_core::Role::Both)
+        .filter(|asset| asset.entry().kind == cs_pack::cs_pack_core::AssetKind::Plug)
+        .map(|asset| (asset.entry().id.to_string(), asset.entry().format))
+        .collect()
+}
+
+/// A progress sink that keeps nothing.
+struct Silent;
+
+impl cs_pack::ProgressSink for Silent {}
+
+/// CHR-035 (51b §5.6): a later client's `.n3chrplug` → a skeletal `.csplug` (`<stem>.skeletal.csplug`, apart from a
+/// rigid plug of the stem) carrying its inner `.n3chr` (read through its split ranges, the plug record copy after them
+/// not read) on the plug's joint, placed as a rigid plug (offset, rotation, scale), with its trail, its embedded effect
+/// mesh and 51b §5.6's clip map from the wearer's clip (0–13, 104–106 and 112–135 → clip 0 looped; 16–25 → clip 5
+/// once; the rest → clip 1 once). PKG-051 (Q-1868): the package that holds it records plug 4; one without records
+/// plug 3.
+#[test]
+fn plug_chr_035_a_skeletal_plug_carries_its_character() {
+    let temp = tempfile::tempdir().unwrap();
+    let write_client = |client: &Path, skeletal: bool| {
+        let mut rig = Vec::new();
+        for (name, children) in [(&b"root"[..], 2), (&b"first"[..], 0), (&b"second"[..], 0)] {
+            skeleton_support::joint(
+                &mut rig,
+                skeleton_support::Joint {
+                    name,
+                    children,
+                    ..Default::default()
+                },
+                &[
+                    skeleton_support::empty(),
+                    skeleton_support::empty(),
+                    skeleton_support::empty(),
+                    skeleton_support::empty(),
+                ],
+            );
+        }
+        fixture::write(client, "Demo/Rig.N3Joint", rig);
+        let mut moves = 6i32.to_le_bytes().to_vec();
+        for _ in 0..6 {
+            skeleton_support::clip(
+                &mut moves,
+                [0.0, 1.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                0,
+                [0.0; 2],
+                b"pose",
+            );
+        }
+        fixture::write(client, "Demo/Moves.N3Anim", moves);
+        fixture::write(client, "Demo/Body.N3CPart", fixture::part());
+        fixture::write(client, "Demo/Body.N3CSkins", fixture::skins());
+        fixture::write(client, "Demo/Base.DXT", fixture::dxt());
+        fixture::write(client, "Demo/Alternate.DXT", fixture::dxt());
+        fixture::write(
+            client,
+            "Demo/Grip.N3CPlug",
+            fixture::plug("Demo\\Held.N3PMesh", false),
+        );
+        fixture::write(client, "Demo/Held.N3PMesh", fixture::progressive());
+        if skeletal {
+            fixture::write(
+                client,
+                "Demo/Bow.N3ChrPlug",
+                fixture::skeletal_plug("Demo\\Inner.N3Chr", 2),
+            );
+            fixture::write(
+                client,
+                "Demo/Inner.N3Chr",
+                fixture::inner_character("Demo\\Rig.N3Joint", "Demo\\Body.N3CPart", "Demo\\Moves.N3Anim"),
+            );
+        }
+        program::write_program(client);
+    };
+    let convert = |client: &Path, out: &Path| {
+        let run = Command::new(env!("CARGO_BIN_EXE_cs-convert"))
+            .args(&args(client, out)[1..])
+            .arg("--all")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    };
+    let client = temp.path().join("client");
+    let out = temp.path().join("out");
+    write_client(&client, true);
+    convert(&client, &out);
+
+    let bytes = asset(&out, "demo/bow.skeletal.csplug");
+    let info = plug::validate(&bytes).unwrap();
+    assert_eq!((info.format_version, info.skeletal), (4, true));
+    let bow = plug::parse(&bytes).unwrap();
+    assert_eq!(bow.character.as_deref(), Some("demo/inner.cschr"));
+    assert_eq!(bow.mesh, None);
+    assert_eq!(bow.joint, JointRef::Index(2));
+    assert_eq!(bow.offset, coordinates::model_point(fixture::OFFSET));
+    assert_eq!(bow.scale, fixture::SCALE);
+    let trail = bow.trail.as_ref().unwrap();
+    assert_eq!((trail.steps, trail.colour), (30, [0x80, 0x40, 0x20, 0xFF]));
+    assert_eq!(bow.effect_mesh.as_deref(), Some("demo/bow.skeletal.effect.glb"));
+    assert!(out.join("ko1534.base/demo/bow.skeletal.effect.glb").is_file());
+    let rows: Vec<(u32, u32, plug::PlugClip, bool)> = bow
+        .clip_map
+        .iter()
+        .map(|row| (row.from, row.to, row.slot.clone(), row.once))
+        .collect();
+    let index = plug::PlugClip::Index;
+    assert_eq!(
+        rows,
+        [
+            (0, 13, index(0), false),
+            (14, 15, index(1), true),
+            (16, 25, index(5), true),
+            (26, 103, index(1), true),
+            (104, 106, index(0), false),
+            (107, 111, index(1), true),
+            (112, 135, index(0), false),
+            (136, plug::MAX_CLIP_SLOT, index(1), true),
+        ]
+    );
+    // The inner character, its skeleton, clips and part.
+    let inner = descriptor::parse(&asset(&out, "demo/inner.cschr")).unwrap();
+    assert_eq!(inner.clips, "demo/moves.csclips");
+    assert_eq!(inner.parts.values().collect::<Vec<_>>(), ["demo/body.part.glb"]);
+    let report = report(&out);
+    assert!(
+        report
+            .to_string()
+            .contains("read through the split ranges as a skeletal plug's inner character"),
+        "{report}"
+    );
+    let mut formats = plug_formats(&out);
+    formats.sort();
+    assert_eq!(
+        formats,
+        [
+            ("demo/bow.skeletal.csplug".to_owned(), 4),
+            ("demo/grip.csplug".to_owned(), 4)
+        ]
+    );
+
+    // The same client without the skeletal plug records plug 3.
+    let plain = temp.path().join("plain");
+    let plain_out = temp.path().join("plain-out");
+    write_client(&plain, false);
+    convert(&plain, &plain_out);
+    assert_eq!(plug_formats(&plain_out), [("demo/grip.csplug".to_owned(), 3)]);
+}
