@@ -1180,33 +1180,66 @@ fn bind_client_assets(
             .bytes,
     )?;
     let nqp = profile["nqp"].as_table_mut().expect("nqp profile group");
-    let mut party_icons = Vec::new();
-    let mut board_icons = Vec::new();
-    for (nation, start) in [(1, 4), (2, 0)] {
-        for group in 0..4 {
-            let Some(asset) = image(context, &class_icon(start + group), report)? else {
-                continue;
-            };
-            party_icons.push(Value::Table(fields([
-                ("image", asset.clone().into()),
-                ("classes", vec![101 + group, 201 + group].into()),
-                ("nations", vec![nation].into()),
-            ])));
-            board_icons.push(Value::Table(fields([
-                ("image", asset.into()),
-                ("group", group.into()),
-                ("nations", vec![nation].into()),
-            ])));
+    // KOP-189 (51o §4.6.2): the engine draws the first row whose `classes` and `nations` both hold the member's, an
+    // empty list holding any. Nation 2's rows come first; the other rows hold any nation. In each nation the warrior,
+    // rogue and mage rows list their base and master classes, and the priest row, last, holds every other class.
+    // The board's rows go by `board.class_lines` group (KOP-190) in the same order. A skipped row would hand its
+    // members to a later row, so if any of the eight pictures is missing no rows are written and one warning names
+    // the missing pictures (Q-1902).
+    let mut pictures = Vec::new();
+    let mut missing = Vec::new();
+    for number in 0..8 {
+        let path = class_icon(number);
+        match texture::referenced_asset_id(context, &path, None)? {
+            Some(id) => pictures.push(id.to_string()),
+            None => missing.push(path),
         }
     }
-    nqp["party"]
-        .as_table_mut()
-        .expect("party values")
-        .insert("class_icons".into(), party_icons.into());
-    nqp["board"]
-        .as_table_mut()
-        .expect("board values")
-        .insert("class_icons".into(), board_icons.into());
+    if missing.is_empty() {
+        let mut party_icons = Vec::new();
+        let mut board_icons = Vec::new();
+        for (nations, row) in [(vec![2], 0), (vec![], 4)] {
+            for group in 0..4 {
+                let asset = &pictures[row + group];
+                let group = i64::try_from(group).expect("four groups");
+                let classes: Vec<i64> = if group < 3 {
+                    [100, 200]
+                        .into_iter()
+                        .flat_map(|base| [base + 1 + group, base + 5 + 2 * group, base + 6 + 2 * group])
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                party_icons.push(Value::Table(fields([
+                    ("image", asset.clone().into()),
+                    ("classes", classes.into()),
+                    ("nations", nations.clone().into()),
+                ])));
+                board_icons.push(Value::Table(fields([
+                    ("image", asset.clone().into()),
+                    ("group", group.into()),
+                    ("nations", nations.clone().into()),
+                ])));
+            }
+        }
+        nqp["party"]
+            .as_table_mut()
+            .expect("party values")
+            .insert("class_icons".into(), party_icons.into());
+        nqp["board"]
+            .as_table_mut()
+            .expect("board values")
+            .insert("class_icons".into(), board_icons.into());
+    } else {
+        warn(
+            report,
+            "npc images",
+            format!(
+                "KOP-189 missing class icon pictures {}: no party or board class icon rows (Q-1902)",
+                missing.join(", ")
+            ),
+        );
+    }
     // MAP-585 (Q-1162): `s_0_3_0.dxt` is converted as `ko/symbol/party_leader`.
     if let Some(path) = context.parsed.keys().find(|path| path.as_str() == LEADER_SYMBOL)
         && let Some(leader) = image(context, path, report)?

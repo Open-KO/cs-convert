@@ -1649,14 +1649,19 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     let c6_missing_assets = findings
         .iter()
         .filter(|finding| {
-            (finding["file"] == "npc images" && finding["reason"] == "missing picture")
+            // KOP-189 (Q-1902): one warning names the eight missing class pictures.
+            (finding["file"] == "npc images"
+                && finding["reason"].as_str().is_some_and(|reason| {
+                    reason == "missing picture"
+                        || reason.starts_with("KOP-189 missing class icon pictures ui/class_0.dxt, ")
+                }))
                 || (finding["file"] == "Quest_Talk"
                     && finding["reason"]
                         .as_str()
                         .is_some_and(|reason| reason.starts_with("MAP-499A ")))
         })
         .count();
-    assert_eq!(c6_missing_assets, 20);
+    assert_eq!(c6_missing_assets, 13);
     let c7_missing_npcs = findings
         .iter()
         .filter(|finding| {
@@ -2433,6 +2438,198 @@ cooldown = 10
     assert_eq!(waves[1]["z"].as_float(), Some(-88.0));
     assert_pkg_034_world_files(&out.join("ko1534.base"));
     build_and_release(root.path(), &out);
+}
+
+/// Converts the synthetic client with `UI\class_N.dxt` for each N in `pictures` and the synthetic server export,
+/// and returns the written `profile/ui/quests_party.toml` as TOML and as the pinned loader reads it, with the
+/// report's NPC picture warnings.
+fn class_icon_profile(pictures: impl IntoIterator<Item = u32>) -> (Table, cs_profile::Profile, Vec<String>) {
+    let root = fixture();
+    let [client_root, server, out] = ["client", "server", "out"].map(|name| root.path().join(name));
+    client(&client_root);
+    for number in pictures {
+        write(
+            &client_root.join(format!("UI/class_{number}.dxt")),
+            zone_fixture::dxt(),
+        );
+    }
+    export(&server, false, false, false, false, &[]);
+    check(convert(&client_root, Some(&server), &out, &[]), 0);
+    let file = "profile/ui/quests_party.toml";
+    let bytes = fs::read(out.join("ko1534.base").join(file)).unwrap();
+    let manifest = format!(
+        "name = 'fixture'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = ['quests_party_ui']",
+        cs_profile::PROFILE_API
+    );
+    let source = cs_profile::MemorySource::new()
+        .with_deferred_references()
+        .with(cs_profile::MANIFEST_ID, manifest)
+        .with(file, bytes.clone());
+    let profile = cs_profile::Profile::load(
+        &source,
+        &cs_profile::engine::profile_schema().unwrap(),
+        &cs_profile::engine::engine_tables().unwrap(),
+    )
+    .unwrap();
+    let warnings = report(&out)["server"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["file"] == "npc images" && finding["severity"] == "warning")
+        .map(|finding| finding["reason"].as_str().unwrap().to_owned())
+        .collect();
+    (toml::from_slice(&bytes).unwrap(), profile, warnings)
+}
+
+/// The party icon the engine draws for a member: the first `nqp.party.class_icons` row whose `classes` and
+/// `nations` both hold the member's, an empty list holding any.
+fn party_icon(profile: &cs_profile::Profile, class: i64, nation: i64) -> Option<String> {
+    class_icon(profile, "nqp.party.class_icons", |row| {
+        matches_id(row, "classes", class) && matches_id(row, "nations", nation)
+    })
+}
+
+/// The board icon the engine draws for a `board.class_lines` group: the first `nqp.board.class_icons` row of that
+/// group whose `nations` holds the entry's.
+fn board_icon(profile: &cs_profile::Profile, group: i64, nation: i64) -> Option<String> {
+    class_icon(profile, "nqp.board.class_icons", |row| {
+        row.get("group") == Some(&cs_profile::ProfileValue::Int(group)) && matches_id(row, "nations", nation)
+    })
+}
+
+fn class_icon(
+    profile: &cs_profile::Profile,
+    key: &str,
+    matches: impl Fn(&BTreeMap<String, cs_profile::ProfileValue>) -> bool,
+) -> Option<String> {
+    use cs_profile::ProfileValue;
+    profile.list(key).unwrap().iter().find_map(|row| {
+        let ProfileValue::Record(row) = row else {
+            panic!("{key} row {row:?}");
+        };
+        match row.get("image") {
+            Some(ProfileValue::Str(image)) if matches(row) => Some(image.clone()),
+            _ => None,
+        }
+    })
+}
+
+fn matches_id(row: &BTreeMap<String, cs_profile::ProfileValue>, key: &str, id: i64) -> bool {
+    match row.get(key) {
+        Some(cs_profile::ProfileValue::List(ids)) => {
+            ids.is_empty() || ids.contains(&cs_profile::ProfileValue::Int(id))
+        }
+        _ => true,
+    }
+}
+
+/// KOP-189, KOP-190 (51o §4.6.2): the party icon rows list the base and master classes of the warrior, rogue and
+/// mage, nation 2's rows first and the others for any nation, each nation's priest row last for every other class;
+/// the board's rows go by group in the same order. Read back through the pinned loader, the engine's first match
+/// gives every class of every nation its picture.
+#[test]
+fn kop_189_kop_190_class_icons_for_every_class() {
+    let (written, profile, _) = class_icon_profile(0..8);
+    let nqp = &written["nqp"];
+    let picture = |number: i64| format!("ui/class_{number}.ktx2");
+    let lists = [
+        vec![101, 105, 106, 201, 205, 206],
+        vec![102, 107, 108, 202, 207, 208],
+        vec![103, 109, 110, 203, 209, 210],
+        vec![],
+    ];
+    let mut party = Vec::new();
+    let mut board = Vec::new();
+    for (start, nations) in [(0, vec![2]), (4, vec![])] {
+        for (group, classes) in (0_i64..).zip(&lists) {
+            party.push(toml::Value::Table(Table::from_iter([
+                ("image".to_owned(), picture(start + group).into()),
+                ("classes".to_owned(), classes.clone().into()),
+                ("nations".to_owned(), nations.clone().into()),
+            ])));
+            board.push(toml::Value::Table(Table::from_iter([
+                ("image".to_owned(), picture(start + group).into()),
+                ("group".to_owned(), group.into()),
+                ("nations".to_owned(), nations.clone().into()),
+            ])));
+        }
+    }
+    assert_eq!(nqp["party"]["class_icons"].as_array().unwrap(), &party);
+    assert_eq!(nqp["board"]["class_icons"].as_array().unwrap(), &board);
+
+    for (class, nation, number) in [
+        (112, 1, 7),
+        (212, 2, 3),
+        (105, 2, 0),
+        (207, 1, 5),
+        (110, 1, 6),
+        (101, 3, 4),
+    ] {
+        assert_eq!(
+            party_icon(&profile, class, nation),
+            Some(picture(number)),
+            "class {class} nation {nation}"
+        );
+    }
+    for nation in [1, 2, 3] {
+        let start = if nation == 2 { 0 } else { 4 };
+        for class in (101..=112).chain(201..=212) {
+            let group = match class % 100 {
+                1 | 5 | 6 => 0,
+                2 | 7 | 8 => 1,
+                3 | 9 | 10 => 2,
+                _ => 3,
+            };
+            assert_eq!(
+                party_icon(&profile, class, nation),
+                Some(picture(start + group)),
+                "class {class} nation {nation}"
+            );
+        }
+        for group in 0..4 {
+            assert_eq!(
+                board_icon(&profile, group, nation),
+                Some(picture(start + group)),
+                "group {group} nation {nation}"
+            );
+        }
+    }
+}
+
+/// KOP-189 (Q-1902): with any of the eight class pictures missing, neither the party nor the board gets class icon
+/// rows, so no member shows another group's icon, and one warning names every missing picture.
+#[test]
+fn kop_189_q_1902_missing_class_picture_writes_no_rows() {
+    let (_, _, complete) = class_icon_profile(0..8);
+    for missing in [&[3][..], &[0, 7]] {
+        let (written, profile, warnings) =
+            class_icon_profile((0..8).filter(|number| !missing.contains(number)));
+        for (section, key) in [
+            ("party", "nqp.party.class_icons"),
+            ("board", "nqp.board.class_icons"),
+        ] {
+            assert_eq!(
+                written["nqp"][section].get("class_icons"),
+                None,
+                "{key} with {missing:?} missing"
+            );
+            assert_eq!(profile.list(key), Some(&[][..]), "{key} with {missing:?} missing");
+        }
+        // The warnings this run adds to those of the run with every picture.
+        let mut added = warnings;
+        for warning in &complete {
+            let index = added.iter().position(|added| added == warning).unwrap();
+            added.remove(index);
+        }
+        assert_eq!(added.len(), 1, "{added:?}");
+        for number in 0..8 {
+            assert_eq!(
+                added[0].contains(&format!("ui/class_{number}.dxt")),
+                missing.contains(&number),
+                "{added:?}"
+            );
+        }
+    }
 }
 
 /// TST-044 (Q-1532, PKG-034, BLS-050, Q-1530): every `profile/world/` file is role server, the sale board's server
