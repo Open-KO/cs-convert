@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7
+
+- **Tests on Windows.** Two tests failed on Windows in the 0.1.6 release run, both in the tests rather than the
+  converter: one expected `/` in paths that Windows joins with `\`, and one wrote a file whose name has a `:`, which
+  NTFS reads as a stream name. Both now build their expectations as the platform does. The headless viewport
+  captures run on Windows only with `CS_CONVERT_TEST_GPU` set. The converter itself is unchanged from 0.1.6.
+
 ## 0.1.6
 
 - **Engine 0.1.9.** `cs-convert` is built against the Crescent Siege engine 0.1.9; pack and serve its packages with

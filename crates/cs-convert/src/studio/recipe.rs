@@ -538,6 +538,11 @@ ko-continuance = "stock"
         Recipe::parse(text, Path::new("/base"))
     }
 
+    /// A path relative to the recipe's folder, as the platform joins it (Windows joins with `\`).
+    fn based(relative: &str) -> String {
+        Path::new("/base").join(relative).to_str().unwrap().to_owned()
+    }
+
     /// A recipe reads, resolves relative paths against its folder, writes back unchanged and stands for the
     /// `convert` command line with the same folders and options.
     #[test]
@@ -549,7 +554,7 @@ ko-continuance = "stock"
         // A path among the options is relative to the recipe's folder too.
         assert_eq!(
             recipe.options["server-programs"],
-            OptionValue::Text("/base/programs".into())
+            OptionValue::Text(based("programs"))
         );
         assert_eq!(parse(&recipe.to_toml().unwrap()).unwrap(), recipe);
         let args: Vec<String> = recipe
@@ -561,22 +566,22 @@ ko-continuance = "stock"
         assert_eq!(
             args,
             [
-                "cs-convert",
-                "convert",
-                "--client",
-                "/base/c",
-                "--out",
-                "/base/out",
-                "--server",
-                "/s",
-                "--jobs=2",
-                "--ko-continuance=stock",
-                "--ko-neutral-town",
-                "--ko-preview-npcs=10",
-                "--ko-preview-npcs=20",
-                "--npc-hostility=literal",
-                "--server-programs=/base/programs",
-                "--strict",
+                "cs-convert".to_owned(),
+                "convert".into(),
+                "--client".into(),
+                based("c"),
+                "--out".into(),
+                based("out"),
+                "--server".into(),
+                "/s".into(),
+                "--jobs=2".into(),
+                "--ko-continuance=stock".into(),
+                "--ko-neutral-town".into(),
+                "--ko-preview-npcs=10".into(),
+                "--ko-preview-npcs=20".into(),
+                "--npc-hostility=literal".into(),
+                format!("--server-programs={}", based("programs")),
+                "--strict".into(),
             ]
         );
     }

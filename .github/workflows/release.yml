@@ -52,9 +52,10 @@ jobs:
             --root "$pin" --target-dir "$pin-target" cs-pack
           "$pin/bin/cs-pack.exe" --version
           echo "CS_CONVERT_TEST_CS_PACK=$pin/bin/cs-pack.exe" >> "$GITHUB_ENV"
+      # Every test binary runs even after one fails, so one run shows every Windows failure.
       - name: Tests
         shell: bash
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   # The Linux download. Ubuntu 22.04 links against an older glibc, so the program also runs on older distributions.
   build-linux:

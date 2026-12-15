@@ -1226,7 +1226,12 @@ mod tests {
         // A pack without its `.src` fails too.
         pack(root, "Item", PackForm::A, &[("a.n3cpart", b"part")]);
         fs::remove_file(root.join("Item/Item.src")).unwrap();
-        files(root, &[("Odd:name", "unnameable")]);
+        // Windows takes `:` in a filename as a stream name (NTFS), so a file named like this exists only where the
+        // file system allows it.
+        let unnameable = cfg!(not(windows));
+        if unnameable {
+            files(root, &[("Odd:name", "unnameable")]);
+        }
 
         let index = ClientIndex::build(root).unwrap();
         assert_eq!(read(index.open(r"ui\co_a.uif").unwrap()), "first");
@@ -1284,7 +1289,7 @@ mod tests {
         );
         let counts = index.counts();
         assert_eq!(counts.packed, Some(4));
-        assert_eq!(counts.unnameable_skipped, Some(1));
+        assert_eq!(counts.unnameable_skipped, unnameable.then_some(1));
         // The loose files, each pack's index and data (the `Item` pack's index alone), and four entries.
         assert_eq!(counts.indexed, 2 + 7 + 4);
         assert_eq!(counts.executable_or_library, 1);

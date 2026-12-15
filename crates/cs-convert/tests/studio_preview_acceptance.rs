@@ -8,7 +8,7 @@
 //! of the same package packed into an unsigned release, which is what `cs-viewer --render-layouts` reads; the
 //! comparison goes through the viewer library, since `--render-layouts` is reachable only from the `cs-viewer`
 //! program. Without an adapter the captures are skipped and say so; `CS_CONVERT_TEST_GPU=1` makes a missing adapter
-//! a failure.
+//! a failure. On Windows they run only with `CS_CONVERT_TEST_GPU=1`.
 
 #[allow(dead_code)]
 mod character_fixture;
@@ -640,8 +640,18 @@ fn t_conv_10_previews_of_a_layout_the_hud_a_character_a_zone_and_an_effect() {
     capture(&gpu, effect.opened, &effect.subject, size);
 }
 
-/// The headless GPU device, or `None` (the captures are skipped) when the machine has no adapter.
+/// The headless GPU device, or `None` (the captures are skipped) when the machine has no adapter. On Windows the
+/// captures run only with `CS_CONVERT_TEST_GPU` set: there a machine without a GPU still offers a software adapter,
+/// which is not what these captures are checked against.
 fn gpu() -> Option<GpuDevice> {
+    if cfg!(windows) && std::env::var_os("CS_CONVERT_TEST_GPU").is_none() {
+        writeln!(
+            std::io::stdout().lock(),
+            "SKIPPED T-CONV-10 viewport captures (Windows, CS_CONVERT_TEST_GPU unset)"
+        )
+        .unwrap();
+        return None;
+    }
     match GpuDevice::headless() {
         Ok(gpu) => Some(gpu),
         Err(error) if std::env::var_os("CS_CONVERT_TEST_GPU").is_none() => {
