@@ -707,6 +707,65 @@ pub(crate) mod tests {
         assert_eq!(typed::<Vec<ChatChannel>>(&profile, "hud.chat.channels"), expected);
     }
 
+    /// KOP-086 (HUD-108, Q-1886): the chat window's and information box's follow rules, in order, each re-placing a
+    /// control from an edge of another, read back through the pinned engine's loader.
+    #[test]
+    fn kop_086_follow_rules_q_1886() {
+        type Rule = (String, String, String, i64, bool);
+        let (_, profile) = written_hud_profile();
+        let rules = |value: &Value| -> Vec<Rule> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|rule| {
+                    let text = |field: &str| rule[field].as_str().unwrap().to_owned();
+                    let offset = rule.get("offset").and_then(Value::as_integer).unwrap_or(0);
+                    let keep = rule.get("keep_height").and_then(Value::as_bool).unwrap_or(false);
+                    (text("control"), text("to"), text("edge"), offset, keep)
+                })
+                .collect()
+        };
+        let expected = |rules: &[(&str, &str, &str, i64, bool)]| -> Vec<Rule> {
+            rules
+                .iter()
+                .map(|&(control, to, edge, offset, keep)| {
+                    (control.to_owned(), to.to_owned(), edge.to_owned(), offset, keep)
+                })
+                .collect()
+        };
+        let chat = expected(&[
+            ("img_scroll2", "img_sizechange", "top", 1, true),
+            ("img_scroll3", "img_sizechange", "bottom", 0, false),
+            ("btn_filter", "img_sizechange", "top", 3, true),
+            ("btn_scroll_Up", "btn_filter", "bottom", 3, true),
+            ("scroll", "btn_filter", "bottom", -3, false),
+            ("scroll_bar", "img_scroll2", "bottom", -4, false),
+            ("img_background", "img_sizechange", "top", 0, false),
+            ("img_sizeline", "img_sizechange", "top", 0, true),
+            ("base_chat", "img_sizechange", "top", 0, false),
+            ("base_area", "img_sizechange", "top", 0, false),
+            ("text0", "img_sizechange", "bottom", 0, false),
+        ]);
+        let info = expected(&[
+            ("img_scroll2", "img_sizechange", "top", 1, true),
+            ("img_scroll3", "img_sizechange", "bottom", 0, false),
+            ("btn_scroll_Up", "img_sizechange", "top", 3, true),
+            ("scroll", "img_sizechange", "top", 0, false),
+            ("scroll_bar", "img_scroll2", "bottom", -1, false),
+            ("img_background", "img_sizechange", "top", 0, false),
+            ("img_sizeline", "img_sizechange", "top", 0, true),
+            ("base_msgwnd", "img_sizechange", "top", 0, false),
+            ("base_area", "img_sizechange", "top", 0, false),
+            ("text_message", "img_sizechange", "bottom", 0, false),
+        ]);
+        for (group, expected) in [("chat", chat), ("info", info)] {
+            let key = format!("hud.{group}.follow");
+            let found = crate::profile::toml_value(profile.get(&key).unwrap_or_else(|| panic!("{key}")));
+            assert_eq!(rules(&found), expected, "{key}");
+        }
+    }
+
     /// KOP-083 (51j §9.2; Q-1403): the notice kinds, with `word_filter` only on `war`, `command`, `command_named` and
     /// `announcement`; KOP-216 adds `box` for the graduation's OK box (Q-1667).
     #[test]

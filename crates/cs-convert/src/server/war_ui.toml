@@ -276,6 +276,8 @@ show = [
     "Group_luna_D/s05", "Group_luna_D/s06", "Group_luna_D/s07", "Group_luna_D/s08", "Group_luna_D/s09",
     "Group_luna_D/s10", "Group_luna_D/s11", "Group_luna_D/s12", "Group_luna_D/s13",
 ]
+# Q-1918: before an objective's first owner record, nation 2's picture shows.
+default_owner = 2
 
 [[wkc.war_map]]
 window = "minimap"
@@ -287,6 +289,7 @@ totals = { 1 = "Group_Toggle/karu_score", 2 = "Group_Toggle/elmo_score" }
 toggle = "Btn_WarMap"
 full_view = "Group_MiniMap/Group_WarMap/Img_WarMap"
 show = ["Group_MiniMap/Group_WarMap", "Group_Toggle", "Btn_WarMap"]
+default_owner = 2
 
 [wkc.report]
 max_bytes = 30

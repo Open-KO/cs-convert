@@ -193,7 +193,8 @@ pub(crate) fn write(
                     (_, 11521) => Some(&["date"]),
                     (_, 6501 | 6506 | 2733) => Some(&["cost"]),
                     (_, 2736) => Some(&["count", "max"]),
-                    (_, 6089) => Some(&["amount"]),
+                    // MAP-423 (IWN-097, Q-1932): the money lines name the absolute change.
+                    (_, 6088 | 6089) => Some(&["amount"]),
                     // KOP-216 (NQS-071, Q-1667): `party_level_award`'s manner-point message takes the amount.
                     (_, 6101) => Some(&["amount"]),
                     (_, 6521 | 10000 | 10953) => Some(&["clan"]),
@@ -532,6 +533,9 @@ pub(crate) fn write(
             ("items.expired", 7679),
             ("items.shop.bought", 7683),
             ("items.shop.sold", 7682),
+            // MAP-423 (IWN-097, Q-1932): the lines for a listed gain or loss of carried money.
+            ("items.money.gained", 6088),
+            ("items.money.lost", 6089),
         ] {
             let text = entries.get(&format!("ko.text.{id}")).cloned().unwrap_or_default();
             item_strings.insert(key.into(), text);
@@ -2163,6 +2167,74 @@ mod tests {
                 );
                 rest = &rest[end..];
             }
+        }
+    }
+
+    /// The item UI profile file alone, which makes the strings writer bind the item UI strings.
+    fn items_ui_package() -> Package {
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_profile::engine::items_ui::FILE,
+                    AssetKind::Profile,
+                    Role::Client,
+                    &toml::Table::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        package
+    }
+
+    /// The money lines and the texts they come from (MAP-423, IWN-097).
+    const MONEY_LINES: [(&str, u32); 2] = [("items.money.gained", 6088), ("items.money.lost", 6089)];
+
+    // MAP-423 (IWN-097, Q-1932): with the item UI profile in the package, texts 6088 and 6089 become the money lines
+    // `items.money.gained` and `.lost`, their `%d` written as `{amount}`, and the texts themselves carry the same
+    // argument, with no directive left unbound. Synthetic texts through the stock reader and the strings writer.
+    #[test]
+    fn map_423_money_line_strings_q_1932() {
+        let (package, report) = convert_texts(
+            &[(6088, "Synthetic gained %d"), (6089, "Synthetic lost %d")],
+            &[],
+            false,
+            items_ui_package(),
+        );
+        let asset = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+        let items = strings::parse_source(LANGUAGE, "items", &asset.bytes).unwrap();
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let texts = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        for ((id, text), expected) in MONEY_LINES
+            .iter()
+            .zip(["Synthetic gained {amount}", "Synthetic lost {amount}"])
+        {
+            assert_eq!(items.get(id), Some(expected), "{id}");
+            assert_eq!(texts.get(&format!("ko.text.{text}")), Some(expected), "{text}");
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .all(|warning| !warning.reason.starts_with(&format!("KOP-020: text {text} "))),
+                "{:?}",
+                report.warnings
+            );
+        }
+    }
+
+    // MAP-423 (IWN-097, IWN-100): the engine declares both money lines with the `{amount}` the converter writes.
+    // Held: the pinned engine declares neither, so this fails until the engine release that declares them.
+    #[test]
+    fn map_423_money_line_strings_are_declared_iwn_097() {
+        use cs_profile::engine::items_ui::ItemString;
+
+        for (id, _) in MONEY_LINES {
+            let descriptor = ItemString::ALL
+                .iter()
+                .map(|string| string.descriptor())
+                .find(|descriptor| descriptor.id == id)
+                .unwrap_or_else(|| panic!("{id} is not declared"));
+            assert_eq!(descriptor.placeholders, ["amount"], "{id}");
         }
     }
 

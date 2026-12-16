@@ -8,6 +8,7 @@ pub(crate) mod clans;
 pub(crate) mod companions;
 pub(crate) mod events;
 mod helper;
+pub(crate) mod id_change;
 mod items;
 pub(crate) use items::item_table;
 pub(crate) mod quests;
@@ -244,6 +245,7 @@ impl ServerData {
             }),
             rates_templates: None,
             level_curve: None,
+            id_change: None,
         };
         for finding in &self.export.findings {
             if finding.reason.starts_with("optional table absent") {
@@ -329,6 +331,9 @@ pub(crate) struct ServerReport {
     /// MAP-259 (Q-1331): where the level curve came from and the levels whose two sources differ.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) level_curve: Option<tables::LevelCurve>,
+    /// MAP-899 (Q-1933): the ID change's NPC and choice as bound, or why nothing was written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) id_change: Option<id_change::IdChange>,
 }
 
 #[derive(Debug, Serialize)]
@@ -465,7 +470,16 @@ pub(crate) fn convert(
         });
     }
     let quest_events = quests::write(index, data, &dialogue, &mut strings, package, report)?;
-    quests::bind_npcs(data, index, &output, &mut strings, package)?;
+    quests::bind_npcs(
+        data,
+        index,
+        &output,
+        &dialogue,
+        quests::quest_portrait_declared(&engine),
+        &mut strings,
+        report,
+        package,
+    )?;
     items::write_shops(data, raw, report, package, item_table)?;
     c5::write(data, report, package)?;
     clans::write(index, raw, &output, &mut strings, report, package)?;

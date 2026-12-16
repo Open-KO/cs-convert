@@ -60,6 +60,9 @@ full_colour = 0xffff6600
 colours = { title = 0xfffaf4c9, title_ready = 0xffcccccc, line = 0xffdad4a9, line_ready = 0xff999999 }
 [nqp.viewer]
 tags = []
+# NQP-044 (Q-1939): the 1534 viewer also shows its Close button on a dialogue of one choice, closing as its hide
+# button does.
+dialogue_close = true
 # KOP-187 and MAP-547 (Q-1498): item 900002000 is the national points reward's display item.
 reward_icons = { money = 900000000, experience = 900001000, national_points = 900002000 }
 # Q-1775 (53, NQP-050): quest strips take the `quest` style, index 1 of `wkc.strip.styles`.

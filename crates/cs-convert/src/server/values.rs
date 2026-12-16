@@ -667,4 +667,82 @@ mod tests {
             assert_eq!(entry.default, cs_profile::ProfileValue::Int(0), "{key}");
         }
     }
+
+    /// The server value writer's output and report over an empty export, with the files it wrote.
+    fn written_values() -> (ServerReport, Package) {
+        use crate::server::{NpcHostility, ServerData};
+        use ko_formats::server_export::ServerExport;
+
+        let data = ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: Default::default(),
+                maps: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            NpcHostility::Literal,
+        );
+        let mut package = Package::default();
+        let mut report = data.report();
+        write(Table::new(), &mut report, &mut package).unwrap();
+        (report, package)
+    }
+
+    /// NQP-044's viewer key for a one-choice dialogue's Close (Q-1939).
+    const DIALOGUE_CLOSE: &str = "nqp.viewer.dialogue_close";
+
+    /// NQP-044 (53, Q-1939): the ko1534 values set `nqp.viewer.dialogue_close` true. The server value writer puts it in
+    /// the file the pinned schema names, passing its declared type, when the schema declares it; otherwise it leaves
+    /// it waiting with its value (reported among the missing profile keys) and writes no such key.
+    #[test]
+    fn nqp_044_viewer_dialogue_close_q_1939() {
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let values: BTreeMap<_, _> = leaves(&schema, crate::profile::npc::values(true).unwrap())
+            .into_iter()
+            .collect();
+        assert_eq!(values.get(DIALOGUE_CLOSE), Some(&Value::Boolean(true)));
+        let (report, package) = written_values();
+        let viewer = |file: &str| {
+            package.asset(&file.parse().unwrap()).and_then(|asset| {
+                let table: Table = toml::from_slice(&asset.bytes).unwrap();
+                table.get("nqp")?.get("viewer")?.as_table().cloned()
+            })
+        };
+        if let Some(entry) = schema.entry(DIALOGUE_CLOSE) {
+            entry.ty.from_toml(&Value::Boolean(true)).unwrap();
+            assert!(!report.missing_profile_keys.contains_key(DIALOGUE_CLOSE));
+            assert_eq!(
+                viewer(&entry.file()).unwrap().get("dialogue_close"),
+                Some(&Value::Boolean(true))
+            );
+        } else {
+            let waiting = &report.missing_profile_keys[DIALOGUE_CLOSE];
+            assert_eq!(waiting.value, Value::Boolean(true));
+            assert_eq!(waiting.source, "KOP-180–191");
+            assert!(!report.profile_values.contains_key(DIALOGUE_CLOSE));
+            let file = "profile/ui/quests_party.toml";
+            let written = viewer(file).unwrap();
+            assert!(written.get("dialogue_close").is_none(), "{written:?}");
+            // The rest of the viewer group is written as before.
+            assert!(written.contains_key("reward_icons"), "{written:?}");
+        }
+    }
+
+    /// NQP-044 (53, Q-1939): `nqp.viewer.dialogue_close` is written by the server value writer and read back as true
+    /// through the pinned loader from the file it wrote. Expected to fail at the pinned engine, which declares no such
+    /// key (the writer then leaves it waiting), until the engine release that declares it.
+    #[test]
+    fn nqp_044_viewer_dialogue_close_reads_back_q_1939() {
+        let (report, package) = written_values();
+        assert!(report.profile_values.contains_key(DIALOGUE_CLOSE));
+        let file = "profile/ui/quests_party.toml";
+        let asset = package.asset(&file.parse().unwrap()).unwrap();
+        let profile =
+            crate::profile::load_written(&["quests_party_ui"], &[(file.to_owned(), asset.bytes.clone())]);
+        crate::profile::assert_values(&profile, r#""nqp.viewer.dialogue_close" = true"#);
+        assert!(crate::profile::is_written(&profile, DIALOGUE_CLOSE));
+    }
 }

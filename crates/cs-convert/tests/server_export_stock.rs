@@ -721,6 +721,12 @@ fn assert_war_map_show(package: &Path) {
         );
         // Q-1916, Q-1917: every row's paths name controls the converted layouts have.
         assert_eq!(unresolved, 0, "MAP-639 {window}: paths not in a layout");
+        // Q-1918: every row starts its objectives on nation 2's picture.
+        assert_eq!(
+            row.get("default_owner").and_then(toml::Value::as_integer),
+            Some(2),
+            "MAP-639 {window} default_owner"
+        );
     }
 }
 

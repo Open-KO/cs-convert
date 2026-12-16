@@ -227,6 +227,21 @@ views = [
   { hidden = true },
 ]
 stretch = ["text0", "img_background", "scroll", "img_scrollback", "img_sizeline"]
+# KOP-086 (HUD-108, Q-1886): the stock window re-places these controls from the size handle at start, with the saved
+# size, and after each resize.
+follow = [
+  { control = "img_scroll2", to = "img_sizechange", edge = "top", offset = 1, keep_height = true },
+  { control = "img_scroll3", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
+  { control = "btn_filter", to = "img_sizechange", edge = "top", offset = 3, keep_height = true },
+  { control = "btn_scroll_Up", to = "btn_filter", edge = "bottom", offset = 3, keep_height = true },
+  { control = "scroll", to = "btn_filter", edge = "bottom", offset = -3, keep_height = false },
+  { control = "scroll_bar", to = "img_scroll2", edge = "bottom", offset = -4, keep_height = false },
+  { control = "img_background", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "img_sizeline", to = "img_sizechange", edge = "top", offset = 0, keep_height = true },
+  { control = "base_chat", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "base_area", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "text0", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
+]
 # KOP-086 (MAP-210, Q-1396): the entry and its frame are drawn only while typing.
 entry_controls = ["edit0", "img_edit1"]
 # KOP-086 (Q-1397, Q-1401): the mouse areas, drag controls and edge snap of views 0 to 3.
@@ -265,6 +280,19 @@ pass_through = ["text_message", "base_area"]
 drag_handles = [{ control = "btn_option" }]
 snap = 10.0
 dock = 10.0
+# KOP-086 (HUD-108, Q-1886): as the chat window's, from the information box's own size handle.
+follow = [
+  { control = "img_scroll2", to = "img_sizechange", edge = "top", offset = 1, keep_height = true },
+  { control = "img_scroll3", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
+  { control = "btn_scroll_Up", to = "img_sizechange", edge = "top", offset = 3, keep_height = true },
+  { control = "scroll", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "scroll_bar", to = "img_scroll2", edge = "bottom", offset = -1, keep_height = false },
+  { control = "img_background", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "img_sizeline", to = "img_sizechange", edge = "top", offset = 0, keep_height = true },
+  { control = "base_msgwnd", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "base_area", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
+  { control = "text_message", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
+]
 
 # KOP-083 and KOP-239. The stock client filters every chat mode but public notices (Q-1403).
 [notices]

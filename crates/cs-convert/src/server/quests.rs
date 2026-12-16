@@ -203,6 +203,18 @@ pub(super) fn write(
         }));
         events.extend(job_change_events());
     }
+    // MAP-899 (KOP point 6, Q-1933, Q-1935, Q-1936): the ID change at NPC 16085, held until the engine declares
+    // `name_change`.
+    let id_change = super::id_change::bind(
+        &quests,
+        super::id_change::declared(),
+        dialogue,
+        strings,
+        report,
+        &mut scripts,
+        &mut events,
+    )?;
+    report.id_change = Some(id_change);
     scripts.sort_by_key(|row| row.get("quest").and_then(Value::as_integer));
     for (name, role, rows) in [
         ("quests", Role::Both, quests),
@@ -988,11 +1000,29 @@ impl Sources {
     }
 }
 
+/// MAP-551 (Q-1938): the `npc_combat` column of the portrait beside an NPC's quest list.
+pub(crate) const QUEST_PORTRAIT: &str = "quest_portrait";
+
+/// Whether the engine's `npc_combat` declares MAP-551's `quest_portrait` (NQS-001); until it does, the column waits.
+pub(super) fn quest_portrait_declared(engine: &cs_profile::EngineTables) -> bool {
+    engine
+        .get("npc_combat")
+        .is_some_and(|schema| schema.column(QUEST_PORTRAIT).is_some())
+}
+
+/// Binds the NPC templates' talk (MAP-551): `talk`, `talk_arg`, `quest_text`, `dialogue_title`, and, when
+/// `portrait_declared`, the five quest-list templates' `quest_portrait` (Q-1938), column 3 of their talk row as
+/// MAP-544 reads it (absent or 0: none, the column's default). When not declared, the column is reported as
+/// waiting in place of any portrait it would hold.
+#[allow(clippy::too_many_arguments)] // The talk sources, the portrait gate and the outputs.
 pub(super) fn bind_npcs(
     data: &super::ServerData,
     index: &ClientIndex,
     zones: &super::zones::ZonesOutput,
+    dialogue: &events::Dialogue,
+    portrait_declared: bool,
     strings: &mut BTreeMap<String, String>,
+    report: &mut ServerReport,
     package: &mut Package,
 ) -> FormatResult<()> {
     use crate::asset::ValidatedAsset;
@@ -1084,6 +1114,16 @@ pub(super) fn bind_npcs(
             let text = format!("ko.quest_talk.{guide}");
             strings.entry(text.clone()).or_default();
             row.insert("quest_text".into(), text.into());
+            // MAP-551 (Q-1938): the 1534 client draws the list's portrait from the talk row.
+            if let Some(portrait) = dialogue.portrait(guide).filter(|&id| id > 0) {
+                if portrait_declared {
+                    row.insert(QUEST_PORTRAIT.into(), portrait.into());
+                } else {
+                    report
+                        .tables_waiting
+                        .insert("npc_combat.quest_portrait", "MAP-551 (Q-1938)");
+                }
+            }
         }
         if let Some(id) = titles.get(&id) {
             row.insert(
@@ -1297,23 +1337,29 @@ mod tests {
         }
     }
 
-    /// KOP-183 and MAP-551 (Q-1549): each of the five templates with a talk text gets it as its `quest_text`
-    /// (NQS-005); another quest NPC lists its quests with no `quest_text`, so the engine falls back to
-    /// `quests.npc_text`, which the converter leaves at the built-in default.
-    #[test]
-    fn kop_183_map_551_talk_text_is_the_templates_quest_text_q_1549() {
+    /// NQS-001's column name (Q-1938), spelled out so the tests check the writer's constant.
+    const COLUMN: &str = "quest_portrait";
+
+    /// MAP-551's five quest-list templates (stock ids) and their talk rows.
+    const LIST_TALKS: [(i32, i64); 5] = [
+        (16085, 4131),
+        (16047, 4031),
+        (14301, 242),
+        (13013, 167),
+        (16079, 193),
+    ];
+
+    /// `bind_npcs` over the five quest-list templates, NPC 42 (a quest giver) and NPC 43 (neither), all of stock type
+    /// 0, with the client files `client` holds: the written `npc_combat` rows, the strings and the report.
+    fn bind_list_npcs(
+        client: &crate::test_support::Client,
+        portrait_declared: bool,
+    ) -> (Vec<Fields>, BTreeMap<String, String>, ServerReport) {
         use crate::asset::ValidatedAsset;
         use cs_pack_core::AssetKind;
         use ko_formats::server_export::{self, Column, ServerExport, Storage};
 
-        let talks = [
-            (16085, 4131),
-            (16047, 4031),
-            (14301, 242),
-            (13013, 167),
-            (16079, 193),
-        ];
-        let stock: Vec<i32> = talks.iter().map(|&(id, _)| id).chain([42, 43]).collect();
+        let stock: Vec<i32> = LIST_TALKS.iter().map(|&(id, _)| id).chain([42, 43]).collect();
         let column = |name: &'static str| Column {
             name: name.into(),
             storage: Storage::Int32,
@@ -1393,18 +1439,79 @@ mod tests {
                 ),
             ])
             .unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let index = ClientIndex::build(directory.path()).unwrap();
+        let index = client.index();
+        let dialogue = events::Dialogue::load(&index).unwrap();
         let mut strings = BTreeMap::new();
-        bind_npcs(&data, &index, &zones, &mut strings, &mut package).unwrap();
-
+        let mut report = data.report();
+        bind_npcs(
+            &data,
+            &index,
+            &zones,
+            &dialogue,
+            portrait_declared,
+            &mut strings,
+            &mut report,
+            &mut package,
+        )
+        .unwrap();
         let rows = crate::profile::skill_tables::package_rows(&package, "npc_combat").unwrap();
-        let row = |id: i64| {
-            rows.iter()
-                .find(|row| row["id"].as_integer() == Some(id + 100_000))
-                .unwrap()
-        };
-        for (id, talk) in talks {
+        (rows, strings, report)
+    }
+
+    fn combat_row(rows: &[Fields], stock: i64) -> &Fields {
+        rows.iter()
+            .find(|row| row["id"].as_integer() == Some(stock + 100_000))
+            .unwrap()
+    }
+
+    /// Synthetic `Quest_Talk` rows `(id, portrait, sound)` (51g §2.23: u32, text, u32, u32) in the stock table
+    /// format.
+    fn quest_talk(client: &crate::test_support::Client, talks: &[(i64, u32, u32)]) {
+        use ko_formats::tbl::Column;
+
+        let rows: Vec<_> = talks
+            .iter()
+            .map(|&(id, portrait, sound)| {
+                vec![
+                    Cell::U32(u32::try_from(id).unwrap()),
+                    Cell::String(format!("Synthetic talk {id}").into_bytes()),
+                    Cell::U32(portrait),
+                    Cell::U32(sound),
+                ]
+            })
+            .collect();
+        client.file(
+            "data/Quest_Talk_us.tbl",
+            crate::test_support::tbl(&[Column::U32, Column::String, Column::U32, Column::U32], &rows),
+        );
+    }
+
+    /// The five list talks with portraits 901 to 905 and sounds 951 to 955, and talk row 42 (NPC 42's id, not a
+    /// talk of the list) with portrait 942.
+    fn list_talks(client: &crate::test_support::Client) -> BTreeMap<i64, i64> {
+        let mut talks: Vec<_> = LIST_TALKS
+            .iter()
+            .zip(1_u32..)
+            .map(|(&(_, talk), n)| (talk, 900 + n, 950 + n))
+            .collect();
+        talks.push((42, 942, 0));
+        quest_talk(client, &talks);
+        LIST_TALKS
+            .iter()
+            .zip(1_i64..)
+            .map(|(&(npc, _), n)| (i64::from(npc), 900 + n))
+            .collect()
+    }
+
+    /// KOP-183 and MAP-551 (Q-1549): each of the five templates with a talk text gets it as its `quest_text`
+    /// (NQS-005); another quest NPC lists its quests with no `quest_text`, so the engine falls back to
+    /// `quests.npc_text`, which the converter leaves at the built-in default.
+    #[test]
+    fn kop_183_map_551_talk_text_is_the_templates_quest_text_q_1549() {
+        let client = crate::test_support::Client::new();
+        let (rows, strings, _) = bind_list_npcs(&client, false);
+        let row = |id: i64| combat_row(&rows, id);
+        for (id, talk) in LIST_TALKS {
             let text = format!("ko.quest_talk.{talk}");
             assert_eq!(row(id.into())["talk"].as_str(), Some("quests"), "{id}");
             assert_eq!(row(id.into())["quest_text"].as_str(), Some(text.as_str()), "{id}");
@@ -1414,10 +1521,138 @@ mod tests {
         assert!(row(42).get("quest_text").is_none());
         assert_eq!(row(43)["talk"].as_str(), Some("none"));
         assert!(row(43).get("quest_text").is_none());
-        assert_eq!(strings.len(), talks.len());
+        assert_eq!(strings.len(), LIST_TALKS.len());
         // `quests.npc_text` stays the built-in default: the profile does not write it.
         let values: Fields = toml::from_str(include_str!("quests_party.toml")).unwrap();
         assert!(values["quests"].get("npc_text").is_none());
+    }
+
+    /// MAP-551 (Q-1938, MAP-544): with the column declared, each of the five quest-list templates gets
+    /// `quest_portrait` = column 3 of its talk row, read from a synthetic `Quest_Talk` table through the stock reader;
+    /// no other template gets one, and nothing waits. A talk row whose column 3 is 0, or a missing talk row, gives
+    /// none (the column's default 0). Not declared (the pinned engine), no row gets the column and the report lists
+    /// `npc_combat.quest_portrait` as waiting, while the rest of the binding is unchanged; without any portrait to
+    /// hold, nothing waits.
+    #[test]
+    fn map_551_quest_list_portraits_q_1938() {
+        let client = crate::test_support::Client::new();
+        let portraits = list_talks(&client);
+        let (rows, _, report) = bind_list_npcs(&client, true);
+        for (&npc, &portrait) in &portraits {
+            assert_eq!(
+                combat_row(&rows, npc)[COLUMN].as_integer(),
+                Some(portrait),
+                "{npc}"
+            );
+        }
+        for npc in [42, 43] {
+            assert!(combat_row(&rows, npc).get(COLUMN).is_none(), "{npc}");
+        }
+        assert!(report.tables_waiting.is_empty(), "{:?}", report.tables_waiting);
+
+        // Held: the same rows without the column, and the column waiting.
+        let (held, _, report) = bind_list_npcs(&client, false);
+        assert!(held.iter().all(|row| row.get(COLUMN).is_none()));
+        assert_eq!(
+            report.tables_waiting,
+            BTreeMap::from([("npc_combat.quest_portrait", "MAP-551 (Q-1938)")])
+        );
+        let mut without = rows.clone();
+        for row in &mut without {
+            row.remove(COLUMN);
+        }
+        assert_eq!(held, without);
+
+        // Talk 4131 without a portrait, talk 4031 missing: no portrait for NPCs 16085 and 16047.
+        let client = crate::test_support::Client::new();
+        quest_talk(
+            &client,
+            &[(4131, 0, 951), (242, 903, 0), (167, 904, 0), (193, 905, 0)],
+        );
+        let (rows, _, _) = bind_list_npcs(&client, true);
+        for (npc, portrait) in [
+            (16085, None),
+            (16047, None),
+            (14301, Some(903)),
+            (13013, Some(904)),
+        ] {
+            assert_eq!(
+                combat_row(&rows, npc).get(COLUMN).and_then(Value::as_integer),
+                portrait,
+                "{npc}"
+            );
+        }
+
+        // No talk table: nothing to hold, so nothing waits.
+        let (rows, _, report) = bind_list_npcs(&crate::test_support::Client::new(), false);
+        assert!(rows.iter().all(|row| row.get(COLUMN).is_none()));
+        assert!(report.tables_waiting.is_empty(), "{:?}", report.tables_waiting);
+    }
+
+    /// MAP-551 (Q-1938): the gate says what the pinned table compiler says: a `npc_combat` row with `quest_portrait`
+    /// compiles through the pinned engine's schema exactly when the gate reports the column declared, while the same
+    /// row without it compiles either way.
+    #[test]
+    fn map_551_gate_agrees_with_the_pinned_compiler_q_1938() {
+        use cs_formats::table::{self, NoResolver, SourceOptions};
+
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        let schema = tables.get("npc_combat").unwrap();
+        let compiles = |source: &str| {
+            table::compile_with_schema(
+                schema,
+                "tables/npc_combat.toml",
+                source.as_bytes(),
+                &NoResolver,
+                &SourceOptions::default(),
+            )
+            .is_ok()
+        };
+        // The same row without the column compiles, so only the column decides.
+        assert!(compiles("[[row]]\nid = 116085\n"));
+        assert_eq!(
+            compiles(&format!("[[row]]\nid = 116085\n{COLUMN} = 901\n")),
+            quest_portrait_declared(&tables)
+        );
+    }
+
+    /// MAP-551 (Q-1938, NQS-001): the pinned engine's `npc_combat` declares `quest_portrait` as a u32 defaulting to 0,
+    /// the gate says so, and the bound rows compile through that schema with each list template's portrait and 0 for
+    /// the others. Expected to fail at the pinned engine, which declares no such column, until the engine release that
+    /// declares it.
+    #[test]
+    fn map_551_quest_portrait_compiles_through_the_pinned_schema_q_1938() {
+        use cs_formats::table::{self, NoResolver, SourceOptions};
+
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        assert!(quest_portrait_declared(&tables));
+        let schema = tables.get("npc_combat").unwrap();
+        let client = crate::test_support::Client::new();
+        let portraits = list_talks(&client);
+        let (rows, _, _) = bind_list_npcs(&client, quest_portrait_declared(&tables));
+        let source = toml::to_string(&fields([(
+            "row",
+            rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
+        )]))
+        .unwrap();
+        let compiled = table::compile_with_schema(
+            schema,
+            "tables/npc_combat.toml",
+            source.as_bytes(),
+            &NoResolver,
+            &SourceOptions::default(),
+        )
+        .unwrap();
+        let table = table::Table::from_bytes_expecting(&compiled.bytes, schema).unwrap();
+        for npc in portraits.keys().copied().chain([42, 43]) {
+            let row = table.get(u32::try_from(npc + 100_000).unwrap()).unwrap();
+            let expected = portraits.get(&npc).copied().unwrap_or(0);
+            assert_eq!(
+                row.get(COLUMN),
+                Some(table::Value::UInt(u64::try_from(expected).unwrap())),
+                "{npc}"
+            );
+        }
     }
 
     // TST-044 (Q-1140): KOP-183's quest 500 is set `done` by its start event in the global event set.

@@ -2313,6 +2313,21 @@ layout = "ui_us/fixture_map_1280.cslayout"
         }
     }
 
+    /// MAP-639 (Q-1918): every war-map row, the world-map copies included, starts its objectives on nation 2's
+    /// picture.
+    #[test]
+    fn map_639_every_war_map_row_has_default_owner_2_q_1918() {
+        let maps = written_war_maps(&mut Package::default());
+        let windows: Vec<_> = maps.iter().map(|map| map["window"].as_str().unwrap()).collect();
+        assert_eq!(
+            windows,
+            ["world_map", "minimap", "world_map_1280", "world_map_1600"]
+        );
+        for map in &maps {
+            assert_eq!(map["default_owner"].as_integer(), Some(2), "{}", map["window"]);
+        }
+    }
+
     // TST-044 (Q-1192): no map vote is configured; the vote ranking stays for an operator.
     #[test]
     fn kop_235_map_vote_is_left_unset() {

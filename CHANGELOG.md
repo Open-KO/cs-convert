@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.1.10
+
+- **Engine 0.1.10, and versions that match it.** From this release `cs-convert`'s version is the engine version it is
+  built against, so this release follows 0.1.7 as 0.1.10; there is no 0.1.8 or 0.1.9. Pack and serve its packages
+  with engine 0.1.10 or later. Engine 0.1.10 refuses an `npc_combat` table without its new `quest_portrait` column,
+  which this release writes, so packages from cs-convert 0.1.7 need converting again. The package version is 0.1.10
+  as well: pack it as `ko1534.base@0.1.10`.
+- **Quest lists show the NPC's portrait.** The five NPC templates whose talk opens a quest list get that talk's
+  portrait in `npc_combat.quest_portrait`. The profile sets `nqp.viewer.dialogue_close`, so a quest viewer dialogue
+  with one choice also offers Close.
+- **The ID change.** The ID-change choice in the quest data now runs the engine's `name_change` action for a character
+  holding item 800032000. Without the item it shows the data's own talk 4454 with a single Close choice.
+- **Money lines.** Texts 6088 and 6089 become the item window's `items.money.gained` and `items.money.lost` lines, with
+  `{amount}` for the stock `%d`, and the profile sets which inventory updates show them and in which colours.
+- **The war map.** The world map's and the minimap's war rows name their controls under the layouts' own groups, show
+  every hidden ancestor of those controls, place the flag pictures in texels of the flag atlas, and start every area
+  with owner 2.
+- **Edge anchors.** A control anchored to the left or right edge keeps its layout's own x, measured from that edge,
+  instead of a fixed offset.
+- **Chat window and information box.** Their controls follow the window's size handle, at start and after each
+  resize, as in the stock client. A client of another version drops a rule whose control it lacks.
+- **Party and board class icons** for every class, base and master, with nation 2's rows first. If any of the eight
+  class pictures is missing, no class icon rows are written and one warning names the missing pictures.
+- **Weapon glows.** The 1534 profile's `weapon_visuals` rule reads the converted effect columns, which 0.1.6 listed as
+  known. A staff with no fire, ice or lightning damage has no glow.
+- **Effect bundles.** Bytes after the last field of a bundle of version 4 or above are a warning instead of a failure.
+  Particle type 11 and billboard type 9 are read as type 10 and type 8 with a trailing grid, which is kept and reported
+  when it isn't 1, 1, 1. A second texture or shape that isn't settled is drawn as absent and still named.
+- **Studio previews.** The front-end screens have previews, and an effect preview that draws nothing shows the
+  engine's reason.
+- **Server folders.** When a server folder's backup or map folder is a symbolic link, the refusal now says which
+  entries are links and that they should be copied in. Links are still not followed.
+
 ## 0.1.7
 
 - **Tests on Windows.** Two tests failed on Windows in the 0.1.6 release run, both in the tests rather than the

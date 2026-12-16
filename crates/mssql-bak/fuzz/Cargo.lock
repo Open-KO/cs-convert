@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "mssql-bak"
-version = "0.1.7"
+version = "0.1.10"
 
 [[package]]
 name = "mssql-bak-fuzz"

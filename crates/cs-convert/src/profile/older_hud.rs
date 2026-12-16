@@ -657,6 +657,20 @@ fn settings_off(
                     !gone
                 });
             }
+            // KOP-086 (HUD-108, Q-1886): a follow rule goes with the control it moves or the one it follows.
+            if let Some(Value::Array(rows)) = settings.get_mut("follow") {
+                rows.retain(|row| {
+                    let missing: Vec<&str> = ["control", "to"]
+                        .into_iter()
+                        .filter_map(|field| row.get(field).and_then(Value::as_str))
+                        .filter(|control| lacks(window, control))
+                        .collect();
+                    for control in &missing {
+                        note("follow", control);
+                    }
+                    missing.is_empty()
+                });
+            }
         }
     }
     // WKC-021: a war map drawn in a window that lacks its controls.
@@ -1606,7 +1620,8 @@ rect = [-20, -2, 256, 250]
 
     /// CONV-062 (Q-1840): a setting that names a control its window lacks is turned off and listed even though
     /// `check-content` does not ask for it: a hit control is emptied in its place, a list loses the name, a drag
-    /// handle and a war map that need the control are dropped, and the war map key goes with the last war map.
+    /// handle, a follow rule (KOP-086, Q-1886) and a war map that need the control are dropped, and the war map key
+    /// goes with the last war map.
     #[test]
     fn conv_062_settings_naming_missing_controls_are_off() {
         let mut package = package_with_state_bar();
@@ -1620,7 +1635,10 @@ rect = [-20, -2, 256, 250]
         let hud = toml::from_str::<Table>(
             "[chat]\nhit = [\"base_chat\", \"text0\"]\nstretch = [\"text0\", \"img_background\"]\n\
              [[chat.views]]\nhide = [\"img_scroll1\"]\n\
-             [[chat.drag_handles]]\ncontrol = \"btn_normal\"\n[[chat.drag_handles]]\ncontrol = \"btn_option\"\n",
+             [[chat.drag_handles]]\ncontrol = \"btn_normal\"\n[[chat.drag_handles]]\ncontrol = \"btn_option\"\n\
+             [[chat.follow]]\ncontrol = \"text0\"\nto = \"btn_normal\"\nedge = \"bottom\"\n\
+             [[chat.follow]]\ncontrol = \"img_scroll2\"\nto = \"btn_normal\"\nedge = \"top\"\n\
+             [[chat.follow]]\ncontrol = \"text0\"\nto = \"img_sizechange\"\nedge = \"top\"\n",
         )
         .unwrap();
         let wkc = toml::from_str::<Table>(
@@ -1675,6 +1693,12 @@ rect = [-20, -2, 256, 250]
         let handles = hud["chat"]["drag_handles"].as_array().unwrap();
         assert_eq!(handles.len(), 1);
         assert_eq!(handles[0]["control"].as_str(), Some("btn_normal"));
+        let follow = hud["chat"]["follow"].as_array().unwrap();
+        assert_eq!(follow.len(), 1);
+        assert_eq!(
+            (follow[0]["control"].as_str(), follow[0]["to"].as_str()),
+            (Some("text0"), Some("btn_normal"))
+        );
         let wkc = doc(&package, "profile/wkc.toml");
         assert!(wkc["wkc"]["war_map"].as_array().unwrap().is_empty());
         let bindings = doc(&package, "profile/controls/bindings.toml");
@@ -1699,6 +1723,8 @@ rect = [-20, -2, 256, 250]
             "profile/hud.toml chat.stretch: chat/img_background",
             "profile/hud.toml chat.views.hide: chat/img_scroll1",
             "profile/hud.toml chat.drag_handles: chat/btn_option",
+            "profile/hud.toml chat.follow: chat/img_scroll2",
+            "profile/hud.toml chat.follow: chat/img_sizechange",
             "profile/wkc.toml wkc.war_map: minimap/Btn_WarMap",
             "profile/controls/bindings.toml bind wkc.war_map: minimap/war map",
         ] {

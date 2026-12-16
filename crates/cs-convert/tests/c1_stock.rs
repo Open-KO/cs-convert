@@ -327,6 +327,9 @@ fn map_414_416_item_strings(package: &Path) {
         ("items.shop.bought", &["{price"]),
         ("items.shop.sold", &["{price"]),
         ("items.shop.page", &["{page"]),
+        // MAP-423 (IWN-097, Q-1932): the money lines name the change.
+        ("items.money.gained", &["{amount"]),
+        ("items.money.lost", &["{amount"]),
     ] {
         let text = lookup(key).unwrap();
         for name in names {

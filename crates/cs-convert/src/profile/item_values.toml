@@ -139,6 +139,11 @@
 "iwn.shop.notice_colour" = 0xFFFF6600
 "iwn.loot.notice_colour" = 0xFF9B9BFF
 "iwn.repair.no_money_colour" = 0xFFFF00FF
+# MAP-423 (IWN-097, Q-1932): a line for each change of carried money with one of these reasons (the stock server's
+# gold-change message follows seals, fees and script and quest coin changes), in the 1534 client's gain and loss colours.
+"iwn.money_lines.reasons" = ["seal", "fee", "script", "quest"]
+"iwn.money_lines.gain_colour" = 0xFF6565FF
+"iwn.money_lines.loss_colour" = 0xFFFF3B3B
 # MAP-404 and MAP-172 (Q-1216): AUD-043's bag, money and repair sounds.
 "iwn.sounds" = [
     { when = "ko_family = 1", sound = 2002 },

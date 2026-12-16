@@ -470,6 +470,84 @@ mod tests {
         }
     }
 
+    /// MAP-423 (IWN-097, Q-1932): the money lines' keys, their field under the written `money_lines` group, and the
+    /// ko1534 values.
+    fn money_lines() -> [(&'static str, &'static str, Value); 3] {
+        [
+            (
+                "iwn.money_lines.reasons",
+                "reasons",
+                Value::Array(["seal", "fee", "script", "quest"].map(Value::from).into()),
+            ),
+            (
+                "iwn.money_lines.gain_colour",
+                "gain_colour",
+                Value::Integer(0xFF65_65FF),
+            ),
+            (
+                "iwn.money_lines.loss_colour",
+                "loss_colour",
+                Value::Integer(0xFFFF_3B3B),
+            ),
+        ]
+    }
+
+    // MAP-423 (IWN-097, Q-1932): the item values list the money lines' reasons (seal, fee, script and quest) and the
+    // 1534 client's gain and loss colours. The writer puts them in the item UI profile's `money_lines` group when the
+    // pinned schema declares them, each passing its declared type, and otherwise leaves each waiting with its value
+    // (reported), writing none of them.
+    #[test]
+    fn map_423_money_lines_values_iwn_097_q_1932() {
+        let values = values().unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let waiting = waiting().unwrap();
+        let mut package = Package::default();
+        write(&mut package, true, None, Default::default()).unwrap();
+        let written = written_group(&package, "iwn");
+        for (key, field, expected) in money_lines() {
+            assert_eq!(values.get(key), Some(&expected), "{key}");
+            if let Some(entry) = schema.entry(key) {
+                entry.ty.from_toml(&expected).unwrap();
+                assert!(!waiting.contains_key(key), "{key}");
+                assert_eq!(written["money_lines"].get(field), Some(&expected), "{key}");
+            } else {
+                assert_eq!(waiting.get(key), Some(&expected), "{key}");
+                assert!(written.get("money_lines").is_none(), "{key}");
+            }
+        }
+    }
+
+    // MAP-423 (IWN-097, Q-1932): the money lines read back through the pinned loader with the item values' reasons
+    // and colours, and the writer writes them. Held: the pinned engine declares no `iwn.money_lines`, so its loader
+    // refuses the group and this fails until the engine release that declares it.
+    #[test]
+    fn map_423_money_lines_read_back_iwn_097_q_1932() {
+        let values = values().unwrap();
+        let lines =
+            Table::from_iter(money_lines().map(|(key, field, _)| (field.to_owned(), values[key].clone())));
+        let kept = Table::from_iter([("money_lines".to_owned(), Value::Table(lines.clone()))]);
+        let file = cs_profile::value_file("iwn");
+        let profile =
+            crate::profile::load_written(&["iwn"], &[(file, toml::to_string(&kept).unwrap().into_bytes())]);
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "iwn.money_lines.reasons" = ["seal", "fee", "script", "quest"]
+            "iwn.money_lines.gain_colour" = 0xFF6565FF
+            "iwn.money_lines.loss_colour" = 0xFFFF3B3B
+            "#,
+        );
+        for (key, _, _) in money_lines() {
+            assert!(crate::profile::is_written(&profile, key), "{key}");
+        }
+        let mut package = Package::default();
+        write(&mut package, true, None, Default::default()).unwrap();
+        assert_eq!(
+            written_group(&package, "iwn").get("money_lines"),
+            Some(&Value::Table(lines))
+        );
+    }
+
     // MAP-416 (IWN-081, Q-1621): the colour of the line printed on asking to trade, read back through the pinned
     // loader.
     #[test]
