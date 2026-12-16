@@ -432,6 +432,81 @@ mod tests {
         }
     }
 
+    /// NQS-048 (Q-1946): the 1534 NPC offer's accept and decline labels, quest menu texts 22 and 23.
+    const NPC_OFFER_LABELS: [(&str, &str); 2] = [
+        ("quests.label_npc_accept", "ko.quest_menu.22"),
+        ("quests.label_npc_decline", "ko.quest_menu.23"),
+    ];
+
+    // NQS-048 (Q-1946): the quest values set `quests.label_npc_accept` and `quests.label_npc_decline` to quest menu
+    // texts 22 and 23, and the server strings guarantee both texts (MAP-499A). The writer puts each in the shared
+    // quests file when the pinned schema declares it, passing its declared type; otherwise it leaves it waiting,
+    // reported with its value, and writes neither.
+    #[test]
+    fn nqs_048_npc_offer_labels_q_1946() {
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let quests: Table = toml::from_str(include_str!("quests_party.toml")).unwrap();
+        let (report, package) = written_values();
+        let shared: Table = toml::from_slice(
+            &package
+                .asset(&"profile/quests_party.toml".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        for (key, text) in NPC_OFFER_LABELS {
+            let field = key.strip_prefix("quests.").unwrap();
+            let expected = Value::from(text);
+            assert_eq!(quests["quests"].get(field), Some(&expected), "{key}");
+            assert!(super::super::QUEST_CHOICE_LABELS.contains(&text), "{key}");
+            let written = shared["quests"].get(field);
+            if let Some(entry) = schema.entry(key) {
+                entry.ty.from_toml(&expected).unwrap();
+                assert_eq!(written, Some(&expected), "{key}");
+                assert!(!report.missing_profile_keys.contains_key(key), "{key}");
+            } else {
+                assert_eq!(written, None, "{key}");
+                let waiting = &report.missing_profile_keys[key];
+                assert_eq!(waiting.value, expected, "{key}");
+                assert_eq!(waiting.source, "KOP-180–191", "{key}");
+            }
+        }
+        // The automatic offer's labels (NQS-051) are unchanged.
+        assert_eq!(
+            shared["quests"]["label_accept"].as_str(),
+            Some("ko.ui.quest_viewer.btn_accept")
+        );
+        assert_eq!(
+            shared["quests"]["label_decline"].as_str(),
+            Some("ko.ui.quest_viewer.btn_close")
+        );
+    }
+
+    // NQS-048 (Q-1946): the server value writer writes both labels to the shared quests file, and they read back
+    // through the pinned loader from the file it wrote. Expected to fail at the pinned engine, which declares neither
+    // key (the writer then leaves them waiting), until the engine release that declares them.
+    #[test]
+    fn nqs_048_npc_offer_labels_read_back_q_1946() {
+        let (report, package) = written_values();
+        for (key, _) in NPC_OFFER_LABELS {
+            assert!(report.profile_values.contains_key(key), "{key}");
+        }
+        let file = "profile/quests_party.toml";
+        let asset = package.asset(&file.parse().unwrap()).unwrap();
+        let profile =
+            crate::profile::load_written(&["quests_party"], &[(file.to_owned(), asset.bytes.clone())]);
+        crate::profile::assert_values(
+            &profile,
+            r#"
+            "quests.label_npc_accept" = "ko.quest_menu.22"
+            "quests.label_npc_decline" = "ko.quest_menu.23"
+            "#,
+        );
+        for (key, _) in NPC_OFFER_LABELS {
+            assert!(crate::profile::is_written(&profile, key), "{key}");
+        }
+    }
+
     /// MAP-315 (KOP-040, Q-120): the level table's last row is the cap, at most one level per experience change and
     /// experience capped at the last row, each a registered key.
     #[test]

@@ -17,6 +17,10 @@ offer_requires = { quest = 500, status = "done" }
 label_accept = "ko.ui.quest_viewer.btn_accept"
 label_complete = "ko.quest_menu.4230"
 label_decline = "ko.ui.quest_viewer.btn_close"
+# NQS-048 (Q-1946): an offer at an NPC is labelled by quest menu text 22 and followed by a decline choice labelled by
+# text 23; the automatic offer (NQS-051) keeps the labels above.
+label_npc_accept = "ko.quest_menu.22"
+label_npc_decline = "ko.quest_menu.23"
 
 [events]
 max_depth = 16

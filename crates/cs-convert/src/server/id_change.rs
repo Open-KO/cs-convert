@@ -1,7 +1,7 @@
 //! MAP-899 (KOP point 6, Q-1933, Q-1935, Q-1936): the ID change at NPC 16085. The quest of its choice that answers
 //! with quest guide 419 gets an `offer_event` that runs `name_change` for a character holding the name-change item.
-//! For anyone else the event's `else` shows the stock answer without the item: talk 4454 with that talk's portrait
-//! and one choice, menu row 27, that only closes.
+//! For anyone else the event's `else` shows the stock answer without the item in the talk window (Q-1945): talk 4454
+//! with that talk's portrait and one choice, menu row 27, that only closes.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -104,11 +104,13 @@ fn texts() -> [(String, &'static str); 2] {
 
 /// MAP-899 (Q-1936): the offer event's `else`: a `menu` with talk 4454's text and, when that talk row names one,
 /// its column-3 portrait (MAP-544, read as MAP-552's dialogues read it); one choice, menu row 27, with no event, so it
-/// only closes the dialogue (NQS-022). Without a portrait the layout's own image shows (NQP-024).
+/// only closes the dialogue (NQS-022). Without a portrait the layout's own image shows (NQP-024). Style `talk`
+/// (Q-1945): the stock client shows this answer in the talk window, not the menu window.
 pub(crate) fn else_event(dialogue: &Dialogue) -> Event {
     let [(text, _), (label, _)] = texts();
     let mut menu = fields([
         ("op", "menu".into()),
+        ("style", "talk".into()),
         ("text", text.into()),
         (
             "choices",
@@ -368,15 +370,15 @@ mod tests {
         }
     }
 
-    /// The settled `else` (Q-1936), written out field by field: talk 4454's text, its portrait when it has one, and
-    /// one choice labelled by menu row 27 with no event.
+    /// The settled `else` (Q-1936, Q-1945), written out field by field: the talk window, talk 4454's text, its
+    /// portrait when it has one, and one choice labelled by menu row 27 with no event.
     fn settled_else(portrait: Option<u32>) -> Event {
         let portrait = portrait.map_or(String::new(), |id| format!("portrait = {id}\n"));
         Event {
             id: 4_000_000_021,
             conditions: vec![],
             actions: vec![table(&format!(
-                "op = 'menu'\ntext = 'ko.quest_talk.4454'\n{portrait}choices = [{{ label = 'ko.quest_menu.27' }}]"
+                "op = 'menu'\nstyle = 'talk'\ntext = 'ko.quest_talk.4454'\n{portrait}choices = [{{ label = 'ko.quest_menu.27' }}]"
             ))],
             otherwise: None,
         }
@@ -407,11 +409,11 @@ mod tests {
         assert_eq!(event.actions.len(), 1);
     }
 
-    // MAP-899 (Q-1936): the `else` is a `menu` of talk 4454's text with that talk's column-3 portrait (MAP-544), read
-    // from synthetic `Quest_Talk` and `Quest_Menu` tables through the stock reader, and one choice labelled by menu
-    // row 27 with no event; no conditions, no `else` of its own, and no fields beyond the settled ones. Written as an
-    // event set, it passes the pinned event format (which declares `menu`), reads back unchanged, and names exactly
-    // the portrait and the two texts.
+    // MAP-899 (Q-1936, Q-1945): the `else` is a `menu` in the talk window (style `talk`) of talk 4454's text with
+    // that talk's column-3 portrait (MAP-544), read from synthetic `Quest_Talk` and `Quest_Menu` tables through the
+    // stock reader, and one choice labelled by menu row 27 with no event; no conditions, no `else` of its own, and no
+    // fields beyond the settled ones. Written as an event set, it passes the pinned event format (which declares
+    // `menu` and its `talk` style), reads back unchanged, and names exactly the portrait and the two texts.
     #[test]
     fn map_899_else_is_the_stock_answer_without_the_scroll_q_1936() {
         let client = Client::new();
@@ -421,7 +423,8 @@ mod tests {
         assert_eq!(event, settled_else(Some(PORTRAIT)));
         let menu = &event.actions[0];
         let keys: Vec<_> = menu.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["choices", "op", "portrait", "text"]);
+        assert_eq!(keys, ["choices", "op", "portrait", "style", "text"]);
+        assert_eq!(menu["style"].as_str(), Some("talk"));
         let choices = menu["choices"].as_array().unwrap();
         assert_eq!(choices.len(), 1);
         assert!(choices[0].get("event").is_none(), "{choices:?}");

@@ -82,7 +82,7 @@ pub(crate) fn write(
     context: &ConversionContext<'_>,
     items: crate::items::Text,
     emit_front: bool,
-    emit_settings: bool,
+    written: settings::Written,
     report: &mut Report,
     package: &mut Package,
 ) -> FormatResult<()> {
@@ -358,12 +358,15 @@ pub(crate) fn write(
         }
         crate::server::war::keeper_texts(&mut entries);
     }
-    if emit_settings {
+    if written.defaults {
         // STR-003 identifies a namespace by the first segment of the ID.
-        entries.extend(settings::ko_strings()?);
+        entries.extend(settings::ko_strings(written.setup)?);
         let mut labels = settings::labels()?;
         labels.extend(controls::labels()?);
         package.add(vec![namespace("settings", Role::Client, &labels, report)?])?;
+    }
+    if written.helper {
+        // KOP-143, MAP-453, MAP-456: the in-world options page's titles, nation texts and statistics line.
         for id in [7351, 7352, 7353, 7354, 7437, 7438, 7441] {
             if texts.is_some() {
                 write_absent_text(id, "strings/settings", &mut entries, report);
@@ -383,7 +386,7 @@ pub(crate) fn write(
             report,
         )?])?;
     }
-    if report.full_client || emit_settings {
+    if report.full_client || written.setup {
         entries.extend(controls::command_labels()?);
         if package.asset(&cs_profile::engine::hud::FILE.parse()?).is_some() {
             for id in [7635, 7637, 7638, 7639, 7640, 7641] {
@@ -1572,6 +1575,17 @@ mod tests {
         rows: &[(u32, &str)],
         layouts: &[(&str, Vec<u8>)],
         server: bool,
+        package: Package,
+    ) -> (Package, Report) {
+        convert_texts_with(rows, layouts, server, Default::default(), package)
+    }
+
+    /// As [`convert_texts`], with what the settings writer wrote (KOP-140).
+    fn convert_texts_with(
+        rows: &[(u32, &str)],
+        layouts: &[(&str, Vec<u8>)],
+        server: bool,
+        settings: settings::Written,
         mut package: Package,
     ) -> (Package, Report) {
         use crate::{layout::LayoutFormat, plugin::RegisteredFormat};
@@ -1652,12 +1666,73 @@ mod tests {
             &context,
             Default::default(),
             false,
-            false,
+            settings,
             &mut report,
             &mut package,
         )
         .unwrap();
         (package, report)
+    }
+
+    // KOP-140 (CONV-062): with the settings defaults but no helper window, the `settings` namespace and the
+    // `ko.settings.*` messages are written; the setup window's labels and the helper's stock texts are not. With the
+    // helper and the setup window, both are.
+    #[test]
+    fn kop_140_settings_strings_without_the_helper_window() {
+        let read = |package: &Package, id: &str| {
+            let asset = package.asset(&id.parse().unwrap()).unwrap();
+            let namespace = id.trim_start_matches("strings/en/").trim_end_matches(".toml");
+            cs_formats::strings::parse_source("en", namespace, &asset.bytes).unwrap()
+        };
+        let defaults_only = settings::Written {
+            defaults: true,
+            helper: false,
+            setup: false,
+        };
+        let (package, report) = convert_texts_with(&[], &[], false, defaults_only, Package::default());
+        let labels = read(&package, "strings/en/settings.toml");
+        assert!(labels.entries.contains_key("settings.label.video.window_mode"));
+        assert!(labels.entries.keys().all(|key| key.0.starts_with("settings.")));
+        let ko = read(&package, "strings/en/ko.toml");
+        let messages: toml::Table =
+            toml::from_str(include_str!("../profile/settings/messages.toml")).unwrap();
+        for id in messages.keys() {
+            assert!(ko.entries.contains_key(id.as_str()), "{id}");
+        }
+        assert!(!ko.entries.keys().any(|key| key.0.starts_with("ko.setup.")));
+        assert!(!ko.entries.contains_key("ko.text.7351"));
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("text 7351"))
+        );
+
+        let all = settings::Written {
+            defaults: true,
+            helper: true,
+            setup: true,
+        };
+        let (package, report) = convert_texts_with(&[], &[], false, all, Package::default());
+        let ko = read(&package, "strings/en/ko.toml");
+        assert!(ko.entries.contains_key("ko.setup.title"));
+        assert!(ko.entries.contains_key("ko.text.7351"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("text 7351"))
+        );
+
+        // Without the settings file, neither namespace has settings strings.
+        let (package, _) = convert_texts(&[], &[], false, Package::default());
+        assert!(
+            package
+                .asset(&"strings/en/settings.toml".parse().unwrap())
+                .is_none()
+        );
+        let ko = read(&package, "strings/en/ko.toml");
+        assert!(!ko.entries.keys().any(|key| key.0.starts_with("ko.settings.")));
     }
 
     /// A synthetic `.uif` (51f): a window whose `group_bottom` holds a button per `(id, caption)`, each with an

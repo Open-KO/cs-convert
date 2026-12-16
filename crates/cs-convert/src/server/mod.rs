@@ -34,8 +34,14 @@ use crate::{
 };
 
 /// KOP-183 (Q-1504): the quest-menu texts `quests.label_complete` and `nqp.quests.more` name (texts
-/// 4230 and 4160); an absent row is written empty and reported (MAP-499A).
-const QUEST_CHOICE_LABELS: [&str; 2] = ["ko.quest_menu.4230", "ko.quest_menu.4160"];
+/// 4230 and 4160), and NQS-048's `quests.label_npc_accept` and `quests.label_npc_decline` (texts 22 and 23, Q-1946);
+/// an absent row is written empty and reported (MAP-499A).
+const QUEST_CHOICE_LABELS: [&str; 4] = [
+    "ko.quest_menu.4230",
+    "ko.quest_menu.4160",
+    "ko.quest_menu.22",
+    "ko.quest_menu.23",
+];
 
 #[derive(Clone, Copy, Debug, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]

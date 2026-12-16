@@ -1213,6 +1213,8 @@ control = "fixture_two"
             columns_absent: BTreeMap::new(),
             columns_derived: BTreeMap::new(),
             hud: None,
+            screen_roles_mapped: BTreeMap::new(),
+            screen_roles_waiting: BTreeMap::new(),
             screen_roles_off: BTreeMap::new(),
             splash_groups_off: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),

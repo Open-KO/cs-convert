@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.11
+
+- **Engine 0.1.11.** `cs-convert` is built against the Crescent Siege engine 0.1.11; pack and serve its packages with
+  engine 0.1.11 or later. Engine 0.1.11 adds a column to the story scenes table, so a release packed with 0.1.10 tools
+  does not load on it; a package from cs-convert 0.1.10 packs with the 0.1.11 tools unchanged. The package version is
+  0.1.11: pack it as `ko1534.base@0.1.11`.
+- **The 1.298 server list.** Each row shows its group's name in the row's own text and its first world's load in the
+  row's twelve-step gauge, and the login panels are centred in the 1024 × 768 front scene, as in the 1.298 client.
+- **The 1.298 game screen.** The task bar is centred at the bottom at any window size. The chat window, the
+  information box and the vertical hotkey bar are anchored to the screen, keeping their 1024 × 768 positions.
+- **1.298 settings.** A client without the helper window still gets the game settings' defaults; it has no in-game
+  setup window, and the report says so.
+- **The piece exchange window** opens centred instead of docked at the top right.
+- **Quest offers.** An NPC's quest offer labels its accept and decline choices with quest menu texts 22 and 23.
+- **The ID change.** Without the item, the data's own answer opens in the talk window.
+
 ## 0.1.10
 
 - **Engine 0.1.10, and versions that match it.** From this release `cs-convert`'s version is the engine version it is

@@ -321,6 +321,12 @@ impl Report {
         use crate::profile::{item_values, skills};
         let mut keys_waiting = item_values::waiting()?;
         keys_waiting.extend(skills::waiting()?);
+        // CONV-062 (GST-052): the client version's own front values the pinned schema does not declare.
+        let version = self
+            .versions
+            .as_ref()
+            .map_or(Default::default(), |versions| versions.client);
+        keys_waiting.extend(crate::profile::front::waiting(version)?);
         self.profile = Some(ProfileReport {
             rules_waiting: crate::profile::rules::all()
                 .filter(|rule| !rule.registered())

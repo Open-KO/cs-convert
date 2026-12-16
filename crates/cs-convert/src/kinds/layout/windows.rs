@@ -52,7 +52,12 @@ pub(super) fn window_registry(
             },
             str::to_owned,
         );
-        let (place, mut styles, slide) = placement(&name);
+        let (mut place, mut styles, slide) = placement(&name);
+        // MAP-126 (Q-1950, Q-1956): a version's own screen anchor for the window (the 1.298 task bar's, chat's, info
+        // box's and hot-key bar's). Its offset's spans are added below, once every window's layout is known.
+        if let Some((edge, _)) = crate::version::window_anchor(context.index.version(), &name) {
+            place = Some(anchor(edge, [0, 0], None));
+        }
         for style in client_styles(&name) {
             if !styles.contains(&style) {
                 styles.push(style);
@@ -102,6 +107,7 @@ pub(super) fn window_registry(
         }
         windows.insert(name, window);
     }
+    version_anchor_spans(&mut windows, context)?;
     // MAP-402 (Q-1561): the pages shown as tabs of `status` (`status_page`, `friends`, CSC-020's clan and knights
     // pages, and MAP-580's alliance pages) are placed against the frame at their root's origin in the frame's file coordinates, so they follow it
     // through its slide (the stock pages are children of the frame). LAY-041 sets a `top-left` anchor with `after`
@@ -237,9 +243,9 @@ fn page_offset(
 fn keep_layout_x(window: &mut Window, context: &ConversionContext<'_>) -> FormatResult<()> {
     let Some(anchor) = window
         .place
-        .as_mut()
-        .and_then(|place| place.get_mut("anchor"))
-        .and_then(Value::as_table_mut)
+        .as_ref()
+        .and_then(|place| place.get("anchor"))
+        .and_then(Value::as_table)
     else {
         return Ok(());
     };
@@ -251,19 +257,9 @@ fn keep_layout_x(window: &mut Window, context: &ConversionContext<'_>) -> Format
         Some("right") if !beside => true,
         _ => return Ok(()),
     };
-    let id = match &window.layout {
-        Some(Value::String(id)) => Some(id.as_str()),
-        // `column_layout` writes nation 1 before nation 2.
-        Some(Value::Table(nations)) => nations.values().find_map(Value::as_str),
-        _ => None,
-    };
-    let (Some(id), Some(package)) = (id, context.package) else {
+    let Some(layout) = window_root_layout(window, context)? else {
         return Ok(());
     };
-    let Some(asset) = package.asset(&id.parse()?) else {
-        return Ok(());
-    };
-    let layout = layout::read(&asset.bytes)?;
     let [left, _, right, _] = layout.root.rect;
     let x = if right_edge {
         let design_width = i32::try_from(layout.design_size[0]).unwrap_or(i32::MAX);
@@ -271,12 +267,80 @@ fn keep_layout_x(window: &mut Window, context: &ConversionContext<'_>) -> Format
     } else {
         left
     };
-    if let Some(Value::Array(offset)) = anchor.get_mut("offset")
-        && let Some(Value::Integer(dx)) = offset.first_mut()
-    {
-        *dx += i64::from(x);
+    add_to_anchor_offset(window, [x, 0]);
+    Ok(())
+}
+
+/// MAP-126 (Q-1956): adds to each version screen anchor's offset the spans `version::window_anchor` gives it, each
+/// measured on another window's converted root rect (the nation-1 layout when it has one per nation, as in
+/// `keep_layout_x`): above or below a window by its height, or beside it at its right x.
+fn version_anchor_spans(
+    windows: &mut BTreeMap<String, Window>,
+    context: &ConversionContext<'_>,
+) -> FormatResult<()> {
+    use crate::version::AnchorSpan;
+    let version = context.index.version();
+    let names: Vec<String> = windows.keys().cloned().collect();
+    for name in names {
+        let Some((_, spans)) = crate::version::window_anchor(version, &name) else {
+            continue;
+        };
+        let mut offset = [0; 2];
+        for (axis, span) in spans.into_iter().enumerate() {
+            let (other, measure): (_, fn(Rect) -> i32) = match span {
+                AnchorSpan::None => continue,
+                AnchorSpan::Above(other) => (other, |[_, top, _, bottom]| top - bottom),
+                AnchorSpan::Below(other) => (other, |[_, top, _, bottom]| bottom - top),
+                AnchorSpan::RightOf(other) => (other, |[_, _, right, _]| right),
+            };
+            let Some(window) = windows.get(other) else {
+                continue;
+            };
+            if let Some(layout) = window_root_layout(window, context)? {
+                offset[axis] += measure(layout.root.rect);
+            }
+        }
+        if let Some(window) = windows.get_mut(&name) {
+            add_to_anchor_offset(window, offset);
+        }
     }
     Ok(())
+}
+
+/// The converted layout of a registry window: its own, or the nation-1 layout when it has one per nation.
+fn window_root_layout(
+    window: &Window,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Option<layout::Layout>> {
+    let id = match &window.layout {
+        Some(Value::String(id)) => Some(id.as_str()),
+        // `column_layout` writes nation 1 before nation 2.
+        Some(Value::Table(nations)) => nations.values().find_map(Value::as_str),
+        _ => None,
+    };
+    let (Some(id), Some(package)) = (id, context.package) else {
+        return Ok(None);
+    };
+    let Some(asset) = package.asset(&id.parse()?) else {
+        return Ok(None);
+    };
+    Ok(Some(layout::read(&asset.bytes)?))
+}
+
+/// Adds `[dx, dy]` to a window's LAY-041 anchor offset; a window placed otherwise is left as it is.
+fn add_to_anchor_offset(window: &mut Window, delta: [i32; 2]) {
+    if let Some(Value::Array(offset)) = window
+        .place
+        .as_mut()
+        .and_then(|place| place.get_mut("anchor"))
+        .and_then(|anchor| anchor.get_mut("offset"))
+    {
+        for (value, delta) in offset.iter_mut().zip(delta) {
+            if let Value::Integer(value) = value {
+                *value += i64::from(delta);
+            }
+        }
+    }
 }
 
 /// The root rect of the converted layout a row's column names (its file coordinates, MAP-120).
@@ -670,9 +734,12 @@ fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
         "durability" => (anchor("bottom-right", [0, -220], None), vec![], None),
         "inventory" | "skills" => (right(), vec![DockRight], slide("right", 5000, None)),
         "trade" | "storage" | "shop" => (right(), vec![DockRight, HideOnMove], None),
-        "item_upgrade" | "item_compound" | "item_exchange" | "item_seal" => {
+        "item_upgrade" | "item_compound" | "item_seal" => {
             (right(), vec![DockRight, HidesOthers, HideOnMove], None)
         }
+        // 51m §7.6 (Q-1952): the piece exchange window is centred on both axes, at start and on a resolution change,
+        // and not docked.
+        "item_exchange" => (simple("centre"), vec![HidesOthers, HideOnMove], None),
         "status" => (
             anchor("top-left", [0, 90], None),
             vec![DockLeft],
@@ -761,15 +828,20 @@ mod tests {
 
     /// A stock UI resource table whose nation rows 1 and 2 name `paths` (one-based column, [row 1, row 2]).
     fn ui_table_by_nation(paths: &[(usize, [&str; 2])]) -> Vec<u8> {
-        let mut bytes: Vec<_> = std::iter::once(COLUMN_COUNT as u32)
+        ui_table_of(COLUMN_COUNT, paths)
+    }
+
+    /// `ui_table_by_nation` with `count` columns (the 1.298 table has 145, `docs/versions/ko1298.md`).
+    fn ui_table_of(count: usize, paths: &[(usize, [&str; 2])]) -> Vec<u8> {
+        let mut bytes: Vec<_> = std::iter::once(count as u32)
             .chain(std::iter::once(6))
-            .chain(std::iter::repeat_n(7, COLUMN_COUNT - 1))
+            .chain(std::iter::repeat_n(7, count - 1))
             .chain(std::iter::once(2))
             .flat_map(u32::to_le_bytes)
             .collect();
         for nation in [1_u32, 2] {
             bytes.extend(nation.to_le_bytes());
-            for column in 2..=COLUMN_COUNT {
+            for column in 2..=count {
                 let path = paths
                     .iter()
                     .find(|(named, _)| *named == column)
@@ -1166,6 +1238,17 @@ mod tests {
         cs_formats::layout::registry::WindowRegistry,
         BTreeMap<String, Rect>,
     ) {
+        converted_registry_of(crate::version::ClientVersion::Ko1534, files)
+    }
+
+    /// `converted_registry` for a client read as `version` (CONV-061).
+    fn converted_registry_of(
+        version: crate::version::ClientVersion,
+        files: &[(usize, String, Option<Rect>)],
+    ) -> (
+        cs_formats::layout::registry::WindowRegistry,
+        BTreeMap<String, Rect>,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir_all(root.join("ui_us")).unwrap();
@@ -1186,8 +1269,14 @@ mod tests {
             .iter()
             .map(|(column, path)| (*column, path.as_str()))
             .collect();
-        std::fs::write(root.join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
-        let index = ClientIndex::build(root).unwrap();
+        let count = match version {
+            crate::version::ClientVersion::Ko1534 => COLUMN_COUNT,
+            crate::version::ClientVersion::Ko1298 => 145,
+        };
+        let paths: Vec<_> = paths.iter().map(|&(column, path)| (column, [path; 2])).collect();
+        std::fs::write(root.join(UI_TABLE), ui_table_of(count, &paths)).unwrap();
+        let mut index = ClientIndex::build(root).unwrap();
+        index.set_version(version);
         let mut formats = Registry::default();
         register(&mut formats).unwrap();
         let options = crate::report::RunOptions {
@@ -1379,6 +1468,220 @@ mod tests {
         };
         assert_eq!(windows["char_seal_info"].place, Placement::Anchor(anchor.clone()));
         assert_eq!(anchored_on_screen(&anchor, 349 + 108), -108);
+    }
+
+    // MAP-126 (Q-1950): the 1.298 task bar, drawn from the command bar (column 3), is anchored at the bottom, centred,
+    // offset 0, so the pinned engine's LAY-041 rule keeps its fixed 1024-wide root centred at the bottom at any width.
+    // The 1534 task bar (column 157) stays anchored bottom-left. Converted in process through the stock layout reader
+    // and read back by the pinned registry reader.
+    #[test]
+    fn map_126_the_1298_task_bar_is_centred_at_the_bottom_q_1950() {
+        use crate::version::ClientVersion;
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement};
+        use cs_ui::placement::{UiScale, place_root};
+        let bar = [0, 0, 1024, 65];
+        let files = [
+            (3, "ka_cmd".to_owned(), Some(bar)),
+            (157, "co_taskbar".to_owned(), Some(bar)),
+        ];
+        let (windows, _) = converted_registry_of(ClientVersion::Ko1298, &files);
+        let place = &windows["task_bar"].place;
+        assert_eq!(
+            *place,
+            Placement::Anchor(Anchor {
+                edge: AnchorEdge::Bottom,
+                offset: [0, 0],
+                after: None,
+            })
+        );
+        for (viewport, origin) in [([1024, 768], [0, 703]), ([1600, 900], [288, 835])] {
+            let [x, y, ..] = place_root(place, bar, viewport, UiScale::default(), None);
+            assert_eq!([x, y], origin, "{viewport:?}");
+        }
+        let (windows, _) = converted_registry_of(ClientVersion::Ko1534, &files);
+        assert_eq!(
+            windows["task_bar"].place,
+            Placement::Anchor(Anchor {
+                edge: AnchorEdge::BottomLeft,
+                offset: [0, 0],
+                after: None,
+            })
+        );
+    }
+
+    // MAP-126 (Q-1956): on 1.298, `chat`, `info_box` and `hotkeys` are anchored to the screen, not after the centred
+    // task bar, with offsets measured on the converted layouts: chat and the info box bottom-left, their bottoms on the
+    // bar's height, the info box at the chat root's right x; the hot-key bar top-left under the status block (`hp_bar`).
+    // Placed by the pinned engine's `place_root` at 1024 x 768 and 1600 x 900: the bar is centred, and the three keep
+    // their offsets from the left, bottom and top edges. At 1024 x 768 the bar and chat are where the 1534 rules (the
+    // rules `main` applied to 1.298) put them; the info box and hot-key bar move to the positions Q-1956 records. A 1534
+    // client keeps the 1534 anchors. Synthetic layouts through the stock layout reader, read back by the pinned registry
+    // reader.
+    #[test]
+    fn map_126_the_1298_chat_info_box_and_hotkeys_anchor_to_the_screen_q_1956() {
+        use crate::version::ClientVersion;
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement, WindowRegistry};
+        use cs_ui::placement::{UiScale, place_root};
+        let roots: [(&str, Rect); 5] = [
+            ("task_bar", [0, 0, 1024, 60]),
+            ("chat", [0, 0, 540, 140]),
+            ("info_box", [0, 0, 320, 140]),
+            ("hotkeys", [0, 0, 80, 340]),
+            ("hp_bar", [0, 0, 340, 64]),
+        ];
+        let root = |name: &str| roots.iter().find(|(named, _)| *named == name).unwrap().1;
+        // The 1.298 table draws the task bar from column 3 and the HP bar from column 6; 1534 has them at 157 and 159.
+        let files: Vec<_> = [
+            (3, "bar", "task_bar"),
+            (157, "bar", "task_bar"),
+            (4, "talk", "chat"),
+            (5, "note", "info_box"),
+            (18, "keys", "hotkeys"),
+            (6, "state", "hp_bar"),
+            (159, "state", "hp_bar"),
+        ]
+        .into_iter()
+        .map(|(column, stem, name)| (column, stem.to_owned(), Some(root(name))))
+        .collect();
+        let at = |edge, offset, after: Option<&str>| {
+            Placement::Anchor(Anchor {
+                edge,
+                offset,
+                after: after.map(Into::into),
+            })
+        };
+        // Each window's rect at `viewport`, a window anchored after another placed against that one's rect.
+        let placed = |windows: &WindowRegistry, viewport: [u32; 2]| {
+            let mut rects = BTreeMap::new();
+            for name in ["task_bar", "hp_bar", "chat", "info_box", "hotkeys"] {
+                let place = &windows[name].place;
+                let after = match place {
+                    Placement::Anchor(anchor) => anchor.after.as_ref().map(|after| rects[after.as_str()]),
+                    _ => None,
+                };
+                let rect = place_root(place, root(name), viewport, UiScale::default(), after);
+                rects.insert(name, rect);
+            }
+            rects
+        };
+
+        let (windows, _) = converted_registry_of(ClientVersion::Ko1298, &files);
+        assert_eq!(windows["task_bar"].place, at(AnchorEdge::Bottom, [0, 0], None));
+        assert_eq!(windows["chat"].place, at(AnchorEdge::BottomLeft, [0, -60], None));
+        assert_eq!(
+            windows["info_box"].place,
+            at(AnchorEdge::BottomLeft, [540, -60], None)
+        );
+        assert_eq!(windows["hotkeys"].place, at(AnchorEdge::TopLeft, [0, 64], None));
+        let small = placed(&windows, [1024, 768]);
+        let large = placed(&windows, [1600, 900]);
+        assert_eq!(small["task_bar"], [0, 708, 1024, 768]);
+        assert_eq!(large["task_bar"], [288, 840, 1312, 900]);
+        assert_eq!(small["chat"], [0, 568, 540, 708]);
+        assert_eq!(large["chat"], [0, 700, 540, 840]);
+        assert_eq!(small["info_box"], [540, 568, 860, 708]);
+        assert_eq!(large["info_box"], [540, 700, 860, 840]);
+        assert_eq!(small["hotkeys"], [0, 64, 80, 404]);
+        assert_eq!(large["hotkeys"], [0, 64, 80, 404]);
+        for (rects, [width, height]) in [(&small, [1024, 768]), (&large, [1600, 900])] {
+            let [left, top, right, bottom] = rects["task_bar"];
+            assert_eq!(left, width - right, "the bar is centred at {width}");
+            assert_eq!(bottom, height);
+            for name in ["chat", "info_box"] {
+                // Just above the bar's height, wherever the bar sits.
+                assert_eq!(rects[name][3], top, "{name} at {width}");
+            }
+            assert_eq!(rects["info_box"][0], rects["chat"][2]);
+            assert_eq!(rects["hotkeys"][1], rects["hp_bar"][3]);
+        }
+        // The offsets from the left, bottom and top edges are those of 1024 x 768.
+        for name in ["chat", "info_box"] {
+            assert_eq!(small[name][0], large[name][0], "{name}");
+            assert_eq!(768 - small[name][3], 900 - large[name][3], "{name}");
+        }
+        assert_eq!(small["hotkeys"][..2], large["hotkeys"][..2]);
+
+        // A 1534 client keeps the 1534 anchors, which `main` also gave 1.298: everything after the bar at the left.
+        let (windows, _) = converted_registry_of(ClientVersion::Ko1534, &files);
+        assert_eq!(
+            windows["task_bar"].place,
+            at(AnchorEdge::BottomLeft, [0, 0], None)
+        );
+        assert_eq!(
+            windows["chat"].place,
+            at(AnchorEdge::TopLeft, [0, 0], Some("task_bar"))
+        );
+        assert_eq!(
+            windows["info_box"].place,
+            at(AnchorEdge::TopRight, [0, 0], Some("task_bar"))
+        );
+        assert_eq!(
+            windows["hotkeys"].place,
+            at(AnchorEdge::Top, [50, 0], Some("task_bar"))
+        );
+        assert_eq!(windows["hp_bar"].place, at(AnchorEdge::TopLeft, [0, 0], None));
+        let before = placed(&windows, [1024, 768]);
+        // At 1024 x 768 the bar and chat stay where they were, and the info box keeps its bottom; Q-1956 moves the info
+        // box beside the chat window and the hot-key bar under the status block.
+        for name in ["task_bar", "chat", "hp_bar"] {
+            assert_eq!(small[name], before[name], "{name}");
+        }
+        assert_eq!(before["info_box"], [704, 568, 1024, 708]);
+        assert_eq!(
+            [small["info_box"][1], small["info_box"][3]],
+            [before["info_box"][1], before["info_box"][3]]
+        );
+        assert_eq!(before["hotkeys"], [522, 368, 602, 708]);
+    }
+
+    // 51m §7.6 (Q-1952): the piece exchange window (column 145) is centred and not docked, so the pinned engine's
+    // LAY-041 rule puts its 365 x 576 root at (329, 96) on 1024 x 768, at start and on a resolution change. The upgrade
+    // windows (columns 59 and 142) stay docked top-right at y 10. Converted in process through the stock layout reader
+    // and read back by the pinned registry reader.
+    #[test]
+    fn map_126_piece_exchange_is_centred_q_1952() {
+        use cs_formats::layout::{
+            WindowStyle,
+            registry::{Anchor, AnchorEdge, Placement},
+        };
+        use cs_ui::placement::{UiScale, place_root};
+        let (windows, _) = converted_registry(&[
+            (145, "co_piecechange".into(), Some([0, 0, 365, 576])),
+            (59, "co_itemupgrade".into(), Some([600, 0, 1024, 500])),
+            (142, "co_ringupgrade".into(), Some([600, 0, 1024, 500])),
+        ]);
+        let exchange = &windows["item_exchange"];
+        assert_eq!(exchange.place, Placement::Centre { offset: [0, 0] });
+        assert_eq!(
+            exchange.styles,
+            [
+                WindowStyle::HidesOthers,
+                WindowStyle::HideOnMove,
+                WindowStyle::IgnoresEscape
+            ]
+        );
+        for (viewport, origin) in [([1024, 768], [329, 96]), ([1600, 900], [617, 162])] {
+            let [x, y, ..] = place_root(
+                &exchange.place,
+                [0, 0, 365, 576],
+                viewport,
+                UiScale::default(),
+                None,
+            );
+            assert_eq!([x, y], origin, "{viewport:?}");
+        }
+        for name in ["item_upgrade", "item_compound"] {
+            assert_eq!(
+                windows[name].place,
+                Placement::Anchor(Anchor {
+                    edge: AnchorEdge::TopRight,
+                    offset: [0, 10],
+                    after: None,
+                }),
+                "{name}"
+            );
+            assert!(windows[name].styles.contains(&WindowStyle::DockRight), "{name}");
+        }
     }
 
     // MAP-741 (Q-1571): the familiar frame is anchored top-right at y 10 and slides in from the right edge (51u §4.1);

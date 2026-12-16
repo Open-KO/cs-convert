@@ -517,7 +517,7 @@ mod tests {
             &context,
             Default::default(),
             false,
-            false,
+            Default::default(),
             &mut report,
             &mut package,
         )

@@ -448,7 +448,7 @@ fn synthetic_skill_package_builds_and_releases() {
             ..Default::default()
         },
         false,
-        false,
+        Default::default(),
         &mut report,
         &mut package,
     )

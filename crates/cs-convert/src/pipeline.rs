@@ -487,9 +487,10 @@ fn run_until(
             &mut report,
             &mut package,
         )?;
-        // MAP-450–459 / KOP-090–097: settings and controls profile output.
-        let emit_settings = profile::settings::write(&mut package, &mut report)?;
-        if report.full_client || emit_settings {
+        // MAP-450–459 / KOP-090–097: settings and controls profile output. The setup window's bindings page needs the
+        // controls (KOP-144); the settings defaults alone do not.
+        let settings = profile::settings::write(&mut package, &mut report)?;
+        if report.full_client || settings.setup {
             profile::controls::write(
                 &raw_tables,
                 &context,
@@ -552,7 +553,7 @@ fn run_until(
                 &context,
                 item_text,
                 emit_front,
-                emit_settings,
+                settings,
                 &mut report,
                 &mut package,
             )?;

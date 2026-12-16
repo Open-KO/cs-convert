@@ -1671,7 +1671,8 @@ fn t_svd_07_row_errors_and_structural_refusals() {
         })
         .count();
     assert_eq!(c7_missing_npcs, 1);
-    // KOP-183 (Q-1504): the fixture has no quest menu table, so the two choice labels are reported absent.
+    // KOP-183 (Q-1504) and NQS-048 (Q-1946): the fixture has no quest menu table, so the four choice labels (texts
+    // 4230, 4160, 22 and 23) are reported absent.
     let quest_labels = findings
         .iter()
         .filter(|finding| {
@@ -1681,7 +1682,7 @@ fn t_svd_07_row_errors_and_structural_refusals() {
                     .is_some_and(|reason| reason.starts_with("MAP-499A missing text ko.quest_menu."))
         })
         .count();
-    assert_eq!(quest_labels, 2);
+    assert_eq!(quest_labels, 4);
     // MAP-846: the fixture converts no sound table, so `ixc.seal.sound` is reported as not written.
     let seal_sound = findings
         .iter()

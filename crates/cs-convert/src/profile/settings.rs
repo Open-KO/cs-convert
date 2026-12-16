@@ -36,23 +36,126 @@ pub(crate) fn defaults() -> FormatResult<BTreeMap<String, Value>> {
     Ok(defaults)
 }
 
-pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<bool> {
+/// What [`write`] wrote: the settings file with its defaults (KOP-141, KOP-142, KOP-145, MAP-458, MAP-473), the
+/// in-world options page (KOP-143) and the setup window (KOP-144).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) defaults: bool,
+    pub(crate) helper: bool,
+    pub(crate) setup: bool,
+}
+
+/// KOP-140: the settings file, written whenever the client's windows are converted. The in-world options page and the
+/// setup window also need the converted helper layout; a client without it (CONV-062) gets the defaults alone.
+pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<Written> {
     let registry_id = registry::ASSET_ID.parse()?;
     let Some(asset) = package.asset(&registry_id) else {
-        return Ok(false);
+        return Ok(Written::default());
     };
     let windows = registry::read(&asset.bytes)?;
-    let Some(source) = windows
+    // MAP-458: the exit menu's options button.
+    if let Some(exit) = windows.get("exit_menu").and_then(|window| window.layout.as_ref()) {
+        for nation in [1, 2] {
+            if let Some(path) = exit.for_nation(nation)
+                && let Some(asset) = package.asset(&path.parse()?)
+                && layout::read(&asset.bytes)?
+                    .root
+                    .find_child("btn_option")
+                    .is_none()
+            {
+                report.settings_unresolved.insert(format!("{path}: btn_option"));
+            }
+        }
+    }
+    let helper = match windows
         .get(HELPER)
         .and_then(|window| window.layout.as_ref())
         .and_then(|layout| layout.for_nation(1).or_else(|| layout.for_nation(2)))
-    else {
-        return Ok(false);
+    {
+        Some(source) => package
+            .asset(&source.parse()?)
+            .map(|asset| layout::read(&asset.bytes))
+            .transpose()?,
+        None => None,
     };
-    let Some(asset) = package.asset(&source.parse()?) else {
-        return Ok(false);
+    let setup = setup_window(helper.as_ref().map(|helper| &helper.root), report)?;
+    let mut generated = Vec::new();
+    let mut window_rows = Vec::new();
+    let written = Written {
+        defaults: true,
+        helper: helper.is_some(),
+        setup: setup.is_some(),
     };
-    let mut helper = layout::read(&asset.bytes)?;
+    match helper {
+        Some(helper) => window_rows.push(write_helper(helper, &mut generated, report)?),
+        None => {
+            report.warnings.insert(Warning {
+                file: HELPER.into(),
+                class: WarningClass::Absent,
+                reason: "KOP-143: the client has no helper window layout; the in-world options page, its layouts, \
+                         its window entry and its journal and screen entries are left out (CONV-062)"
+                    .into(),
+            });
+        }
+    }
+    if let Some((layout, settings)) = setup {
+        generated.push(layout_asset(SETUP, &layout)?);
+        window_rows.push(settings);
+    }
+    let mut doc: Table = toml::from_str(DEFAULTS)?;
+    if !window_rows.is_empty() {
+        doc.insert("window".into(), Value::try_from(window_rows)?);
+    }
+    generated.push(ValidatedAsset::toml(
+        engine::settings::FILE,
+        AssetKind::Profile,
+        Role::Client,
+        &doc,
+    )?);
+    package.add(generated)?;
+    if !written.helper && !written.setup {
+        return Ok(written);
+    }
+    let asset = package.asset(&registry_id).ok_or("window registry missing")?;
+    let mut doc: Table = toml::from_slice(&asset.bytes)?;
+    if written.helper {
+        write_helper_screen(package)?;
+        let row = doc
+            .get_mut(HELPER)
+            .and_then(Value::as_table_mut)
+            .ok_or("helper window missing")?;
+        row.insert(
+            "layout".into(),
+            Value::try_from(BTreeMap::from([
+                ("1", HELPER_LAYOUTS[0]),
+                ("2", HELPER_LAYOUTS[1]),
+            ]))?,
+        );
+        row.insert("place".into(), "centre".into());
+        row.insert("centre_on".into(), "area_default".into());
+    }
+    if written.setup {
+        doc.insert(
+            "settings".into(),
+            Value::try_from(BTreeMap::from([("layout", SETUP), ("place", "centre_on_show")]))?,
+        );
+    }
+    package.replace(ValidatedAsset::new(Asset {
+        id: registry_id,
+        kind: AssetKind::Profile,
+        role: Role::Client,
+        bytes: toml::to_string(&doc)?.into_bytes(),
+    })?)?;
+    Ok(written)
+}
+
+/// KOP-143: the in-world options page from the converted helper layout. Adds its two nation layouts and the journal
+/// to `generated` and returns its settings window entry.
+fn write_helper(
+    mut helper: Layout,
+    generated: &mut Vec<ValidatedAsset>,
+    report: &mut Report,
+) -> FormatResult<Table> {
     let mut helper_settings: Table = toml::from_str(include_str!("settings/helper.toml"))?;
     let mut journal: Table = toml::from_str(include_str!("settings/journal.toml"))?;
     let journal_helper = journal["nqp"]
@@ -79,18 +182,12 @@ pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<
         .collect();
     helper_settings.insert("hide".into(), Value::try_from(&report.helper_hidden_groups)?);
 
-    let mut setup = layout::read(include_bytes!("settings/ko_setup.cslayout"))?;
-    skin_setup(&mut setup.root, &helper.root);
     expose_helper_close(&mut helper.root)?;
     let help_menu = position_page_selectors(&mut helper_settings, &helper.root)?;
     journal_helper.insert("help_menu".into(), Value::Table(help_menu));
-    let setup_settings: Table = toml::from_str(include_str!("settings/setup.toml"))?;
     report
         .settings_unresolved
         .extend(unresolved_paths(&helper_settings, &helper.root));
-    report
-        .settings_unresolved
-        .extend(unresolved_paths(&setup_settings, &setup.root));
     if helper
         .root
         .find_path([OPTIONS, "group_option_sound", "btn_state_talk"])
@@ -105,21 +202,7 @@ pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<
     if report.helper_hidden_groups.is_empty() {
         report.settings_unresolved.insert("helper hide groups".into());
     }
-    if let Some(exit) = windows.get("exit_menu").and_then(|window| window.layout.as_ref()) {
-        for nation in [1, 2] {
-            if let Some(path) = exit.for_nation(nation)
-                && let Some(asset) = package.asset(&path.parse()?)
-                && layout::read(&asset.bytes)?
-                    .root
-                    .find_child("btn_option")
-                    .is_none()
-            {
-                report.settings_unresolved.insert(format!("{path}: btn_option"));
-            }
-        }
-    }
 
-    let mut generated = vec![layout_asset(SETUP, &setup)?];
     for (path, (text, portrait)) in HELPER_LAYOUTS
         .into_iter()
         .zip([("ko.text.7437", "img_seed"), ("ko.text.7438", "img_misel")])
@@ -146,59 +229,46 @@ pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<
         }
         generated.push(layout_asset(path, &helper)?);
     }
-    let mut doc: Table = toml::from_str(DEFAULTS)?;
-    doc.insert(
-        "window".into(),
-        Value::try_from([helper_settings, setup_settings])?,
-    );
-    generated.push(ValidatedAsset::toml(
-        engine::settings::FILE,
-        AssetKind::Profile,
-        Role::Client,
-        &doc,
-    )?);
     generated.push(ValidatedAsset::toml(
         JOURNAL_FILE,
         AssetKind::Profile,
         Role::Client,
         &journal,
     )?);
-    package.add(generated)?;
-    write_helper_screen(package)?;
-
-    let asset = package.asset(&registry_id).ok_or("window registry missing")?;
-    let mut doc: Table = toml::from_slice(&asset.bytes)?;
-    let row = doc
-        .get_mut(HELPER)
-        .and_then(Value::as_table_mut)
-        .ok_or("helper window missing")?;
-    row.insert(
-        "layout".into(),
-        Value::try_from(BTreeMap::from([
-            ("1", HELPER_LAYOUTS[0]),
-            ("2", HELPER_LAYOUTS[1]),
-        ]))?,
-    );
-    row.insert("place".into(), "centre".into());
-    row.insert("centre_on".into(), "area_default".into());
-    doc.insert(
-        "settings".into(),
-        Value::try_from(BTreeMap::from([("layout", SETUP), ("place", "centre_on_show")]))?,
-    );
-    package.replace(ValidatedAsset::new(Asset {
-        id: registry_id,
-        kind: AssetKind::Profile,
-        role: Role::Client,
-        bytes: toml::to_string(&doc)?.into_bytes(),
-    })?)?;
-    Ok(true)
+    Ok(helper_settings)
 }
 
-pub(crate) fn ko_strings() -> FormatResult<BTreeMap<String, String>> {
+/// KOP-144: the setup window, skinned with the converted helper layout's images (its toggle, slider, arrow and frame
+/// images). A client without the helper layout gets none: the window is left out, with a report line. The 1.298
+/// client, the one without it, has no in-game setup window either (CONV-062, Q-1951).
+fn setup_window(helper: Option<&LayoutNode>, report: &mut Report) -> FormatResult<Option<(Layout, Table)>> {
+    let Some(helper) = helper else {
+        report.warnings.insert(Warning {
+            file: SETUP.into(),
+            class: WarningClass::Absent,
+            reason: "KOP-144: the client has no in-game setup window, and the setup window is built from the helper \
+                     layout's images, which the client lacks; it is left out with its window entry (CONV-062)"
+                .into(),
+        });
+        return Ok(None);
+    };
+    let mut setup = layout::read(include_bytes!("settings/ko_setup.cslayout"))?;
+    skin_setup(&mut setup.root, helper);
+    let settings: Table = toml::from_str(include_str!("settings/setup.toml"))?;
+    report
+        .settings_unresolved
+        .extend(unresolved_paths(&settings, &setup.root));
+    Ok(Some((setup, settings)))
+}
+
+/// MAP-457: the `ko.settings.*` strings, with the setup window's labels when it is written (KOP-144).
+pub(crate) fn ko_strings(setup: bool) -> FormatResult<BTreeMap<String, String>> {
     let mut entries = toml::from_str::<BTreeMap<String, String>>(include_str!("settings/messages.toml"))?;
-    entries.extend(toml::from_str::<BTreeMap<String, String>>(include_str!(
-        "settings/setup-labels.toml"
-    ))?);
+    if setup {
+        entries.extend(toml::from_str::<BTreeMap<String, String>>(include_str!(
+            "settings/setup-labels.toml"
+        ))?);
+    }
     Ok(entries)
 }
 
@@ -720,6 +790,121 @@ mod tests {
             .collect()
     }
 
+    const ALL_WRITTEN: Written = Written {
+        defaults: true,
+        helper: true,
+        setup: true,
+    };
+
+    /// The window registry asset of `registry` (TOML), as the layout converter writes it.
+    fn registry_asset(registry: &str) -> ValidatedAsset {
+        ValidatedAsset::new(Asset {
+            id: registry::ASSET_ID.parse().unwrap(),
+            kind: AssetKind::Profile,
+            role: Role::Client,
+            bytes: registry.as_bytes().to_vec(),
+        })
+        .unwrap()
+    }
+
+    // KOP-140 (CONV-062): a client whose windows have no helper layout still gets the settings file with the KOP-141
+    // defaults, ranges and scopes, the KOP-142 custom settings, the KOP-145 messages, MAP-458's exit-menu button and
+    // MAP-473's resolution filter, read by the pinned settings parser. The helper window, its layouts, the setup
+    // window, their registry rows and the helper's journal and screen entries are left out, each reported once.
+    #[test]
+    fn kop_140_settings_defaults_without_the_helper_window() {
+        let registry = "[exit_menu]\nlayout = \"ui/exit.cslayout\"\n";
+        let exit = layout::read(&layout_bytes(node(
+            "window",
+            "exit",
+            [0, 0, 100, 100],
+            leaves("push", &["btn_option"]),
+        )))
+        .unwrap();
+        let mut package = Package::default();
+        package
+            .add(vec![
+                registry_asset(registry),
+                layout_asset("ui/exit.cslayout", &exit).unwrap(),
+            ])
+            .unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        assert_eq!(
+            write(&mut package, &mut report).unwrap(),
+            Written {
+                defaults: true,
+                helper: false,
+                setup: false,
+            }
+        );
+
+        let read = |id: &str| package.asset(&id.parse().unwrap()).unwrap().bytes.clone();
+        let profile = Profile::defaults(
+            &engine::profile_schema().unwrap(),
+            &engine::engine_tables().unwrap(),
+        );
+        let windows = registry::read(&read(registry::ASSET_ID)).unwrap();
+        let settings = engine::settings::parse(&read(engine::settings::FILE), &profile, &windows).unwrap();
+        let default = |key: &str| settings.schema[key].default.clone();
+        assert_eq!(
+            default("video.resolution"),
+            Some(Value::Array(vec![1024.into(), 768.into()]))
+        );
+        assert_eq!(default("video.window_mode"), Some(Value::from("windowed")));
+        assert_eq!(default("effects.primitive_limit"), Some(Value::from(2000)));
+        assert_eq!(default("custom.pet_alpha"), Some(Value::from(80)));
+        assert_eq!(settings.locked["interface.damage_numbers"], Value::Boolean(false));
+        let document: Table = toml::from_slice(&read(engine::settings::FILE)).unwrap();
+        let expected: Table = toml::from_str(DEFAULTS).unwrap();
+        assert_eq!(document, expected);
+        assert_eq!(
+            document["resolution_filter"]["width"],
+            Value::try_from([1024, 16384]).unwrap()
+        );
+        assert_eq!(document["exit_menu_options"].as_str(), Some("btn_option"));
+        assert!(!document.contains_key("window"));
+
+        // Nothing of the helper or the setup window: the registry is as converted.
+        assert_eq!(read(registry::ASSET_ID), registry.as_bytes());
+        for id in [
+            SETUP,
+            HELPER_LAYOUTS[0],
+            HELPER_LAYOUTS[1],
+            JOURNAL_FILE,
+            SCREENS_FILE,
+        ] {
+            assert!(package.asset(&id.parse().unwrap()).is_none(), "{id}");
+        }
+        assert!(report.helper_hidden_groups.is_empty());
+        assert_eq!(report.settings_unresolved, BTreeSet::new());
+        let absent: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.class == WarningClass::Absent)
+            .map(|warning| (warning.file.as_str(), warning.reason.split(':').next().unwrap()))
+            .collect();
+        assert_eq!(absent, [(HELPER, "KOP-143"), (SETUP, "KOP-144")]);
+        for file in [HELPER, SETUP] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.file == file && warning.reason.ends_with("(CONV-062)")),
+                "{file}"
+            );
+        }
+    }
+
+    // KOP-140: without the window registry (no layouts converted) nothing is written.
+    #[test]
+    fn kop_140_nothing_without_the_window_registry() {
+        let mut package = Package::default();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        assert_eq!(write(&mut package, &mut report).unwrap(), Written::default());
+        assert!(package.asset(&engine::settings::FILE.parse().unwrap()).is_none());
+        assert!(report.warnings.is_empty());
+    }
+
     // MAP-450 to MAP-459, MAP-463 and MAP-471, MAP-473 to MAP-477: a synthetic converted helper layout and exit
     // menus through the settings writer; the written settings file passes the engine's settings parser.
     #[test]
@@ -749,7 +934,7 @@ mod tests {
             ])
             .unwrap();
         let mut report = Report::new(Default::default(), Default::default(), Default::default());
-        assert!(write(&mut package, &mut report).unwrap());
+        assert_eq!(write(&mut package, &mut report).unwrap(), ALL_WRITTEN);
 
         // MAP-463: every path resolves but the exit menu without `btn_option`; `btn_state_talk` is reported.
         assert_eq!(
@@ -761,6 +946,13 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|warning| warning.reason == "MAP-463: unexpected btn_state_talk")
+        );
+        // With the helper layout nothing is left out (KOP-140).
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| warning.class != WarningClass::Absent)
         );
         // MAP-451: the root's other `group_` windows, in layout order.
         assert_eq!(
@@ -1152,7 +1344,7 @@ mod tests {
             ])
             .unwrap();
         let mut report = Report::new(Default::default(), Default::default(), Default::default());
-        assert!(write(&mut package, &mut report).unwrap());
+        assert_eq!(write(&mut package, &mut report).unwrap(), ALL_WRITTEN);
         let read = |id: &str| package.asset(&id.parse().unwrap()).unwrap().bytes.clone();
 
         let windows: Table = toml::from_slice(&read(registry::ASSET_ID)).unwrap();
@@ -1230,7 +1422,7 @@ mod tests {
     // the three silent roles of 51l §7.5 are not mapped.
     #[test]
     fn map_457_settings_strings() {
-        let strings = ko_strings().unwrap();
+        let strings = ko_strings(true).unwrap();
         assert_eq!(strings["ko.settings.resolution"], "{width} x {height}");
         assert_eq!(strings["ko.settings.number"], "{value}");
         assert!(strings.contains_key("ko.setup.title"));
@@ -1305,7 +1497,7 @@ mod tests {
             ])
             .unwrap();
         let mut report = Report::new(Default::default(), Default::default(), Default::default());
-        assert!(write(&mut package, &mut report).unwrap());
+        assert_eq!(write(&mut package, &mut report).unwrap(), ALL_WRITTEN);
         let read = |id: &str| package.asset(&id.parse().unwrap()).unwrap().bytes.clone();
         let profile = Profile::defaults(
             &engine::profile_schema().unwrap(),
@@ -1463,7 +1655,7 @@ mod tests {
     fn kop_145_messages() {
         let settings = settings();
         let messages = settings.document["messages"].as_table().unwrap();
-        let strings = ko_strings().unwrap();
+        let strings = ko_strings(true).unwrap();
         for (role, text) in [
             (
                 "display_confirm",

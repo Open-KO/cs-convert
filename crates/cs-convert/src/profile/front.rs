@@ -231,6 +231,7 @@ pub(crate) fn write(
         "1.534".to_owned()
     };
     table_mut(&mut values, "loading")?.insert("version_value".into(), Value::String(version));
+    version_values(&mut values, context.index.version())?;
     values.insert(
         "music".into(),
         Value::String(sound(context.index, package, MUSIC, AssetKind::Music)?),
@@ -311,6 +312,7 @@ pub(crate) fn write(
             }
             present
         });
+        screen_roles_mapped(&mut screens, report, context.index.version())?;
         screen_roles_off(&mut screens, package, report, context.index.version())?;
     }
     check_controls(&screens, &splash, package, report)?;
@@ -349,6 +351,35 @@ forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
     check_looks(package, report, context.index.version())?;
     report_deviations(report);
     package.add(assets)
+}
+
+/// CONV-062 (GST-052, Q-1949): each of the version's own front values (`version::front_values`) that the pinned
+/// schema declares, put in the front file under its group. The pinned loader refuses an undeclared key, so the others
+/// are not written: they wait, with their values (`waiting`), until an engine release declares them.
+fn version_values(values: &mut Table, version: crate::version::ClientVersion) -> FormatResult<()> {
+    let schema = cs_profile::engine::profile_schema()?;
+    for &(key, value) in crate::version::front_values(version) {
+        if schema.entry(key).is_none() {
+            continue;
+        }
+        let (group, field) = key
+            .strip_prefix("front.")
+            .and_then(|key| key.split_once('.'))
+            .ok_or_else(|| format!("{key} is not a front value"))?;
+        table_mut(values, group)?.insert(field.to_owned(), Value::Boolean(value));
+    }
+    Ok(())
+}
+
+/// The version's own front values the pinned schema does not declare, each with its value (the report's waiting
+/// profile keys).
+pub(crate) fn waiting(version: crate::version::ClientVersion) -> FormatResult<BTreeMap<String, Value>> {
+    let schema = cs_profile::engine::profile_schema()?;
+    Ok(crate::version::front_values(version)
+        .iter()
+        .filter(|(key, _)| schema.entry(key).is_none())
+        .map(|&(key, value)| (key.to_owned(), Value::Boolean(value)))
+        .collect())
 }
 
 /// STR-032: the blocked words: the realm owner's (`--name-filter`), else those found in the server programs
@@ -483,6 +514,61 @@ fn check_controls(
         }
     }
     Ok(())
+}
+
+/// CONV-062 (GST-059, Q-1948): for a client of another version, each screen role the version maps onto its own
+/// control (`version::screen_roles`) takes that control's path, and is listed in the report's `versions` section. A
+/// role the pinned engine's screen catalogue does not declare (its loader refuses an unknown role) is not written: it
+/// is listed as waiting, with its path, until an engine release declares it. A screen the package leaves out keeps
+/// none.
+fn screen_roles_mapped(
+    screens: &mut Table,
+    report: &mut Report,
+    version: crate::version::ClientVersion,
+) -> FormatResult<()> {
+    for &(window, role, path) in crate::version::screen_roles(version) {
+        let Some(controls) = screens.get_mut(window).and_then(Value::as_table_mut) else {
+            continue;
+        };
+        let declared = screen_role_declared(window, role, path)?;
+        if declared {
+            controls.insert(role.to_owned(), Value::from(path));
+        }
+        if let Some(versions) = report.versions.as_mut() {
+            let listed = if declared {
+                &mut versions.screen_roles_mapped
+            } else {
+                &mut versions.screen_roles_waiting
+            };
+            listed
+                .entry(window.to_owned())
+                .or_default()
+                .insert(role.to_owned(), path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the pinned engine declares the screen role `role` of `window` (GST-012): a screens file mapping it to
+/// `path`, and nothing else, loads through the pinned loader.
+fn screen_role_declared(window: &str, role: &str, path: &str) -> FormatResult<bool> {
+    let manifest = format!(
+        "name = 'screen_roles'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = []",
+        cs_profile::PROFILE_API
+    );
+    let screens = Table::from_iter([(
+        window.to_owned(),
+        Value::Table(Table::from_iter([(role.to_owned(), Value::from(path))])),
+    )]);
+    let source = cs_profile::MemorySource::new()
+        .with(cs_profile::MANIFEST_ID, manifest.into_bytes())
+        .with(SCREENS_FILE, toml::to_string(&screens)?.into_bytes());
+    Ok(cs_profile::Profile::load(
+        &source,
+        &cs_profile::engine::profile_schema()?,
+        &cs_profile::engine::engine_tables()?,
+    )
+    .is_ok())
 }
 
 /// CONV-062 (Q-1840): for a client of another version, a screen role whose path no layout of its window has (the
@@ -644,6 +730,14 @@ fn expand_path(window: &str, path: &str) -> Vec<String> {
                 } else {
                     vec![path]
                 }
+            })
+            .collect();
+    }
+    if path.contains("{m}") {
+        // GST-059: the flat list's rows, each with its 12 gauge steps.
+        return (1..=20)
+            .flat_map(|n| {
+                (1..=12).map(move |m| path.replace("{n}", &n.to_string()).replace("{m}", &m.to_string()))
             })
             .collect();
     }
@@ -1046,6 +1140,8 @@ mod tests {
             columns_absent: BTreeMap::new(),
             columns_derived: BTreeMap::new(),
             hud: None,
+            screen_roles_mapped: BTreeMap::new(),
+            screen_roles_waiting: BTreeMap::new(),
             screen_roles_off: BTreeMap::new(),
             splash_groups_off: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),
@@ -1090,6 +1186,265 @@ mod tests {
         let versions = report.versions.as_ref().unwrap();
         let groups: Vec<_> = versions.splash_groups_off.iter().map(String::as_str).collect();
         assert_eq!(groups, ["group_mgame", "group_noasystem"]);
+    }
+
+    /// A synthetic 1.298 login layout of both nations (51h, `docs/versions/ko1298.md`): the account panel and the
+    /// flat server list, whose 20 row windows `server_{n}` each hold the name text `List_Server` and the load-bar
+    /// images `1`–`12`, with the loading and splash layouts `check_controls` reads; and its window registry.
+    fn ko1298_login_package() -> Package {
+        use crate::asset::Asset;
+
+        let node = |kind: &str, id: &str, children: &str| {
+            format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
+        };
+        let layout = |id: &str, children: &[String]| {
+            let bytes = format!(
+                "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, 0, \
+                 1024, 768], children = [{}] }}\n",
+                children.join(", ")
+            );
+            ValidatedAsset::new(Asset {
+                id: id.parse().unwrap(),
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: bytes.into_bytes(),
+            })
+            .unwrap()
+        };
+        let rows: Vec<_> = (1..=20)
+            .map(|n| {
+                let cells: Vec<_> = (1..=12)
+                    .map(|m| node("image", &m.to_string(), ""))
+                    .chain([node("static", "List_Server", "")])
+                    .collect();
+                node("window", &format!("server_{n}"), &cells.join(", "))
+            })
+            .chain([node("button", "Btn_Connect", "")])
+            .collect();
+        let login = [
+            node("window", "Group_LogIn", &node("static", "Edit_ID", "")),
+            node("window", "Group_ServerList_01", &rows.join(", ")),
+        ];
+        let splash: Vec<_> = ["group_k2", "group_presents", "group_knight"]
+            .map(|id| node("window", id, ""))
+            .into();
+        let registry = "[login]\nlayout = { 1 = \"ui/login_ka.cslayout\", 2 = \"ui/login_el.cslayout\" }\n\
+                        [loading]\nlayout = \"ui/loading.cslayout\"\n[splash]\nlayout = \"ui/logo.cslayout\"\n";
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: registry::ASSET_ID.parse().unwrap(),
+                    kind: AssetKind::Profile,
+                    role: Role::Client,
+                    bytes: registry.as_bytes().to_vec(),
+                })
+                .unwrap(),
+                layout("ui/login_ka.cslayout", &login),
+                layout("ui/login_el.cslayout", &login),
+                layout("ui/loading.cslayout", &[]),
+                layout("ui/logo.cslayout", &splash),
+            ])
+            .unwrap();
+        package
+    }
+
+    /// A report for a client read as `version`, with the `versions` section the pipeline gives it.
+    fn version_report(version: crate::version::ClientVersion) -> Report {
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        report.versions = Some(crate::version::VersionReport {
+            client: version,
+            client_detected: version.to_string(),
+            ..Default::default()
+        });
+        report
+    }
+
+    /// The login screen's roles of `profile/ui/screens.toml` as `write` gives them to a client read as `version`, on
+    /// the synthetic 1.298 login layout, with the report.
+    fn ko1298_login_screens(version: crate::version::ClientVersion) -> (Table, Report) {
+        let package = ko1298_login_package();
+        let source: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let mut screens = Table::from_iter([("login".to_owned(), source["login"].clone())]);
+        let mut report = version_report(version);
+        screen_roles_mapped(&mut screens, &mut report, version).unwrap();
+        screen_roles_off(&mut screens, &package, &mut report, version).unwrap();
+        let splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
+        check_controls(&screens, &splash, &package, &mut report).unwrap();
+        (screens, report)
+    }
+
+    /// CONV-062 (GST-059, Q-1948): the 1.298 login screen's flat server list names each group in its row's text,
+    /// `group_name.{n}` = `Group_ServerList_01/server_{n}/List_Server`, which resolves in every row of both nations'
+    /// layouts and is listed as mapped. The pinned engine's screen catalogue resolves it through the written file. A
+    /// 1534 client keeps the row window's path.
+    #[test]
+    fn conv_062_the_1298_group_names_are_the_row_texts_q_1948() {
+        use crate::version::ClientVersion;
+        use cs_profile::engine::front::screen_path;
+
+        let (screens, report) = ko1298_login_screens(ClientVersion::Ko1298);
+        let login = screens["login"].as_table().unwrap();
+        assert_eq!(
+            login["group_name.{n}"].as_str(),
+            Some("Group_ServerList_01/server_{n}/List_Server")
+        );
+        let versions = report.versions.as_ref().unwrap();
+        assert_eq!(
+            versions.screen_roles_mapped["login"]["group_name.{n}"],
+            "Group_ServerList_01/server_{n}/List_Server"
+        );
+        assert!(!versions.screen_roles_off["login"].contains("group_name.{n}"));
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("List_Server")),
+            "{:?}",
+            report.warnings
+        );
+        let profile = front_profile_with(screens);
+        for n in [1, 20] {
+            assert_eq!(
+                screen_path(&profile, "login", &format!("group_name.{n}")).as_deref(),
+                Some(format!("Group_ServerList_01/server_{n}/List_Server").as_str())
+            );
+        }
+
+        let (screens, report) = ko1298_login_screens(ClientVersion::Ko1534);
+        assert_eq!(
+            screens["login"]["group_name.{n}"].as_str(),
+            Some("Group_ServerList_01/server_{n}")
+        );
+        assert!(report.versions.unwrap().screen_roles_mapped.is_empty());
+    }
+
+    /// CONV-062 (GST-059, Q-1948): the 1.298 row's cumulative load gauge, `group_gauge.{n}.{m}` =
+    /// `Group_ServerList_01/server_{n}/{m}`, is written when the pinned engine's screen catalogue declares the role,
+    /// and then resolves in every row and step of both nations' layouts; otherwise it is not written (the pinned loader
+    /// refuses an unknown role) and is listed as waiting with its path. The check takes a declared role, such as
+    /// `group_name.{n}`, as declared.
+    #[test]
+    fn conv_062_the_1298_load_gauges_wait_for_a_declaring_engine_q_1948() {
+        use crate::version::ClientVersion;
+
+        let name = "Group_ServerList_01/server_{n}/List_Server";
+        assert!(screen_role_declared("login", "group_name.{n}", name).unwrap());
+        assert!(!screen_role_declared("login", "group_label.{n}", name).unwrap());
+        let gauge = "Group_ServerList_01/server_{n}/{m}";
+        let declared = screen_role_declared("login", "group_gauge.{n}.{m}", gauge).unwrap();
+        let (screens, report) = ko1298_login_screens(ClientVersion::Ko1298);
+        let versions = report.versions.as_ref().unwrap();
+        let written = screens["login"]
+            .get("group_gauge.{n}.{m}")
+            .and_then(Value::as_str);
+        if declared {
+            assert_eq!(written, Some(gauge));
+            assert_eq!(
+                versions.screen_roles_mapped["login"]["group_gauge.{n}.{m}"],
+                gauge
+            );
+            assert!(versions.screen_roles_waiting.is_empty());
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.reason.contains("MAP-200")
+                        && warning.reason.contains("group_gauge")),
+                "{:?}",
+                report.warnings
+            );
+        } else {
+            assert_eq!(written, None);
+            assert_eq!(
+                versions.screen_roles_waiting["login"]["group_gauge.{n}.{m}"],
+                gauge
+            );
+            assert!(!versions.screen_roles_mapped["login"].contains_key("group_gauge.{n}.{m}"));
+        }
+        // The 1534 profile maps no gauge.
+        let (screens, report) = ko1298_login_screens(ClientVersion::Ko1534);
+        assert!(screens["login"].get("group_gauge.{n}.{m}").is_none());
+        assert!(report.versions.unwrap().screen_roles_waiting.is_empty());
+    }
+
+    /// CONV-062 (GST-059, Q-1948): the 1.298 load gauges are written and the pinned engine's screen catalogue resolves
+    /// them through the written file, row 1 step 1 to row 20 step 12.
+    #[test]
+    fn conv_062_the_1298_load_gauges_read_back_q_1948() {
+        use crate::version::ClientVersion;
+        use cs_profile::engine::front::screen_path;
+
+        let (screens, report) = ko1298_login_screens(ClientVersion::Ko1298);
+        assert_eq!(
+            screens["login"]
+                .get("group_gauge.{n}.{m}")
+                .and_then(Value::as_str),
+            Some("Group_ServerList_01/server_{n}/{m}"),
+            "{:?}",
+            report.versions.as_ref().unwrap().screen_roles_waiting
+        );
+        let profile = front_profile_with(screens);
+        for (n, m) in [(1, 1), (3, 12), (20, 12)] {
+            assert_eq!(
+                screen_path(&profile, "login", &format!("group_gauge.{n}.{m}")).as_deref(),
+                Some(format!("Group_ServerList_01/server_{n}/{m}").as_str())
+            );
+        }
+    }
+
+    /// CONV-062 (GST-052, Q-1949): the 1.298 front values: `front.login.centre_panels` = true is written into the front
+    /// file's `login` table when the pinned schema declares the key, and otherwise not written and reported among the
+    /// profile's waiting keys with its value. A 1534 client gets neither.
+    #[test]
+    fn conv_062_the_1298_front_values_wait_for_a_declaring_engine_q_1949() {
+        use crate::version::ClientVersion;
+
+        let key = "front.login.centre_panels";
+        let declared = cs_profile::engine::profile_schema().unwrap().entry(key).is_some();
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        version_values(&mut values, ClientVersion::Ko1298).unwrap();
+        let written = values["login"].get("centre_panels").cloned();
+        let mut report = version_report(ClientVersion::Ko1298);
+        report.record_profile_rules().unwrap();
+        let reported = serde_json::to_value(&report).unwrap()["profile"]["keys_waiting"][key].clone();
+        if declared {
+            assert_eq!(written, Some(Value::Boolean(true)));
+            assert!(waiting(ClientVersion::Ko1298).unwrap().is_empty());
+            assert!(reported.is_null());
+        } else {
+            assert_eq!(written, None);
+            assert_eq!(
+                waiting(ClientVersion::Ko1298).unwrap(),
+                BTreeMap::from([(key.to_owned(), Value::Boolean(true))])
+            );
+            assert_eq!(reported, serde_json::Value::Bool(true));
+        }
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        version_values(&mut values, ClientVersion::Ko1534).unwrap();
+        assert!(values["login"].get("centre_panels").is_none());
+        assert!(waiting(ClientVersion::Ko1534).unwrap().is_empty());
+    }
+
+    /// CONV-062 (GST-052, Q-1949): the 1.298 front file centres the account panel and the server list, and the pinned
+    /// loader reads `front.login.centre_panels` back as true from the written file.
+    #[test]
+    fn gst_052_the_1298_login_panels_are_centred_q_1949() {
+        use crate::version::ClientVersion;
+
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        version_values(&mut values, ClientVersion::Ko1298).unwrap();
+        assert_eq!(values["login"].get("centre_panels"), Some(&Value::Boolean(true)));
+        let login = Table::from_iter([("login".to_owned(), values["login"].clone())]);
+        let profile = crate::profile::load_written(
+            &["front"],
+            &[(
+                FRONT_FILE.to_owned(),
+                toml::to_string(&login).unwrap().into_bytes(),
+            )],
+        );
+        crate::profile::assert_values(&profile, r#""front.login.centre_panels" = true"#);
+        assert!(crate::profile::is_written(&profile, "front.login.centre_panels"));
     }
 
     #[test]
@@ -1202,6 +1557,16 @@ mod tests {
     /// The front-end files `write` builds from the profile sources (the resolved music, version and splash sound
     /// set to fixed asset IDs), loaded through the pinned loader.
     fn front_profile() -> cs_profile::Profile {
+        let mut screens: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let loading = table_mut(&mut screens, "loading").unwrap().clone();
+        for name in LOADING_WINDOWS {
+            screens.insert(name.into(), Value::Table(loading.clone()));
+        }
+        front_profile_with(screens)
+    }
+
+    /// `front_profile` with `screens` as the written `profile/ui/screens.toml`.
+    fn front_profile_with(screens: Table) -> cs_profile::Profile {
         let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
         table_mut(&mut values, "loading")
             .unwrap()
@@ -1209,11 +1574,6 @@ mod tests {
         values.insert("music".into(), "snd/intro_sound.opus".into());
         let mut splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
         splash.insert("sound".into(), "snd/bless.opus".into());
-        let mut screens: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
-        let loading = table_mut(&mut screens, "loading").unwrap().clone();
-        for name in LOADING_WINDOWS {
-            screens.insert(name.into(), Value::Table(loading.clone()));
-        }
         let messages: Table = toml::from_str(include_str!("front/messages.toml")).unwrap();
         // The windows the front-end files name, as MAP-198 registers them.
         let windows: Table = [

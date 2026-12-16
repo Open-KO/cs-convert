@@ -547,6 +547,97 @@ pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str,
     }
 }
 
+/// CONV-062 (GST-059, Q-1948): the 1.298 login screen's server list is flat, one row window `server_{n}` per server,
+/// so a group's name is the row's text `List_Server`, not the row window, and its first world's load is the row's
+/// cumulative gauge, the images `1` to `12`. The evidence is in `docs/versions/ko1298.md`.
+const KO1298_SCREEN_ROLES: &[(&str, &str, &str)] = &[
+    (
+        "login",
+        "group_name.{n}",
+        "Group_ServerList_01/server_{n}/List_Server",
+    ),
+    (
+        "login",
+        "group_gauge.{n}.{m}",
+        "Group_ServerList_01/server_{n}/{m}",
+    ),
+];
+
+/// The front-end screen roles (window, role, control path) a version maps onto its own controls in place of the
+/// 1534 profile's paths.
+pub(crate) fn screen_roles(version: ClientVersion) -> &'static [(&'static str, &'static str, &'static str)] {
+    match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => KO1298_SCREEN_ROLES,
+    }
+}
+
+/// CONV-062 (GST-052, Q-1949): the 1.298 client draws its 1024 × 768 front scene unscaled and centred, with the account
+/// panel and the server list each centred in it.
+const KO1298_FRONT_VALUES: &[(&str, bool)] = &[("front.login.centre_panels", true)];
+
+/// The front-end profile values (key, value) a version sets in place of the profile's defaults.
+pub(crate) fn front_values(version: ClientVersion) -> &'static [(&'static str, bool)] {
+    match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => KO1298_FRONT_VALUES,
+    }
+}
+
+/// One axis of a version's screen-anchor offset (MAP-126), taken from another registry window's converted layout:
+/// the root rect of its nation-1 layout when it has one per nation, as the registry's one place serves every nation.
+/// A window without a converted layout gives 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnchorSpan {
+    /// 0.
+    None,
+    /// Up by the window's root height: the anchored window's bottom sits on the top of that bottom-anchored window.
+    Above(&'static str),
+    /// Down by the window's root height: the anchored window's top sits under that top-anchored window.
+    Below(&'static str),
+    /// Right to the window's root right x: beside that window, which keeps its layout's own x at the left edge.
+    RightOf(&'static str),
+}
+
+/// MAP-126. Q-1950: the 1.298 task bar (the command bar, a fixed 1024-wide root with none of HUD-031's stretch
+/// controls) is anchored at the bottom, centred, offset 0: the 1.298 client keeps it 1024 wide and centres it at the
+/// bottom at any width. Q-1956: the windows the 1534 registry anchors after the task bar are anchored to the screen
+/// instead, keeping their 1024 × 768 positions from the left and bottom (or top) edges. `chat` and `info_box` sit at
+/// the bottom left just above the bar's height, the info box beside the chat window (x 0 and about 540); the vertical
+/// `hotkeys` bar sits at the top left, under the status block (`hp_bar`). Each left-edge anchor also keeps its own
+/// layout's x (Q-1777).
+const KO1298_WINDOW_ANCHORS: [(&str, &str, [AnchorSpan; 2]); 4] = [
+    ("task_bar", "bottom", [AnchorSpan::None, AnchorSpan::None]),
+    (
+        "chat",
+        "bottom-left",
+        [AnchorSpan::None, AnchorSpan::Above("task_bar")],
+    ),
+    (
+        "info_box",
+        "bottom-left",
+        [AnchorSpan::RightOf("chat"), AnchorSpan::Above("task_bar")],
+    ),
+    (
+        "hotkeys",
+        "top-left",
+        [AnchorSpan::None, AnchorSpan::Below("hp_bar")],
+    ),
+];
+
+/// The LAY-041 screen anchor (edge, and the offset's x and y spans) a version gives a registry window in place of its
+/// 1534 placement, if any.
+pub(crate) fn window_anchor(version: ClientVersion, window: &str) -> Option<(&'static str, [AnchorSpan; 2])> {
+    let anchors: &[(&str, &str, [AnchorSpan; 2])] = match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => &KO1298_WINDOW_ANCHORS,
+    };
+    anchors
+        .iter()
+        .find(|(name, _, _)| *name == window)
+        .map(|&(_, edge, spans)| (edge, spans))
+}
+
 /// The UI-table column a version draws a registry window from when it is not the window's 1534 column.
 pub(crate) fn window_column(version: ClientVersion, window: &str) -> Option<usize> {
     window_columns(version)
@@ -835,6 +926,8 @@ pub(crate) fn settle(
         columns_absent,
         columns_derived,
         hud: None,
+        screen_roles_mapped: BTreeMap::new(),
+        screen_roles_waiting: BTreeMap::new(),
         screen_roles_off: BTreeMap::new(),
         splash_groups_off: BTreeSet::new(),
         effects_dropped: BTreeSet::new(),
@@ -900,6 +993,13 @@ pub(crate) struct VersionReport {
     /// CONV-062 (Q-1836): the HUD windows left out, the controls mapped or turned off and the features turned off.
     #[serde(skip_serializing_if = "Option::is_none", flatten)]
     pub(crate) hud: Option<crate::profile::older_hud::HudReport>,
+    /// CONV-062 (Q-1948): per front-end screen, each role mapped onto the version's own control, with its path.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) screen_roles_mapped: BTreeMap<String, BTreeMap<String, String>>,
+    /// CONV-062 (Q-1948): per front-end screen, each role the version maps that the pinned engine does not declare,
+    /// with the path it waits to be written with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) screen_roles_waiting: BTreeMap<String, BTreeMap<String, String>>,
     /// CONV-062 (Q-1840): per front-end screen, each role turned off because no layout of the screen has its path.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) screen_roles_off: BTreeMap<String, BTreeSet<String>>,
