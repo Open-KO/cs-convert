@@ -307,10 +307,12 @@ pub(super) fn write(
     engine: &EngineTables,
     drop_ids: &BTreeSet<i32>,
 ) -> FormatResult<BTreeMap<String, String>> {
-    let names = [
-        ("mob", names(index, "data/mob_us.tbl", report)),
-        ("npc", names(index, "data/npc_us.tbl", report)),
-    ];
+    const NAME_TABLES: [(&str, &str); 2] = [("mob", "data/mob_us.tbl"), ("npc", "data/npc_us.tbl")];
+    let names = NAME_TABLES.map(|(prefix, source)| (prefix, names(index, source, report)));
+    // MAP-254 (Q-1962): a client with neither name table takes each template's name from its own server row.
+    let server_names = NAME_TABLES
+        .iter()
+        .all(|(_, source)| index.lookup(source).is_none());
     let looks = tables::client_keys(package, "looks")?;
     let stock_looks_table = stock_looks(index);
     let stock_looks: BTreeSet<u32> = stock_looks_table
@@ -393,15 +395,32 @@ pub(super) fn write(
                     format!("MAP-251 template {id}: reach_radius {computed} m clamped to {reach} m (Q-1561)"),
                 );
             }
-            let first = usize::from(kind >= 10);
-            let title = [first, 1 - first].into_iter().find_map(|i| {
-                names[i]
-                    .1
-                    .get(&sid)
-                    .map(|text| (format!("ko.{}.{sid}", names[i].0), text))
-            });
+            let title = if server_names {
+                // MAP-254 (Q-1962): the row's `strName`, trimmed, as the server source's encoding decoded it
+                // (SVD-102, SVD-143); `K_MONSTER` gives `ko.mob.<sSid>`, `K_NPC` gives `ko.npc.<sSid>`.
+                let text = super::companions::name(table, row);
+                let prefix = NAME_TABLES[usize::from(npc)].0;
+                (!text.is_empty()).then(|| (format!("ko.{prefix}.{sid}"), text))
+            } else {
+                let first = usize::from(kind >= 10);
+                [first, 1 - first].into_iter().find_map(|i| {
+                    names[i]
+                        .1
+                        .get(&sid)
+                        .map(|text| (format!("ko.{}.{sid}", names[i].0), text.as_str()))
+                })
+            };
             if let Some((key, _)) = &title {
                 template.insert("name".into(), key.clone().into());
+            } else if server_names {
+                report.row_warning(
+                    table,
+                    row,
+                    "strName",
+                    format!(
+                        "template {id} has no server name and the client has no name tables; output name is null (MAP-254, Q-1962)"
+                    ),
+                );
             } else {
                 report.row_warning(
                     table,
@@ -1061,6 +1080,15 @@ mod map_tests {
 
     /// `run` with `edit` changing the server export folder and the client before the run.
     fn run_with(hostility: NpcHostility, edit: impl FnOnce(&Path, &Client)) -> (Package, Report) {
+        run_with_name_tables(hostility, [true, true], edit)
+    }
+
+    /// `run_with`, the client holding the monster and the NPC name tables only as `name_tables` says.
+    fn run_with_name_tables(
+        hostility: NpcHostility,
+        name_tables: [bool; 2],
+        edit: impl FnOnce(&Path, &Client),
+    ) -> (Package, Report) {
         let server = tempfile::tempdir().unwrap();
         export(server.path());
         let client = Client::new();
@@ -1070,33 +1098,36 @@ mod map_tests {
             ServerExport::open(server.path(), None).unwrap(),
             hostility,
         );
-        client
-            .file(
+        if name_tables[0] {
+            client.file(
                 "Data/Mob_us.tbl",
                 names(&[
                     (500, "Synthetic mob"),
                     (501, "Synthetic idle"),
                     (7, "Synthetic seven"),
                 ]),
-            )
-            .file(
+            );
+        }
+        if name_tables[1] {
+            client.file(
                 "Data/Npc_us.tbl",
                 names(&[
                     (7, "Synthetic trader"),
                     (12, "Synthetic guard"),
                     (13, "Synthetic gate"),
                 ]),
-            )
-            .file(
-                "Data/Player_experience.tbl",
-                tbl(
-                    &[Column::U32, Column::U32],
-                    &[
-                        vec![Cell::U32(1), Cell::U32(60)],
-                        vec![Cell::U32(2), Cell::U32(200)],
-                    ],
-                ),
             );
+        }
+        client.file(
+            "Data/Player_experience.tbl",
+            tbl(
+                &[Column::U32, Column::U32],
+                &[
+                    vec![Cell::U32(1), Cell::U32(60)],
+                    vec![Cell::U32(2), Cell::U32(200)],
+                ],
+            ),
+        );
         crate::pipeline::run(
             &client.index(),
             &registry(),
@@ -1335,6 +1366,138 @@ mod map_tests {
         assert!(!strings(&row(&combats, 100_012)["flags"]).contains(&"ignore_players"));
         let templates = rows(&package, "npc_templates");
         assert_eq!(row(&templates, 100_007)["attackable"].as_bool(), Some(true));
+    }
+
+    /// Rewrites the export's `K_MONSTER` and `K_NPC` with a leading `strName` column holding `monsters` and `npcs`
+    /// (raw bytes, in row order) and declares its text `encoding`.
+    fn server_names(dir: &Path, encoding: &str, monsters: &[&[u8]], npcs: &[&[u8]]) {
+        let manifest = fs::read_to_string(dir.join("export.toml")).unwrap();
+        fs::write(
+            dir.join("export.toml"),
+            manifest.replace("encoding = \"utf-8\"", &format!("encoding = \"{encoding}\"")),
+        )
+        .unwrap();
+        for (table, names) in [("K_MONSTER", monsters), ("K_NPC", npcs)] {
+            let path = dir.join(format!("{table}.csv"));
+            let text = fs::read_to_string(&path).unwrap();
+            let mut lines = text.lines();
+            let mut bytes = format!("strName,{}\n", lines.next().unwrap()).into_bytes();
+            let rows: Vec<_> = lines.collect();
+            assert_eq!(rows.len(), names.len(), "{table}");
+            for (row, name) in rows.into_iter().zip(names) {
+                bytes.extend_from_slice(name);
+                bytes.push(b',');
+                bytes.extend_from_slice(row.as_bytes());
+                bytes.push(b'\n');
+            }
+            fs::write(path, bytes).unwrap();
+        }
+    }
+
+    fn reasons(report: &Report) -> Vec<String> {
+        let server = serde_json::to_value(report.server.as_ref().unwrap()).unwrap();
+        server["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["reason"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn name_strings(package: &Package) -> Vec<(String, String)> {
+        let source = &package
+            .asset(&"strings/en/ko.toml".parse().unwrap())
+            .unwrap()
+            .bytes;
+        let table: toml::Table = toml::from_slice(source).unwrap();
+        table
+            .iter()
+            .filter(|(key, _)| key.starts_with("ko.mob.") || key.starts_with("ko.npc."))
+            .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+            .collect()
+    }
+
+    /// MAP-254 (Q-1962): a client with neither name table takes each template's name from its own server row's
+    /// `strName`, trimmed at both ends and decoded in the export's encoding (here cp949): `K_MONSTER` rows give
+    /// `ko.mob.<sSid>`, `K_NPC` rows `ko.npc.<sSid>`, whatever the template type. An empty `strName` writes no
+    /// string, leaves `name` unset and is reported per id. Of duplicate rows, the kept row's name counts (SVD-115).
+    #[test]
+    fn map_254_q_1962_names_from_the_server_rows_without_client_name_tables() {
+        let (package, report) = run_with_name_tables(NpcHostility::Peaceful, [false, false], |dir, _| {
+            server_names(
+                dir,
+                "cp949",
+                &[
+                    b"Synthetic {x} beast   ",
+                    b"Dropped duplicate",
+                    b"",
+                    b"\xb0\xa1\xb3\xaa seven",
+                ],
+                &[b"  Synthetic seller", b"   ", b"Synthetic gate post"],
+            );
+        });
+        let templates = rows(&package, "npc_templates");
+        let name = |id| row(&templates, id).get("name").and_then(Value::as_str);
+        assert_eq!(name(500), Some("ko.mob.500"));
+        assert_eq!(name(7), Some("ko.mob.7"));
+        assert_eq!(name(100_007), Some("ko.npc.7"));
+        assert_eq!(name(100_013), Some("ko.npc.13"));
+        assert_eq!(name(501), None);
+        assert_eq!(name(100_012), None);
+        assert_eq!(
+            name_strings(&package),
+            [
+                ("ko.mob.500".into(), "Synthetic {{x}} beast".into()),
+                ("ko.mob.7".into(), "가나 seven".into()),
+                ("ko.npc.13".into(), "Synthetic gate post".into()),
+                ("ko.npc.7".into(), "Synthetic seller".into()),
+            ]
+        );
+        let reasons = reasons(&report);
+        let missing: Vec<_> = reasons
+            .iter()
+            .filter(|reason| reason.contains("no server name") || reason.contains("no client name"))
+            .collect();
+        assert_eq!(
+            missing,
+            [
+                "template 501 has no server name and the client has no name tables; output name is null (MAP-254, Q-1962)",
+                "template 100012 has no server name and the client has no name tables; output name is null (MAP-254, Q-1962)",
+            ]
+        );
+    }
+
+    /// MAP-254 (Q-1962): a client that has a name table keeps the client lookup (MAP-251), even with only one of the
+    /// two, and the server rows' `strName` stays unread (MAP-252).
+    #[test]
+    fn map_254_q_1962_a_client_with_a_name_table_keeps_it() {
+        let (package, report) = run_with_name_tables(NpcHostility::Peaceful, [true, false], |dir, _| {
+            server_names(
+                dir,
+                "utf-8",
+                &[b"Server beast", b"Server beast", b"Server idle", b"Server seven"],
+                &[b"Server seller", b"Server guard", b"Server gate"],
+            );
+        });
+        let templates = rows(&package, "npc_templates");
+        let name = |id| row(&templates, id).get("name").and_then(Value::as_str);
+        assert_eq!(name(500), Some("ko.mob.500"));
+        // Type 21 looks in the NPC table first, which the client lacks, then in the monster table (MAP-251).
+        assert_eq!(name(100_007), Some("ko.mob.7"));
+        assert_eq!(name(100_012), None);
+        assert_eq!(name(100_013), None);
+        assert_eq!(
+            name_strings(&package),
+            [
+                ("ko.mob.500".into(), "Synthetic mob".into()),
+                ("ko.mob.501".into(), "Synthetic idle".into()),
+                ("ko.mob.7".into(), "Synthetic seven".into()),
+            ]
+        );
+        let reasons = reasons(&report);
+        assert!(!reasons.iter().any(|reason| reason.contains("no server name")));
+        assert!(reasons.contains(&"template 100012 has no client name; output name is null".to_owned()));
+        assert!(reasons.contains(&"template 100013 has no client name; output name is null".to_owned()));
     }
 
     /// MAP-413, MAP-794 and MAP-828: shops from the client item tables and the templates' selling groups (the

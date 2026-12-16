@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **1.298 monster and NPC names.** The 1.298 client has no name tables for monsters and NPCs, so a 1.298 conversion
+  with server data now names each template from its server row's `strName`; monsters and NPCs show their names in
+  game. A template without a server name stays unnamed and is listed in the report. 1534 conversions are unchanged.
+
 ## 0.1.11
 
 - **Engine 0.1.11.** `cs-convert` is built against the Crescent Siege engine 0.1.11; pack and serve its packages with

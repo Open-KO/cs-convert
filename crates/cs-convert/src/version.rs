@@ -547,6 +547,28 @@ pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str,
     }
 }
 
+/// HUD-032 (Q-1961): the debug texts the 1.298 state bars (the HP bar's layouts, `ka_`/`el_statebar`) carry with no
+/// role: the version, the frame rate and the clock (two texts of that ID). No binding maps them, and the stock 1.298
+/// frame shows none of them, so they are written hidden (MAP-210, LAY-002).
+const KO1298_START_HIDDEN: &[(&str, &[&str])] = &[
+    (
+        "ka_statebar_us.uif",
+        &["Text_Version", "string_fps", "SystemTime"],
+    ),
+    (
+        "el_statebar_us.uif",
+        &["Text_Version", "string_fps", "SystemTime"],
+    ),
+];
+
+/// The layout controls (stock file name, control IDs) a version writes hidden besides MAP-210's.
+pub(crate) fn start_hidden(version: ClientVersion) -> &'static [(&'static str, &'static [&'static str])] {
+    match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => KO1298_START_HIDDEN,
+    }
+}
+
 /// CONV-062 (GST-059, Q-1948): the 1.298 login screen's server list is flat, one row window `server_{n}` per server,
 /// so a group's name is the row's text `List_Server`, not the row window, and its first world's load is the row's
 /// cumulative gauge, the images `1` to `12`. The evidence is in `docs/versions/ko1298.md`.

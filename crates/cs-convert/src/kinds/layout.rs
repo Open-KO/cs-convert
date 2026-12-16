@@ -148,7 +148,7 @@ impl Format for LayoutFormat {
         if source.rsplit('/').next() == Some("co_quest_edit_us.uif") {
             hide_prompt_cancel(&mut root);
         }
-        hide_never_drawn(source, &mut root);
+        hide_never_drawn(source, context.index.version(), &mut root);
         let mut layout = Layout {
             format: layout::FORMAT_VERSION,
             design_size: [1024, 768],
@@ -340,7 +340,7 @@ const START_HIDDEN: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn hide_never_drawn(source: &str, root: &mut LayoutNode) {
+fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: &mut LayoutNode) {
     fn hide(node: &mut LayoutNode, ids: &[&str]) {
         if ids.iter().any(|id| node.id.eq_ignore_ascii_case(id)) {
             node.hidden = true;
@@ -350,9 +350,10 @@ fn hide_never_drawn(source: &str, root: &mut LayoutNode) {
         }
     }
     let file = source.rsplit('/').next().unwrap_or(source);
-    if let Some((_, ids)) = START_HIDDEN
+    for (_, ids) in START_HIDDEN
         .iter()
-        .find(|(name, _)| file.eq_ignore_ascii_case(name))
+        .chain(crate::version::start_hidden(version))
+        .filter(|(name, _)| file.eq_ignore_ascii_case(name))
     {
         hide(root, ids);
     }
@@ -892,6 +893,7 @@ pub(crate) fn report_textures(context: &ConversionContext<'_>, package: &Package
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::version::ClientVersion;
 
     // TST-044 (Q-1396): MAP-210 starts the chat window's `img_edit2` hidden; other layouts keep it.
     #[test]
@@ -914,11 +916,11 @@ mod tests {
             root
         };
         let mut chat = tree();
-        hide_never_drawn("ui_us/co_chatting_box_us.uif", &mut chat);
+        hide_never_drawn("ui_us/co_chatting_box_us.uif", ClientVersion::Ko1534, &mut chat);
         assert!(!chat.children[0].hidden);
         assert!(chat.children[1].hidden);
         let mut other = tree();
-        hide_never_drawn("ui_us/co_chat_name_us.uif", &mut other);
+        hide_never_drawn("ui_us/co_chat_name_us.uif", ClientVersion::Ko1534, &mut other);
         assert!(!other.children[1].hidden);
     }
 
@@ -948,19 +950,71 @@ mod tests {
                 root
             };
             let mut root = tree();
-            hide_never_drawn(&format!("ui_us/{}", file.to_ascii_uppercase()), &mut root);
+            hide_never_drawn(
+                &format!("ui_us/{}", file.to_ascii_uppercase()),
+                ClientVersion::Ko1534,
+                &mut root,
+            );
             assert!(!root.children[0].hidden, "{file}");
             assert!(!root.children[1].hidden, "{file}");
             assert!(root.children[1].children.iter().all(|node| node.hidden), "{file}");
             total += root.children[1].children.len();
             let mut other = tree();
-            hide_never_drawn("ui_us/co_other_us.uif", &mut other);
+            hide_never_drawn("ui_us/co_other_us.uif", ClientVersion::Ko1534, &mut other);
             assert!(
                 other.children[1].children.iter().all(|node| !node.hidden),
                 "{file}"
             );
         }
         assert_eq!(total, 13);
+    }
+
+    /// HUD-032 (Q-1961): the debug texts of the 1.298 state bars (`Text_Version`, `string_fps` and both
+    /// `SystemTime` texts) are written hidden; the bars and the experience text are not. A 1534 conversion of a file of
+    /// the same name, and a 1.298 file of another name, hide nothing.
+    #[test]
+    fn hud_032_the_1298_debug_texts_are_hidden_q_1961() {
+        let text = |id: &str, top: i32| {
+            format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, {top}, 100, {}]\n\
+                 font = {{ role = \"ui\", size = 10.0 }}\n",
+                top + 10
+            )
+        };
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 340, 65]\n\
+             [[root.children]]\nid = \"Progress_ExpP\"\nkind = \"progress\"\nrect = [5, 5, 120, 18]\n",
+        );
+        for (index, id) in [
+            "Text_ExpP",
+            "Text_Version",
+            "string_fps",
+            "SystemTime",
+            "SystemTime",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            source.push_str(&text(id, 20 * index as i32));
+        }
+        let hidden = |file: &str, version| {
+            let mut root = layout::read(source.as_bytes()).unwrap().root;
+            hide_never_drawn(file, version, &mut root);
+            root.children
+                .iter()
+                .filter(|node| node.hidden)
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>()
+        };
+        for file in ["UI_US/Ka_StateBar_us.uif", "ui_us/el_statebar_us.uif"] {
+            assert_eq!(
+                hidden(file, ClientVersion::Ko1298),
+                ["Text_Version", "string_fps", "SystemTime", "SystemTime"],
+                "{file}"
+            );
+            assert!(hidden(file, ClientVersion::Ko1534).is_empty(), "{file}");
+        }
+        assert!(hidden("ui_us/ka_cmd_us.uif", ClientVersion::Ko1298).is_empty());
     }
 
     // MAP-120 (Q-1789): a button whose file lists its text before its state images gets the state images first, in

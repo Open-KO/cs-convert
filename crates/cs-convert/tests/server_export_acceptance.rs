@@ -1639,9 +1639,43 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     }
     // The converter publishes every reader finding with its original coordinates.
     let export = ko_formats::server_export::ServerExport::open(&server, None).unwrap();
-    // Missing names and looks, two weapons, seven zones and three NPC spells, including the outer-range cast. Line 8's
-    // template is kept although its weapon is absent from ITEM (SVD-113, Q-896), so it adds a name, a look and a
-    // client-weapon warning.
+    // Missing looks and names, two weapons, seven zones and three NPC spells, including the outer-range cast. Line 8's
+    // template is kept although its weapon is absent from ITEM (SVD-113, Q-896), so it adds a look and a
+    // client-weapon warning. This client has no name tables, so each template is named from its server row's
+    // `strName` (MAP-254, Q-1962): the four kept monsters are named, and the two NPCs, whose table has no `strName`
+    // column, are reported.
+    let name_findings: Vec<_> = findings
+        .iter()
+        .filter(|finding| {
+            finding["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("no server name") || reason.contains("no client name"))
+        })
+        .map(|finding| {
+            (
+                finding["file"].as_str().unwrap(),
+                finding["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        name_findings,
+        [
+            (
+                "K_NPC.csv",
+                "template 100009 has no server name and the client has no name tables; output name is null (MAP-254, Q-1962)"
+            ),
+            (
+                "K_NPC.csv",
+                "template 100011 has no server name and the client has no name tables; output name is null (MAP-254, Q-1962)"
+            ),
+        ]
+    );
+    let strings = fs::read_to_string(out.join("ko1534.base/strings/en/ko.toml")).unwrap();
+    let strings: Table = toml::from_str(&strings).unwrap();
+    assert_eq!(strings["ko.mob.9"].as_str(), Some("한글"));
+    assert_eq!(strings["ko.mob.19"].as_str(), Some("unknown"));
+    assert!(!strings.contains_key("ko.npc.9"));
     assert!(findings.contains(
         &json!({"file":"K_MONSTER.csv", "line":8, "column":"iWeapon1", "severity":"warning",
         "reason":"weapon is absent from ITEM; template and weapon number kept"})
@@ -1709,7 +1743,8 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     assert_eq!(
         findings.len(),
         export.findings.len()
-            + 12
+            + 6
+            + name_findings.len()
             + 2
             + 7
             + 3

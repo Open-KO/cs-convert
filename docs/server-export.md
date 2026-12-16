@@ -300,7 +300,7 @@ its combat values.
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
-| `strName` | text | empty | Read, not converted. Names come from the client. |
+| `strName` | text | empty | The template's name when the client has no monster or NPC name tables (the 1.298 client), trimmed; otherwise not converted, and names come from the client. |
 | `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
 | `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
 | `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |
@@ -356,7 +356,7 @@ NPC templates, with the same columns as `K_MONSTER`. Spawns refer to them with `
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
-| `strName` | text | empty | Read, not converted. Names come from the client. |
+| `strName` | text | empty | The template's name when the client has no monster or NPC name tables (the 1.298 client), trimmed; otherwise not converted, and names come from the client. |
 | `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
 | `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
 | `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |

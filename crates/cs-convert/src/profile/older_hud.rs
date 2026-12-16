@@ -187,6 +187,16 @@ const KO1298_CONTROLS: &[Control] = &[
     ("treasury", Ids::World, "str_in", ""),
 ];
 
+/// CONV-062 (HUD-032, Q-1961): controls the 1.298 status bar holds for roles the 1534 bindings give only the task
+/// bar: the experience bar, its percent text and the bar of the progress inside the current tenth of the level, each
+/// mapped onto the HP bar's control of that role. Each is written only when the engine the converter is built
+/// against binds the role in that window (`hud_role_declared`); until then it is listed as waiting with its control.
+const KO1298_HELD: &[Control] = &[
+    ("hp_bar", Ids::Hud, "progress_exp", "Progress_ExpP"),
+    ("hp_bar", Ids::Hud, "str_exp", "Text_ExpP"),
+    ("hp_bar", Ids::Hud, "progress_exp_tenth", "Progress_ExpC"),
+];
+
 /// Windows the 1.298 client has whose 1534 feature cannot run on its layout, each turned off by leaving the window
 /// out: the party board (the 1.298 board has neither the row buttons nor the filter lists).
 const KO1298_FEATURES_OFF: &[&str] = &["party_board"];
@@ -273,6 +283,7 @@ const KO1298_INERT: &[(&str, &str, &str)] = &[
 /// The HUD changes of one version.
 pub(crate) struct VersionHud {
     controls: &'static [Control],
+    held: &'static [Control],
     features_off: &'static [&'static str],
     clan_tab: Option<ClanTab>,
     weak: &'static [(&'static str, &'static str, &'static str)],
@@ -287,6 +298,7 @@ impl VersionHud {
             ClientVersion::Ko1534 => None,
             ClientVersion::Ko1298 => Some(Self {
                 controls: KO1298_CONTROLS,
+                held: KO1298_HELD,
                 features_off: KO1298_FEATURES_OFF,
                 clan_tab: Some(KO1298_CLAN_TAB),
                 weak: KO1298_WEAK,
@@ -313,6 +325,10 @@ pub(crate) struct HudReport {
     /// Per window, each 1534 control mapped onto the version's control.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) controls_mapped: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, each control the version maps onto a role the pinned engine does not bind in that window, with the
+    /// version's control it waits to be mapped onto (Q-1961).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls_waiting: BTreeMap<String, BTreeMap<String, String>>,
     /// Per window, the mappings of `controls_mapped` that are weak, each with its evidence.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) controls_weak: BTreeMap<String, BTreeMap<String, String>>,
@@ -336,6 +352,15 @@ pub(crate) struct HudReport {
 
 /// Applies the version's HUD changes to the written package, once every profile file is written.
 pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<()> {
+    apply_with(package, report, hud_role_declared)
+}
+
+/// `apply`, with `declared` telling whether the engine binds a role in a window (`hud_role_declared`).
+fn apply_with(
+    package: &mut Package,
+    report: &mut Report,
+    declared: impl Fn(&str, &str) -> FormatResult<bool>,
+) -> FormatResult<()> {
     let Some(version) = report.versions.as_ref().map(|versions| versions.client) else {
         return Ok(());
     };
@@ -397,6 +422,30 @@ pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<
                 .or_default()
                 .insert(control.to_owned(), to.to_owned());
         }
+    }
+    // HUD-032 (Q-1961): a role the pinned engine does not bind in the window is not written; it waits.
+    for &(window, ids, control, to) in hud.held {
+        if !present.contains(window) {
+            continue;
+        }
+        if !declared(window, control)? {
+            changes
+                .controls_waiting
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned(), to.to_owned());
+            continue;
+        }
+        let (file, path) = ids.location(window);
+        let Some(doc) = files.get(package, file)? else {
+            continue;
+        };
+        table_at(doc, &path).insert(control.to_owned(), Value::String(to.to_owned()));
+        changes
+            .controls_mapped
+            .entry(window.to_owned())
+            .or_default()
+            .insert(control.to_owned(), to.to_owned());
     }
     for &(window, control, evidence) in hud.weak {
         if changes
@@ -523,6 +572,17 @@ pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<
             );
         }
     }
+    for (window, controls) in &changes.controls_waiting {
+        for (control, to) in controls {
+            warn(
+                report,
+                cs_formats::layout::registry::ASSET_ID,
+                format!(
+                    "the {version} {window} window's {to} waits for an engine that binds the role {control}; it is not mapped yet"
+                ),
+            );
+        }
+    }
     for entry in &changes.settings_off {
         warn(
             report,
@@ -541,6 +601,32 @@ pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<
         versions.hud = Some(changes);
     }
     Ok(())
+}
+
+/// Whether the engine the converter is built against binds the role `control` in the HUD window `window` (HUD-001,
+/// HUD-007): the window's binding list, expanded under the default profile, names it.
+fn hud_role_declared(window: &str, control: &str) -> FormatResult<bool> {
+    let manifest = format!(
+        "name = 'hud_roles'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = []",
+        cs_profile::PROFILE_API
+    );
+    let source = cs_profile::MemorySource::new().with(cs_profile::MANIFEST_ID, manifest.into_bytes());
+    let profile = cs_profile::Profile::load(
+        &source,
+        &cs_profile::engine::profile_schema()?,
+        &cs_profile::engine::engine_tables()?,
+    )
+    .map_err(|error| format!("CONV-062: the default profile does not load: {error:?}"))?;
+    let root = cs_formats::layout::read(
+        "format = 1\ndesign_size = [1, 1]\n[root]\nkind = \"window\"\nrect = [0, 0, 1, 1]\n".as_bytes(),
+    )?
+    .root;
+    Ok(
+        cs_profile::engine::ui_bindings::expand(&profile, window, 1, &root, &BTreeMap::new())
+            .bindings
+            .iter()
+            .any(|binding| binding.path.eq_ignore_ascii_case(control)),
+    )
 }
 
 /// The roots of every layout the registry gives `window`.
@@ -1732,5 +1818,96 @@ rect = [-20, -2, 256, 250]
         ] {
             assert!(off.contains(entry), "{entry}");
         }
+    }
+
+    /// The fixture package whose HP bar is a 1.298-shaped status bar holding the experience controls of HUD-032
+    /// (Q-1961): the bar, its percent text and the tenth bar.
+    fn package_with_exp_bar() -> Package {
+        let mut package = package_with_state_bar();
+        let mut bar = layout(&package, "ui_us/fixture_state.cslayout");
+        let extra = cs_formats::layout::read(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 340, 65]\n\
+             [[root.children]]\nid = \"Progress_ExpP\"\nkind = \"progress\"\nrect = [10, 30, 200, 36]\n\
+             [[root.children]]\nid = \"Text_ExpP\"\nkind = \"text\"\nrect = [10, 37, 200, 50]\n\
+             font = { role = \"ui\", size = 8.0 }\n\
+             [[root.children]]\nid = \"Progress_ExpC\"\nkind = \"progress\"\nrect = [10, 52, 200, 56]\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        bar.root.children.extend(extra.root.children);
+        package
+            .replace(
+                ValidatedAsset::new(Asset {
+                    id: "ui_us/fixture_state.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&bar).unwrap().into_bytes(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        package
+    }
+
+    /// The HUD-032 roles of the 1.298 status bar and the controls they are mapped onto (Q-1961).
+    const EXP_ROLES: [(&str, &str); 3] = [
+        ("progress_exp", "Progress_ExpP"),
+        ("str_exp", "Text_ExpP"),
+        ("progress_exp_tenth", "Progress_ExpC"),
+    ];
+
+    /// CONV-062 (HUD-032, Q-1961): the 1.298 status bar's experience controls are mapped onto the HP bar's roles
+    /// `progress_exp`, `str_exp` and `progress_exp_tenth` when the engine binds those roles in `hp_bar`, and listed in
+    /// `controls_mapped`; when it does not, nothing is written and each is listed as waiting with its control. A 1534
+    /// client gets neither. The pinned engine's answer comes from its own binding list: it binds `Progress_HP` in
+    /// `hp_bar` and `progress_exp` in `task_bar`, and no made-up role.
+    #[test]
+    fn hud_032_the_1298_exp_roles_wait_for_an_engine_that_binds_them_q_1961() {
+        assert!(hud_role_declared("hp_bar", "Progress_HP").unwrap());
+        assert!(hud_role_declared("task_bar", "progress_exp").unwrap());
+        assert!(!hud_role_declared("hp_bar", "fixture_role").unwrap());
+
+        for declared in [true, false] {
+            let mut package = package_with_exp_bar();
+            let mut report = report(Some(ClientVersion::Ko1298));
+            apply_with(&mut package, &mut report, |window, control| {
+                assert_eq!(window, "hp_bar");
+                assert!(EXP_ROLES.iter().any(|(role, _)| *role == control), "{control}");
+                Ok(declared)
+            })
+            .unwrap();
+            let hud = doc(&package, "profile/hud.toml");
+            let ids = hud["windows"]["hp_bar"]["ids"].as_table().unwrap();
+            let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+            for (role, control) in EXP_ROLES {
+                if declared {
+                    assert_eq!(ids[role].as_str(), Some(control), "{role}");
+                    assert_eq!(hud_report.controls_mapped["hp_bar"][role], control);
+                } else {
+                    assert!(ids.get(role).is_none(), "{role}");
+                    assert!(
+                        hud_report
+                            .controls_mapped
+                            .get("hp_bar")
+                            .is_none_or(|mapped| !mapped.contains_key(role))
+                    );
+                    assert_eq!(hud_report.controls_waiting["hp_bar"][role], control);
+                }
+            }
+            if declared {
+                assert!(hud_report.controls_waiting.is_empty());
+            }
+            // The task bar's own experience roles stay turned off: the 1.298 command bar has none.
+            assert_eq!(
+                hud["windows"]["task_bar"]["ids"]["progress_exp"].as_str(),
+                Some("")
+            );
+        }
+
+        let mut package = package_with_exp_bar();
+        let before = bytes(&package);
+        let mut report = report(Some(ClientVersion::Ko1534));
+        apply_with(&mut package, &mut report, |_, _| Ok(true)).unwrap();
+        assert_eq!(bytes(&package), before);
     }
 }
