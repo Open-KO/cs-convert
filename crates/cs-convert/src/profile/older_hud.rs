@@ -746,7 +746,9 @@ fn split_group(
             max_y = max_y.max(b);
         }
         node.rect = [-min_x, -min_y, -min_x + right - left, -min_y + bottom - top];
-        // Anchored below the parent (LAY-041 `bottom-left`), so the parent's height comes off y.
+        // Anchored below the parent (LAY-041 `bottom-left`), so the parent's height comes off y. The x is the group's
+        // place in the parent and the new root starts at x 0, so with the parent keeping its own x (MAP-126) the
+        // window keeps the group's x and takes nothing more.
         let [_, root_top, _, root_bottom] = parent_layout.root.rect;
         let offset = [left + min_x, top + min_y - (root_bottom - root_top)];
         let mut root = parent_layout.root.clone();

@@ -459,6 +459,7 @@ fn flag_areas(
         return Ok(0);
     };
     let header = Zone::from_slice(&asset.bytes)?.header;
+    let group = minimap_war_group()?;
     for source in ui
         .rows
         .iter()
@@ -474,49 +475,69 @@ fn flag_areas(
             continue;
         };
         let layout = layout::read(&asset.bytes)?;
-        let Some(map) = layout.root.find_path(["Group_MiniMap", "Group_WarMap"]) else {
+        let Some(map) = layout.root.find_path(group.split('/')) else {
             continue;
         };
-        let (Some(image), Some(flags)) = (map.find_child("Img_WarMap"), map.find_child("flagbase")) else {
+        let Some(mapped) = map_flag_areas(map, [header.map_min, header.map_max], objectives) else {
             continue;
         };
-        let [left, top, right, bottom] = image.rect;
-        let (width, height) = (
-            f64::from(right) - f64::from(left),
-            f64::from(bottom) - f64::from(top),
-        );
-        if width <= 0.0 || height <= 0.0 {
-            continue;
-        }
-        let mut mapped = 0;
-        for (n, row) in objectives.iter_mut().take(7).enumerate() {
-            let Some(area) = flags.find_child(&format!("a{n:02}")) else {
-                continue;
-            };
-            let area = area
-                .rect
-                .into_iter()
-                .enumerate()
-                .map(|(i, pixel)| {
-                    let (origin, reference, size) = if i % 2 == 0 {
-                        (flags.rect[0], left, width)
-                    } else {
-                        (flags.rect[1], top, height)
-                    };
-                    let fraction = ((f64::from(pixel) + f64::from(origin) - f64::from(reference)) / size)
-                        .clamp(0.0, 1.0);
-                    let axis = i % 2;
-                    (f64::from(header.map_min[axis])
-                        + fraction * (f64::from(header.map_max[axis]) - f64::from(header.map_min[axis])))
-                    .into()
-                })
-                .collect();
-            row.insert("area".into(), Value::Array(area));
-            mapped += 1;
-        }
         return Ok(mapped);
     }
     Ok(0)
+}
+
+/// MAP-639 (Q-1917): the minimap war row's `group`, the control whose `a{n:02}` children the flags are placed over.
+fn minimap_war_group() -> FormatResult<String> {
+    let profile: Table = toml::from_str(WAR_UI)?;
+    profile["wkc"]["war_map"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("window").and_then(Value::as_str) == Some("minimap"))
+        .and_then(|row| row.get("group").and_then(Value::as_str))
+        .map(str::to_owned)
+        .ok_or_else(|| "MAP-639: the minimap war row has no group".into())
+}
+
+/// MAP-634 (Q-1917): the world `area` of flags 0–6 from the minimap's war group, whose `a00`–`a06` children are
+/// authored over its `Img_WarMap` child (siblings, so their rectangles share the group's origin), mapped onto the
+/// zone's `map_min`–`map_max` (`[min, max]`, each `[x, z]`). The number of flags given an area; `None` when the group
+/// has no usable `Img_WarMap`.
+fn map_flag_areas(
+    map: &cs_formats::layout::LayoutNode,
+    [map_min, map_max]: [[f32; 2]; 2],
+    objectives: &mut [Table],
+) -> Option<usize> {
+    let image = map.find_child("Img_WarMap")?;
+    let [left, top, right, bottom] = image.rect;
+    let (width, height) = (
+        f64::from(right) - f64::from(left),
+        f64::from(bottom) - f64::from(top),
+    );
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let mut mapped = 0;
+    for (n, row) in objectives.iter_mut().take(7).enumerate() {
+        let Some(area) = map.find_child(&format!("a{n:02}")) else {
+            continue;
+        };
+        let area = area
+            .rect
+            .into_iter()
+            .enumerate()
+            .map(|(i, pixel)| {
+                let (reference, size) = if i % 2 == 0 { (left, width) } else { (top, height) };
+                let fraction = ((f64::from(pixel) - f64::from(reference)) / size).clamp(0.0, 1.0);
+                let axis = i % 2;
+                (f64::from(map_min[axis]) + fraction * (f64::from(map_max[axis]) - f64::from(map_min[axis])))
+                    .into()
+            })
+            .collect();
+        row.insert("area".into(), Value::Array(area));
+        mapped += 1;
+    }
+    Some(mapped)
 }
 
 pub(super) fn write(
@@ -1523,6 +1544,7 @@ fn write_war_ui(package: &mut Package) -> FormatResult<()> {
         map["window"] = window.into();
         maps.push(map);
     }
+    war_map_show(package, maps)?;
     let mut pictures = Table::new();
     for stadium in 1..=5 {
         let id = Target::Texture.asset_id(&format!("ui/stadium_{stadium:02}.dxt"))?;
@@ -1552,6 +1574,131 @@ box = true
         Role::Client,
         &status,
     )
+}
+
+/// MAP-639 (Q-1913): WKC-021 shows each control its row's `show` names (a `/` path of control IDs from the window
+/// root) and only that control, and a control draws only while every control above it is shown. So every row's
+/// `show` keeps its own entries and gains, in order, each hidden control on the path to its `full_view`, `group`,
+/// `toggle`, `totals` and `scores` controls, in every converted layout the window registry gives the row's window
+/// (each nation's, and each `by_width` variant); the window root is never listed. The client shows the `totals`,
+/// `scores` and minimap `full_view` controls themselves; a hidden `toggle` (a button nobody could press) or `group` is
+/// listed itself. An entry is added once, compared as the client compares IDs. Without a registry the rows stay.
+fn war_map_show(package: &Package, maps: &mut [Value]) -> FormatResult<()> {
+    let Some(registry) = package.asset(&cs_formats::layout::registry::ASSET_ID.parse()?) else {
+        return Ok(());
+    };
+    let registry: Table = toml::from_slice(&registry.bytes)?;
+    for map in maps.iter_mut().filter_map(Value::as_table_mut) {
+        let window = map.get("window").and_then(Value::as_str).unwrap_or_default();
+        let roots = window_layouts(package, registry.get(window))?;
+        let path = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_owned);
+        let nations = |key: &str| -> Vec<String> {
+            map.get(key)
+                .and_then(Value::as_table)
+                .into_iter()
+                .flat_map(Table::values)
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        let controls: Vec<(String, bool)> = path("full_view")
+            .map(|path| (path, window != "minimap"))
+            .into_iter()
+            .chain(path("group").map(|path| (path, true)))
+            .chain(path("toggle").map(|path| (path, true)))
+            .chain(nations("totals").into_iter().map(|path| (path, false)))
+            .chain(nations("scores").into_iter().map(|path| (path, false)))
+            .collect();
+        let mut show: Vec<String> = map
+            .get("show")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let before = show.len();
+        for root in &roots {
+            for (control, itself) in &controls {
+                for hidden in hidden_on_path(root, control, *itself) {
+                    if !show.iter().any(|name| same_path(name, &hidden)) {
+                        show.push(hidden);
+                    }
+                }
+            }
+        }
+        if show.len() > before {
+            map.insert(
+                "show".into(),
+                Value::Array(show.into_iter().map(Value::String).collect()),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The root of every converted layout a window registry entry names: its `layout` (one, or one per nation) and its
+/// `place.by_width` variants.
+fn window_layouts(
+    package: &Package,
+    entry: Option<&Value>,
+) -> FormatResult<Vec<cs_formats::layout::LayoutNode>> {
+    let Some(entry) = entry else {
+        return Ok(Vec::new());
+    };
+    let named = |value: Option<&Value>| -> Vec<String> {
+        match value {
+            Some(Value::String(id)) => vec![id.clone()],
+            Some(Value::Table(nations)) => nations
+                .values()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut ids = named(entry.get("layout"));
+    for variant in entry
+        .get("place")
+        .and_then(|place| place.get("by_width"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        ids.extend(named(variant.get("layout")));
+    }
+    let mut roots = Vec::new();
+    for id in ids {
+        if let Some(asset) = package.asset(&id.parse()?) {
+            roots.push(cs_formats::layout::read(&asset.bytes)?.root);
+        }
+    }
+    Ok(roots)
+}
+
+/// The hidden controls on the way from `root` to the control at `path`, outermost first, each as the path of the
+/// IDs `path` names; the control itself counts when `itself`. Nothing when the path does not resolve.
+fn hidden_on_path(root: &cs_formats::layout::LayoutNode, path: &str, itself: bool) -> Vec<String> {
+    let ids: Vec<&str> = path.split('/').collect();
+    let mut node = root;
+    let mut hidden = Vec::new();
+    for (depth, id) in ids.iter().enumerate() {
+        let Some(child) = node.find_child(id) else {
+            return Vec::new();
+        };
+        let last = depth + 1 == ids.len();
+        if child.hidden && (itself || !last) {
+            hidden.push(ids[..=depth].join("/"));
+        }
+        node = child;
+    }
+    hidden
+}
+
+/// Whether two control paths name the same control, as the client compares IDs (ASCII case ignored, other text
+/// lower-cased).
+fn same_path(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 fn ui_text_ids() -> impl Iterator<Item = u32> {
@@ -1772,6 +1919,386 @@ mod tests {
             (96, "castle_rate_message"),
         ] {
             assert_eq!(window_name(column), Some(name));
+        }
+    }
+
+    /// A synthetic layout written and read back through the pinned layout format. `nodes` are `(path, hidden)` in
+    /// depth-first order, each parent before its children.
+    fn layout_asset(id: &str, root_hidden: bool, nodes: &[(&str, bool)]) -> ValidatedAsset {
+        let mut text = format!(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 200, 200]\nhidden = {root_hidden}\n"
+        );
+        for (path, hidden) in nodes {
+            let depth = path.split('/').count();
+            let id = path.rsplit('/').next().unwrap();
+            text += &format!(
+                "[[root{}]]\nid = \"{id}\"\nkind = \"window\"\nrect = [0, 0, 10, 10]\nhidden = {hidden}\n",
+                ".children".repeat(depth)
+            );
+        }
+        let layout = cs_formats::layout::read(text.as_bytes()).unwrap();
+        ValidatedAsset::new(crate::asset::Asset {
+            id: id.parse().unwrap(),
+            kind: AssetKind::Layout,
+            role: Role::Client,
+            bytes: cs_formats::layout::write(&layout).unwrap().into_bytes(),
+        })
+        .unwrap()
+    }
+
+    fn package_with(registry: &str, layouts: Vec<ValidatedAsset>) -> Package {
+        let mut package = Package::default();
+        let registry: Table = toml::from_str(registry).unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        package.add(layouts).unwrap();
+        package
+    }
+
+    fn show(row: &Value) -> Vec<&str> {
+        row["show"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect()
+    }
+
+    /// A minimap whose two nation layouts hide controls on the way to a row's named controls.
+    fn hidden_minimap() -> Package {
+        let nodes = |flags_hidden| {
+            vec![
+                ("G1", false),
+                ("G1/G2", true),
+                ("G1/G2/View", true),
+                ("G1/G2/flags", flags_hidden),
+                ("Box", false),
+                ("Box/Toggle", true),
+                ("Totals", true),
+                ("Totals/one", true),
+                ("Totals/two", false),
+                ("Inner", true),
+                ("Inner/Deep", true),
+                ("Inner/Deep/score", false),
+            ]
+        };
+        package_with(
+            "[minimap.layout]\n1 = \"ui_us/fixture_mini_1.cslayout\"\n2 = \"ui_us/fixture_mini_2.cslayout\"\n",
+            vec![
+                layout_asset("ui_us/fixture_mini_1.cslayout", true, &nodes(false)),
+                layout_asset("ui_us/fixture_mini_2.cslayout", true, &nodes(true)),
+            ],
+        )
+    }
+
+    fn hidden_row(show: &str) -> Value {
+        Value::Table(
+            toml::from_str(&format!(
+                r#"
+window = "minimap"
+full_view = "G1/G2/View"
+group = "G1/G2/flags"
+toggle = "Box/Toggle"
+totals = {{ 1 = "Totals/one", 2 = "Totals/two" }}
+scores = {{ 1 = "Inner/Deep/score" }}
+{show}
+"#
+            ))
+            .unwrap(),
+        )
+    }
+
+    /// MAP-639 (Q-1913): a row's `show` gains every hidden control on the way to its `full_view`, `group`, `toggle`,
+    /// `totals` and `scores` controls in each of its window's layouts (here the second nation's hides the group
+    /// itself), the hidden toggle itself, and never a visible control, the window root or a control the client shows
+    /// itself (the minimap's `full_view`, `totals`, `scores`).
+    #[test]
+    fn map_639_show_lists_every_hidden_ancestor_q_1913() {
+        let package = hidden_minimap();
+        let mut maps = vec![hidden_row("")];
+        war_map_show(&package, &mut maps).unwrap();
+        assert_eq!(
+            show(&maps[0]),
+            [
+                "G1/G2",
+                "Box/Toggle",
+                "Totals",
+                "Inner",
+                "Inner/Deep",
+                "G1/G2/flags"
+            ]
+        );
+        // The same row in a window with no layout, or a package with no registry, is left as it is.
+        let mut maps = vec![hidden_row("")];
+        maps[0]["window"] = "world_map".into();
+        war_map_show(&package, &mut maps).unwrap();
+        assert!(maps[0].get("show").is_none());
+        let mut maps = vec![hidden_row("")];
+        war_map_show(&Package::default(), &mut maps).unwrap();
+        assert!(maps[0].get("show").is_none());
+    }
+
+    /// MAP-639 (Q-1913): a row's own `show` entries stay first and in order; a hidden control already listed (IDs
+    /// compared as the client compares them) is not added again, and a second pass changes nothing.
+    #[test]
+    fn map_639_show_keeps_its_entries_once_q_1913() {
+        let package = hidden_minimap();
+        let mut maps = vec![hidden_row(r#"show = ["kept", "g1/G2", "TOTALS"]"#)];
+        war_map_show(&package, &mut maps).unwrap();
+        let expected = [
+            "kept",
+            "g1/G2",
+            "TOTALS",
+            "Box/Toggle",
+            "Inner",
+            "Inner/Deep",
+            "G1/G2/flags",
+        ];
+        assert_eq!(show(&maps[0]), expected);
+        war_map_show(&package, &mut maps).unwrap();
+        assert_eq!(show(&maps[0]), expected);
+    }
+
+    /// MAP-639 (Q-1913): the minimap row's `show` is the settled list, with or without converted layouts shaped as
+    /// the stock minimap (its war group, totals group and toggle hidden); the world-map row is checked against every
+    /// `by_width` layout of its window and each copy against its own window's layout.
+    #[test]
+    fn map_639_minimap_show_is_the_settled_list_q_1913() {
+        let settled = ["Group_MiniMap/Group_WarMap", "Group_Toggle", "Btn_WarMap"];
+        let minimap = [
+            ("Group_MiniMap", false),
+            ("Group_MiniMap/Group_WarMap", true),
+            ("Group_MiniMap/Group_WarMap/Img_WarMap", false),
+            ("Group_MiniMap/Group_WarMap/flagbase", false),
+            ("Group_MiniMap/Group_WarMap/a00", false),
+            ("Group_Toggle", true),
+            ("Group_Toggle/karu_score", false),
+            ("Group_Toggle/elmo_score", false),
+            ("Btn_WarMap", true),
+        ];
+        let world = |luna_hidden| {
+            vec![
+                ("Group_luna_D", luna_hidden),
+                ("Group_luna_D/flagbase", false),
+                ("Group_luna_D/scoreboard", false),
+                ("Group_luna_D/scoreboard/karuscore", false),
+                ("Group_luna_D/scoreboard/elmoscore", false),
+                ("Group_luna_D/flagboard", false),
+                ("Group_luna_D/flagboard/karuflag", false),
+                ("Group_luna_D/flagboard/elmoflag", false),
+            ]
+        };
+        let registry = r#"
+[minimap.layout]
+1 = "ui_us/fixture_minimap.cslayout"
+2 = "ui_us/fixture_minimap.cslayout"
+[world_map.layout]
+1 = "ui_us/fixture_map.cslayout"
+[[world_map.place.by_width]]
+min_width = 0
+layout = "ui_us/fixture_map.cslayout"
+[[world_map.place.by_width]]
+min_width = 1280
+layout = "ui_us/fixture_map_1280.cslayout"
+[world_map_1280.layout]
+1 = "ui_us/fixture_map_1280.cslayout"
+[world_map_1600.layout]
+1 = "ui_us/fixture_map_1600.cslayout"
+"#;
+        let layouts = vec![
+            layout_asset("ui_us/fixture_minimap.cslayout", false, &minimap),
+            layout_asset("ui_us/fixture_map.cslayout", false, &world(false)),
+            layout_asset("ui_us/fixture_map_1280.cslayout", false, &world(true)),
+            layout_asset("ui_us/fixture_map_1600.cslayout", false, &world(false)),
+        ];
+        let stock_world: Vec<String> = ["flagbase", "scoreboard", "flagboard"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((0..14).map(|n| format!("s{n:02}")))
+            .map(|name| format!("Group_luna_D/{name}"))
+            .collect();
+        for package in [Package::default(), package_with(registry, layouts)] {
+            let with_layouts = package
+                .asset(&"profile/ui/windows.toml".parse().unwrap())
+                .is_some();
+            let mut package = package;
+            write_war_ui(&mut package).unwrap();
+            let wkc: Table =
+                toml::from_slice(&package.asset(&"profile/wkc.toml".parse().unwrap()).unwrap().bytes)
+                    .unwrap();
+            let maps = wkc["wkc"]["war_map"].as_array().unwrap();
+            let windows: Vec<_> = maps.iter().map(|map| map["window"].as_str().unwrap()).collect();
+            assert_eq!(
+                windows,
+                ["world_map", "minimap", "world_map_1280", "world_map_1600"]
+            );
+            assert_eq!(show(&maps[1]), settled);
+            for (map, luna) in maps.iter().zip([true, false, true, false]) {
+                if map["window"].as_str() == Some("minimap") {
+                    continue;
+                }
+                let mut expected = stock_world.clone();
+                if with_layouts && luna {
+                    expected.push("Group_luna_D".into());
+                }
+                assert_eq!(show(map), expected, "{}", map["window"]);
+            }
+        }
+    }
+
+    /// The `wkc.war_map` rows `write_war_ui` writes into `package`.
+    fn written_war_maps(package: &mut Package) -> Vec<Value> {
+        write_war_ui(package).unwrap();
+        let wkc: Table =
+            toml::from_slice(&package.asset(&"profile/wkc.toml".parse().unwrap()).unwrap().bytes).unwrap();
+        wkc["wkc"]["war_map"].as_array().unwrap().clone()
+    }
+
+    /// Every control path a row names in `keys` (a string, a nation table or a list).
+    fn row_paths<'a>(row: &'a Value, keys: &[&str]) -> Vec<&'a str> {
+        keys.iter()
+            .filter_map(|key| row.get(key))
+            .flat_map(|value| match value {
+                Value::String(path) => vec![path.as_str()],
+                Value::Table(nations) => nations.values().filter_map(Value::as_str).collect(),
+                Value::Array(paths) => paths.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// MAP-639 (Q-1916): in a full-screen map layout shaped as the stock one (the flag group, the score and flag
+    /// boards and the fourteen `sNN` controls all under `Group_luna_D`, nothing of them at the root), every `group`,
+    /// `totals`, `scores` and `show` path of the world-map row and of both copies resolves, each under `Group_luna_D`,
+    /// and the client-filled totals and scores name the boards' controls.
+    #[test]
+    fn map_639_world_map_paths_resolve_under_group_luna_d_q_1916() {
+        let mut nodes = vec![
+            ("Group_luna_D", false),
+            ("Group_luna_D/flagbase", false),
+            ("Group_luna_D/scoreboard", false),
+            ("Group_luna_D/scoreboard/karuscore", false),
+            ("Group_luna_D/scoreboard/elmoscore", false),
+            ("Group_luna_D/flagboard", false),
+            ("Group_luna_D/flagboard/karuflag", false),
+            ("Group_luna_D/flagboard/elmoflag", false),
+        ];
+        let stars: Vec<String> = (0..14).map(|n| format!("Group_luna_D/s{n:02}")).collect();
+        nodes.extend(stars.iter().map(|path| (path.as_str(), false)));
+        let registry = r#"
+[world_map.layout]
+1 = "ui_us/fixture_luna.cslayout"
+[world_map_1280.layout]
+1 = "ui_us/fixture_luna.cslayout"
+[world_map_1600.layout]
+1 = "ui_us/fixture_luna.cslayout"
+"#;
+        let layout = layout_asset("ui_us/fixture_luna.cslayout", false, &nodes);
+        let mut package = package_with(registry, vec![layout]);
+        let asset = package
+            .asset(&"ui_us/fixture_luna.cslayout".parse().unwrap())
+            .unwrap();
+        let root = cs_formats::layout::read(&asset.bytes).unwrap().root;
+        let maps = written_war_maps(&mut package);
+        let world: Vec<&Value> = maps
+            .iter()
+            .filter(|map| map["window"].as_str() != Some("minimap"))
+            .collect();
+        assert_eq!(world.len(), 3);
+        for map in world {
+            let window = map["window"].as_str().unwrap();
+            let paths = row_paths(map, &["group", "totals", "scores", "show"]);
+            assert_eq!(paths.len(), 1 + 2 + 2 + 17, "{window}");
+            for path in paths {
+                assert!(path.starts_with("Group_luna_D/"), "{window} {path}");
+                assert!(
+                    root.find_path(path.split('/')).is_some(),
+                    "{window} {path} does not resolve"
+                );
+            }
+            assert_eq!(
+                row_paths(map, &["totals"]),
+                [
+                    "Group_luna_D/flagboard/karuflag",
+                    "Group_luna_D/flagboard/elmoflag"
+                ],
+                "{window}"
+            );
+            assert_eq!(
+                row_paths(map, &["scores"]),
+                [
+                    "Group_luna_D/scoreboard/karuscore",
+                    "Group_luna_D/scoreboard/elmoscore"
+                ],
+                "{window}"
+            );
+            assert_eq!(map["group"].as_str(), Some("Group_luna_D/flagbase"), "{window}");
+        }
+    }
+
+    /// MAP-639, MAP-634 (Q-1917): the minimap row's `group` is the war group itself, and the flags' world areas come
+    /// from its `a00`–`a06` children (siblings of `Img_WarMap` and of an empty `flagbase`), mapped over the image's
+    /// rectangle onto the zone's bounds; flags 7–10 get none, even with an `a07` control.
+    #[test]
+    fn map_639_minimap_group_is_the_war_group_and_flags_use_its_areas_q_1917() {
+        let mut package = Package::default();
+        let maps = written_war_maps(&mut package);
+        let minimap = maps
+            .iter()
+            .find(|map| map["window"].as_str() == Some("minimap"))
+            .unwrap();
+        let group = minimap["group"].as_str().unwrap();
+        assert_eq!(group, "Group_MiniMap/Group_WarMap");
+        assert_eq!(minimap_war_group().unwrap(), group);
+
+        let mut text = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 300, 300]\n\
+             [[root.children]]\nid = \"Group_MiniMap\"\nkind = \"window\"\nrect = [5, 5, 295, 295]\n\
+             [[root.children.children]]\nid = \"Group_WarMap\"\nkind = \"window\"\nrect = [7, 9, 250, 280]\nhidden = true\n\
+             [[root.children.children.children]]\nid = \"Img_WarMap\"\nkind = \"window\"\nrect = [10, 20, 110, 220]\n\
+             [[root.children.children.children]]\nid = \"flagbase\"\nkind = \"window\"\nrect = [40, 40, 90, 90]\n",
+        );
+        for n in 0..8 {
+            let (left, top) = (10 + 10 * n, 20 + 20 * n);
+            text += &format!(
+                "[[root.children.children.children]]\nid = \"a{n:02}\"\nkind = \"window\"\nrect = [{left}, {top}, {}, {}]\n",
+                left + 10,
+                top + 20
+            );
+        }
+        let written = cs_formats::layout::write(&cs_formats::layout::read(text.as_bytes()).unwrap()).unwrap();
+        let root = cs_formats::layout::read(written.as_bytes()).unwrap().root;
+        let war_group = root.find_path(group.split('/')).expect("the group resolves");
+        let mut flags = flag_objectives();
+        let mapped = map_flag_areas(war_group, [[-100.0, -200.0], [100.0, 200.0]], &mut flags);
+        assert_eq!(mapped, Some(7));
+        for (n, flag) in flags.iter().enumerate() {
+            let area = flag.get("area").and_then(Value::as_array);
+            if n >= 7 {
+                assert!(area.is_none(), "flag {n}");
+                continue;
+            }
+            // Image 100 × 200 at (10, 20); area n spans 0.1 n to 0.1 (n + 1) of both sides.
+            let n = n as f64;
+            let expected = [
+                -100.0 + 20.0 * n,
+                -200.0 + 40.0 * n,
+                -100.0 + 20.0 * (n + 1.0),
+                -200.0 + 40.0 * (n + 1.0),
+            ];
+            let area: Vec<f64> = area.unwrap().iter().map(|v| v.as_float().unwrap()).collect();
+            for (got, want) in area.iter().zip(expected) {
+                assert!((got - want).abs() < 1e-9, "flag {n}: {area:?} vs {expected:?}");
+            }
         }
     }
 

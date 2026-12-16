@@ -162,6 +162,7 @@ fn main() {
     assert_kop_values(&one_pack);
     assert_still_spawn_headings(&one_pack);
     assert_no_war_extras(&one_pack);
+    assert_war_map_show(&one_pack);
     let descriptor: toml::Table =
         toml::from_str(&fs::read_to_string(one_pack.join("package.toml")).unwrap()).unwrap();
     for (role, file) in [
@@ -626,6 +627,101 @@ fn assert_no_war_extras(package: &Path) {
         war.get("ruler").and_then(|ruler| ruler.get("map_vote")).is_none(),
         "KOP-235 map vote"
     );
+}
+
+/// MAP-639 (Q-1913): the minimap war row shows the settled controls, and every war row's `show` names each hidden
+/// control on the way to its `full_view`, `group`, `toggle`, `totals` and `scores` controls in every converted layout
+/// of its window (the client itself shows `totals`, `scores` and the minimap's `full_view`). Each of those paths
+/// resolves in every layout (Q-1916, Q-1917). Prints windows, control paths and counts only.
+fn assert_war_map_show(package: &Path) {
+    let read =
+        |file: &str| -> toml::Table { toml::from_slice(&fs::read(package.join(file)).unwrap()).unwrap() };
+    let wkc = read("profile/wkc.toml");
+    let registry = read(cs_formats::layout::registry::ASSET_ID);
+    let rows = wkc["wkc"]["war_map"].as_array().unwrap();
+    let strings = |value: Option<&toml::Value>| -> Vec<String> {
+        match value {
+            Some(toml::Value::String(path)) => vec![path.clone()],
+            Some(toml::Value::Table(paths)) => paths
+                .values()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            Some(toml::Value::Array(paths)) => paths
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let minimap = rows
+        .iter()
+        .find(|row| row["window"].as_str() == Some("minimap"))
+        .expect("MAP-639 minimap war row");
+    assert_eq!(
+        strings(minimap.get("show")),
+        ["Group_MiniMap/Group_WarMap", "Group_Toggle", "Btn_WarMap"],
+        "MAP-639 minimap show (Q-1913)"
+    );
+    for row in rows {
+        let window = row["window"].as_str().unwrap();
+        let show: Vec<String> = strings(row.get("show"))
+            .iter()
+            .map(|name| name.to_lowercase())
+            .collect();
+        let entry = &registry[window];
+        let mut layouts = strings(entry.get("layout"));
+        for variant in entry
+            .get("place")
+            .and_then(|place| place.get("by_width"))
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            layouts.extend(strings(variant.get("layout")));
+        }
+        assert!(!layouts.is_empty(), "{window} has converted layouts");
+        let (mut checked, mut unresolved) = (0, 0);
+        for id in &layouts {
+            let layout = cs_formats::layout::read(&fs::read(package.join(id)).unwrap()).unwrap();
+            for key in ["full_view", "group", "toggle", "totals", "scores"] {
+                let shown_by_client =
+                    matches!(key, "totals" | "scores") || (key == "full_view" && window == "minimap");
+                for path in strings(row.get(key)) {
+                    let ids: Vec<&str> = path.split('/').collect();
+                    // The controls on the way, from the root's child down; a path the layout lacks has nothing to show.
+                    let mut nodes = Vec::new();
+                    let mut node = &layout.root;
+                    for id in &ids {
+                        let Some(child) = node.find_child(id) else { break };
+                        nodes.push(child);
+                        node = child;
+                    }
+                    if nodes.len() < ids.len() {
+                        unresolved += 1;
+                        continue;
+                    }
+                    for (depth, node) in nodes.iter().enumerate() {
+                        let itself = depth + 1 == ids.len();
+                        if node.hidden && !(itself && shown_by_client) {
+                            let prefix = ids[..=depth].join("/");
+                            assert!(
+                                show.contains(&prefix.to_lowercase()),
+                                "{window} {id}: hidden {prefix} on the way to {key} {path} is not in show"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "MAP-639 {window}: {} layouts, {} show entries, {checked} hidden controls checked, {unresolved} paths not in a layout",
+            layouts.len(),
+            show.len()
+        );
+        // Q-1916, Q-1917: every row's paths name controls the converted layouts have.
+        assert_eq!(unresolved, 0, "MAP-639 {window}: paths not in a layout");
+    }
 }
 
 fn compare_directory(one: &Path, eight: &Path) {

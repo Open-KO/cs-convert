@@ -80,6 +80,7 @@ pub(super) fn window_registry(
                 substituted_report_check = true;
             }
         }
+        keep_layout_x(&mut window, context)?;
         if name == "world_map" {
             let mut variants = Vec::new();
             for (width, column) in [(0, 147), (1280, 148), (1600, 149)] {
@@ -105,7 +106,9 @@ pub(super) fn window_registry(
     // pages, and MAP-580's alliance pages) are placed against the frame at their root's origin in the frame's file coordinates, so they follow it
     // through its slide (the stock pages are children of the frame). LAY-041 sets a `top-left` anchor with `after`
     // above its reference, so the page is anchored `bottom-left` with the frame's height taken off the offset: its
-    // top lands at the frame's top plus the origin (MAP-402, Q-1562).
+    // top lands at the frame's top plus the origin (MAP-402, Q-1562). The x is the page root's left x less the frame's,
+    // and the frame's own anchor keeps the frame's x (MAP-126), so each page already keeps its layout's own x; these
+    // anchors are written after `keep_layout_x` and take nothing more.
     for (page, column) in [
         ("status_page", 8),
         ("friends", 11),
@@ -118,17 +121,6 @@ pub(super) fn window_registry(
             && let Some(offset) = page_offset(table, column, context)?
         {
             window.place = Some(anchor("bottom-left", offset, Some("status")));
-        }
-    }
-    // MAP-126 (Q-1777): the chat and message windows sit against the left and right screen edges, which the stock
-    // client reaches by translation, so their controls stay at their layout's own x. Their anchors after the task
-    // bar take the root rect's left x (chat) and its right overhang past the design width (message window) as the
-    // horizontal offset.
-    for (name, column, edge) in [("chat", 4, "top-left"), ("info_box", 5, "top-right")] {
-        if let Some(window) = windows.get_mut(name)
-            && let Some(x) = edge_offset(table, column, edge == "top-right", context)?
-        {
-            window.place = Some(anchor(edge, [x, 0], Some("task_bar")));
         }
     }
     if let Some(shop) = windows.get("shop").cloned() {
@@ -235,28 +227,56 @@ fn page_offset(
     Ok(None)
 }
 
-/// MAP-126 (Q-1777): the horizontal anchor offset that keeps an edge-placed window's layout x, from the converted
-/// layout of the first nation row (1, then 2) whose layout converted: the root rect's left x for a left edge, and
-/// for a right edge its overhang past the design width (0 when none).
-fn edge_offset(
-    table: &UiTable,
-    column: usize,
-    right_edge: bool,
-    context: &ConversionContext<'_>,
-) -> FormatResult<Option<i32>> {
-    for nation in [1, 2] {
-        let row = table.rows.iter().find(|row| row.nation == nation);
-        if let Some(layout) = root_layout(row, column, context)? {
-            let [left, _, right, _] = layout.root.rect;
-            let design_width = i32::try_from(layout.design_size[0]).unwrap_or(i32::MAX);
-            return Ok(Some(if right_edge {
-                right.saturating_sub(design_width).max(0)
-            } else {
-                left
-            }));
-        }
+/// MAP-126 (Q-1777, Q-1907): a window the registry anchors to a left or right edge keeps its layout's own x, as the
+/// stock client places such windows by translation. The anchor's horizontal offset gains, from the window's own
+/// converted layout (the nation-1 layout when it has one per nation): the root rect's left x for a left edge
+/// (`top-left`, `bottom-left`, and `left` against the screen), and its right overhang past the design width (0 when
+/// none) for a right edge (`top-right`, `bottom-right`, and `right` against the screen). Edges at the top, bottom or
+/// centre, and `left` or `right` beside another window (`after`), are not against a screen edge and stay as they are,
+/// as does an anchor whose window has no converted layout.
+fn keep_layout_x(window: &mut Window, context: &ConversionContext<'_>) -> FormatResult<()> {
+    let Some(anchor) = window
+        .place
+        .as_mut()
+        .and_then(|place| place.get_mut("anchor"))
+        .and_then(Value::as_table_mut)
+    else {
+        return Ok(());
+    };
+    let beside = anchor.contains_key("after");
+    let right_edge = match anchor.get("edge").and_then(Value::as_str) {
+        Some("top-left" | "bottom-left") => false,
+        Some("left") if !beside => false,
+        Some("top-right" | "bottom-right") => true,
+        Some("right") if !beside => true,
+        _ => return Ok(()),
+    };
+    let id = match &window.layout {
+        Some(Value::String(id)) => Some(id.as_str()),
+        // `column_layout` writes nation 1 before nation 2.
+        Some(Value::Table(nations)) => nations.values().find_map(Value::as_str),
+        _ => None,
+    };
+    let (Some(id), Some(package)) = (id, context.package) else {
+        return Ok(());
+    };
+    let Some(asset) = package.asset(&id.parse()?) else {
+        return Ok(());
+    };
+    let layout = layout::read(&asset.bytes)?;
+    let [left, _, right, _] = layout.root.rect;
+    let x = if right_edge {
+        let design_width = i32::try_from(layout.design_size[0]).unwrap_or(i32::MAX);
+        right.saturating_sub(design_width).max(0)
+    } else {
+        left
+    };
+    if let Some(Value::Array(offset)) = anchor.get_mut("offset")
+        && let Some(Value::Integer(dx)) = offset.first_mut()
+    {
+        *dx += i64::from(x);
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The root rect of the converted layout a row's column names (its file coordinates, MAP-120).
@@ -1043,8 +1063,8 @@ mod tests {
                     after: Some("status".into()),
                 };
                 assert_eq!(window.place, Placement::Anchor(anchor.clone()), "{name}");
-                // The frame at rest (0, 90) and part-way through its slide in from the left.
-                for [frame_x, frame_y] in [[0, 90], [-200, 90]] {
+                // The frame at rest (2, 90, its own layout x) and part-way through its slide in from the left.
+                for [frame_x, frame_y] in [[2, 90], [-200, 90]] {
                     let reference = [frame_x, frame_y, frame_x + 348, frame_y + 495];
                     let [x, y] = anchored_after(&anchor, [right - left, bottom - top], reference);
                     assert_eq!([x, y], [frame_x + ox, frame_y + oy], "{name}");
@@ -1054,11 +1074,12 @@ mod tests {
                     );
                 }
             }
+            // MAP-126 (Q-1907): the frame keeps its own layout x (2) when its layout converted.
             assert_eq!(
                 windows["status"].place,
                 Placement::Anchor(Anchor {
                     edge: AnchorEdge::TopLeft,
-                    offset: [0, 90],
+                    offset: [if with_frame { 2 } else { 0 }, 90],
                     after: None,
                 })
             );
@@ -1134,6 +1155,230 @@ mod tests {
                 assert_eq!(x, left);
             }
         }
+    }
+
+    /// The window registry converted in process from a synthetic client whose UI table names, in both nation rows,
+    /// the layout `ui_us/<stem>_us.uif` for each of `files` (column, stem, root region); a `None` region names a file
+    /// the client lacks. Returns the registry and each converted layout's asset id with its region.
+    fn converted_registry(
+        files: &[(usize, String, Option<Rect>)],
+    ) -> (
+        cs_formats::layout::registry::WindowRegistry,
+        BTreeMap<String, Rect>,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("ui_us")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let mut regions = BTreeMap::new();
+        for (_, stem, region) in files {
+            if let Some(region) = region {
+                std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(*region)).unwrap();
+                let id = Target::Layout.asset_id(&format!("ui_us/{stem}_us.uif")).unwrap();
+                regions.insert(id.to_string(), *region);
+            }
+        }
+        let paths: Vec<_> = files
+            .iter()
+            .map(|(column, stem, _)| (*column, format!("UI_us\\{stem}_us.uif")))
+            .collect();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, path)| (*column, path.as_str()))
+            .collect();
+        std::fs::write(root.join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
+        let index = ClientIndex::build(root).unwrap();
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        let options = crate::report::RunOptions {
+            only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+            ..Default::default()
+        };
+        let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let bytes = &package
+            .asset(&layout::registry::ASSET_ID.parse().unwrap())
+            .unwrap()
+            .bytes;
+        (layout::registry::read(bytes).unwrap(), regions)
+    }
+
+    /// The x the pinned engine's LAY-041 rule (`cs-ui` `placement.rs::anchored`, scale 1) gives a root of `width`
+    /// anchored to the screen (no `after`) of a 1024-wide viewport.
+    fn anchored_on_screen(anchor: &cs_formats::layout::registry::Anchor, width: i32) -> i32 {
+        use cs_formats::layout::registry::AnchorEdge::*;
+        let x = match anchor.edge {
+            TopLeft | BottomLeft | Left => 0,
+            Top | Bottom => (1024 - width).div_euclid(2),
+            TopRight | BottomRight | Right => 1024 - width,
+        };
+        x + anchor.offset[0]
+    }
+
+    // MAP-126 (Q-1777, Q-1907): every window the registry anchors to a left or right edge keeps its own layout's x,
+    // whatever the window: a left edge (`top-left`, `bottom-left`) adds the root's left x, a right edge (`top-right`,
+    // `bottom-right`) its overhang past the 1024 design width (0 when none), to the placement's own offset. Anchors at
+    // the top or bottom centre, and `right` beside another window, are unchanged; so is an anchor whose layout the
+    // client lacks. The status pages' offsets, already the page's x less the frame's, take nothing more. Every
+    // registered column of a synthetic UI table names a layout, through the stock layout reader and a run in process.
+    #[test]
+    fn map_126_every_edge_anchor_keeps_its_layout_x_q_1907() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement, WindowLayout};
+        let chosen: BTreeMap<usize, Option<Rect>> = BTreeMap::from([
+            // chat: left x -2 (Q-1777).
+            (4, Some([-2, 0, 414, 205])),
+            // info_box: right overhang 6.
+            (5, Some([700, 0, 1030, 205])),
+            // status frame (left x -5) and its character page.
+            (7, Some([-5, 0, 343, 495])),
+            (8, Some([-3, 53, 335, 480])),
+            // inventory: ends on the design width, no overhang.
+            (12, Some([600, 0, 1024, 500])),
+            // shop (and the mall, its copy): ends inside, no overhang.
+            (13, Some([-4, 0, 1000, 500])),
+            // target_bar: top only, left x -5.
+            (15, Some([-5, 0, 300, 50])),
+            // hotkeys: top, after the task bar.
+            (18, Some([-7, 0, 500, 40])),
+            // party: right edge with a negative left x, overhang 3.
+            (20, Some([-3, 0, 1027, 100])),
+            // mail_read and cloak_palette: `right` beside another window.
+            (152, Some([-4, 0, 1030, 100])),
+            (204, Some([-4, 0, 1030, 100])),
+            // char_seal: the client lacks its layout.
+            (195, None),
+            // char_seal_info (Q-1907).
+            (197, Some([-108, 0, 349, 537])),
+        ]);
+        let files: Vec<_> = (2..=COLUMN_COUNT)
+            // The helper window's layout (column 161, centred) starts MAP-451's settings, which need its controls.
+            .filter(|&column| !unregistered(column) && !unconverted(column) && column != 161)
+            .map(|column| {
+                let c = column as i32;
+                let region = chosen.get(&column).copied().unwrap_or(Some([
+                    -(c % 7),
+                    0,
+                    if c % 3 == 0 { 1024 + c % 5 } else { 400 + c },
+                    100,
+                ]));
+                (column, format!("synthetic_{column}"), region)
+            })
+            .collect();
+        let (windows, regions) = converted_registry(&files);
+        let root = |name: &str| match &windows[name].layout {
+            Some(WindowLayout::Shared(id)) => regions.get(id).copied(),
+            Some(WindowLayout::ByNation(nations)) => nations.get("1").and_then(|id| regions.get(id)).copied(),
+            None => None,
+        };
+        let pages = [
+            "status_page",
+            "friends",
+            "clan",
+            "clan_alt",
+            "alliance_leader",
+            "alliance_member",
+        ];
+        let mut edges = BTreeMap::<String, usize>::new();
+        for (name, window) in &windows {
+            let Placement::Anchor(anchor) = &window.place else {
+                continue;
+            };
+            if pages.contains(&name.as_str()) {
+                // MAP-402: the page's x less the frame's, not the page's own x again.
+                let (page, frame) = (root(name).unwrap(), root("status").unwrap());
+                assert_eq!(anchor.offset[0], page[0] - frame[0], "{name}");
+                continue;
+            }
+            let (place, _, _) = placement(if name == "mall" { "shop" } else { name });
+            let place = place.unwrap_or_else(|| panic!("{name}"));
+            let [base_x, base_y] = [0, 1].map(|i| place["anchor"]["offset"][i].as_integer().unwrap() as i32);
+            let left_edge = matches!(anchor.edge, AnchorEdge::TopLeft | AnchorEdge::BottomLeft)
+                || (anchor.edge == AnchorEdge::Left && anchor.after.is_none());
+            let right_edge = matches!(anchor.edge, AnchorEdge::TopRight | AnchorEdge::BottomRight)
+                || (anchor.edge == AnchorEdge::Right && anchor.after.is_none());
+            let kept = match root(name) {
+                Some([left, ..]) if left_edge => left,
+                Some([_, _, right, _]) if right_edge => (right - 1024).max(0),
+                _ => 0,
+            };
+            assert_eq!(anchor.offset, [base_x + kept, base_y], "{name}");
+            if left_edge || right_edge {
+                *edges.entry(format!("{:?}", anchor.edge)).or_default() += 1;
+                // Placed against the screen, a left-edge root, and a right-edge root reaching the design width,
+                // land at their own layout x.
+                if let (None, Some([left, _, right, _])) = (&anchor.after, root(name))
+                    && (left_edge || right >= 1024)
+                {
+                    assert_eq!(anchored_on_screen(anchor, right - left), left, "{name}");
+                }
+            }
+        }
+        // Every left- and right-edge kind the registry uses is covered.
+        for (edge, at_least) in [
+            ("TopLeft", 6),
+            ("BottomLeft", 3),
+            ("TopRight", 15),
+            ("BottomRight", 1),
+        ] {
+            assert!(
+                edges.get(edge).copied().unwrap_or(0) >= at_least,
+                "{edge}: {edges:?}"
+            );
+        }
+        let place = |name: &str| match &windows[name].place {
+            Placement::Anchor(anchor) => anchor.clone(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let at = |edge, offset: [i32; 2], after: Option<&str>| Anchor {
+            edge,
+            offset,
+            after: after.map(Into::into),
+        };
+        assert_eq!(place("chat"), at(AnchorEdge::TopLeft, [-2, 0], Some("task_bar")));
+        assert_eq!(
+            place("info_box"),
+            at(AnchorEdge::TopRight, [6, 0], Some("task_bar"))
+        );
+        assert_eq!(place("status"), at(AnchorEdge::TopLeft, [-5, 90], None));
+        assert_eq!(
+            place("status_page"),
+            at(AnchorEdge::BottomLeft, [2, 53 - 495], Some("status"))
+        );
+        assert_eq!(place("inventory"), at(AnchorEdge::TopRight, [0, 10], None));
+        assert_eq!(place("shop"), at(AnchorEdge::TopRight, [0, 10], None));
+        assert_eq!(place("mall"), place("shop"));
+        assert_eq!(place("party"), at(AnchorEdge::TopRight, [3, 80], None));
+        assert_eq!(place("target_bar"), at(AnchorEdge::Top, [0, 0], None));
+        assert_eq!(place("hotkeys"), at(AnchorEdge::Top, [50, 0], Some("task_bar")));
+        assert_eq!(place("mail_read"), at(AnchorEdge::Right, [0, 0], Some("mail")));
+        assert_eq!(
+            place("cloak_palette"),
+            at(AnchorEdge::Right, [0, 0], Some("cloak_shop"))
+        );
+        assert!(windows["char_seal"].layout.is_none());
+        assert_eq!(place("char_seal"), at(AnchorEdge::TopRight, [0, 10], None));
+        assert_eq!(place("char_seal_info"), at(AnchorEdge::TopLeft, [-108, 0], None));
+        // The page lands at its own layout x when the frame is at rest.
+        let [left, top, right, bottom] = root("status_page").unwrap();
+        let frame = [-5, 90, -5 + 348, 90 + 495];
+        let [x, _] = anchored_after(&place("status_page"), [right - left, bottom - top], frame);
+        assert_eq!(x, left);
+    }
+
+    // MAP-126 (Q-1907): the character seal's tooltip window, root `[-108, 0, 349, 537]`, is anchored top-left at
+    // `[-108, 0]`, so the engine places its root at x -108 as the stock client does.
+    #[test]
+    fn map_126_char_seal_info_keeps_its_root_x_q_1907() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement};
+        let (windows, _) =
+            converted_registry(&[(197, "co_character_seal_tooltip".into(), Some([-108, 0, 349, 537]))]);
+        let anchor = Anchor {
+            edge: AnchorEdge::TopLeft,
+            offset: [-108, 0],
+            after: None,
+        };
+        assert_eq!(windows["char_seal_info"].place, Placement::Anchor(anchor.clone()));
+        assert_eq!(anchored_on_screen(&anchor, 349 + 108), -108);
     }
 
     // MAP-741 (Q-1571): the familiar frame is anchored top-right at y 10 and slides in from the right edge (51u §4.1);

@@ -267,18 +267,26 @@ page = 12
 group = "Group_luna_D/flagbase"
 area = "a{n:02}"
 labels = { style = "bold 10 pt", colour = 0xffe7d189 }
-scores = { 1 = "scoreboard/karuscore", 2 = "scoreboard/elmoscore" }
-totals = { 1 = "flagboard/karuflag", 2 = "flagboard/elmoflag" }
-show = ["flagbase", "scoreboard", "flagboard", "s00", "s01", "s02", "s03", "s04", "s05", "s06", "s07", "s08", "s09", "s10", "s11", "s12", "s13"]
+# Q-1916: the 1534 client finds these controls under Group_luna_D.
+scores = { 1 = "Group_luna_D/scoreboard/karuscore", 2 = "Group_luna_D/scoreboard/elmoscore" }
+totals = { 1 = "Group_luna_D/flagboard/karuflag", 2 = "Group_luna_D/flagboard/elmoflag" }
+show = [
+    "Group_luna_D/flagbase", "Group_luna_D/scoreboard", "Group_luna_D/flagboard",
+    "Group_luna_D/s00", "Group_luna_D/s01", "Group_luna_D/s02", "Group_luna_D/s03", "Group_luna_D/s04",
+    "Group_luna_D/s05", "Group_luna_D/s06", "Group_luna_D/s07", "Group_luna_D/s08", "Group_luna_D/s09",
+    "Group_luna_D/s10", "Group_luna_D/s11", "Group_luna_D/s12", "Group_luna_D/s13",
+]
 
 [[wkc.war_map]]
 window = "minimap"
 zones = [640]
-group = "Group_MiniMap/Group_WarMap/flagbase"
+# Q-1917: the flag areas a00-a06 sit directly under Group_WarMap.
+group = "Group_MiniMap/Group_WarMap"
 area = "a{n:02}"
 totals = { 1 = "Group_Toggle/karu_score", 2 = "Group_Toggle/elmo_score" }
 toggle = "Btn_WarMap"
 full_view = "Group_MiniMap/Group_WarMap/Img_WarMap"
+show = ["Group_MiniMap/Group_WarMap", "Group_Toggle", "Btn_WarMap"]
 
 [wkc.report]
 max_bytes = 30
