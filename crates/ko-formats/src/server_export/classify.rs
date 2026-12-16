@@ -46,6 +46,9 @@ pub(super) fn accepted_name(name: &str) -> Option<&'static str> {
 pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
     let mut pending = vec![PathBuf::new()];
     let mut entries = Vec::new();
+    // Symbolic links are never followed (as the client index skips them): each is an unrecognized entry, named in
+    // the refusal as a link so the operator knows to copy the file or folder in.
+    let mut links = Vec::new();
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(root.join(&dir)).map_err(|e| ExportError::new(&dir, None, e))? {
             let entry = entry.map_err(|e| ExportError::new(&dir, None, e))?;
@@ -54,6 +57,9 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
             if kind.is_dir() {
                 pending.push(path);
             } else {
+                if kind.is_symlink() {
+                    links.push(path.clone());
+                }
                 entries.push((path, kind.is_file()));
             }
         }
@@ -100,17 +106,21 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
         }
     }
     if !unknown.is_empty() {
-        return Err(ExportError::new(
-            root,
-            None,
-            format!(
-                "unrecognized export files: {:?}",
-                unknown
-                    .iter()
-                    .map(|path| path.to_string_lossy().replace('\\', "/"))
-                    .collect::<Vec<_>>()
-            ),
-        ));
+        let slash = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect::<Vec<_>>()
+        };
+        links.sort_unstable();
+        let mut reason = format!("unrecognized export files: {:?}", slash(&unknown));
+        if !links.is_empty() {
+            reason.push_str(&format!(
+                "; of these, {:?} are symbolic links, which are not followed: copy the files and folders in instead",
+                slash(&links)
+            ));
+        }
+        return Err(ExportError::new(root, None, reason));
     }
     if !collisions.is_empty() {
         return Err(ExportError::new(

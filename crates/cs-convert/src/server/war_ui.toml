@@ -264,7 +264,7 @@ objective_colour = 0xffffff00
 window = "world_map"
 zones = [640]
 page = 12
-group = "Group_luna_D/flagbase"
+group = "Group_luna_D"
 area = "a{n:02}"
 labels = { style = "bold 10 pt", colour = 0xffe7d189 }
 # Q-1916: the 1534 client finds these controls under Group_luna_D.

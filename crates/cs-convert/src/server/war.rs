@@ -1512,7 +1512,8 @@ const WAR_UI: &str = include_str!("war_ui.toml");
 fn write_war_ui(package: &mut Package) -> FormatResult<()> {
     let mut profile: Table = toml::from_str(WAR_UI)?;
     let maps = profile["wkc"]["war_map"].as_array_mut().expect("war maps");
-    // MAP-639: normalize the pixel edges on the 512 × 512 flag atlas.
+    // MAP-639 (Q-1925): the flag pictures' edges on the 512 × 512 flag atlas, in texels of its level 0 from the
+    // top left (WKC-021, as LAY-022's layout images), not fractions of the texture.
     let texture = Target::Texture.asset_id("ui/co_pat_ui.dxt")?.to_string();
     let flag_pictures = Value::Array(
         [
@@ -1525,10 +1526,7 @@ fn write_war_ui(package: &mut Package) -> FormatResult<()> {
             Value::Table(row([
                 ("owner", owner.into()),
                 ("texture", texture.clone().into()),
-                (
-                    "uv",
-                    Value::Array(rect.map(|edge| (f64::from(edge) / 512.0).into()).into()),
-                ),
+                ("uv", Value::Array(rect.map(|edge| f64::from(edge).into()).into())),
             ]))
         })
         .collect(),
@@ -1863,8 +1861,9 @@ mod tests {
                 assert_eq!(picture["texture"].as_str(), Some("ui/co_pat_ui.ktx2"));
                 let uv = picture["uv"].as_array().unwrap();
                 assert_eq!(uv.len(), 4);
+                // MAP-639 (Q-1925): texels of the atlas's level 0, not fractions of it.
                 for (edge, pixel) in uv.iter().zip(rect) {
-                    assert_eq!(edge.as_float().unwrap() * 512.0, f64::from(pixel));
+                    assert_eq!(edge.as_float(), Some(f64::from(pixel)));
                 }
             }
         }
@@ -2179,7 +2178,8 @@ layout = "ui_us/fixture_map_1280.cslayout"
     /// MAP-639 (Q-1916): in a full-screen map layout shaped as the stock one (the flag group, the score and flag
     /// boards and the fourteen `sNN` controls all under `Group_luna_D`, nothing of them at the root), every `group`,
     /// `totals`, `scores` and `show` path of the world-map row and of both copies resolves, each under `Group_luna_D`,
-    /// and the client-filled totals and scores name the boards' controls.
+    /// and the client-filled totals and scores name the boards' controls. (Q-1927) The rows' `group` is
+    /// `Group_luna_D` itself, whose `a00`–`a06` children (siblings of `flagbase`) give the pictures their rectangles.
     #[test]
     fn map_639_world_map_paths_resolve_under_group_luna_d_q_1916() {
         let mut nodes = vec![
@@ -2194,6 +2194,8 @@ layout = "ui_us/fixture_map_1280.cslayout"
         ];
         let stars: Vec<String> = (0..14).map(|n| format!("Group_luna_D/s{n:02}")).collect();
         nodes.extend(stars.iter().map(|path| (path.as_str(), false)));
+        let areas: Vec<String> = (0..7).map(|n| format!("Group_luna_D/a{n:02}")).collect();
+        nodes.extend(areas.iter().map(|path| (path.as_str(), false)));
         let registry = r#"
 [world_map.layout]
 1 = "ui_us/fixture_luna.cslayout"
@@ -2216,8 +2218,8 @@ layout = "ui_us/fixture_map_1280.cslayout"
         assert_eq!(world.len(), 3);
         for map in world {
             let window = map["window"].as_str().unwrap();
-            let paths = row_paths(map, &["group", "totals", "scores", "show"]);
-            assert_eq!(paths.len(), 1 + 2 + 2 + 17, "{window}");
+            let paths = row_paths(map, &["totals", "scores", "show"]);
+            assert_eq!(paths.len(), 2 + 2 + 17, "{window}");
             for path in paths {
                 assert!(path.starts_with("Group_luna_D/"), "{window} {path}");
                 assert!(
@@ -2241,7 +2243,16 @@ layout = "ui_us/fixture_map_1280.cslayout"
                 ],
                 "{window}"
             );
-            assert_eq!(map["group"].as_str(), Some("Group_luna_D/flagbase"), "{window}");
+            // Q-1927: the group is `Group_luna_D`, and WKC-021's areas resolve as its children.
+            assert_eq!(map["group"].as_str(), Some("Group_luna_D"), "{window}");
+            assert_eq!(map["area"].as_str(), Some("a{n:02}"), "{window}");
+            let group = root.find_path(["Group_luna_D"]).expect("group resolves");
+            for n in 0..7 {
+                assert!(
+                    group.find_child(&format!("a{n:02}")).is_some(),
+                    "{window} a{n:02}"
+                );
+            }
         }
     }
 
