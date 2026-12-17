@@ -708,7 +708,8 @@ pub(crate) mod tests {
     }
 
     /// KOP-086 (HUD-108, Q-1886): the chat window's and information box's follow rules, in order, each re-placing a
-    /// control from an edge of another, read back through the pinned engine's loader.
+    /// control from an edge of another, read back through the pinned engine's loader. The scroll button and bar nested in
+    /// `scroll` are named by path (Q-1968).
     #[test]
     fn kop_086_follow_rules_q_1886() {
         type Rule = (String, String, String, i64, bool);
@@ -738,9 +739,9 @@ pub(crate) mod tests {
             ("img_scroll2", "img_sizechange", "top", 1, true),
             ("img_scroll3", "img_sizechange", "bottom", 0, false),
             ("btn_filter", "img_sizechange", "top", 3, true),
-            ("btn_scroll_Up", "btn_filter", "bottom", 3, true),
+            ("scroll/btn_scroll_Up", "btn_filter", "bottom", 3, true),
             ("scroll", "btn_filter", "bottom", -3, false),
-            ("scroll_bar", "img_scroll2", "bottom", -4, false),
+            ("scroll/scroll_bar", "img_scroll2", "bottom", -4, false),
             ("img_background", "img_sizechange", "top", 0, false),
             ("img_sizeline", "img_sizechange", "top", 0, true),
             ("base_chat", "img_sizechange", "top", 0, false),
@@ -750,9 +751,9 @@ pub(crate) mod tests {
         let info = expected(&[
             ("img_scroll2", "img_sizechange", "top", 1, true),
             ("img_scroll3", "img_sizechange", "bottom", 0, false),
-            ("btn_scroll_Up", "img_sizechange", "top", 3, true),
+            ("scroll/btn_scroll_Up", "img_sizechange", "top", 3, true),
             ("scroll", "img_sizechange", "top", 0, false),
-            ("scroll_bar", "img_scroll2", "bottom", -1, false),
+            ("scroll/scroll_bar", "img_scroll2", "bottom", -1, false),
             ("img_background", "img_sizechange", "top", 0, false),
             ("img_sizeline", "img_sizechange", "top", 0, true),
             ("base_msgwnd", "img_sizechange", "top", 0, false),

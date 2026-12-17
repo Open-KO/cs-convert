@@ -5,6 +5,9 @@
 - **1.298 monster and NPC names.** The 1.298 client has no name tables for monsters and NPCs, so a 1.298 conversion
   with server data now names each template from its server row's `strName`; monsters and NPCs show their names in
   game. A template without a server name stays unnamed and is listed in the report. 1534 conversions are unchanged.
+- **Chat and information box scroll controls.** The scroll up-button and scroll bar, which sit inside each window's
+  scroll control, are named by their path in the windows' follow rules, so they move with the window's size handle
+  and line up with the client's.
 
 ## 0.1.11
 
