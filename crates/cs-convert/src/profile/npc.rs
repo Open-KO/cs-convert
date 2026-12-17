@@ -465,8 +465,43 @@ fn motions() -> Vec<Table> {
     .collect()
 }
 
+/// KOP-190 (Q-1976, Q-1982): values a pinned engine may not declare yet. Each is written when the pinned schema declares
+/// it; the loader refuses an undeclared key, so until an engine release declares it, it waits with its value (`waiting`).
+const HELD: [(&str, bool); 2] = [
+    ("nqp.party.join_recruit", true),
+    ("nqp.party.join_self_first", true),
+];
+
+/// The held values the pinned schema does not declare, each with its value (the report's waiting profile keys).
+pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
+    let schema = cs_profile::engine::profile_schema()?;
+    Ok(HELD
+        .iter()
+        .filter(|(key, _)| schema.entry(key).is_none())
+        .map(|&(key, value)| (key.to_owned(), Value::Boolean(value)))
+        .collect())
+}
+
 pub(crate) fn values(has_nations: bool) -> FormatResult<Table> {
     let mut values: Table = toml::from_str(include_str!("npc_values.toml"))?;
+    let schema = cs_profile::engine::profile_schema()?;
+    for (key, value) in HELD {
+        if schema.entry(key).is_none() {
+            continue;
+        }
+        let (path, field) = key
+            .rsplit_once('.')
+            .ok_or_else(|| format!("{key} has no group"))?;
+        let mut table = &mut values;
+        for part in path.split('.') {
+            table = table
+                .entry(part)
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+                .ok_or_else(|| format!("{key}: {part} is not a table"))?;
+        }
+        table.insert(field.into(), Value::Boolean(value));
+    }
     if !has_nations {
         // MAP-542: without the generated creation table, only the engine's default nation exists.
         let default_nation = cs_profile::engine::front::DEFAULT_NATION.to_string();
@@ -1549,6 +1584,30 @@ mod tests {
             ("nqp.party.recruit_at", &nqp["party"]["recruit_at"]),
         ] {
             schema.entry(key).unwrap().ty.from_toml(value).unwrap();
+        }
+    }
+
+    // TST-044 (Q-1976, Q-1982): KOP-190's `nqp.party.join_recruit` and `nqp.party.join_self_first` are each written
+    // true when the pinned engine declares it, and otherwise left out and reported as waiting with its value.
+    #[test]
+    fn kop_190_join_recruit_q_1976_join_self_first_q_1982() {
+        let values = values(true).unwrap();
+        let waiting = waiting().unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        for field in ["join_recruit", "join_self_first"] {
+            let key = format!("nqp.party.{field}");
+            let written = values["nqp"]["party"].get(field);
+            match schema.entry(&key) {
+                Some(entry) => {
+                    assert_eq!(written, Some(&Value::Boolean(true)), "{key}");
+                    entry.ty.from_toml(written.unwrap()).unwrap();
+                    assert!(!waiting.contains_key(&key), "{key}");
+                }
+                None => {
+                    assert_eq!(written, None, "{key}");
+                    assert_eq!(waiting.get(&key), Some(&Value::Boolean(true)), "{key}");
+                }
+            }
         }
     }
 

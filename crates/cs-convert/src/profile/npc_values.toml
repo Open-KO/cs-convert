@@ -90,7 +90,8 @@ accept_zones = [840, 870]
 locked_zones = [840, 870]
 invite_zone_close = true
 leader_button = "disband"
-# KOP-181 (Q-1145): the stock leader's recruiting dialog opens when the party reaches two members.
+# KOP-181 (Q-1145): the stock leader's recruiting dialog opens when the party reaches two members. KOP-190's
+# `join_recruit` (Q-1976) and `join_self_first` (Q-1982) are added in `npc.rs` once the pinned engine declares them.
 recruit_at = 2
 leader_colour = 0xffffff00
 select_colour = 0xff00ff00

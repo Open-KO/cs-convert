@@ -8,6 +8,12 @@
 - **Chat and information box scroll controls.** The scroll up-button and scroll bar, which sit inside each window's
   scroll control, are named by their path in the windows' follow rules, so they move with the window's size handle
   and line up with the client's.
+- **The party recruit dialog on joining.** A conversion sets the party's `join_recruit`, so a joining member's
+  client opens the recruit dialog when its party first reaches two members, as the client's does. It is written once
+  the engine declares the setting; until then the report lists it among the waiting profile keys.
+- **A joining member's party window order.** A conversion sets the party's `join_self_first`, so a joining member's
+  party window lists the leader, the member, then the rest, as the client's does. Like `join_recruit`, it is written
+  once the engine declares it and listed among the waiting profile keys until then.
 
 ## 0.1.11
 
