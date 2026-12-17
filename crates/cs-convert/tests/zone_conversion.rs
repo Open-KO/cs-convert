@@ -307,6 +307,8 @@ fn check_kop_values(profile: &Profile) {
             "objects.cell_range",
             vec!["exclusive_high", "exclusive_low"].into(),
         ),
+        // WRN-052, MAP-149 (Q-1989).
+        ("objects.effect_clock", "drawn".into()),
         ("render.alpha_test", "greater 0".into()),
         ("render.filter", "linear".into()),
         ("render.lod_bias", (-1.0).into()),

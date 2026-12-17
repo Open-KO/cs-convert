@@ -322,7 +322,22 @@ fn minimap_label(id: u32) -> Option<u32> {
 pub(crate) const VALUE_GROUPS: &[&str] = &["areas", "arrival", "collision", "flags", "objects", "zone"];
 pub(crate) const TABLES: &[&str] = &[zone::ZONES];
 
+/// WRN-052, MAP-149 (Q-1989): values a pinned engine may not declare yet. Each is written when the pinned schema declares
+/// it; the loader refuses an undeclared key, so until an engine release declares it, it waits with its value (`waiting`).
+const HELD: [(&str, &str); 1] = [("objects.effect_clock", "drawn")];
+
+/// The held values the pinned schema does not declare, for the report's waiting profile keys.
+pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
+    let schema = engine::profile_schema()?;
+    Ok(HELD
+        .into_iter()
+        .filter(|(key, _)| schema.entry(key).is_none())
+        .map(|(key, value)| (key.to_owned(), Value::String(value.into())))
+        .collect())
+}
+
 pub(crate) fn profile_assets() -> FormatResult<Vec<ValidatedAsset>> {
+    let schema = engine::profile_schema()?;
     let mut assets = Vec::new();
     for (group, pairs) in [
         (
@@ -358,10 +373,18 @@ pub(crate) fn profile_assets() -> FormatResult<Vec<ValidatedAsset>> {
             ],
         ),
     ] {
-        let values: TomlTable = pairs
+        let mut values: TomlTable = pairs
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
+        for (key, value) in HELD {
+            if let Some((held_group, field)) = key.split_once('.')
+                && held_group == group
+                && schema.entry(key).is_some()
+            {
+                values.insert(field.to_owned(), Value::String(value.into()));
+            }
+        }
         assets.push(ValidatedAsset::toml(
             &format!("profile/{group}.toml"),
             AssetKind::Profile,
@@ -464,6 +487,35 @@ fn default_value(value: &InputValue) -> FormatResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WRN-052, MAP-149 (Q-1989): `objects.effect_clock` is written `drawn` when the pinned engine declares it, and
+    /// otherwise left out and reported as waiting with its value.
+    #[test]
+    fn map_149_effect_clock_drawn_q_1989() {
+        let assets = profile_assets().unwrap();
+        let objects = assets
+            .iter()
+            .map(ValidatedAsset::asset)
+            .find(|asset| asset.id.as_str() == "profile/objects.toml")
+            .unwrap();
+        let objects: TomlTable = toml::from_str(std::str::from_utf8(&objects.bytes).unwrap()).unwrap();
+        let waiting = waiting().unwrap();
+        let key = "objects.effect_clock";
+        match engine::profile_schema().unwrap().entry(key) {
+            Some(entry) => {
+                let written = objects.get("effect_clock").unwrap();
+                assert_eq!(written, &Value::String("drawn".into()));
+                entry.ty.from_toml(written).unwrap();
+                assert!(!waiting.contains_key(key));
+            }
+            None => {
+                assert_eq!(objects.get("effect_clock"), None);
+                assert_eq!(waiting.get(key), Some(&Value::String("drawn".into())));
+            }
+        }
+        // The existing value is unchanged.
+        assert!(objects.contains_key("cell_range"));
+    }
 
     /// MAP-130 (KOP-192, Q-1549): `weather_lock` is preset 1 on the rows of zone numbers 31, 32, 33, 48 and 87, and
     /// null elsewhere. A synthetic `Zones.tbl` (51g §1, §2.5) goes through the stock reader and the table writer.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.12
+
+- **Engine 0.1.12.** `cs-convert` is built against the Crescent Siege engine 0.1.12; pack and serve its packages with
+  engine 0.1.12 or later. The package version is 0.1.12: pack it as `ko1534.base@0.1.12`.
 - **1.298 monster and NPC names.** The 1.298 client has no name tables for monsters and NPCs, so a 1.298 conversion
   with server data now names each template from its server row's `strName`; monsters and NPCs show their names in
   game. A template without a server name stays unnamed and is listed in the report. 1534 conversions are unchanged.
@@ -9,11 +13,13 @@
   scroll control, are named by their path in the windows' follow rules, so they move with the window's size handle
   and line up with the client's.
 - **The party recruit dialog on joining.** A conversion sets the party's `join_recruit`, so a joining member's
-  client opens the recruit dialog when its party first reaches two members, as the client's does. It is written once
-  the engine declares the setting; until then the report lists it among the waiting profile keys.
+  client opens the recruit dialog when its party first reaches two members, as the client's does.
 - **A joining member's party window order.** A conversion sets the party's `join_self_first`, so a joining member's
-  party window lists the leader, the member, then the rest, as the client's does. Like `join_recruit`, it is written
-  once the engine declares it and listed among the waiting profile keys until then.
+  party window lists the leader, the member, then the rest, as the client's does.
+- **Object effects start when first seen.** A conversion sets `objects.effect_clock` to `drawn`, so an object's effect
+  advances only while its object is drawn, as the client's does.
+- **The 1.298 experience bar.** The 1.298 status bar's experience gauge, its tenths gauge and its percentage text are
+  mapped onto the HP bar's experience roles, so they show the character's experience as in the 1.298 client.
 
 ## 0.1.11
 

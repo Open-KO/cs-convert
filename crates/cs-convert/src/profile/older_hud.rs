@@ -1970,4 +1970,43 @@ rect = [-20, -2, 256, 250]
         apply(&mut package, &mut report).unwrap();
         assert_eq!(bytes(&package), before);
     }
+
+    /// CONV-062 (HUD-032, Q-1961): the 1.298 status bar's experience controls are written into the HP bar's `ids`, and
+    /// the pinned engine's binding list for `hp_bar`, read through the written file and the converted layout, binds
+    /// `progress_exp`, `str_exp` and `progress_exp_tenth` to `Progress_ExpP`, `Text_ExpP` and `Progress_ExpC`, as engine
+    /// 0.1.12 binds them in `hp_bar`.
+    #[test]
+    fn hud_032_the_1298_exp_roles_read_back_q_1961() {
+        let mut package = package_with_exp_bar();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(
+            hud_report.controls_waiting.is_empty(),
+            "{:?}",
+            hud_report.controls_waiting
+        );
+        let bytes = package
+            .asset(&"profile/hud.toml".parse().unwrap())
+            .unwrap()
+            .bytes
+            .clone();
+        let profile = crate::profile::load_written(&["hud"], &[("profile/hud.toml".into(), bytes)]);
+        let root = layout(&package, "ui_us/fixture_state.cslayout").root;
+        let expanded =
+            cs_profile::engine::ui_bindings::expand(&profile, "hp_bar", 1, &root, &BTreeMap::new());
+        for (role, control) in EXP_ROLES {
+            let binding = expanded
+                .bindings
+                .iter()
+                .find(|binding| binding.path.eq_ignore_ascii_case(role))
+                .unwrap_or_else(|| panic!("{role} is not bound"));
+            let path = binding
+                .node
+                .as_ref()
+                .unwrap_or_else(|| panic!("{role} does not resolve"));
+            let node = path.iter().fold(&root, |node, &index| &node.children[index]);
+            assert_eq!(node.id, control, "{role}");
+        }
+    }
 }
