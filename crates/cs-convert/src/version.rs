@@ -569,6 +569,36 @@ pub(crate) fn start_hidden(version: ClientVersion) -> &'static [(&'static str, &
     }
 }
 
+/// An unnamed text control a version's layout holds where another layout of the same window names it, named by
+/// meaning in the converted layout (CONV-062, as MAP-742 names `text_msg`).
+pub(crate) struct UnnamedText {
+    /// The stock layout file the rule applies to.
+    pub(crate) file: &'static str,
+    /// The ID of the control's parent.
+    pub(crate) parent: &'static str,
+    /// The IDs of siblings the parent must also hold.
+    pub(crate) siblings: &'static [&'static str],
+    /// The ID the control is given.
+    pub(crate) name: &'static str,
+}
+
+/// CONV-062 (Q-1963): the 1.298 nation-1 inventory's destroy question is an unnamed text under `area_samma`, beside
+/// the destroy panel's image and buttons; the nation-2 inventory names it `string_Destroy`.
+const KO1298_UNNAMED_TEXTS: &[UnnamedText] = &[UnnamedText {
+    file: "ka_inventory_us.uif",
+    parent: "area_samma",
+    siblings: &["img_Destroy", "btn_Destroy_ok", "btn_Destroy_cancel"],
+    name: "string_Destroy",
+}];
+
+/// The unnamed text controls a version names in its converted layouts.
+pub(crate) fn unnamed_texts(version: ClientVersion) -> &'static [UnnamedText] {
+    match version {
+        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1298 => KO1298_UNNAMED_TEXTS,
+    }
+}
+
 /// CONV-062 (GST-059, Q-1948): the 1.298 login screen's server list is flat, one row window `server_{n}` per server,
 /// so a group's name is the row's text `List_Server`, not the row window, and its first world's load is the row's
 /// cumulative gauge, the images `1` to `12`. The evidence is in `docs/versions/ko1298.md`.

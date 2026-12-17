@@ -156,6 +156,7 @@ impl Format for LayoutFormat {
         };
         crate::profile::helper::hide_unused_map_controls(source, &mut layout.root);
         c7_layout(source, &mut layout.root);
+        let deviations = name_unnamed_texts(source, context.index.version(), &mut layout.root);
         if source.rsplit('/').next() == Some("co_fortune_us.uif") {
             let light = Target::Texture.asset_id("ui/cardimg/fx_taro_back_w_0000.dxt")?;
             if context
@@ -172,7 +173,7 @@ impl Format for LayoutFormat {
                 role: Role::Client,
                 bytes: layout::write(&layout)?.into_bytes(),
             }],
-            deviations: Vec::new(),
+            deviations,
         })
     }
 
@@ -301,6 +302,72 @@ fn c7_layout(source: &str, root: &mut LayoutNode) {
         }
         _ => {}
     }
+}
+
+/// CONV-062 (Q-1963): names a version's unnamed text control by meaning (`version::unnamed_texts`), as MAP-742 names
+/// `text_msg`. The control is an unnamed text among the direct children of a node with the rule's parent ID that also
+/// holds every sibling ID the rule lists. Exactly one such control in the layout is named, and the naming is reported;
+/// any other count is reported and leaves the layout as it is.
+pub(crate) fn name_unnamed_texts(
+    source: &str,
+    version: crate::version::ClientVersion,
+    root: &mut LayoutNode,
+) -> Vec<DeviationNote> {
+    fn candidates(
+        node: &LayoutNode,
+        rule: &crate::version::UnnamedText,
+        path: &mut Vec<usize>,
+        found: &mut Vec<Vec<usize>>,
+    ) {
+        let has = |id: &str| {
+            node.children
+                .iter()
+                .any(|child| child.id.eq_ignore_ascii_case(id))
+        };
+        if node.id.eq_ignore_ascii_case(rule.parent) && rule.siblings.iter().all(|id| has(id)) {
+            for (index, child) in node.children.iter().enumerate() {
+                if child.id.is_empty() && matches!(child.kind, NodeKind::Text(_)) {
+                    found.push(path.iter().copied().chain([index]).collect());
+                }
+            }
+        }
+        for (index, child) in node.children.iter().enumerate() {
+            path.push(index);
+            candidates(child, rule, path, found);
+            path.pop();
+        }
+    }
+    let file = source.rsplit('/').next().unwrap_or(source);
+    let mut notes = Vec::new();
+    for rule in crate::version::unnamed_texts(version)
+        .iter()
+        .filter(|rule| file.eq_ignore_ascii_case(rule.file))
+    {
+        let mut found = Vec::new();
+        candidates(root, rule, &mut Vec::new(), &mut found);
+        let reason = if let [path] = found.as_slice() {
+            let node = path
+                .iter()
+                .fold(&mut *root, |node, &index| &mut node.children[index]);
+            node.id = rule.name.into();
+            format!(
+                "named the {version} unnamed text under {} {} (Q-1963)",
+                rule.parent, rule.name
+            )
+        } else {
+            format!(
+                "left the {version} {} unnamed: {} unnamed texts under {} match, not one (Q-1963)",
+                rule.name,
+                found.len(),
+                rule.parent
+            )
+        };
+        notes.push(DeviationNote {
+            requirement: "CONV-062".into(),
+            reason,
+        });
+    }
+    notes
 }
 
 fn replace_fortune_light(node: &mut LayoutNode, asset: &str) {
@@ -891,7 +958,7 @@ pub(crate) fn report_textures(context: &ConversionContext<'_>, package: &Package
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::version::ClientVersion;
 
@@ -967,6 +1034,98 @@ mod tests {
             );
         }
         assert_eq!(total, 13);
+    }
+
+    /// A converted inventory layout whose `area_samma` holds the destroy panel: `img_Destroy`, the texts `texts` (an
+    /// empty ID is an unnamed text), the buttons `buttons` and an unnamed image, read through the converted-layout
+    /// reader.
+    pub(crate) fn destroy_panel(texts: &[&str], buttons: &[&str]) -> LayoutNode {
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 350, 400]\n\
+             [[root.children]]\nid = \"area_samma\"\nkind = \"area\"\narea_kind = 0\nrect = [313, 270, 348, 305]\n\
+             [[root.children.children]]\nid = \"img_Destroy\"\nkind = \"image\"\nrect = [-217, -73, 17, 23]\n",
+        );
+        for id in texts {
+            source.push_str(&format!(
+                "[[root.children.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [-202, -54, 6, -31]\n\
+                 font = {{ role = \"ui\", size = 9.0, bold = true }}\n"
+            ));
+        }
+        for id in buttons {
+            source.push_str(&format!(
+                "[[root.children.children]]\nid = \"{id}\"\nkind = \"button\"\nrect = [-188, -12, -131, 5]\n"
+            ));
+        }
+        // An unnamed image in the panel and an unnamed text outside it never match.
+        source.push_str(
+            "[[root.children.children]]\nid = \"\"\nkind = \"image\"\nrect = [-217, -73, 17, 23]\n",
+        );
+        source.push_str(
+            "[[root.children]]\nid = \"\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\nfont = { role = \"ui\", size = 9.0 }\n",
+        );
+        layout::read(source.as_bytes()).unwrap().root
+    }
+
+    /// CONV-062 (Q-1963): in the 1.298 nation-1 inventory, the one unnamed text under `area_samma` beside
+    /// `img_Destroy`, `btn_Destroy_ok` and `btn_Destroy_cancel` is named `string_Destroy`, and the naming is reported.
+    /// No match, two matches or a missing sibling are reported and leave the layout as it is. A 1534 conversion, and
+    /// the nation-2 inventory, are left as they are with nothing reported.
+    #[test]
+    fn conv_062_the_1298_destroy_question_text_is_named_q_1963() {
+        const BUTTONS: [&str; 2] = ["btn_Destroy_ok", "btn_Destroy_cancel"];
+        let ids = |root: &LayoutNode| -> Vec<String> {
+            fn walk(node: &LayoutNode, out: &mut Vec<String>) {
+                out.push(node.id.clone());
+                node.children.iter().for_each(|child| walk(child, out));
+            }
+            let mut out = Vec::new();
+            walk(root, &mut out);
+            out
+        };
+        let file = "UI_US/Ka_Inventory_us.uif";
+
+        let mut root = destroy_panel(&[""], &BUTTONS);
+        let notes = name_unnamed_texts(file, ClientVersion::Ko1298, &mut root);
+        let panel = root.find_child("area_samma").unwrap();
+        assert_eq!(panel.children[1].id, "string_Destroy");
+        assert!(matches!(panel.children[1].kind, NodeKind::Text(_)));
+        assert_eq!(root.children[1].id, "", "the text outside the panel");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].requirement, "CONV-062");
+        assert!(
+            notes[0]
+                .reason
+                .starts_with("named the ko1298 unnamed text under area_samma string_Destroy")
+        );
+
+        for (texts, buttons, count) in [
+            (&["", ""][..], &BUTTONS[..], 2),
+            (&["string_Destroy"][..], &BUTTONS[..], 0),
+            (&[""][..], &BUTTONS[..1], 0),
+        ] {
+            let mut root = destroy_panel(texts, buttons);
+            let before = ids(&root);
+            let notes = name_unnamed_texts(file, ClientVersion::Ko1298, &mut root);
+            assert_eq!(ids(&root), before, "{texts:?} {buttons:?}");
+            assert_eq!(notes.len(), 1);
+            assert!(
+                notes[0].reason.contains(&format!(
+                    "left the ko1298 string_Destroy unnamed: {count} unnamed texts"
+                )),
+                "{}",
+                notes[0].reason
+            );
+        }
+
+        for (file, version) in [
+            (file, ClientVersion::Ko1534),
+            ("ui_us/el_inventory_us.uif", ClientVersion::Ko1298),
+        ] {
+            let mut root = destroy_panel(&[""], &BUTTONS);
+            let before = ids(&root);
+            assert!(name_unnamed_texts(file, version, &mut root).is_empty());
+            assert_eq!(ids(&root), before);
+        }
     }
 
     /// HUD-032 (Q-1961): the debug texts of the 1.298 state bars (`Text_Version`, `string_fps` and both

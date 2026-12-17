@@ -118,7 +118,6 @@ const KO1298_CONTROLS: &[Control] = &[
     ("inventory", Ids::Items, "img_Destroy_middle", "img_Destroy"),
     ("inventory", Ids::Items, "img_Destroy_top", ""),
     ("inventory", Ids::Items, "img_Destroy_bottom", ""),
-    ("inventory", Ids::Items, "string_Destroy", ""),
     ("inventory", Ids::Items, "btn_gold", ""),
     ("inventory", Ids::Items, "img_hide", ""),
     ("inventory", Ids::Items, "base_cos", ""),
@@ -1908,6 +1907,67 @@ rect = [-20, -2, 256, 250]
         let before = bytes(&package);
         let mut report = report(Some(ClientVersion::Ko1534));
         apply_with(&mut package, &mut report, |_, _| Ok(true)).unwrap();
+        assert_eq!(bytes(&package), before);
+    }
+
+    /// CONV-062 (Q-1963): the 1.298 inventory's `ids` leave `string_Destroy` unmapped, and the pinned item-window
+    /// bindings, read through the written file, resolve it in both nations' converted inventories: nation 1's once the
+    /// converter has named its unnamed question text, nation 2's as its layout names it. The 1534 package is unchanged.
+    #[test]
+    fn conv_062_string_destroy_resolves_in_both_1298_inventories_q_1963() {
+        use crate::layout::tests::destroy_panel;
+
+        let mut package = package_with_state_bar();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+        let iwn = doc(&package, "profile/iwn.toml");
+        let ids = iwn["windows"]["inventory"]["ids"].as_table().unwrap();
+        assert!(!ids.contains_key("string_Destroy"));
+        assert_eq!(ids["img_Destroy_middle"].as_str(), Some("img_Destroy"));
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(!hud_report.controls_off["inventory"].contains("string_Destroy"));
+
+        let written = package
+            .asset(&"profile/iwn.toml".parse().unwrap())
+            .unwrap()
+            .bytes
+            .clone();
+        let profile = crate::profile::load_written(&["iwn"], &[("profile/iwn.toml".into(), written)]);
+        let buttons = ["btn_Destroy_ok", "btn_Destroy_cancel"];
+        let mut nation_1 = destroy_panel(&[""], &buttons);
+        let notes = crate::layout::name_unnamed_texts(
+            "ui_us/ka_inventory_us.uif",
+            ClientVersion::Ko1298,
+            &mut nation_1,
+        );
+        assert_eq!(notes.len(), 1);
+        let nation_2 = destroy_panel(&["string_Destroy"], &buttons);
+        for (nation, root) in [(1, &nation_1), (2, &nation_2)] {
+            let expanded = cs_profile::engine::ui_bindings::expand(
+                &profile,
+                "inventory",
+                nation,
+                root,
+                &BTreeMap::new(),
+            );
+            let binding = expanded
+                .bindings
+                .iter()
+                .find(|binding| binding.path.rsplit('/').next() == Some("string_Destroy"))
+                .unwrap_or_else(|| panic!("nation {nation}: string_Destroy is not bound"));
+            let path = binding
+                .node
+                .as_ref()
+                .unwrap_or_else(|| panic!("nation {nation}: string_Destroy does not resolve"));
+            let node = path.iter().fold(root, |node, &index| &node.children[index]);
+            assert_eq!(node.id, "string_Destroy", "nation {nation}");
+            assert!(matches!(node.kind, cs_formats::layout::NodeKind::Text(_)));
+        }
+
+        let mut package = package_with_state_bar();
+        let before = bytes(&package);
+        let mut report = super::tests::report(Some(ClientVersion::Ko1534));
+        apply(&mut package, &mut report).unwrap();
         assert_eq!(bytes(&package), before);
     }
 }
