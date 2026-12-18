@@ -20,10 +20,43 @@ fn values() -> FormatResult<Table> {
 
 pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
     let schema = cs_profile::engine::profile_schema()?;
-    Ok(values()?
+    let mut waiting: BTreeMap<String, Value> = values()?
         .into_iter()
         .filter(|(key, _)| schema.entry(key).is_none())
-        .collect())
+        .collect();
+    if !tooltip_extras_declared()? {
+        waiting.insert(
+            "tooltip.lines.extras".into(),
+            format!("before body {EXTRAS_BEFORE}").into(),
+        );
+    }
+    Ok(waiting)
+}
+
+/// IWN-051 (Q-2019): the `extras` row marks where the seal and familiar rows go. The ko1534 tooltip puts it after
+/// body line 4 and before body line 6, where the stock client writes them (51m lines 5′ and 5).
+const EXTRAS_BEFORE: &str = "line6";
+
+/// Q-2019: whether the pinned engine's tooltip rows take `{ extras = true }`.
+pub(crate) fn tooltip_extras_declared() -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry("tooltip.lines") else {
+        return Ok(false);
+    };
+    let probe: Value = toml::from_str::<Table>("rows = [{ extras = true }]")?["rows"].clone();
+    Ok(entry.ty.from_toml(&probe).is_ok())
+}
+
+fn add_tooltip_extras(lines: &mut Vec<Value>) -> FormatResult<()> {
+    let at = lines
+        .iter()
+        .position(|line| line.get("part").and_then(Value::as_str) == Some(EXTRAS_BEFORE))
+        .ok_or("tooltip.lines has no body line 6")?;
+    lines.insert(
+        at,
+        Value::Table(Table::from_iter([("extras".to_owned(), Value::Boolean(true))])),
+    );
+    Ok(())
 }
 
 pub(super) fn write(
@@ -53,6 +86,11 @@ pub(super) fn write(
         && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
     {
         write_merchant_tooltip(lines)?;
+    }
+    if tooltip_extras_declared()?
+        && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
+    {
+        add_tooltip_extras(lines)?;
     }
     for (key, value) in values {
         if let Some(entry) = schema.entry(&key) {
@@ -1172,5 +1210,36 @@ mod tests {
         let schema = cs_profile::engine::profile_schema().unwrap();
         let entry = schema.entry("recommend.cooldown").unwrap();
         assert_eq!(entry.default, cs_profile::ProfileValue::Float(10.0));
+    }
+
+    // Q-2019 (IWN-051): the extras row sits after the class rows (body line 4) and before body line 6, and is held
+    // until the pinned engine's tooltip rows take it.
+    #[test]
+    fn q_2019_tooltip_extras_row_sits_before_body_line_6() {
+        let mut values = values().unwrap();
+        let lines = values.get_mut("tooltip.lines").unwrap().as_array_mut().unwrap();
+        let count = lines.len();
+        add_tooltip_extras(lines).unwrap();
+        assert_eq!(lines.len(), count + 1);
+        let at = lines
+            .iter()
+            .position(|line| line.get("extras").is_some())
+            .unwrap();
+        assert_eq!(lines[at]["extras"].as_bool(), Some(true));
+        assert_eq!(lines[at].as_table().unwrap().len(), 1);
+        assert_eq!(lines[at + 1]["part"].as_str(), Some("line6"));
+        assert!(lines[at - 1]["when"].as_str().unwrap().starts_with("ko_class "));
+        assert!(lines[..at].iter().all(|line| line.get("part").is_none()));
+        let held = waiting().unwrap().contains_key("tooltip.lines.extras");
+        assert_eq!(held, !tooltip_extras_declared().unwrap());
+        if !held {
+            let schema = cs_profile::engine::profile_schema().unwrap();
+            schema
+                .entry("tooltip.lines")
+                .unwrap()
+                .ty
+                .from_toml(&lines.clone().into())
+                .unwrap();
+        }
     }
 }

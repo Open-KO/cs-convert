@@ -327,7 +327,8 @@ fn map_410_kop_127_rule_parts_compose_in_line_order_q_1580() {
     let rows = Rows::from_profile(&profile);
     let mut lines: Vec<(bool, usize, String, u32, Align)> = Vec::new();
     for (index, line) in rows.tooltip_lines.iter().enumerate() {
-        if !holds(&line.when) {
+        // IWN-051 (Q-2019): the extras row adds no line; this item has no seal or familiar rows.
+        if line.extras || !holds(&line.when) {
             continue;
         }
         if line.rule {

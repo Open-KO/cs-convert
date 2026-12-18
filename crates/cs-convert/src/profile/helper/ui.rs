@@ -141,6 +141,9 @@ pub(super) fn write(
         .insert("sets".into(), array(sets));
 
     let mut hud: Table = toml::from_str(include_str!("hud.toml"))?;
+    if info_follow_left_declared()? {
+        add_info_follow_left(&mut hud);
+    }
     let marker = "misc/co_targetsymbol.shape.glb";
     if let Some(asset) = package.asset(&marker.parse()?) {
         check_marker_ring(&asset.bytes, marker, report)?;
@@ -354,6 +357,57 @@ const HUD_FORMATS: [(&str, &str); 6] = [
 /// KOP-081 and MAP-212: every HUD-199 string the profile defines, in the `en` catalog (`strings/en/hud`).
 /// MAP-211: the converted target marker's second part (child index 1) is the four-vertex ground ring of HUD-060;
 /// any other vertex count, or no such part, is reported.
+/// HUD-108 (Q-2018): the information box's controls whose left edge also follows the size handle's, as the stock
+/// information box's layout step moves them; its rows then start at the handle's left. The chat window's do not.
+const INFO_FOLLOW_LEFT: [&str; 5] = [
+    "img_background",
+    "img_sizeline",
+    "base_msgwnd",
+    "base_area",
+    "text_message",
+];
+
+/// HUD-108 (Q-2018): sets `left` on the [`INFO_FOLLOW_LEFT`] rules of `hud.info.follow`.
+fn add_info_follow_left(hud: &mut Table) {
+    let rules = hud["info"]["follow"]
+        .as_array_mut()
+        .expect("static information box follow rules");
+    for rule in rules.iter_mut().filter_map(Value::as_table_mut) {
+        if rule
+            .get("control")
+            .and_then(Value::as_str)
+            .is_some_and(|control| INFO_FOLLOW_LEFT.contains(&control))
+        {
+            rule.insert("left".into(), true.into());
+        }
+    }
+}
+
+/// Q-2018: whether the pinned engine's follow rules take `left` (a rule carrying it reads under `hud.info.follow`).
+fn info_follow_left_declared() -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let entry = schema
+        .entry("hud.info.follow")
+        .ok_or("hud.info.follow is not declared")?;
+    let probe: Value = toml::from_str::<Table>(
+        "rules = [{ control = \"a\", to = \"b\", edge = \"top\", left = true }]",
+    )?["rules"]
+        .clone();
+    Ok(entry.ty.from_toml(&probe).is_ok())
+}
+
+/// Q-2018: the held `left` of the information box's follow rules, while the pinned engine does not take it.
+pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
+    Ok(if info_follow_left_declared()? {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([(
+            "hud.info.follow.left".to_owned(),
+            Value::String(INFO_FOLLOW_LEFT.join(", ")),
+        )])
+    })
+}
+
 fn check_marker_ring(shape: &[u8], file: &str, report: &mut Report) -> FormatResult<()> {
     let shape = cs_formats::shape::ShapeAsset::from_slice(shape)?;
     let ring = shape.parts().get(1).map(|part| {
@@ -834,6 +888,36 @@ mod tests {
             assert_eq!(strings[key], text);
         }
         assert_eq!(strings.keys().filter(|key| key.starts_with("hud.")).count(), 41);
+    }
+
+    /// HUD-108 (Q-2018): the five information box rules get `left`; the other information box rules and every chat
+    /// rule do not. Held, the report lists them instead.
+    #[test]
+    fn q_2018_information_box_follow_left() {
+        let mut hud: Table = toml::from_str(include_str!("hud.toml")).unwrap();
+        let chat = hud["chat"]["follow"].clone();
+        add_info_follow_left(&mut hud);
+        assert_eq!(hud["chat"]["follow"], chat);
+        let left: Vec<&str> = hud["info"]["follow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|rule| rule.get("left").and_then(Value::as_bool) == Some(true))
+            .map(|rule| rule["control"].as_str().unwrap())
+            .collect();
+        assert_eq!(left, INFO_FOLLOW_LEFT);
+        let declared = info_follow_left_declared().unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        assert_eq!(
+            schema
+                .entry("hud.info.follow")
+                .unwrap()
+                .ty
+                .from_toml(&hud["info"]["follow"])
+                .is_ok(),
+            declared
+        );
+        assert_eq!(waiting().unwrap().contains_key("hud.info.follow.left"), !declared);
     }
 
     #[test]

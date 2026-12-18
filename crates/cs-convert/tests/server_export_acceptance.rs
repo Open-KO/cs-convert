@@ -1295,9 +1295,13 @@ fn map_266_numeric_equivalence_and_pinned_package_build_and_release() {
     assert_eq!(server_log["zones"]["spawns_emitted"], 1);
     // MAP-553 (Q-1623): object-NPC spawns are written to the report, counted apart from the K_NPCPOS ones.
     assert_eq!(server_log["zones"]["object_npc_spawns"], 0);
-    // MAP-255 (Q-2014): the map's one object is a warp point, so the spawn's `id_index` would be 0. An engine that does
-    // not declare the field gets none, and the report says it waits.
+    // MAP-255 (Q-2014, Q-2015): the map's one object is a warp point, so the spawn's `id_index` would be 0. Every one of
+    // the seven `ZONE_INFO` rows' maps is counted, converted or not. An engine that does not declare the field gets
+    // none, and the report says it waits.
     assert_eq!(server_log["zones"]["id_index_base"], 0);
+    assert_eq!(server_log["zones"]["id_index_zone_rows"], 7);
+    assert_eq!(server_log["zones"]["id_index_unread_zone_maps"], 0);
+    assert_eq!(server_log["zones"]["id_index_object_npc_spawns"], 0);
     if cs_convert::server_zone_test_support::id_index_declared() {
         assert_eq!(server_log["zones"]["id_index_spawns"], 1);
         assert!(server_log["tables_waiting"].get("spawn.id_index").is_none());
@@ -1733,6 +1737,11 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     );
     check(convert(&client, Some(&server), &out, &[]), 0);
     assert_eq!(rows(&out, "levels").len(), 1);
+    // MAP-255 (Q-2015): the row the reader rejects for its zone number still has its map counted; the row whose map
+    // is absent counts nothing and is reported.
+    let zones_log = &report(&out)["server"]["zones"];
+    assert_eq!(zones_log["id_index_zone_rows"], 8);
+    assert_eq!(zones_log["id_index_unread_zone_maps"], 1);
     let findings = report(&out)["server"]["findings"].as_array().unwrap().clone();
     for (file, line, column, severity, reason) in [
         ("EVENT.csv", 2, "Exec2", "error", "must be a decimal integer"),

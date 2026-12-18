@@ -1,15 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.1.13
 
-- **Profile API 2.0.** The converted profile states profile API 2.0, the engine's version that adds the items'
-  `carry_weight` column. Engines on profile API 1.x refuse the package, so pack and serve it with an engine that
-  implements 2.0 and the spawns' `id_index`. Such an engine takes the carried weights, the regeneration timing, the
-  seal information window's single item cell and the spawn numbers described below.
+- **Engine 0.1.13.** `cs-convert` is built against the Crescent Siege engine 0.1.13; pack and serve its packages with
+  engine 0.1.13 or later. The package version is 0.1.13: pack it as `ko1534.base@0.1.13`.
+- **Seal and familiar lines sit where the 1.534 client puts them.** A sealed character's lines and a familiar's lines
+  go into an item's tooltip after its class lines, as the 1.534 client places them, and their progress and satiety
+  numbers are two characters wide, as the 1.534 client prints them.
+- **Information box text starts where the 1.534 client starts it.** The 1.534 setup moves the information box's
+  background, message area and text control to the size handle's left edge on every layout, as the 1.534 client
+  does, so its messages start one pixel further left than the layout places them.
+- **Profile API 2.2.** The converted profile states profile API 2.2: 2.0 adds the items' `carry_weight` column, 2.1
+  the follow rules' `left` and 2.2 the tooltip's place for seal and familiar lines and padded number formats. Engines
+  on earlier profile APIs refuse the package, so pack and serve it with an engine that implements 2.2 and the spawns'
+  `id_index`. Such an engine takes the carried weights, the regeneration timing, the seal information window's single
+  item cell, the information box's text position, the seal and familiar tooltip lines and the spawn numbers described
+  below.
 - **NPC and monster ids numbered as the stock server numbers them.** With server data, each spawn from the server's
   spawn table gets the number the stock server gives its first copy (`id_index`): the stock server first counts the
-  NPCs it makes from the converted zones' map objects, then each spawn row's copies in the table's order, rows the
-  conversion leaves out included. The report gives the first number and how many spawns got one.
+  gates and levers on the map of every zone in its zone list, converted or not, in the list's stored order, then each
+  spawn row's copies in the table's order, rows the conversion leaves out included. The gate and lever NPCs placed on
+  the converted zones' map objects get their stock numbers too; the other NPCs placed on map objects get none, as the
+  stock server makes no NPC for them. The report gives the first number, how many spawns of each kind got one, how
+  many zone rows were counted and how many were not because their map was missing or did not read.
 - **The seal information window shows one item, as the 1.534 client does.** With server data, the 1.534 setup draws
   every item of a sealed character into the window's ninth item cell, so only the last one shows.
 - **Maps from another server source.** A server source that came without its map files, such as a database backup

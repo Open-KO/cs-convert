@@ -325,6 +325,8 @@ impl Report {
         keys_waiting.extend(crate::profile::npc::waiting()?);
         // WRN-052 (Q-1989): the held object values the pinned schema does not declare.
         keys_waiting.extend(crate::zone::table::waiting()?);
+        // HUD-108 (Q-2018): the information box rules' `left`, held until the pinned engine takes it.
+        keys_waiting.extend(crate::profile::helper::hud_waiting()?);
         // CONV-062 (GST-052): the client version's own front values the pinned schema does not declare.
         let version = self
             .versions

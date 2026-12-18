@@ -95,8 +95,10 @@ pub fn stock_registry() -> plugin::FormatResult<plugin::Registry> {
 
 /// ARCH-043: the profile API version the ko1534 profile states. Profile API 2.0 adds the nullable `items.carry_weight`
 /// column (TBL-011, Q-2009), a major change: the engine refuses every 1.x profile, so the KO profile states 2.0, and
-/// its `items` schema restates the column through the engine's own schema.
-pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 2, minor: 0 };
+/// its `items` schema restates the column through the engine's own schema. Profile API 2.1 adds the follow rules'
+/// `left` (HUD-108, Q-2018), which the ko1534 information box sets. Profile API 2.2 adds the tooltip rows' `extras`
+/// marker (IWN-051) and STR-010's `{x:W.N}` width (Q-2019), which the ko1534 tooltip and progress formats use.
+pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 2, minor: 2 };
 // The minor comparison is trivially true at minor 0; it is kept for the minors that follow.
 #[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(

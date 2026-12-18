@@ -17,6 +17,9 @@ use super::skill_tables::package_rows;
 
 mod chat;
 mod ui;
+
+/// Q-2018: the held information box follow values the pinned engine does not take.
+pub(crate) use ui::waiting as hud_waiting;
 mod world;
 
 type Strings = BTreeMap<String, String>;

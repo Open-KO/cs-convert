@@ -497,9 +497,12 @@ pub(super) fn write(
         package,
         report,
     )?;
+    let width = crate::profile::item_values::tooltip_extras_declared()?;
+    let mut extras = extras_ui(package)?;
+    width_formats(&mut extras, &["ixc.seal.progress_format"], width, report);
     for (group, prefix, mapping, profile) in [
         ("stalls_ui", "mch", "MAP-780", stall_ui(package)?),
-        ("item_extras_ui", "ixc", "MAP-832", extras_ui(package)?),
+        ("item_extras_ui", "ixc", "MAP-832", extras),
     ] {
         check_layout_ids(&profile, prefix, mapping, package, report)?;
         write_values(group, Role::Client, &profile, package, report)?;
@@ -518,7 +521,13 @@ pub(super) fn write(
                 "MAP-747: aim override skill was not converted",
             );
         }
-        let profile = companions(report.stock_command_window, has_aim_skill)?;
+        let mut profile = companions(report.stock_command_window, has_aim_skill)?;
+        width_formats(
+            &mut profile,
+            &["fam.tooltip.progress_format", "fam.tooltip.satiety_format"],
+            width,
+            report,
+        );
         check_layout_ids(&profile, "fam", "MAP-742", package, report)?;
         write_values("companions_ui", Role::Client, &profile, package, report)?;
     }
@@ -528,6 +537,32 @@ pub(super) fn write(
         report.c7_rows.insert(table, package_rows(package, table)?.len());
     }
     Ok(())
+}
+
+/// MAP-844 (Q-2019): the stock `%2.f` pads the seal and familiar progress to two characters, STR-010's `{x:W.N}`.
+/// The width form comes in the same engine change as IWN-051's `extras` row, so until the pinned engine's tooltip
+/// rows take `extras` the formats stay `{value:.0}` and the report lists them.
+const WIDTH_FORMAT: &str = "{value:2.0}";
+
+fn width_formats(profile: &mut Table, keys: &[&str], declared: bool, report: &mut ServerReport) {
+    for &key in keys {
+        if declared {
+            let (path, name) = key.rsplit_once('.').expect("dotted key");
+            let mut table = &mut *profile;
+            for part in path.split('.') {
+                table = table[part].as_table_mut().expect("format table");
+            }
+            table.insert(name.into(), WIDTH_FORMAT.into());
+        } else {
+            report.missing_profile_keys.insert(
+                key.into(),
+                super::ValueSource {
+                    value: WIDTH_FORMAT.into(),
+                    source: "MAP-844 (Q-2019): the stock %2.f, two characters wide",
+                },
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -849,6 +884,59 @@ mod tests {
     fn map_854_writes_converted_preview_templates() {
         let profile = item_extras_world(&BTreeSet::from([42, 100_042, 100_043])).unwrap();
         assert_eq!(profile["preview"]["npcs"], Value::from(vec![100_042, 100_043]));
+    }
+
+    // Q-2019 (MAP-844): the seal and familiar progress formats take the stock two-character width once the pinned
+    // engine's tooltip rows take IWN-051's extras row; until then they stay `{value:.0}` and are reported.
+    #[test]
+    fn q_2019_progress_formats_are_two_characters_wide() {
+        use crate::server::{NpcHostility, ServerData};
+        use ko_formats::server_export::ServerExport;
+
+        let data = ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: Default::default(),
+                maps: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            NpcHostility::Literal,
+        );
+        let keys = ["fam.tooltip.progress_format", "fam.tooltip.satiety_format"];
+        for declared in [true, false] {
+            let mut report = data.report();
+            let mut seal = extras_ui(&Package::default()).unwrap();
+            let mut familiar = companions(false, true).unwrap();
+            width_formats(&mut seal, &["ixc.seal.progress_format"], declared, &mut report);
+            width_formats(&mut familiar, &keys, declared, &mut report);
+            let expected = if declared { "{value:2.0}" } else { "{value:.0}" };
+            assert_eq!(seal["ixc"]["seal"]["progress_format"].as_str(), Some(expected));
+            for key in ["progress_format", "satiety_format"] {
+                assert_eq!(familiar["fam"]["tooltip"][key].as_str(), Some(expected));
+            }
+            let held: Vec<_> = report.missing_profile_keys.keys().map(String::as_str).collect();
+            if declared {
+                assert!(held.is_empty());
+            } else {
+                assert_eq!(
+                    held,
+                    [
+                        "fam.tooltip.progress_format",
+                        "fam.tooltip.satiety_format",
+                        "ixc.seal.progress_format"
+                    ]
+                );
+                assert!(
+                    report
+                        .missing_profile_keys
+                        .values()
+                        .all(|held| held.value.as_str() == Some("{value:2.0}"))
+                );
+            }
+        }
     }
 
     #[test]

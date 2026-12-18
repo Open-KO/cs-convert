@@ -2352,10 +2352,10 @@ fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
     }));
 }
 
-/// MAP-255 (Q-2014): the first `id_index` is the number of NPCs the stock monster program makes from the converted
-/// zones' map object records: kinds 1, 2, 3, 6, 8 and 9 with an index above 0, counted once for each zone naming the
-/// map (zones 21 and 22 share one), and nothing from the map of an unconverted zone (23) or an unused map. Each
-/// `K_NPCPOS` row's `id_index` adds the `NumNPC` of every row before it in stored order, kept or not; the row the
+/// MAP-255 (Q-2014, Q-2015): the first `id_index` is the number of NPCs the stock monster program makes from the map
+/// object records of every `ZONE_INFO` row: kinds 1, 2 and 3 with an index above 0, counted once for each row naming
+/// the map (zones 21 and 22 share one), the map of an unconverted zone (23) included, and nothing from an unused map.
+/// Each `K_NPCPOS` row's `id_index` adds the `NumNPC` of every row before it in stored order, kept or not; the row the
 /// reader cannot read counts nothing and is reported. At an engine that does not declare `id_index`, nothing is
 /// written and the zones report says the spawns wait.
 #[test]
@@ -2375,7 +2375,7 @@ fn map_255_spawn_id_index_follows_object_npcs_and_stored_row_order_q_2014() {
         y: 0.0,
         z: 20.0,
     };
-    // Six object NPCs: 101, 102, 103, 106, 108 and 109.
+    // Three object NPCs: 101, 102 and 103 (not 106, 108 or 109).
     let mut shared = SyntheticSmd::new(n, unit);
     shared.objects = (0..=9).map(|kind| record(100 + kind, kind)).collect();
     shared
@@ -2430,10 +2430,13 @@ fn map_255_spawn_id_index_follows_object_npcs_and_stored_row_order_q_2014() {
 
     let r = &out.report;
     assert_eq!(r.spawns_emitted, 3);
-    assert_eq!((r.id_index_base, r.id_index_unread_rows), (12, 1));
+    assert_eq!((r.id_index_base, r.id_index_unread_rows), (7, 1));
+    assert_eq!((r.id_index_zone_rows, r.id_index_unread_zone_maps), (3, 0));
     let json = serde_json::to_value(r).unwrap();
-    assert_eq!(json["id_index_base"], 12);
+    assert_eq!(json["id_index_base"], 7);
     assert_eq!(json["id_index_unread_rows"], 1);
+    assert_eq!(json["id_index_zone_rows"], 3);
+    assert_eq!(json["id_index_unread_zone_maps"], 0);
     assert!(json.get("id_index_waiting").is_none());
 
     let id_indexes = |zone: u16| -> Vec<Option<i64>> {
@@ -2448,14 +2451,196 @@ fn map_255_spawn_id_index_follows_object_npcs_and_stored_row_order_q_2014() {
             .collect()
     };
     if cs_convert::server_zone_test_support::id_index_declared() {
-        assert_eq!(id_indexes(210), [Some(12), Some(22)]);
-        assert_eq!(id_indexes(220), [Some(21)]);
+        assert_eq!(id_indexes(210), [Some(7), Some(17)]);
+        assert_eq!(id_indexes(220), [Some(16)]);
         assert_eq!(r.id_index_spawns, 3);
         assert!(!r.id_index_waiting);
+        assert_id_index_ranges_disjoint(&out.zone_servers);
     } else {
         assert_eq!(id_indexes(210), [None, None]);
         assert_eq!(id_indexes(220), [None]);
         assert_eq!(r.id_index_spawns, 0);
         assert!(r.id_index_waiting);
+    }
+}
+
+/// SVD-012: no two spawns' copy ranges, `id_index` to `id_index` + `count` − 1, overlap across the zone server files,
+/// as `cs-pack build` requires.
+fn assert_id_index_ranges_disjoint(servers: &BTreeMap<u16, ZoneServer>) {
+    let mut ranges: Vec<(u64, u64, u16, usize)> = servers
+        .iter()
+        .flat_map(|(&zone, server)| {
+            server.spawns.iter().enumerate().filter_map(move |(i, spawn)| {
+                let start = u64::from(spawn.id_index?);
+                Some((start, start + u64::from(spawn.count) - 1, zone, i))
+            })
+        })
+        .collect();
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        assert!(pair[0].1 < pair[1].0, "overlapping id_index ranges: {pair:?}");
+    }
+}
+
+/// MAP-255, MAP-553 (Q-2015): the stock monster program makes an NPC from each map object record of kind 1, 2 or 3
+/// with an index above 0, walking every `ZONE_INFO` row in the table's stored order (here zone 22 before zone 21),
+/// converted or not (23 and 26, which shares 23's map and counts it again), and giving each the next serial. A
+/// row whose map is missing (24) or does not read (25) counts nothing and is reported. Each object-NPC spawn of
+/// kind 1–3 carries its record's serial as `id_index`; record 2102, which names no `K_NPC` row and makes no spawn,
+/// still takes its serial. Kinds 6, 8 and 9 count nothing and their spawns carry none. The `K_NPCPOS` rows follow
+/// from E = 8. The rows name two servers, which is reported, and every row still counts.
+#[test]
+fn map_255_553_object_npc_serials_follow_zone_info_stored_order_q_2015() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33;
+    let unit = 4.0;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 0.0);
+    let ids: [(u32, u16); 8] = [
+        (2201, 1),
+        (2206, 6),
+        (2202, 2),
+        (2208, 8),
+        (2203, 3),
+        (2209, 9),
+        (2101, 3),
+        (2103, 2),
+    ];
+    let zone = build_synthetic_zone(
+        n,
+        unit,
+        "zones/flat.csterrain",
+        ids.iter()
+            .map(|&(id, kind)| placed_object([40.0, 0.0, -40.0], id, kind, 0))
+            .collect(),
+        Vec::new(),
+    );
+    let record = |index: i16, kind: i16| MapObject {
+        nation: 0,
+        index,
+        kind,
+        controlled_number: 0,
+        status: 1,
+        x: 40.0,
+        y: 0.0,
+        z: 40.0,
+    };
+    let mut first = SyntheticSmd::new(n, unit);
+    first.objects = vec![
+        record(2201, 1),
+        record(2206, 6),
+        record(0, 1),
+        record(2202, 2),
+        record(2208, 8),
+        record(-5, 3),
+        record(2203, 3),
+        record(2209, 9),
+    ];
+    let mut second = SyntheticSmd::new(n, unit);
+    second.objects = vec![record(2101, 3), record(2102, 1), record(2103, 2)];
+    let mut third = SyntheticSmd::new(n, unit);
+    third.objects = vec![record(2301, 1), record(2306, 6)];
+
+    let dir = temp.path().join("export");
+    let monster = "9,9,100,0,0,0,0,1,0,100,0,0,0,0,1000,0,0,1000,0,0,0,0,100,1,1,1,0";
+    let npcs: Vec<String> = ids
+        .iter()
+        .map(|&(sid, _)| format!("{sid},{sid},100,0,0,0,0,1,0,100,0,0,0,0,1000,0,0,1000,0,0,0,0,100,1,1,1,0"))
+        .collect();
+    write_synthetic_export(
+        &dir,
+        &[],
+        &[
+            "21,9,0,0,0,0,0,8,8,12,12,0,0,0,0,2,30,0,",
+            "22,9,0,0,0,0,0,8,8,12,12,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &[],
+        &[monster],
+        &npcs.iter().map(String::as_str).collect::<Vec<_>>(),
+        &[
+            ("first.smd", first.to_bytes()),
+            ("second.smd", second.to_bytes()),
+            ("third.smd", third.to_bytes()),
+            ("broken.smd", vec![1, 2, 3]),
+        ],
+    );
+    // Stored order: zone 22 first, then 23, 21, 24 (no map file), 26 (23's map again) and 25 (a map that does not
+    // read). The rows name servers 1 and 2.
+    fs::write(
+        dir.join("ZONE_INFO.csv"),
+        "ServerNo,ZoneNo,strZoneName,InitX,InitZ\n\
+         1,22,first.smd,400,400\n\
+         1,23,third.smd,400,400\n\
+         2,21,second.smd,400,400\n\
+         1,24,missing.smd,400,400\n\
+         1,26,third.smd,400,400\n\
+         1,25,broken.smd,400,400\n",
+    )
+    .unwrap();
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([210, 220]);
+    let client_zones = BTreeMap::from([210, 220].map(|id| {
+        (
+            id,
+            ClientZoneData {
+                zone: &zone,
+                terrain: &terrain,
+            },
+        )
+    }));
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+
+    let r = &out.report;
+    assert_eq!(r.id_index_base, 8);
+    assert_eq!((r.id_index_zone_rows, r.id_index_unread_zone_maps), (4, 2));
+    assert_eq!((r.spawns_emitted, r.object_npc_spawns), (2, 8));
+    let reason = "MAP-255 (Q-2015): ZONE_INFO rows name more than one server (1, 2); the map objects of every row are counted";
+    assert!(
+        r.warnings.iter().any(|warning| warning.reason == reason),
+        "{:?}",
+        r.warnings
+    );
+
+    let spawns = |zone: u16| -> Vec<(u32, Option<u32>)> {
+        out.zone_servers[&zone]
+            .spawns
+            .iter()
+            .map(|spawn| (spawn.template, spawn.id_index))
+            .collect()
+    };
+    if cs_convert::server_zone_test_support::id_index_declared() {
+        assert_eq!(
+            spawns(220),
+            [
+                (9, Some(10)),
+                (102_201, Some(0)),
+                (102_206, None),
+                (102_202, Some(1)),
+                (102_208, None),
+                (102_203, Some(2)),
+                (102_209, None),
+            ]
+        );
+        assert_eq!(
+            spawns(210),
+            [(9, Some(8)), (102_101, Some(4)), (102_103, Some(6))]
+        );
+        assert_eq!((r.id_index_spawns, r.id_index_object_npc_spawns), (2, 5));
+        for server in out.zone_servers.values() {
+            for spawn in server.spawns.iter().filter(|spawn| spawn.template > 100_000) {
+                assert_eq!(spawn.count, 1, "{}", spawn.template);
+            }
+        }
+        assert_id_index_ranges_disjoint(&out.zone_servers);
+    } else {
+        assert!(
+            out.zone_servers
+                .values()
+                .flat_map(|server| &server.spawns)
+                .all(|spawn| spawn.id_index.is_none())
+        );
+        assert_eq!((r.id_index_spawns, r.id_index_object_npc_spawns), (0, 0));
     }
 }

@@ -205,11 +205,19 @@ pub struct ZonesReport {
     pub spawns_emitted: usize,
     /// `[[spawn]]` entries written for MAP-553's object NPCs (Q-1610), after the `K_NPCPOS` ones.
     pub object_npc_spawns: usize,
-    /// MAP-255 (Q-2014): the first `id_index` of the `K_NPCPOS` rows, the number of NPCs the stock monster program
-    /// makes from the converted zones' map object records ([`object_event_npcs`]).
+    /// MAP-255 (Q-2014, Q-2015): the first `id_index` of the `K_NPCPOS` rows, the number of NPCs the stock monster
+    /// program makes from the map object records of every `ZONE_INFO` row ([`object_npc_serials`]).
     pub id_index_base: u32,
     /// MAP-255 (Q-2014): `K_NPCPOS` spawns written with an `id_index` (none while the engine does not declare it).
     pub id_index_spawns: usize,
+    /// MAP-255, MAP-553 (Q-2015): object-NPC spawns written with an `id_index` (kinds 1–3; none while the engine does
+    /// not declare it).
+    pub id_index_object_npc_spawns: usize,
+    /// MAP-255 (Q-2015): `ZONE_INFO` rows whose map's object records [`ZonesReport::id_index_base`] counts.
+    pub id_index_zone_rows: usize,
+    /// MAP-255 (Q-2015): `ZONE_INFO` rows that count nothing: their map was missing or did not read, or the export
+    /// reader could not read the row whole.
+    pub id_index_unread_zone_maps: usize,
     /// MAP-255 (Q-2014): `K_NPCPOS` rows the export reader could not read whole, whose `NumNPC` no later `id_index`
     /// counts.
     #[serde(skip_serializing_if = "is_zero")]
@@ -471,6 +479,7 @@ pub(crate) fn convert(
                 None => map_file_name(text_cell(zone_info_table, row, "strZoneName")),
             };
             Some(ZoneInfoRow {
+                line: row.line,
                 stock_zone,
                 map_name: text_cell(zone_info_table, row, "strZoneName").to_owned(),
                 map_lower,
@@ -592,6 +601,8 @@ pub(crate) fn convert(
     // Parse each .smd once (SVD-116).
     let mut parsed_smds: BTreeMap<String, Smd> = BTreeMap::new();
     let mut failed_smd_zones: BTreeSet<u16> = BTreeSet::new();
+    // MAP-255 (Q-2015): each map read, with the number of object NPCs the stock monster program makes from it.
+    let mut object_npc_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (map_lower, affected_zones) in &smd_zones {
         let Some(rel_path) = smd_paths.get(map_lower) else {
             report.smd_failed += 1;
@@ -612,6 +623,7 @@ pub(crate) fn convert(
         {
             Ok(smd) => {
                 report.smd_parsed += 1;
+                object_npc_counts.insert(map_lower.clone(), object_event_npcs(&smd));
                 report
                     .warnings
                     .extend(smd.warp_text_warnings.iter().map(|warning| ZoneWarning {
@@ -680,13 +692,9 @@ pub(crate) fn convert(
 
     let frontier_zone = ZoneNumbering::frontier_zone(&stock_to_converted_cs);
 
-    // MAP-255 (Q-2014): the stock AI server numbers the NPCs of every converted zone's map object records first,
-    // then the copies of every `K_NPCPOS` row in the table's stored order.
-    let base: usize = converted_zone_rows
-        .values()
-        .map(|(row, _)| object_event_npcs(&parsed_smds[&row.map_lower]))
-        .sum();
-    report.id_index_base = u32::try_from(base)?;
+    // MAP-255 (Q-2014, Q-2015): the stock AI server numbers the NPCs of the map object records of every `ZONE_INFO`
+    // row first, then the copies of every `K_NPCPOS` row in the table's stored order.
+    let object_serials = object_npc_serials(zone_info_table, &taken, &object_npc_counts, &mut report)?;
     let id_indexes = spawn_id_indexes(npcpos_table, report.id_index_base, &mut report)?;
     let id_index_declared = id_index_declared();
 
@@ -963,7 +971,8 @@ pub(crate) fn convert(
         let mut spawns = spawns_by_zone.remove(&cs_zone).unwrap_or_default();
         report.spawns_emitted += spawns.len();
         report.id_index_spawns += spawns.iter().filter(|spawn| spawn.id_index.is_some()).count();
-        // MAP-553 (Q-1610): object NPCs follow the `K_NPCPOS` spawns, in record order.
+        // MAP-553 (Q-1610): object NPCs follow the `K_NPCPOS` spawns, in record order; those of kinds 1–3 take the
+        // serials of their records (MAP-255, Q-2015).
         let object_npcs = object_npc_spawns(
             cs_zone,
             smd,
@@ -971,10 +980,18 @@ pub(crate) fn convert(
             ground,
             &npc_looks,
             kept_templates,
+            object_serials
+                .get(&zone_row.line)
+                .copied()
+                .filter(|_| id_index_declared),
             &mut report.warnings,
         );
         object_npc_templates.extend(object_npcs.iter().map(|spawn| spawn.template));
         report.object_npc_spawns += object_npcs.len();
+        report.id_index_object_npc_spawns += object_npcs
+            .iter()
+            .filter(|spawn| spawn.id_index.is_some())
+            .count();
         spawns.extend(object_npcs);
         if cs_zone == 610 {
             for spawn in &mut spawns {
@@ -1031,13 +1048,78 @@ pub(crate) fn convert(
     })
 }
 
-/// MAP-255 (Q-2014), 51k §2.2.6: the NPCs the stock monster program makes from a map's object records, one for
-/// each record of kind 1, 2, 3, 6, 8 or 9 whose index is above 0, whether or not MAP-553 converts it.
+/// MAP-255 (Q-2015), 51k §2.2.6: whether the stock monster program makes an NPC from a map object record, and so
+/// gives it the next serial: a record of kind 1, 2 or 3 whose index is above 0, whether or not MAP-553 converts it.
+fn is_stock_object_npc(object: &ko_formats::server_maps::smd::MapObject) -> bool {
+    object.index > 0 && matches!(object.kind, 1..=3)
+}
+
+/// MAP-255 (Q-2015), 51k §2.2.6: the NPCs the stock monster program makes from a map's object records.
 fn object_event_npcs(smd: &Smd) -> usize {
     smd.objects
         .iter()
-        .filter(|object| object.index > 0 && matches!(object.kind, 1 | 2 | 3 | 6 | 8 | 9))
+        .filter(|object| is_stock_object_npc(object))
         .count()
+}
+
+/// MAP-255 (Q-2014, Q-2015): the stock monster program's serial for the first object NPC of each `ZONE_INFO` row, by
+/// line, and the number of them all, [`ZonesReport::id_index_base`]. It walks every row in the table's stored order
+/// (the export's row order, or the backup's scan order), whether the export reader or the conversion keeps it or
+/// not, and counts its map's object NPCs ([`object_event_npcs`]); rows sharing a map count it once each. A row whose
+/// map was not read counts nothing, and so does a row the reader could not read whole; both are reported. Every row
+/// counts whatever its `ServerNo` (one server hosts every zone, 51k §1.5); rows of more than one are reported.
+fn object_npc_serials(
+    zone_info: &Table,
+    taken: &BTreeMap<usize, &Path>,
+    object_npc_counts: &BTreeMap<String, usize>,
+    report: &mut ZonesReport,
+) -> FormatResult<BTreeMap<usize, u32>> {
+    let mut rows: Vec<&Row> = zone_info
+        .rows
+        .iter()
+        .chain(&zone_info.dropped_rows)
+        .chain(&zone_info.rejected_rows)
+        .collect();
+    rows.sort_by_key(|row| row.line);
+    let mut server_numbers = BTreeSet::new();
+    let mut next = 0usize;
+    let mut serials = BTreeMap::new();
+    for row in &rows {
+        if let Some(Cell::Integer(server)) = zone_info.cell(row, "ServerNo") {
+            server_numbers.insert(*server);
+        }
+        let map = match taken.get(&row.line) {
+            Some(file) => file
+                .file_name()
+                .map(|name| map_file_name(&name.to_string_lossy())),
+            None => match zone_info.cell(row, "strZoneName") {
+                Some(Cell::Text(name)) => Some(map_file_name(name)),
+                _ => None,
+            },
+        };
+        match map.and_then(|map| object_npc_counts.get(&map)) {
+            Some(&count) => {
+                serials.insert(row.line, u32::try_from(next)?);
+                next += count;
+                report.id_index_zone_rows += 1;
+            }
+            None => report.id_index_unread_zone_maps += 1,
+        }
+    }
+    report.id_index_unread_zone_maps += zone_info.input_rows.saturating_sub(rows.len());
+    report.id_index_base = u32::try_from(next)?;
+    if server_numbers.len() > 1 {
+        let numbers: Vec<String> = server_numbers.iter().map(i32::to_string).collect();
+        report.warnings.push(ZoneWarning {
+            cs_zone: None,
+            file: ko_formats::paths::slash(&zone_info.file),
+            reason: format!(
+                "MAP-255 (Q-2015): ZONE_INFO rows name more than one server ({}); the map objects of every row are counted",
+                numbers.join(", ")
+            ),
+        });
+    }
+    Ok(serials)
 }
 
 /// MAP-255 (Q-2014): each `K_NPCPOS` row's `id_index`, by line: `base` plus the `NumNPC` of every row before it in
@@ -1066,6 +1148,8 @@ fn spawn_id_indexes(
 }
 
 struct ZoneInfoRow {
+    /// The row's line in its table: its place in the stored order (MAP-255, Q-2015).
+    line: usize,
     stock_zone: u16,
     map_name: String,
     map_lower: String,
@@ -1145,6 +1229,9 @@ const OBJECT_NPC_RESPAWN_S: f32 = 10_000.0;
 /// 10,000 s, `always` (placement default), heading π; a record with no paired event id e is reported and skipped.
 /// MAP-256 (Q-1611, Q-1623): only these spawns link, to the placed object whose `event_id` = the template's `sPid`;
 /// a template whose `sPid` is not e is reported and still links by `sPid`.
+/// MAP-255 (Q-2015): with `first_serial`, the serial of the map's first stock object NPC in its `ZONE_INFO` row's
+/// place ([`object_npc_serials`]), the spawn of a kind 1–3 record carries its record's serial as `id_index`; every
+/// such record takes one, spawned or not. Kinds 6, 8 and 9 carry none.
 #[allow(clippy::too_many_arguments)]
 fn object_npc_spawns(
     cs_zone: u16,
@@ -1153,6 +1240,7 @@ fn object_npc_spawns(
     ground: &ZoneGround,
     npc_looks: &BTreeMap<u32, i32>,
     kept_templates: &BTreeSet<u32>,
+    first_serial: Option<u32>,
     warnings: &mut Vec<ZoneWarning>,
 ) -> Vec<SpawnDoc> {
     let file = format!("zones/{cs_zone}.cszsrv");
@@ -1164,7 +1252,15 @@ fn object_npc_spawns(
         })
     };
     let mut spawns = Vec::new();
+    let mut next_serial = first_serial;
     for object in &smd.objects {
+        let id_index = if is_stock_object_npc(object) {
+            let serial = next_serial;
+            next_serial = next_serial.map(|serial| serial + 1);
+            serial
+        } else {
+            None
+        };
         let Some(index) = u32::try_from(object.index).ok().filter(|&index| index != 0) else {
             continue;
         };
@@ -1214,7 +1310,7 @@ fn object_npc_spawns(
         );
         spawns.push(SpawnDoc {
             template,
-            id_index: None,
+            id_index,
             position: Some([x, y, z]),
             count: 1,
             heading: HeadingDoc::Radians(std::f32::consts::PI),
@@ -2127,6 +2223,43 @@ mod tests {
         let spawn = &convert(&BTreeMap::from([(22, 220)]), Some(&indexes))[&220][0];
         let text = toml::to_string(spawn).unwrap();
         assert!(text.starts_with("template = 9\nid_index = 39\n"), "{text}");
+    }
+
+    /// MAP-255 (Q-2015): the object-NPC serials walk every `ZONE_INFO` row in stored order, the rows the reader keeps,
+    /// drops as duplicates or rejects alike; a row's map counts once per row. A row whose map was not read and a row
+    /// the reader could not read whole count nothing and are reported.
+    #[test]
+    fn map_255_object_npc_serials_walk_every_zone_row_q_2015() {
+        let dir = tempfile::tempdir().unwrap();
+        npcpos_export(dir.path(), &[]);
+        std::fs::write(
+            dir.path().join("ZONE_INFO.csv"),
+            "ZoneNo,strZoneName,InitX,InitZ\n23,b.smd,0,0\n21,a.smd,0,0\n21,a.smd,0,0\n22,b\n0,b.smd,0,0\n\
+             24,c.smd,0,0\n22,a.smd,0,0\n",
+        )
+        .unwrap();
+        let export = ServerExport::open(dir.path(), None).unwrap();
+        let table = &export.tables["ZONE_INFO"];
+        assert_eq!(
+            (
+                table.rows.len(),
+                table.dropped_rows.len(),
+                table.rejected_rows.len()
+            ),
+            (3, 1, 2),
+            "{:?}",
+            export.findings
+        );
+        let counts = BTreeMap::from([("a.smd".to_owned(), 2), ("b.smd".to_owned(), 3)]);
+        let mut report = ZonesReport::default();
+        let serials = object_npc_serials(table, &BTreeMap::new(), &counts, &mut report).unwrap();
+        assert_eq!(serials, BTreeMap::from([(2, 0), (3, 3), (4, 5), (6, 7), (8, 10)]));
+        assert_eq!(report.id_index_base, 12);
+        assert_eq!(
+            (report.id_index_zone_rows, report.id_index_unread_zone_maps),
+            (5, 2)
+        );
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     }
 
     /// MAP-255 (Q-1574): a template is still when its own looks row (`look`) has `turns` false (MAP-231); a turning
