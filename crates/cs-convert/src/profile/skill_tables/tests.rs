@@ -40,6 +40,7 @@ fn export_effect(kind: i64, columns: &[(&str, i32)], shifted: bool) -> Vec<Table
         distinct_keys: 1,
         magic_type3_shifted: shifted,
         dropped_rows: Vec::new(),
+        rejected_rows: Vec::new(),
     };
     effects::convert(
         102001,
@@ -382,6 +383,7 @@ fn synthetic_skill_package_builds_and_releases() {
         distinct_keys: 3,
         magic_type3_shifted: false,
         dropped_rows: Vec::new(),
+        rejected_rows: Vec::new(),
     };
     let export = server_export::ServerExport {
         manifest: Default::default(),
@@ -1704,6 +1706,7 @@ fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Ta
         distinct_keys: 2,
         magic_type3_shifted: false,
         dropped_rows: Vec::new(),
+        rejected_rows: Vec::new(),
     };
     let export = server_export::ServerExport {
         manifest: Default::default(),

@@ -93,10 +93,12 @@ pub fn stock_registry() -> plugin::FormatResult<plugin::Registry> {
     Ok(registry)
 }
 
-/// ARCH-043: the profile API version the ko1534 profile states. The pinned engine (98e2c1ae) implements 1.28, whose
-/// only addition is `client.window_icon` (PLAT-013, Q-1567); the KO profile leaves that key unset and stays at 1.27,
-/// which the pinned engine still loads (same major, older minor).
-pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 1, minor: 27 };
+/// ARCH-043: the profile API version the ko1534 profile states. Profile API 2.0 adds the nullable `items.carry_weight`
+/// column (TBL-011, Q-2009), a major change: the engine refuses every 1.x profile, so the KO profile states 2.0, and
+/// its `items` schema restates the column through the engine's own schema.
+pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 2, minor: 0 };
+// The minor comparison is trivially true at minor 0; it is kept for the minors that follow.
+#[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(
     PROFILE_API_TARGET.major == cs_profile::PROFILE_API.major
         && PROFILE_API_TARGET.minor <= cs_profile::PROFILE_API.minor
@@ -168,6 +170,11 @@ pub mod server_zone_test_support {
             kept_templates,
             still_templates,
         )
+    }
+
+    /// MAP-255 (Q-2014): whether the pinned zone server format declares the spawn field `id_index`.
+    pub fn id_index_declared() -> bool {
+        crate::server::zones::id_index_declared()
     }
 
     /// As [`convert_zones_for_test`], with the maps taken from another source (SVD-145).

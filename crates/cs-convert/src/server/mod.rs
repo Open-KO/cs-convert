@@ -14,6 +14,9 @@ pub(crate) use items::item_table;
 pub(crate) mod quests;
 pub(crate) mod tables;
 mod templates;
+/// A synthetic export with the required tables, for tests outside the server conversion.
+#[cfg(test)]
+pub(crate) use templates::menu_tests::export as test_export;
 pub(crate) mod values;
 pub(crate) mod war;
 pub(crate) mod zones;
@@ -548,6 +551,9 @@ pub(crate) fn convert(
         package,
     )?;
     c7::bind_fortune_npcs(data, package, report)?;
+    if output.report.id_index_waiting {
+        report.tables_waiting.insert("spawn.id_index", "MAP-255 (Q-2014)");
+    }
     count_not_convertible(&data.export, &output.report, report);
     report.zones = Some(output.report);
     values::write(

@@ -57,6 +57,20 @@ pub(crate) fn item_names<'a>(data: &'a ServerData, ids: &BTreeSet<u32>) -> BTree
     names
 }
 
+/// MAP-322 (Q-2009): the export's `ITEM.Weight` of each item (the first row, SVD-115).
+pub(crate) fn item_weights(data: &ServerData) -> BTreeMap<u32, i32> {
+    let Some(table) = data.export.tables.get("ITEM") else {
+        return BTreeMap::new();
+    };
+    let mut weights = BTreeMap::new();
+    for row in &table.rows {
+        if let Ok(id) = u32::try_from(integer(table, row, "Num")) {
+            weights.entry(id).or_insert_with(|| integer(table, row, "Weight"));
+        }
+    }
+    weights
+}
+
 fn familiar_items(data: &ServerData) -> impl Iterator<Item = (&Table, &Row, u32, u16)> {
     let table = &data.export.tables["ITEM"];
     table.rows.iter().filter_map(move |row| {

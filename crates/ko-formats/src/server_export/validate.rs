@@ -143,10 +143,16 @@ fn ids(table: &Table, column: &str) -> BTreeSet<i32> {
     table.rows.iter().map(|row| integer(table, row, column)).collect()
 }
 
+/// Keeps the rows `keep` accepts; the others join `rejected_rows`, which stay in `line` order.
 fn retain_rows(table: &mut Table, mut keep: impl FnMut(&Table, &Row) -> bool) {
-    let mut rows = std::mem::take(&mut table.rows);
-    rows.retain(|row| keep(table, row));
+    let (rows, rejected): (Vec<_>, Vec<_>) = std::mem::take(&mut table.rows)
+        .into_iter()
+        .partition(|row| keep(table, row));
     table.rows = rows;
+    if !rejected.is_empty() {
+        table.rejected_rows.extend(rejected);
+        table.rejected_rows.sort_by_key(|row| row.line);
+    }
 }
 
 pub(super) fn references(tables: &mut BTreeMap<&str, Table>, findings: &mut Vec<Finding>) {

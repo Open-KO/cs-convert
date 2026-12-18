@@ -813,7 +813,7 @@ pub(super) mod menu_tests {
     /// A synthetic export with the required tables (headers of the stock export), these `K_NPC` rows (`sSid`,
     /// `byType`) and these `EVENT` rows (`ZoneNum,EventNum,Type,Exec1,Exec2,Exec3`), opened through the real export
     /// reader.
-    pub(in crate::server) fn export(root: &Path, npcs: &[(u32, u8)], events: &[&str]) -> ServerExport {
+    pub(crate) fn export(root: &Path, npcs: &[(u32, u8)], events: &[&str]) -> ServerExport {
         const TEMPLATE: &str = "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,\
             sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,\
             byAttackRange,bySearchRange,byTracingRange,byDirectAttack";

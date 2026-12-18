@@ -34,7 +34,7 @@ use serde::Serialize;
 use crate::{asset::Asset, plugin::FormatResult, strings::escape_braces};
 
 pub use ground::GroundComparison;
-pub(crate) use toml_doc::parse_zone_server;
+pub(crate) use toml_doc::{id_index_declared, parse_zone_server};
 
 use self::{
     ground::{ZoneGround, normalize_zero},
@@ -205,6 +205,19 @@ pub struct ZonesReport {
     pub spawns_emitted: usize,
     /// `[[spawn]]` entries written for MAP-553's object NPCs (Q-1610), after the `K_NPCPOS` ones.
     pub object_npc_spawns: usize,
+    /// MAP-255 (Q-2014): the first `id_index` of the `K_NPCPOS` rows, the number of NPCs the stock monster program
+    /// makes from the converted zones' map object records ([`object_event_npcs`]).
+    pub id_index_base: u32,
+    /// MAP-255 (Q-2014): `K_NPCPOS` spawns written with an `id_index` (none while the engine does not declare it).
+    pub id_index_spawns: usize,
+    /// MAP-255 (Q-2014): `K_NPCPOS` rows the export reader could not read whole, whose `NumNPC` no later `id_index`
+    /// counts.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub id_index_unread_rows: usize,
+    /// MAP-255 (Q-2014): spawns were written without the `id_index` the pinned zone server format does not declare
+    /// (reported in `tables_waiting`).
+    #[serde(skip)]
+    pub id_index_waiting: bool,
     /// `K_NPCPOS` rows skipped during zone conversion (MAP-255, SVD-114, SVD-116).
     pub skipped_spawns: Vec<SkippedSpawn>,
     /// Spawns whose `confine` rectangle held no corner of the area and was omitted (MAP-255, SVD-011).
@@ -225,6 +238,10 @@ pub struct ZonesReport {
     pub default_weather_zones: Vec<u16>,
     /// Additional non-fatal warnings encountered during zone conversion.
     pub warnings: Vec<ZoneWarning>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -663,6 +680,16 @@ pub(crate) fn convert(
 
     let frontier_zone = ZoneNumbering::frontier_zone(&stock_to_converted_cs);
 
+    // MAP-255 (Q-2014): the stock AI server numbers the NPCs of every converted zone's map object records first,
+    // then the copies of every `K_NPCPOS` row in the table's stored order.
+    let base: usize = converted_zone_rows
+        .values()
+        .map(|(row, _)| object_event_npcs(&parsed_smds[&row.map_lower]))
+        .sum();
+    report.id_index_base = u32::try_from(base)?;
+    let id_indexes = spawn_id_indexes(npcpos_table, report.id_index_base, &mut report)?;
+    let id_index_declared = id_index_declared();
+
     // Build ground query handles for all converted client zones (needed for start & cross-zone event destinations).
     let mut grounds: BTreeMap<u16, ZoneGround> = BTreeMap::new();
     for (&cs_zone, client) in client_zones {
@@ -745,6 +772,7 @@ pub(crate) fn convert(
         &spawnable,
         still_templates,
         &template_by_type,
+        id_index_declared.then_some(&id_indexes),
         &mut report,
     );
 
@@ -934,6 +962,7 @@ pub(crate) fn convert(
 
         let mut spawns = spawns_by_zone.remove(&cs_zone).unwrap_or_default();
         report.spawns_emitted += spawns.len();
+        report.id_index_spawns += spawns.iter().filter(|spawn| spawn.id_index.is_some()).count();
         // MAP-553 (Q-1610): object NPCs follow the `K_NPCPOS` spawns, in record order.
         let object_npcs = object_npc_spawns(
             cs_zone,
@@ -977,6 +1006,8 @@ pub(crate) fn convert(
         zone_servers.insert(cs_zone, validated);
     }
 
+    report.id_index_waiting = !id_index_declared && report.spawns_emitted > 0;
+
     // MAP-313 & MAP-312 checks across all converted zones.
     check_respawn_fallbacks_and_arrival_tiles(
         export,
@@ -998,6 +1029,40 @@ pub(crate) fn convert(
         object_npc_templates,
         report,
     })
+}
+
+/// MAP-255 (Q-2014), 51k §2.2.6: the NPCs the stock monster program makes from a map's object records, one for
+/// each record of kind 1, 2, 3, 6, 8 or 9 whose index is above 0, whether or not MAP-553 converts it.
+fn object_event_npcs(smd: &Smd) -> usize {
+    smd.objects
+        .iter()
+        .filter(|object| object.index > 0 && matches!(object.kind, 1 | 2 | 3 | 6 | 8 | 9))
+        .count()
+}
+
+/// MAP-255 (Q-2014): each `K_NPCPOS` row's `id_index`, by line: `base` plus the `NumNPC` of every row before it in
+/// the table's stored order (the export's row order, or the backup's scan order), whether the export reader or the
+/// conversion keeps it or not. Rows the reader could not read whole are counted in the report.
+fn spawn_id_indexes(
+    npcpos: &Table,
+    base: u32,
+    report: &mut ZonesReport,
+) -> FormatResult<BTreeMap<usize, u32>> {
+    let mut rows: Vec<&Row> = npcpos
+        .rows
+        .iter()
+        .chain(&npcpos.dropped_rows)
+        .chain(&npcpos.rejected_rows)
+        .collect();
+    rows.sort_by_key(|row| row.line);
+    report.id_index_unread_rows = npcpos.input_rows.saturating_sub(rows.len());
+    let mut next = u64::from(base);
+    let mut indexes = BTreeMap::new();
+    for row in rows {
+        indexes.insert(row.line, u32::try_from(next)?);
+        next += u64::try_from(int_cell(npcpos, row, "NumNPC")).unwrap_or(0);
+    }
+    Ok(indexes)
 }
 
 struct ZoneInfoRow {
@@ -1149,6 +1214,7 @@ fn object_npc_spawns(
         );
         spawns.push(SpawnDoc {
             template,
+            id_index: None,
             position: Some([x, y, z]),
             count: 1,
             heading: HeadingDoc::Radians(std::f32::consts::PI),
@@ -1542,6 +1608,7 @@ fn convert_spawns(
     kept_templates: &BTreeSet<u32>,
     still_templates: &BTreeSet<u32>,
     template_by_type: &BTreeMap<u32, u8>,
+    id_indexes: Option<&BTreeMap<usize, u32>>,
     report: &mut ZonesReport,
 ) -> BTreeMap<u16, Vec<SpawnDoc>> {
     report.spawns_input_rows = npcpos.input_rows;
@@ -1714,6 +1781,7 @@ fn convert_spawns(
 
         spawns_by_zone.entry(cs_zone).or_default().push(SpawnDoc {
             template,
+            id_index: id_indexes.and_then(|indexes| indexes.get(&row.line).copied()),
             position: None,
             count,
             heading: spawn_heading(by_direction, still_templates.contains(&template)),
@@ -1929,6 +1997,136 @@ mod tests {
 
     fn table(rows: &str) -> toml::Table {
         toml::from_str(rows).unwrap()
+    }
+
+    /// MAP-255 (Q-2014): a synthetic export read by the export reader, whose `K_NPCPOS` rows are `(ZoneID, NpcID,
+    /// ActType, NumNPC)` stand or wander spawns, or `None` for a row with too few cells. Zones 21 to 23 exist,
+    /// and monster templates 8 and 9.
+    fn npcpos_export(dir: &Path, rows: &[Option<(i32, i32, i32, i32)>]) -> ServerExport {
+        super::super::templates::menu_tests::export(dir, &[], &[]);
+        let write = |name: &str, header: &str, rows: Vec<String>| {
+            let mut text = format!("{header}\n");
+            for row in rows {
+                text.push_str(&row);
+                text.push('\n');
+            }
+            std::fs::write(dir.join(format!("{name}.csv")), text).unwrap();
+        };
+        let template = "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,\
+                        sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,\
+                        byAttackRange,bySearchRange,byTracingRange,byDirectAttack";
+        let monster =
+            |sid: u32| format!("{sid},{sid},100,0,0,0,0,1,0,100,0,0,0,0,1000,0,0,1000,0,0,0,0,100,1,1,1,0");
+        write("K_MONSTER", template, vec![monster(8), monster(9)]);
+        let rows = rows
+            .iter()
+            .map(|row| match row {
+                Some((zone, npc, act, count)) => {
+                    format!("{zone},{npc},{act},0,0,0,0,8,8,12,12,0,0,0,0,{count},30,0,")
+                }
+                None => "21,9,0".into(),
+            })
+            .collect();
+        write(
+            "K_NPCPOS",
+            "ZoneID,NpcID,ActType,RegenType,DungeonFamily,SpecialType,TrapNumber,LeftX,TopZ,RightX,BottomZ,\
+             LimitMinZ,LimitMinX,LimitMaxX,LimitMaxZ,NumNPC,RegTime,DotCnt,path",
+            rows,
+        );
+        write(
+            "ZONE_INFO",
+            "ZoneNo,strZoneName,InitX,InitZ",
+            ["21,a.smd,0,0", "22,a.smd,0,0", "23,b.smd,0,0"]
+                .map(String::from)
+                .into(),
+        );
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        for map in ["a.smd", "b.smd"] {
+            std::fs::write(dir.join("maps").join(map), []).unwrap();
+        }
+        ServerExport::open(dir, None).unwrap()
+    }
+
+    /// MAP-255 (Q-2014): a row's `id_index` is the base plus the `NumNPC` of every row before it in the stored order,
+    /// kept or not: rows the export reader leaves out (a zone not in `ZONE_INFO`, a template not in `K_MONSTER`, an
+    /// unknown `ActType`), a row of a zone not converted and a row whose template was not kept all count. A row the
+    /// reader could not read whole counts nothing and is reported. Declared, the kept rows' spawns carry their indexes,
+    /// written after `template`; held, none does.
+    #[test]
+    fn map_255_id_index_counts_every_row_before_it_q_2014() {
+        let dir = tempfile::tempdir().unwrap();
+        let export = npcpos_export(
+            dir.path(),
+            &[
+                Some((21, 9, 0, 2)),
+                // Zone 23 is not converted.
+                Some((23, 9, 0, 3)),
+                // Left out by the reader: zone 99 is not in ZONE_INFO, template 7 not in K_MONSTER, ActType 7.
+                Some((99, 9, 0, 4)),
+                Some((21, 7, 0, 5)),
+                Some((21, 9, 7, 6)),
+                // Template 8 is not kept.
+                Some((21, 8, 1, 7)),
+                Some((22, 9, 1, 1)),
+                None,
+                Some((21, 9, 0, 1)),
+            ],
+        );
+        let table = &export.tables["K_NPCPOS"];
+        assert_eq!(
+            (table.rows.len(), table.rejected_rows.len()),
+            (5, 3),
+            "{:?}",
+            export.findings
+        );
+        let mut report = ZonesReport::default();
+        let indexes = spawn_id_indexes(table, 12, &mut report).unwrap();
+        assert_eq!(
+            indexes,
+            BTreeMap::from([
+                (2, 12),
+                (3, 14),
+                (4, 17),
+                (5, 21),
+                (6, 26),
+                (7, 32),
+                (8, 39),
+                (10, 40)
+            ])
+        );
+        assert_eq!(report.id_index_unread_rows, 1);
+
+        let convert = |zones: &BTreeMap<u16, u16>, indexes: Option<&BTreeMap<usize, u32>>| {
+            convert_spawns(
+                table,
+                zones,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeSet::from([9]),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                indexes,
+                &mut ZonesReport::default(),
+            )
+        };
+        let zones = BTreeMap::from([(21, 210), (22, 220)]);
+        let ids = |indexes| {
+            convert(&zones, indexes)
+                .into_iter()
+                .map(|(zone, spawns)| (zone, spawns.into_iter().map(|spawn| spawn.id_index).collect()))
+                .collect::<BTreeMap<u16, Vec<_>>>()
+        };
+        assert_eq!(
+            ids(Some(&indexes)),
+            BTreeMap::from([(210, vec![Some(12), Some(40)]), (220, vec![Some(39)])])
+        );
+        assert_eq!(
+            ids(None),
+            BTreeMap::from([(210, vec![None, None]), (220, vec![None])])
+        );
+        let spawn = &convert(&BTreeMap::from([(22, 220)]), Some(&indexes))[&220][0];
+        let text = toml::to_string(spawn).unwrap();
+        assert!(text.starts_with("template = 9\nid_index = 39\n"), "{text}");
     }
 
     /// MAP-255 (Q-1574): a template is still when its own looks row (`look`) has `turns` false (MAP-231); a turning

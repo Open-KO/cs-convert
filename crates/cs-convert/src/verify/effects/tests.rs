@@ -23,7 +23,7 @@ fn t_conv_03_all_motion_kinds_and_stock_aliases() {
     let source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name = 'motion'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']",
+            "name = 'motion'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']",
         )
         // MAP-165's motion values as ko1534 writes them.
         .with(

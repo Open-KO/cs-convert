@@ -124,6 +124,10 @@ pub(crate) enum WarpTriggerDoc {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SpawnDoc {
     pub template: u32,
+    /// MAP-255 (Q-2014): the stock AI server's serial for a `K_NPCPOS` spawn's first copy (SVD-012), written only
+    /// when the pinned zone server format declares the field ([`id_index_declared`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_index: Option<u32>,
     /// MAP-553 (Q-1610): an object NPC stands at its record's point; `K_NPCPOS` spawns use `area`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<[f32; 3]>,
@@ -201,6 +205,16 @@ impl ZoneServerDoc {
     }
 }
 
+/// MAP-255 (Q-2014): a zone server file whose one spawn carries `id_index` and is otherwise valid.
+const ID_INDEX_PROBE: &str = "format = 1\n[start]\nposition = [0, 0, 0]\nheading = 0\n\n[[spawn]]\ntemplate = 1\n\
+                              id_index = 0\nposition = [0, 0, 0]\n";
+
+/// MAP-255 (Q-2014): whether the pinned zone server format declares the spawn field `id_index` (SVD-010), that is,
+/// reads [`ID_INDEX_PROBE`]. Its spawn schema refuses a field it does not declare.
+pub(crate) fn id_index_declared() -> bool {
+    parse_zone_server(ID_INDEX_PROBE.as_bytes()).is_ok()
+}
+
 pub(crate) fn parse_zone_server(bytes: &[u8]) -> FormatResult<ZoneServer> {
     let zone = toml::from_str(std::str::from_utf8(bytes)?)?;
     check_zone_server(&zone)?;
@@ -237,4 +251,27 @@ fn check_zone_server(zone: &ZoneServer) -> FormatResult<()> {
     }
     checked.check()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // MAP-255 (Q-2014): the probe tests only `id_index`: without that line it reads, and when the pinned format does
+    // not read it, it fails on `id_index` alone.
+    #[test]
+    fn map_255_id_index_probe_tests_only_the_field_q_2014() {
+        assert!(ID_INDEX_PROBE.starts_with(&format!("format = {FORMAT_VERSION}\n")));
+        let without = ID_INDEX_PROBE.replace("id_index = 0\n", "");
+        assert_ne!(without, ID_INDEX_PROBE);
+        parse_zone_server(without.as_bytes()).unwrap();
+        match parse_zone_server(ID_INDEX_PROBE.as_bytes()) {
+            Ok(zone) => assert!(id_index_declared(), "{zone:?}"),
+            Err(error) => {
+                assert!(!id_index_declared());
+                let error = error.to_string();
+                assert!(error.contains("unknown field `id_index`"), "{error}");
+            }
+        }
+    }
 }

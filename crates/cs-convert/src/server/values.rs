@@ -60,6 +60,10 @@ route = "outside_area"
 [regen]
 interval = 5
 npc_interval = 10
+# KOP-066 (WLD-098, Q-2008): the stock server ticks only when a client message arrives, and an idle stock client sends
+# its alive packet every 10 s.
+check = "client"
+alive_interval = 10
 [combat]
 player_radius = 1.0
 protect_own_nation = false
@@ -210,9 +214,23 @@ pub(super) fn write(
     report: &mut ServerReport,
     package: &mut Package,
 ) -> FormatResult<()> {
-    let schema = cs_profile::engine::profile_schema()?;
+    write_declared(
+        &cs_profile::engine::profile_schema()?,
+        helper_values,
+        report,
+        package,
+    )
+}
+
+/// [`write`] against `schema`: the keys it declares are written, the others reported as missing.
+fn write_declared(
+    schema: &cs_profile::ProfileSchema,
+    helper_values: Table,
+    report: &mut ServerReport,
+    package: &mut Package,
+) -> FormatResult<()> {
     let mut files = BTreeMap::<String, Table>::new();
-    for (key, value) in leaves(&schema, toml::from_str(DEFAULTS)?) {
+    for (key, value) in leaves(schema, toml::from_str(DEFAULTS)?) {
         let source = ValueSource {
             value,
             source: "KOP-040 stock engine default",
@@ -239,14 +257,15 @@ pub(super) fn write(
     if package.asset(&"tables/nation_homes.toml".parse()?).is_some() {
         add_invaded_home(&mut values);
     }
-    for (name, value) in leaves(&schema, values)
+    for (name, value) in leaves(schema, values)
         .into_iter()
-        .chain(leaves(&schema, quest_values))
-        .chain(leaves(&schema, helper_values))
-        .chain(leaves(&schema, crate::profile::npc::values(has_nations)?))
+        .chain(leaves(schema, quest_values))
+        .chain(leaves(schema, helper_values))
+        .chain(leaves(schema, crate::profile::npc::values(has_nations)?))
     {
         let source = match name.as_str() {
             "level.max" => "MAP-315, stock LEVEL_UP cap",
+            "regen.check" | "regen.alive_interval" => "KOP-066 (Q-2008)",
             "npc.talk_action" => "KOP-113",
             "town.points" | "town.sources" => "MAP-719",
             "recommend.cooldown" => "KOP-246",
@@ -271,7 +290,7 @@ pub(super) fn write(
             }
             _ => "KOP-040",
         };
-        if let Some(group) = place(&schema, &mut files, &name, value.clone()) {
+        if let Some(group) = place(schema, &mut files, &name, value.clone()) {
             report.value_groups.insert(group.to_owned());
             report.profile_values.insert(name, ValueSource { value, source });
         } else {
@@ -745,6 +764,11 @@ mod tests {
 
     /// The server value writer's output and report over an empty export, with the files it wrote.
     fn written_values() -> (ServerReport, Package) {
+        written_values_for(&cs_profile::engine::profile_schema().unwrap())
+    }
+
+    /// The server value writer's report and package against `schema`.
+    fn written_values_for(schema: &cs_profile::ProfileSchema) -> (ServerReport, Package) {
         use crate::server::{NpcHostility, ServerData};
         use ko_formats::server_export::ServerExport;
 
@@ -762,7 +786,7 @@ mod tests {
         );
         let mut package = Package::default();
         let mut report = data.report();
-        write(Table::new(), &mut report, &mut package).unwrap();
+        write_declared(schema, Table::new(), &mut report, &mut package).unwrap();
         (report, package)
     }
 
@@ -819,5 +843,79 @@ mod tests {
             crate::profile::load_written(&["quests_party_ui"], &[(file.to_owned(), asset.bytes.clone())]);
         crate::profile::assert_values(&profile, r#""nqp.viewer.dialogue_close" = true"#);
         assert!(crate::profile::is_written(&profile, DIALOGUE_CLOSE));
+    }
+
+    /// KOP-066's player regeneration timing (WLD-098, Q-2008).
+    const REGEN_TIMING: [&str; 2] = ["regen.check", "regen.alive_interval"];
+
+    fn regen_timing_values() -> [Value; 2] {
+        [Value::from("client"), Value::Integer(10)]
+    }
+
+    /// KOP-066 (WLD-098, Q-2008): the ko1534 values set `regen.check` = `client` and `regen.alive_interval` = 10 beside
+    /// `regen.interval` = 5. A schema that does not declare them (the pinned engine's) leaves both waiting with their
+    /// values among the missing profile keys and writes neither.
+    #[test]
+    fn kop_066_regen_check_waits_until_declared_q_2008() {
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let (report, package) = written_values();
+        let regen = schema.entry("regen.interval").unwrap().file();
+        let written: Table =
+            toml::from_slice(&package.asset(&regen.parse().unwrap()).unwrap().bytes).unwrap();
+        assert_eq!(written["interval"], Value::Integer(5), "{written}");
+        for (key, expected) in REGEN_TIMING.into_iter().zip(regen_timing_values()) {
+            if schema.entry(key).is_some() {
+                assert_eq!(report.profile_values[key].value, expected, "{key}");
+                continue;
+            }
+            let waiting = &report.missing_profile_keys[key];
+            assert_eq!(waiting.value, expected, "{key}");
+            assert_eq!(waiting.source, "KOP-066 (Q-2008)", "{key}");
+            assert!(!report.profile_values.contains_key(key), "{key}");
+            let field = key.strip_prefix("regen.").unwrap();
+            assert!(written.get(field).is_none(), "{written}");
+        }
+    }
+
+    /// KOP-066 (WLD-098, Q-2008): once the schema declares `regen.check` (`timer` or `client`) and
+    /// `regen.alive_interval` (1–60 s), as WLD-098 states them, the writer puts both in the regen group's file, each
+    /// passing its declared type, and reports neither as missing.
+    #[test]
+    fn kop_066_regen_check_written_when_declared_q_2008() {
+        use cs_profile::{Entry, ValueType};
+
+        let mut schema = cs_profile::engine::profile_schema().unwrap();
+        if schema.entry(REGEN_TIMING[0]).is_none() {
+            schema
+                .register(Entry::constant(
+                    REGEN_TIMING[0],
+                    ValueType::enumeration(&["timer", "client"]),
+                    "timer",
+                    "When a player's regeneration ticks.",
+                ))
+                .unwrap();
+        }
+        if schema.entry(REGEN_TIMING[1]).is_none() {
+            schema
+                .register(Entry::constant(
+                    REGEN_TIMING[1],
+                    ValueType::float(1.0, 60.0),
+                    10.0,
+                    "Seconds between modelled client alive messages.",
+                ))
+                .unwrap();
+        }
+        let (report, package) = written_values_for(&schema);
+        for (key, expected) in REGEN_TIMING.into_iter().zip(regen_timing_values()) {
+            let entry = schema.entry(key).unwrap();
+            let file: Table =
+                toml::from_slice(&package.asset(&entry.file().parse().unwrap()).unwrap().bytes).unwrap();
+            let field = key.strip_prefix("regen.").unwrap();
+            let written = &file[field];
+            assert_eq!(*written, expected, "{key}");
+            entry.ty.from_toml(written).unwrap();
+            assert!(!report.missing_profile_keys.contains_key(key), "{key}");
+            assert_eq!(report.profile_values[key].source, "KOP-066 (Q-2008)", "{key}");
+        }
     }
 }

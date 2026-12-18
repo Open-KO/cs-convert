@@ -2351,3 +2351,111 @@ fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
                 == "SVD-145: map maps/named.smd and events maps/2.evt taken from the other server source by name"
     }));
 }
+
+/// MAP-255 (Q-2014): the first `id_index` is the number of NPCs the stock monster program makes from the converted
+/// zones' map object records: kinds 1, 2, 3, 6, 8 and 9 with an index above 0, counted once for each zone naming the
+/// map (zones 21 and 22 share one), and nothing from the map of an unconverted zone (23) or an unused map. Each
+/// `K_NPCPOS` row's `id_index` adds the `NumNPC` of every row before it in stored order, kept or not; the row the
+/// reader cannot read counts nothing and is reported. At an engine that does not declare `id_index`, nothing is
+/// written and the zones report says the spawns wait.
+#[test]
+fn map_255_spawn_id_index_follows_object_npcs_and_stored_row_order_q_2014() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33;
+    let unit = 4.0;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 0.0);
+    let zone = build_synthetic_zone(n, unit, "zones/shared.csterrain", Vec::new(), Vec::new());
+    let record = |index: i16, kind: i16| MapObject {
+        nation: 0,
+        index,
+        kind,
+        controlled_number: 0,
+        status: 1,
+        x: 20.0,
+        y: 0.0,
+        z: 20.0,
+    };
+    // Six object NPCs: 101, 102, 103, 106, 108 and 109.
+    let mut shared = SyntheticSmd::new(n, unit);
+    shared.objects = (0..=9).map(|kind| record(100 + kind, kind)).collect();
+    shared
+        .objects
+        .extend([record(0, 1), record(-3, 2), record(-1, 9)]);
+    let mut other = SyntheticSmd::new(n, unit);
+    other.objects = vec![record(201, 1), record(202, 6)];
+
+    let dir = temp.path().join("export");
+    let monster = "9,9,100,0,0,0,0,1,0,100,0,0,0,0,1000,0,0,1000,0,0,0,0,100,1,1,1,0";
+    write_synthetic_export(
+        &dir,
+        &[
+            "22,shared.smd,400,400",
+            "21,shared.smd,400,400",
+            "23,other.smd,400,400",
+        ],
+        &[
+            "21,9,0,0,0,0,0,8,8,12,12,0,0,0,0,2,30,0,",
+            // Zone 23 is not converted; zone 99 is not in ZONE_INFO (the reader leaves the row out).
+            "23,9,0,0,0,0,0,8,8,12,12,0,0,0,0,3,30,0,",
+            "99,9,0,0,0,0,0,8,8,12,12,0,0,0,0,4,30,0,",
+            "22,9,1,0,0,0,0,8,8,12,12,0,0,0,0,1,30,0,",
+            // Too few cells: unread.
+            "21,9,0",
+            "21,9,0,0,0,0,0,8,8,12,12,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &[],
+        &[monster],
+        &[],
+        &[
+            ("shared.smd", shared.to_bytes()),
+            ("other.smd", other.to_bytes()),
+            ("unused.smd", other.to_bytes()),
+        ],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([210, 220]);
+    let client_zones = BTreeMap::from([210, 220].map(|id| {
+        (
+            id,
+            ClientZoneData {
+                zone: &zone,
+                terrain: &terrain,
+            },
+        )
+    }));
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+
+    let r = &out.report;
+    assert_eq!(r.spawns_emitted, 3);
+    assert_eq!((r.id_index_base, r.id_index_unread_rows), (12, 1));
+    let json = serde_json::to_value(r).unwrap();
+    assert_eq!(json["id_index_base"], 12);
+    assert_eq!(json["id_index_unread_rows"], 1);
+    assert!(json.get("id_index_waiting").is_none());
+
+    let id_indexes = |zone: u16| -> Vec<Option<i64>> {
+        let id = format!("zones/{zone}.cszsrv");
+        let asset = out.assets.iter().find(|asset| asset.id.as_str() == id).unwrap();
+        let text: toml::Table = toml::from_str(std::str::from_utf8(&asset.bytes).unwrap()).unwrap();
+        text["spawn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|spawn| spawn.get("id_index").and_then(toml::Value::as_integer))
+            .collect()
+    };
+    if cs_convert::server_zone_test_support::id_index_declared() {
+        assert_eq!(id_indexes(210), [Some(12), Some(22)]);
+        assert_eq!(id_indexes(220), [Some(21)]);
+        assert_eq!(r.id_index_spawns, 3);
+        assert!(!r.id_index_waiting);
+    } else {
+        assert_eq!(id_indexes(210), [None, None]);
+        assert_eq!(id_indexes(220), [None]);
+        assert_eq!(r.id_index_spawns, 0);
+        assert!(r.id_index_waiting);
+    }
+}

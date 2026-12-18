@@ -1818,7 +1818,7 @@ mod tests {
         assert_eq!(profile.str("wkc.cloak.confirm"), Some("ko.text.10311"));
         // MAP-882 (Q-1550): the grade line, declared at profile API 1.25; the manifest above declares the pin's.
         assert_eq!(profile.str("wkc.cloak.grade"), Some("ko.text.15711"));
-        const { assert!(cs_profile::PROFILE_API.major == 1 && cs_profile::PROFILE_API.minor >= 25) };
+        assert!(cs_profile::PROFILE_API >= cs_profile::ApiVersion { major: 1, minor: 25 });
         for (key, id) in [
             ("wkc.ruler.exp_rates_text", "ko.text.11382"),
             ("wkc.ruler.coin_rates_text", "ko.text.11383"),
@@ -2471,7 +2471,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.9'\n[parts]\nvalues=['war']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
             )
             .with(
                 "profile/war.toml",

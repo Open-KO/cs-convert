@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Profile API 2.0.** The converted profile states profile API 2.0, the engine's version that adds the items'
+  `carry_weight` column. Engines on profile API 1.x refuse the package, so pack and serve it with an engine that
+  implements 2.0 and the spawns' `id_index`. Such an engine takes the carried weights, the regeneration timing, the
+  seal information window's single item cell and the spawn numbers described below.
+- **NPC and monster ids numbered as the stock server numbers them.** With server data, each spawn from the server's
+  spawn table gets the number the stock server gives its first copy (`id_index`): the stock server first counts the
+  NPCs it makes from the converted zones' map objects, then each spawn row's copies in the table's order, rows the
+  conversion leaves out included. The report gives the first number and how many spawns got one.
+- **The seal information window shows one item, as the 1.534 client does.** With server data, the 1.534 setup draws
+  every item of a sealed character into the window's ninth item cell, so only the last one shows.
 - **Maps from another server source.** A server source that came without its map files, such as a database backup
   alone, can take them from another server's export or backup folder of the same client version with
   `--server-maps <folder>`: each zone takes the map of its own name from that folder, else the map that folder gives
@@ -17,6 +27,12 @@
   such columns are skipped without being decoded, and the report lists them per table under `skipped_columns`.
   The skills tables' `Description` columns are among them, so the package's server copies of those tables no
   longer carry a `description` column.
+- **Regeneration timed as the stock server times it.** The server profile asks for player HP and MP recovery to tick
+  only when the player's client sends something, at most every 5 seconds, with an idle client counted as sending
+  every 10 seconds (`regen.check` and `regen.alive_interval`), as the stock server does.
+- **Carried weight from the server's item weights.** Where the server data gives an item a different weight from the
+  client's item table, the item gets that weight as `carry_weight`, the weight the server counts toward what a
+  character carries; the weight shown in tooltips stays the client's. The report counts those items.
 
 ## 0.1.12
 

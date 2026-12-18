@@ -32,6 +32,8 @@ use crate::{
 mod creation;
 
 const BASE_FILE: &str = "data/item_org_us.tbl";
+/// MAP-322 (Q-2009): the `items` column for the weight the server counts toward carried weight.
+const CARRY_WEIGHT: &str = "carry_weight";
 const RESOURCE_LIMIT: u32 = 100_000_000;
 
 /// 51g §1.5.1 (Q-1866, Q-1867): item numbers from 10⁹ on reach their extension row by the key
@@ -96,6 +98,9 @@ pub(crate) struct Counts {
     /// MAP-322 (Q-1527): export `ITEM` numbers in shop group 231, and the converted base items given `no_sell` for it.
     unsellable_group_export_items: usize,
     unsellable_group_items: usize,
+    /// MAP-322 (Q-2009): base items given a `carry_weight`, the server's `ITEM.Weight` where it differs from column 19.
+    #[serde(skip_serializing_if = "is_zero")]
+    carry_weight_items: usize,
     skipped_variant_rows: usize,
     invalid_model_resources: usize,
     unknown_creation_items: BTreeSet<u32>,
@@ -161,6 +166,9 @@ struct Base {
     #[serde(flatten)]
     item_fields: BTreeMap<&'static str, i32>,
     weight: i16,
+    /// MAP-322 (Q-2009): written only when the engine's `items` schema declares the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carry_weight: Option<u32>,
     price: i32,
     durability_max: i16,
     races: Vec<u8>,
@@ -400,6 +408,20 @@ pub(crate) fn write(
     report: &mut Report,
     package: &mut Package,
 ) -> FormatResult<Text> {
+    let engine = engine::engine_tables()?;
+    write_for(&engine, sources, context, sounds, server, report, package)
+}
+
+/// [`write`] against the engine tables `engine`.
+fn write_for(
+    engine: &cs_profile::EngineTables,
+    sources: &Sources,
+    context: &ConversionContext<'_>,
+    sounds: Option<&BTreeSet<u32>>,
+    server: Option<&crate::server::ServerData>,
+    report: &mut Report,
+    package: &mut Package,
+) -> FormatResult<Text> {
     let Some(base) = sources.table(raw_table::BASE) else {
         return Ok(Text::default());
     };
@@ -556,13 +578,33 @@ pub(crate) fn write(
             insert_text(&mut conversion.text.ko, raw_table::set_name_id(id), text(&name));
         }
     }
+    // MAP-322 (Q-2009): with server data, a client row's `carry_weight` is the server's `ITEM.Weight` where it differs
+    // from column 19; written once the engine's `items` schema declares the column, else reported as waiting.
+    let server_weights = server.map_or_else(BTreeMap::new, crate::server::companions::item_weights);
+    let carry_declared = engine
+        .get(ITEMS)
+        .is_some_and(|schema| schema.column(CARRY_WEIGHT).is_some());
     let mut bases = Vec::new();
     for row in &base.rows {
         if !row.has_reachable_key() {
             conversion.counts.unreachable_base_rows += 1;
             continue;
         }
-        bases.push(conversion.base(row, &parts, &copied)?);
+        let mut item = conversion.base(row, &parts, &copied)?;
+        if let Some(&weight) = server_weights
+            .get(&row.item_id)
+            .filter(|&&weight| weight != i32::from(row.weight))
+        {
+            if carry_declared {
+                item.carry_weight = Some(conversion.carry_weight(row.item_id, weight));
+            } else {
+                conversion
+                    .report
+                    .tables_waiting
+                    .insert("items.carry_weight", "MAP-322 (Q-2009)");
+            }
+        }
+        bases.push(item);
     }
     let mut familiar_ids = BTreeMap::new();
     if let Some(server) = server {
@@ -618,9 +660,8 @@ pub(crate) fn write(
         .filter(|id| resolves(*id, &base_sets, &variant_ids).is_some_and(|(_, variant)| variant))
         .count();
 
-    let engine = engine::engine_tables()?;
-    let base_schema = item_schema(&engine, ITEMS)?;
-    let variant_schema = item_schema(&engine, ITEM_VARIANTS)?;
+    let base_schema = item_schema(engine, ITEMS)?;
+    let variant_schema = item_schema(engine, ITEM_VARIANTS)?;
     let looks_schema = engine
         .get("item_looks")
         .ok_or("missing engine item_looks schema")?;
@@ -1201,6 +1242,7 @@ impl Conversion<'_, '_> {
                 ),
             ]),
             weight: row.weight.max(0),
+            carry_weight: None,
             price: row.price.max(0),
             durability_max: row.durability.max(0),
             races: [row.race]
@@ -1220,6 +1262,18 @@ impl Conversion<'_, '_> {
             flags,
             requirements: requirements(row.required_stats.map(i16::from)),
         })
+    }
+
+    /// MAP-322 (Q-2009): item `id`'s `carry_weight` from its server weight; negative → 0, reported, as for `weight`.
+    fn carry_weight(&mut self, id: u32, weight: i32) -> u32 {
+        if weight < 0 {
+            self.warn(
+                BASE_FILE,
+                format!("MAP-322: item {id} carry_weight clamped to schema range"),
+            );
+        }
+        self.counts.carry_weight_items += 1;
+        weight.max(0).unsigned_abs()
     }
 
     fn variant(&mut self, file: &str, set: u8, row: &ItemExtension, hand: bool) -> FormatResult<Variant> {
@@ -1949,39 +2003,107 @@ mod tests {
     /// (SVD-100), through the stock readers and `write`. Bases 1000, 2000 and 3000 of set 4 have untranslated names,
     /// 4000 a Latin one; extensions 260 (untranslated) and 261 (Latin) are replace-mode (attribute 4). The export
     /// names item 1000 in plain text and 3000 in Korean, and has no row 2000.
-    fn map_673_names(with_server: bool) -> Map673Names {
-        use ko_formats::{
-            server_export::ServerExport,
-            tbl::{Cell, Column},
+    /// A stock row of `columns`: the given 1-based cells, the others 0 or empty.
+    fn stock_row(
+        columns: &[ko_formats::tbl::Column],
+        cells: Vec<(usize, ko_formats::tbl::Cell)>,
+    ) -> Vec<ko_formats::tbl::Cell> {
+        use ko_formats::tbl::{Cell, Column};
+
+        let mut cells: BTreeMap<usize, Cell> = cells.into_iter().collect();
+        columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                cells.remove(&(index + 1)).unwrap_or(match column {
+                    Column::I8 => Cell::I8(0),
+                    Column::U8 => Cell::U8(0),
+                    Column::I16 => Cell::I16(0),
+                    Column::U16 => Cell::U16(0),
+                    Column::I32 => Cell::I32(0),
+                    Column::U32 => Cell::U32(0),
+                    Column::String => Cell::String(Vec::new()),
+                    Column::F32 => Cell::F32(0.0),
+                    Column::F64 => Cell::F64(0.0),
+                    Column::I64 => Cell::I64(0),
+                })
+            })
+            .collect()
+    }
+
+    /// A synthetic server export (SVD-100) in cp949 with the required tables of the server tests' export and `ITEM`
+    /// rows of `Num`, `strName` and `Weight`, the other `ITEM` columns 0. The folder lives as long as the data.
+    fn synthetic_server(items: &[(u32, &[u8], i16)]) -> (tempfile::TempDir, crate::server::ServerData) {
+        use crate::server::{NpcHostility, ServerData};
+        use ko_formats::server_export::ServerExport;
+
+        let server = tempfile::tempdir().unwrap();
+        crate::server::test_export(server.path(), &[], &[]);
+        std::fs::write(
+            server.path().join("export.toml"),
+            "format = 1\nencoding = \"cp949\"\n",
+        )
+        .unwrap();
+        let mut csv = b"Num,strName,Kind,Slot,Damage,Delay,Range,Duration,Ac,Hitrate,Evasionrate,FireDamage,\
+            IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,\
+            MaxMpB,Weight\n"
+            .to_vec();
+        let zeros = b",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,";
+        for &(id, name, weight) in items {
+            csv.extend(format!("{id},").as_bytes());
+            csv.extend(name);
+            csv.extend(zeros);
+            csv.extend(format!("{weight}\n").as_bytes());
+        }
+        std::fs::write(server.path().join("ITEM.csv"), csv).unwrap();
+        let data = ServerData::new(
+            server.path().to_owned(),
+            ServerExport::open(server.path(), None).unwrap(),
+            NpcHostility::Literal,
+        );
+        (server, data)
+    }
+
+    /// `write_for` over the client folder `client` against `engine`, with `server`: the report, package and texts.
+    fn write_client(
+        engine: &cs_profile::EngineTables,
+        client: &std::path::Path,
+        server: Option<&crate::server::ServerData>,
+    ) -> (Report, Package, Text) {
+        let index = crate::index::ClientIndex::build(client).unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let sources = Sources::load(&index, &mut report);
+        let context = ConversionContext {
+            index: &index,
+            parsed: &BTreeMap::new(),
+            texture_uses: &BTreeMap::new(),
+            options: &Default::default(),
+            package: None,
+            unresolved: None,
         };
+        let mut package = Package::default();
+        let text = write_for(
+            engine,
+            &sources,
+            &context,
+            None,
+            server,
+            &mut report,
+            &mut package,
+        )
+        .unwrap();
+        (report, package, text)
+    }
+
+    fn map_673_names(with_server: bool) -> Map673Names {
+        use ko_formats::tbl::Cell;
 
         use crate::{
-            server::{NpcHostility, ServerData},
+            server::ServerData,
             test_support::{ITEM_BASE, ITEM_EXTENSION, tbl},
         };
 
-        // A stock row: the given 1-based cells, the others 0 or empty.
-        let row = |columns: &[Column], cells: Vec<(usize, Cell)>| -> Vec<Cell> {
-            let mut cells: BTreeMap<usize, Cell> = cells.into_iter().collect();
-            columns
-                .iter()
-                .enumerate()
-                .map(|(index, column)| {
-                    cells.remove(&(index + 1)).unwrap_or(match column {
-                        Column::I8 => Cell::I8(0),
-                        Column::U8 => Cell::U8(0),
-                        Column::I16 => Cell::I16(0),
-                        Column::U16 => Cell::U16(0),
-                        Column::I32 => Cell::I32(0),
-                        Column::U32 => Cell::U32(0),
-                        Column::String => Cell::String(Vec::new()),
-                        Column::F32 => Cell::F32(0.0),
-                        Column::F64 => Cell::F64(0.0),
-                        Column::I64 => Cell::I64(0),
-                    })
-                })
-                .collect()
-        };
+        let row = stock_row;
         // Bases (column 1 key, 2 extension table, 3 name) of set 4: 1000, 2000 and 3000 untranslated, 4000 Latin.
         let base = |id: u32, name: &[u8]| {
             row(
@@ -2025,68 +2147,11 @@ mod tests {
         )
         .unwrap();
         // The server export (cp949): item 1000 named in plain text, 3000 in Korean, 2000 absent.
-        let server = tempfile::tempdir().unwrap();
-        let csv = |name: &str, text: &[u8]| {
-            std::fs::write(server.path().join(format!("{name}.csv")), text).unwrap()
-        };
-        std::fs::write(
-            server.path().join("export.toml"),
-            "format = 1\nencoding = \"cp949\"\n",
-        )
-        .unwrap();
-        let template = "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,\
-            sEvadeRate,sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,\
-            byAttackRange,bySearchRange,byTracingRange,byDirectAttack\n";
-        csv("K_MONSTER", template.as_bytes());
-        csv("K_NPC", template.as_bytes());
-        csv(
-            "K_NPCPOS",
-            b"ZoneID,NpcID,ActType,RegenType,DungeonFamily,LeftX,TopZ,RightX,BottomZ,LimitMinZ,LimitMinX,LimitMaxX,\
-              LimitMaxZ,NumNPC,RegTime,DotCnt,path\n",
-        );
-        csv("ZONE_INFO", b"ZoneNo,strZoneName,InitX,InitZ\n");
-        csv(
-            "HOME",
-            b"Nation,ElmoZoneX,ElmoZoneZ,ElmoZoneLX,ElmoZoneLZ,KarusZoneX,KarusZoneZ,KarusZoneLX,KarusZoneLZ,\
-              FreeZoneX,FreeZoneZ,FreeZoneLX,FreeZoneLZ,BattleZoneX,BattleZoneZ,BattleZoneLX,BattleZoneLZ\n",
-        );
-        csv("EVENT", b"ZoneNum,EventNum,Type,Exec1,Exec2,Exec3\n");
-        csv("LEVEL_UP", b"level,Exp\n1,50\n");
-        csv(
-            "COEFFICIENT",
-            b"sClass,ShortSword,Sword,Axe,Club,Spear,Staff,Bow,Hp,Mp,Sp,Ac,Hitrate,Evasionrate\n",
-        );
-        let mut items = b"Num,strName,Kind,Slot,Damage,Delay,Range,Duration,Ac,Hitrate,Evasionrate,FireDamage,\
-            IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,\
-            MaxMpB\n"
-            .to_vec();
-        let zeros = b",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n";
-        for (id, name) in [(1_000, &b"Server name"[..]), (3_000, KOREAN)] {
-            items.extend(format!("{id},").as_bytes());
-            items.extend(name);
-            items.extend(zeros);
-        }
-        csv("ITEM", &items);
-        let server = ServerData::new(
-            server.path().to_owned(),
-            ServerExport::open(server.path(), None).unwrap(),
-            NpcHostility::Literal,
-        );
+        let (_folder, server) = synthetic_server(&[(1_000, b"Server name", 0), (3_000, KOREAN, 0)]);
 
+        let engine = engine::engine_tables().unwrap();
         let run = |server: Option<&ServerData>| -> Map673Names {
-            let index = crate::index::ClientIndex::build(client.path()).unwrap();
-            let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
-            let sources = Sources::load(&index, &mut report);
-            let context = ConversionContext {
-                index: &index,
-                parsed: &BTreeMap::new(),
-                texture_uses: &BTreeMap::new(),
-                options: &Default::default(),
-                package: None,
-                unresolved: None,
-            };
-            let mut package = Package::default();
-            let text = write(&sources, &context, None, server, &mut report, &mut package).unwrap();
+            let (report, package, text) = write_client(&engine, client.path(), server);
             let asset = package.asset(&compiled_table_id(ITEM_VARIANTS).unwrap()).unwrap();
             let variants = cs_formats::table::Table::from_bytes(&asset.bytes).unwrap();
             let names: BTreeMap<u32, Option<String>> = variants
@@ -2182,6 +2247,144 @@ mod tests {
                 .any(|reason| reason.contains("4000") || reason.contains("4261")),
             "{reasons:?}"
         );
+    }
+
+    /// MAP-322 (Q-2009) fixture: synthetic client bases (51g §2.6, column 19 the weight) 1000 (weight 20), 2000 (30),
+    /// 3000 (5) and 4000 (7), and, `with_server`, a synthetic export whose `ITEM.Weight` is 10 for 1000, 30 for 2000
+    /// and −3 for 4000, with no row 3000. `declared` converts against the engine tables with `items.carry_weight`
+    /// (u32, nullable) added as Q-2009 states it; otherwise against the pinned engine's. Returns each item's
+    /// `carry_weight` (`None` for null or no such column), whether the compiled `items` table has the column, the
+    /// report and the table's bytes.
+    fn map_322_carry_weights(
+        with_server: bool,
+        declared: bool,
+    ) -> (BTreeMap<u32, Option<u64>>, bool, Report, Vec<u8>) {
+        use ko_formats::tbl::Cell;
+
+        use crate::test_support::{ITEM_BASE, tbl};
+
+        let base = |id: u32, weight: i16| {
+            stock_row(
+                &ITEM_BASE,
+                vec![
+                    (1, Cell::U32(id)),
+                    (2, Cell::U8(4)),
+                    (3, Cell::String(b"Sample".to_vec())),
+                    (19, Cell::I16(weight)),
+                ],
+            )
+        };
+        let client = tempfile::tempdir().unwrap();
+        std::fs::create_dir(client.path().join("data")).unwrap();
+        std::fs::write(
+            client.path().join(BASE_FILE),
+            tbl(
+                &ITEM_BASE,
+                &[base(1_000, 20), base(2_000, 30), base(3_000, 5), base(4_000, 7)],
+            ),
+        )
+        .unwrap();
+        let (_folder, server) = synthetic_server(&[(1_000, b"", 10), (2_000, b"", 30), (4_000, b"", -3)]);
+        let mut engine = engine::engine_tables().unwrap();
+        if declared && engine.get(ITEMS).unwrap().column(CARRY_WEIGHT).is_none() {
+            let items = engine.get(ITEMS).unwrap();
+            let key = items.columns()[items.key_indices()[0]].clone();
+            let column = ColumnDef::scalar(CARRY_WEIGHT, ScalarType::int(IntType::U32)).nullable();
+            engine
+                .declare(ITEMS, Schema::new(vec![key, column]).unwrap())
+                .unwrap();
+        }
+        let (report, package, _) = write_client(&engine, client.path(), with_server.then_some(&server));
+        let bytes = package
+            .asset(&compiled_table_id(ITEMS).unwrap())
+            .unwrap()
+            .bytes
+            .clone();
+        let compiled = cs_formats::table::Table::from_bytes(&bytes).unwrap();
+        let has_column = compiled.schema().column(CARRY_WEIGHT).is_some();
+        let weights = [1_000, 2_000, 3_000, 4_000]
+            .into_iter()
+            .map(|id: u32| {
+                let row = compiled.get(id).unwrap_or_else(|| panic!("item {id}"));
+                let weight = match row.get(CARRY_WEIGHT) {
+                    Some(cs_formats::table::Value::UInt(weight)) => Some(weight),
+                    None | Some(cs_formats::table::Value::Null) => None,
+                    other => panic!("item {id} carry_weight {other:?}"),
+                };
+                (id, weight)
+            })
+            .collect();
+        (weights, has_column, report, bytes)
+    }
+
+    fn carry_weight_reasons(report: &Report) -> Vec<String> {
+        report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.clone())
+            .filter(|reason| reason.contains("carry_weight"))
+            .collect()
+    }
+
+    /// MAP-322 (Q-2009): with server data and an engine whose `items` declare `carry_weight`, an item whose server
+    /// `ITEM.Weight` differs from column 19 gets it as `carry_weight` (a negative one as 0, reported, as for
+    /// `weight`); an item whose server weight equals column 19, or that has no server row, gets null. The report
+    /// counts the items given one and lists nothing waiting.
+    #[test]
+    fn map_322_carry_weight_where_the_server_weight_differs_q_2009() {
+        let (weights, has_column, report, _) = map_322_carry_weights(true, true);
+        assert!(has_column);
+        assert_eq!(
+            weights,
+            BTreeMap::from([(1_000, Some(10)), (2_000, None), (3_000, None), (4_000, Some(0))])
+        );
+        assert_eq!(report.items.as_ref().unwrap().carry_weight_items, 2);
+        assert_eq!(
+            carry_weight_reasons(&report),
+            ["MAP-322: item 4000 carry_weight clamped to schema range"]
+        );
+        assert!(!report.tables_waiting.contains_key("items.carry_weight"));
+    }
+
+    /// MAP-322 (Q-2009): without server data every `carry_weight` is null, nothing is counted and nothing waits, where
+    /// the same client rows with the server data give item 1000 one.
+    #[test]
+    fn map_322_carry_weight_null_without_server_data_q_2009() {
+        assert_eq!(map_322_carry_weights(true, true).0[&1_000], Some(10));
+        let (weights, has_column, report, _) = map_322_carry_weights(false, true);
+        assert!(has_column);
+        assert!(weights.values().all(Option::is_none), "{weights:?}");
+        assert_eq!(report.items.as_ref().unwrap().carry_weight_items, 0);
+        assert!(carry_weight_reasons(&report).is_empty());
+        assert!(report.tables_waiting.is_empty(), "{:?}", report.tables_waiting);
+    }
+
+    /// MAP-322 (Q-2009): on an engine whose `items` do not declare `carry_weight` (the pinned engine until it does),
+    /// the table is what it is without server data and the report lists `items.carry_weight` as waiting, only when
+    /// the server data has an item to give one.
+    #[test]
+    fn map_322_carry_weight_waits_for_the_engine_column_q_2009() {
+        if engine::engine_tables()
+            .unwrap()
+            .get(ITEMS)
+            .unwrap()
+            .column(CARRY_WEIGHT)
+            .is_some()
+        {
+            return;
+        }
+        let (weights, has_column, report, with_server) = map_322_carry_weights(true, false);
+        assert!(!has_column);
+        assert!(weights.values().all(Option::is_none), "{weights:?}");
+        assert_eq!(report.items.as_ref().unwrap().carry_weight_items, 0);
+        assert!(carry_weight_reasons(&report).is_empty());
+        assert_eq!(
+            report.tables_waiting,
+            BTreeMap::from([("items.carry_weight", "MAP-322 (Q-2009)")])
+        );
+        let (_, _, report, without_server) = map_322_carry_weights(false, false);
+        assert_eq!(with_server, without_server);
+        assert!(report.tables_waiting.is_empty(), "{:?}", report.tables_waiting);
     }
 
     /// KOP-267: supply item 700016000 has no effect. A synthetic `item_org` row (51g §2.6) through the

@@ -212,6 +212,9 @@ fn extras_ui(package: &Package) -> FormatResult<Table> {
             ])
             .into(),
         );
+    if cs_profile::engine::profile_schema()?.entry(SINGLE_CELL).is_some() {
+        add_single_cell(&mut values);
+    }
     if let Ok(sound) = seal_sound(package)? {
         values["ixc"]["seal"]
             .as_table_mut()
@@ -226,6 +229,26 @@ fn extras_ui(package: &Package) -> FormatResult<Table> {
             .insert("tab_layout".into(), tabs.into());
     }
     Ok(values)
+}
+
+/// IXC-050 (Q-2010): the one control the seal information window draws a record's items into.
+const SINGLE_CELL: &str = "ixc.seal.info.single_cell";
+
+/// IXC-050 (Q-2010): the stock 1534 client draws every item of a sealed record into its ninth item slot, area `9`,
+/// each replacing the one before, so only the record's last item shows there.
+fn add_single_cell(values: &mut Table) {
+    values["ixc"]["seal"]["info"]
+        .as_table_mut()
+        .expect("seal info table")
+        .insert("single_cell".into(), "9".into());
+}
+
+/// Q-2010: the single cell's value while the pinned engine does not declare the key yet (written once it does).
+fn held_single_cell(schema: &cs_profile::ProfileSchema) -> Option<super::ValueSource> {
+    schema.entry(SINGLE_CELL).is_none().then(|| super::ValueSource {
+        value: "9".into(),
+        source: "IXC-050 (Q-2010): the stock 1534 seal information window's single item cell",
+    })
 }
 
 /// MAP-846: the stock sound row the seal plays after a successful seal.
@@ -482,6 +505,9 @@ pub(super) fn write(
         write_values(group, Role::Client, &profile, package, report)?;
     }
     report_seal_sound(package, report)?;
+    if let Some(held) = held_single_cell(&cs_profile::engine::profile_schema()?) {
+        report.missing_profile_keys.insert(SINGLE_CELL.into(), held);
+    }
     if report.familiars_enabled {
         let has_aim_skill = package_rows(package, "skills")?
             .iter()
@@ -552,6 +578,23 @@ mod tests {
         ] {
             check(&schema, group, "", &profile);
         }
+    }
+
+    // IXC-050 (Q-2010): the seal information window's single cell is area 9, written only once the engine declares it.
+    #[test]
+    fn q_2010_seal_information_single_cell_is_area_9() {
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let declared = schema.entry(SINGLE_CELL).is_some();
+        let profile = extras_ui(&Package::default()).unwrap();
+        let written = profile["ixc"]["seal"]["info"].get("single_cell");
+        assert_eq!(written.and_then(Value::as_str), declared.then_some("9"));
+        let mut values = profile.clone();
+        add_single_cell(&mut values);
+        assert_eq!(values["ixc"]["seal"]["info"]["single_cell"].as_str(), Some("9"));
+        assert_eq!(
+            held_single_cell(&schema).map(|held| held.value),
+            (!declared).then(|| Value::from("9"))
+        );
     }
 
     // TST-044 (Q-1276): MAP-832's char_seal keys are unqualified canonical ids.

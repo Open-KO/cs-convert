@@ -319,6 +319,9 @@ pub struct Table {
     /// SVD-115: rows removed by duplicate selection, in file order. MAP-252 (Q-1332) reads every row of a
     /// template for its experience.
     pub dropped_rows: Vec<Row>,
+    /// Rows read whole that a domain (SVD-112) or reference (SVD-113) check left out, by `line`. MAP-255 (Q-2014)
+    /// counts every `K_NPCPOS` row's `NumNPC`, kept or not.
+    pub rejected_rows: Vec<Row>,
 }
 
 impl Table {
@@ -600,6 +603,7 @@ impl Input {
                 distinct_keys: 0,
                 magic_type3_shifted: false,
                 dropped_rows: Vec::new(),
+                rejected_rows: Vec::new(),
             },
             field_count,
             unread_columns,
@@ -746,6 +750,7 @@ impl Input {
             self.keys.insert(key.clone());
         }
         if !validate::domains(name, &self.table, &mut row, maps, self.ko1298, findings) {
+            self.table.rejected_rows.push(row);
             return Ok(());
         }
         if !key.is_empty() {

@@ -1381,6 +1381,7 @@ mod tests {
             distinct_keys: stock.len(),
             magic_type3_shifted: false,
             dropped_rows: Vec::new(),
+            rejected_rows: Vec::new(),
         };
         let data = super::super::ServerData::new(
             Default::default(),

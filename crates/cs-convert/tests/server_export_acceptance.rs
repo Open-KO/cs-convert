@@ -1295,6 +1295,16 @@ fn map_266_numeric_equivalence_and_pinned_package_build_and_release() {
     assert_eq!(server_log["zones"]["spawns_emitted"], 1);
     // MAP-553 (Q-1623): object-NPC spawns are written to the report, counted apart from the K_NPCPOS ones.
     assert_eq!(server_log["zones"]["object_npc_spawns"], 0);
+    // MAP-255 (Q-2014): the map's one object is a warp point, so the spawn's `id_index` would be 0. An engine that does
+    // not declare the field gets none, and the report says it waits.
+    assert_eq!(server_log["zones"]["id_index_base"], 0);
+    if cs_convert::server_zone_test_support::id_index_declared() {
+        assert_eq!(server_log["zones"]["id_index_spawns"], 1);
+        assert!(server_log["tables_waiting"].get("spawn.id_index").is_none());
+    } else {
+        assert_eq!(server_log["zones"]["id_index_spawns"], 0);
+        assert_eq!(server_log["tables_waiting"]["spawn.id_index"], "MAP-255 (Q-2014)");
+    }
     let profile: Table =
         toml::from_str(&fs::read_to_string(package.join("profile/profile.toml")).unwrap()).unwrap();
     assert_eq!(
