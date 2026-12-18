@@ -600,6 +600,7 @@ ko-continuance = "stock"
             "strict",
             "server-choices",
             "server-rates",
+            "server-maps",
             "server-programs",
             "name-filter",
             "npc-hostility",
@@ -613,6 +614,10 @@ ko-continuance = "stock"
         let find = |name: &str| known.iter().find(|option| option.name == name).unwrap();
         assert_eq!(
             (find("server-programs").takes, find("server-programs").path),
+            (Takes::Value, true)
+        );
+        assert_eq!(
+            (find("server-maps").takes, find("server-maps").path),
             (Takes::Value, true)
         );
         assert_eq!(

@@ -159,7 +159,8 @@ struct ColumnRow {
     object: i32,
     number: i16,
     colid: u32,
-    name: String,
+    /// Absent when the row's name is NULL: a record leaves out a trailing NULL variable-length column.
+    name: Option<String>,
     xtype: u8,
     length: i16,
     precision: u8,
@@ -351,7 +352,11 @@ fn read_columns(store: &PageStore, unit: &Unit) -> Result<Vec<ColumnRow>> {
             object: i32_at(r.fixed(4, 4)?),
             number: i16_at(r.fixed(8, 2)?),
             colid: i32_at(r.fixed(10, 4)?) as u32,
-            name: unicode_var(r, 1, "column name")?,
+            name: r
+                .var(1)
+                .is_some()
+                .then(|| unicode_var(r, 1, "column name"))
+                .transpose()?,
             xtype: r.fixed(14, 1)?[0],
             length: i16_at(r.fixed(19, 2)?),
             precision: r.fixed(21, 1)?[0],
@@ -529,8 +534,12 @@ fn user_table(
             .find(|p| p.rowset == rowset.id && p.colid == c.colid);
         let colid = u16::try_from(c.colid)
             .map_err(|_| Error::malformed(format!("table {name}: column id {}", c.colid)))?;
+        let column_name = c
+            .name
+            .clone()
+            .ok_or_else(|| Error::malformed(format!("table {name}: column {} has no name", c.colid)))?;
         let mut column = Column {
-            name: c.name.clone(),
+            name: column_name,
             colid,
             sql_type: SqlType::from_xtype(c.xtype),
             length: if c.length == -1 { 0 } else { c.length as u16 },
@@ -550,13 +559,13 @@ fn user_table(
             if p.xtype != c.xtype && refusal.is_none() {
                 refusal = Some(format!(
                     "table {name}: column {} is type {} in the catalog but {} in its rowset",
-                    c.name, c.xtype, p.xtype
+                    column.name, c.xtype, p.xtype
                 ));
             }
             if (p.nullbit == 0 || p.offset == 0) && refusal.is_none() {
                 refusal = Some(format!(
                     "table {name}: column {} has no record position in its rowset",
-                    c.name
+                    column.name
                 ));
             }
             column.xoffset = p.offset;
@@ -564,7 +573,10 @@ fn user_table(
             column.nullbit = p.nullbit;
         }
         if c.length < -1 && refusal.is_none() {
-            refusal = Some(format!("table {name}: column {} has length {}", c.name, c.length));
+            refusal = Some(format!(
+                "table {name}: column {} has length {}",
+                column.name, c.length
+            ));
         }
         table_columns.push(column);
     }

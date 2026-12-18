@@ -435,6 +435,15 @@ struct BackupTable {
     /// SVD-143: rows left out because a large text value of theirs could not be followed.
     #[serde(skip_serializing_if = "Option::is_none")]
     rows_failed: Option<u64>,
+    /// SVD-143 (Q-1995): the columns of a read table that were not decoded, skipped by their stored length.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skipped_columns: Vec<BackupSkippedColumn>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BackupSkippedColumn {
+    name: String,
+    reason: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -494,6 +503,14 @@ impl From<&ko_formats::server_export::BackupInventory> for BackupReport {
                     unverified_checksum_pages: table.unverified_checksums,
                     upgraded_pages: table.upgraded_pages,
                     rows_failed: table.rows_failed,
+                    skipped_columns: table
+                        .skipped_columns
+                        .iter()
+                        .map(|column| BackupSkippedColumn {
+                            name: column.name.clone(),
+                            reason: column.reason,
+                        })
+                        .collect(),
                 })
                 .collect(),
             refused: inventory

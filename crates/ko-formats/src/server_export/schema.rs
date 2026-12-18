@@ -349,11 +349,12 @@ const MAKE_ITEM_LARECODE: &[Column] = columns![
     sMagicItem: Int16,
     sGereralItem: Int16,
 ];
+// Q-1997: the skills tables' `Description` columns are not read (SVD-103), so a private server's structure there
+// fails nothing (Q-1995).
 const MAGIC: &[Column] = columns![
     MagicNum: Int32,
     EnName: Text = "",
     KrName: Text = "",
-    Description: Text = "",
     BeforeAction: Int32 = "0",
     TargetAction: Int32 = "0",
     SelfEffect: Int32 = "0",
@@ -377,7 +378,6 @@ const MAGIC: &[Column] = columns![
 const MAGIC_TYPE1: &[Column] = columns![
     iNum: Int32,
     Name: Text = "",
-    Description: Text = "",
     Type: Int32,
     HitRate: Int32,
     Hit: Int32,
@@ -391,7 +391,6 @@ const MAGIC_TYPE1: &[Column] = columns![
 const MAGIC_TYPE2: &[Column] = columns![
     iNum: Int32,
     Name: Text = "",
-    Description: Text = "",
     HitType: Int32,
     HitRate: Int32,
     AddDamage: Int32,
@@ -436,7 +435,6 @@ const MAGIC_TYPE4: &[Column] = columns![
 const MAGIC_TYPE5: &[Column] = columns![
     iNum: Int32,
     Name: Text = "",
-    Description: Text = "",
     Type: Int32,
     ExpRecover: Int32,
     NeedStone: Int32,
@@ -444,7 +442,6 @@ const MAGIC_TYPE5: &[Column] = columns![
 const MAGIC_TYPE8: &[Column] = columns![
     iNum: Int32,
     Name: Text = "",
-    Description: Text = "",
     Target: Int32 = "0",
     Radius: Int32,
     WarpType: Int32,

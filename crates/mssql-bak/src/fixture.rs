@@ -15,6 +15,8 @@
 //! Tests write user table pages with SQL Server 2000's header ids (table id; index id 0 for a heap, 1 for a
 //! clustered table, 255 for text); for a later release the builder rewrites those to the table's unit ids.
 
+use std::collections::BTreeMap;
+
 use crate::page::{PAGE_SIZE, PageId};
 
 /// The word-wise XOR checksum of `words` 16-bit words.
@@ -633,6 +635,21 @@ fn colpar_row(
     )
 }
 
+/// A `sys.syscolpars` row of a procedure's parameter whose name is NULL: no variable-length column is written.
+fn nameless_parameter_row(object: i32, colid: u32) -> Vec<u8> {
+    base_row(
+        SYSCOLPARS_DEF,
+        &[
+            ("id", &object.to_le_bytes()),
+            ("number", &1i16.to_le_bytes()),
+            ("colid", &colid.to_le_bytes()),
+            ("xtype", &[56]),
+            ("utype", &56u32.to_le_bytes()),
+            ("length", &4i16.to_le_bytes()),
+        ],
+    )
+}
+
 /// How a synthetic table stores its rows.
 pub enum TableStorage {
     /// A heap whose IAM page is `iam`, mapping `pages` (single-page slots, at most 8) and `extents` (bit numbers).
@@ -743,6 +760,9 @@ pub struct DatabaseSpec {
     pub pages: Vec<PageSpec>,
     /// Pages to mark unallocated in the PFS although present.
     pub unallocated: Vec<PageId>,
+    /// `sys.syscolpars` rows with a NULL name (object, parameter id), as a procedure's return value has: the record
+    /// carries no variable-length column. SQL Server 2008 and later only.
+    pub nameless_parameters: Vec<(i32, u32)>,
 }
 
 /// A later release's catalog base table: object id, the index id field of its unit's page headers, name, columns
@@ -814,6 +834,7 @@ impl DatabaseSpec {
             tables: Vec::new(),
             pages: Vec::new(),
             unallocated: Vec::new(),
+            nameless_parameters: Vec::new(),
         }
     }
 
@@ -825,7 +846,14 @@ impl DatabaseSpec {
         for (i, &s) in singles.iter().enumerate() {
             put_page_id(&mut header, 46 + 6 * i, s);
         }
-        let mut bitmap = vec![0u8; 4 + 64];
+        // At least 64 bytes, and as many as the highest extent needs (a real IAM's bitmap maps 64000 extents).
+        let bytes = extents
+            .iter()
+            .map(|&e| e as usize / 8 + 1)
+            .max()
+            .unwrap_or(0)
+            .max(64);
+        let mut bitmap = vec![0u8; 4 + bytes];
         let len = bitmap.len() as u16;
         put16(&mut bitmap, 2, len);
         for &e in extents {
@@ -868,20 +896,28 @@ impl DatabaseSpec {
             page
         }));
 
-        // PFS: every present page allocated; IAM pages flagged.
-        let mut pfs = vec![0u8; 4 + 8088];
-        let len = pfs.len() as u16;
-        put16(&mut pfs, 2, len);
-        pfs[4 + 1] = 0x40;
+        // PFS: one page per interval of 8088 pages that holds pages (page 1, then 8088, 16176, ...); every present
+        // page allocated, IAM pages flagged, and each PFS page allocated in its own entry.
+        let mut intervals: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+        let entry = |page: u32| -> (u32, usize) { (page / 8088, 4 + (page % 8088) as usize) };
         for p in &pages {
-            if p.id.page < 8088 {
-                pfs[4 + p.id.page as usize] = if p.kind == 10 { 0x50 } else { 0x40 };
-            }
+            let (interval, at) = entry(p.id.page);
+            let pfs = intervals.entry(interval).or_insert_with(|| vec![0u8; 4 + 8088]);
+            pfs[at] = if p.kind == 10 { 0x50 } else { 0x40 };
         }
         for u in &self.unallocated {
-            pfs[4 + u.page as usize] = 0;
+            let (interval, at) = entry(u.page);
+            if let Some(pfs) = intervals.get_mut(&interval) {
+                pfs[at] = 0;
+            }
         }
-        pages.push(PageSpec::new(pid(1), 11, 99, 0).record(pfs));
+        for (interval, mut pfs) in intervals {
+            let len = pfs.len() as u16;
+            put16(&mut pfs, 2, len);
+            let page = if interval == 0 { 1 } else { interval * 8088 };
+            pfs[4 + (page % 8088) as usize] = 0x40;
+            pages.push(PageSpec::new(pid(page), 11, 99, 0).record(pfs));
+        }
         pages.sort_by_key(|p| p.id);
         pages.iter().map(PageSpec::build).collect()
     }
@@ -1043,6 +1079,11 @@ impl DatabaseSpec {
             }
             objects.push(schobj_row(t.id, &t.name, DBO_SCHEMA, b"U "));
         }
+        colpars.extend(
+            self.nameless_parameters
+                .iter()
+                .map(|&(object, colid)| nameless_parameter_row(object, colid)),
+        );
         for (rows, (object, index, _, _, first)) in
             [units, rowsets, rscols, objects, colpars].into_iter().zip(bases)
         {
@@ -1209,8 +1250,8 @@ pub fn container(data: &[u8], options: ContainerOptions) -> Vec<u8> {
     out
 }
 
-/// A column of a table built by [`DatabaseSpec::add_heap`]: name, type id, stored length, scale, and whether it is
-/// fixed-length.
+/// A column of a table built by [`DatabaseSpec::add_heap`]: name, type id, stored length, scale, whether it is
+/// fixed-length, and whether its variable-length values carry the complex bit (an in-row root or text pointer).
 #[derive(Clone)]
 pub struct HeapColumn {
     pub name: String,
@@ -1219,6 +1260,7 @@ pub struct HeapColumn {
     pub precision: u8,
     pub scale: u8,
     pub fixed: bool,
+    pub complex: bool,
 }
 
 impl HeapColumn {
@@ -1230,6 +1272,7 @@ impl HeapColumn {
             precision: 0,
             scale: 0,
             fixed,
+            complex: false,
         }
     }
     pub fn tinyint(name: &str) -> Self {
@@ -1304,7 +1347,7 @@ impl DatabaseSpec {
             .map(|row| {
                 assert_eq!(row.len(), columns.len(), "{name}: row width");
                 let mut fixed = Vec::new();
-                let mut vars: Vec<&[u8]> = Vec::new();
+                let mut vars: Vec<(&[u8], bool)> = Vec::new();
                 let mut nulls = Vec::new();
                 let mut last_var = 0;
                 for (i, (c, cell)) in columns.iter().zip(row).enumerate() {
@@ -1321,14 +1364,13 @@ impl DatabaseSpec {
                             None => fixed.extend(std::iter::repeat_n(0, len)),
                         }
                     } else {
-                        vars.push(cell.as_deref().unwrap_or(&[]));
+                        vars.push((cell.as_deref().unwrap_or(&[]), c.complex));
                         if cell.is_some() {
                             last_var = vars.len();
                         }
                     }
                 }
-                let vars: Vec<(&[u8], bool)> = vars[..last_var].iter().map(|v| (*v, false)).collect();
-                data_record(&fixed, columns.len() as u16, &nulls, &vars)
+                data_record(&fixed, columns.len() as u16, &nulls, &vars[..last_var])
             })
             .collect();
         // Pack the records into pages.
@@ -1344,20 +1386,29 @@ impl DatabaseSpec {
         }
         let iam = pid(first_page);
         let mut next = first_page + 1;
+        // A PFS page keeps its place (page 1, then every 8088th page): data pages go around it.
+        let data_pages = |from: u32| -> Vec<PageId> {
+            (from..)
+                .filter(|&page| page != 1 && (page < 8088 || !page.is_multiple_of(8088)))
+                .take(pages.len())
+                .map(pid)
+                .collect()
+        };
         let (singles, extents, data_ids): (Vec<PageId>, Vec<u32>, Vec<PageId>) = if pages.len() <= 8 {
-            let ids: Vec<PageId> = (0..pages.len() as u32).map(|i| pid(next + i)).collect();
-            next += pages.len() as u32;
+            let ids = data_pages(next);
+            next = ids.last().map_or(next, |id| id.page + 1);
             (ids.clone(), Vec::new(), ids)
         } else {
             let start = next.next_multiple_of(8);
-            let ids: Vec<PageId> = (0..pages.len() as u32).map(|i| pid(start + i)).collect();
-            let extents = (start / 8..(start + pages.len() as u32).div_ceil(8)).collect();
-            next = (start + pages.len() as u32).next_multiple_of(8);
+            let ids = data_pages(start);
+            let end = ids.last().map_or(start, |id| id.page + 1);
+            let extents = (start / 8..end.div_ceil(8)).collect();
+            next = end.next_multiple_of(8);
             (Vec::new(), extents, ids)
         };
         assert!(
-            next < CATALOG_OVERFLOW_PAGE,
-            "tables stay below the catalog's overflow pages"
+            next < CATALOG_OVERFLOW_PAGE || first_page >= CATALOG_OVERFLOW_PAGE + 1000,
+            "tables stay below the catalog's overflow pages, or well past them"
         );
         self.pages
             .push(DatabaseSpec::iam_page(iam, id as u32, 0, &singles, &extents));

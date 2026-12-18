@@ -17,6 +17,7 @@ tools: export each table listed below to a CSV file, copy your server's map file
 - [CSV files](#csv-files)
 - [Duplicate rows and `--server-choices`](#duplicate-rows-and---server-choices)
 - [The `maps` folder](#the-maps-folder)
+  - [Maps from another server source (`--server-maps`)](#maps-from-another-server-source---server-maps)
 - [A database backup in place of the CSV files](#a-database-backup-in-place-of-the-csv-files)
 - [Refused data](#refused-data)
 - [Tables](#tables)
@@ -185,6 +186,41 @@ A map file that fails is listed in the report under `server.zones.failed_maps` w
 The zones that use a failed `.smd` are not converted, and their spawns and events are skipped. A failed `.evt`
 gives its zone no events. The run goes on in both cases.
 
+### Maps from another server source (`--server-maps`)
+
+A server source that came without its map files, such as a database backup alone, can take them from another
+server's export or backup folder of the same client version: `--server-maps <folder>`, which needs `--server`. That
+folder holds its own `maps/` (or `Map/`) and its `ZONE_INFO`, as a CSV file or in its backup; it passes the same
+checks of unknown and personal files as the `--server` folder, and none of its other tables is read.
+
+Each `ZONE_INFO` row of the server source takes, in this order:
+
+1. the map its `strZoneName` names in its own `maps/` folder;
+2. else the map of that name in the other folder;
+3. else the map the other folder's `ZONE_INFO` gives for the same zone number, unless the server source's own
+   folder holds a different map of that name;
+4. else none: the row is the usual error `strZoneName does not name a classified map file`, and the zone gets no
+   server data.
+
+A map taken from the other folder is checked and converted like an own map: it becomes the zone's walk grid
+(`zones/<map>.cswalk`, named after the taken file), and its warps, objects and events apply. A zone that takes a map
+also takes the other folder's zone event script for the same zone number (`<zone>.evt`), when it has one, since event
+areas go with their map; it replaces a script of that zone in the server source's own folder, which is then listed as
+unused. A zone that keeps its own map, or has none, takes no script from the other folder. Each map taken, with its
+script, is a warning on its `ZONE_INFO` row. A spawn in a zone whose map was taken, whose area holds no walkable tile
+of that map (for example a spawn placed for another version's map, or outside the map), is dropped and listed under
+`server.zones.skipped_spawns`. The other folder's own findings and unused files are not reported.
+
+The report lists every zone's map under `server.zones.zone_maps`:
+
+```json
+{ "stock_zone": 21, "map": "zone21.smd", "source": "other_by_zone", "file": "maps/zone21_new.smd", "events": "maps/21.evt" }
+```
+
+`source` is `own`, `other_by_name`, `other_by_zone` or `none`; `file` is the map file taken, relative to the folder
+it came from, and is absent for `none`; `events` is the event script taken with the map, and is absent when none
+was taken. Without `--server-maps` the list is absent and nothing else changes.
+
 ## A database backup in place of the CSV files
 
 In place of the CSV files and `export.toml`, the folder may hold your server database's **full backup**: the `.bak`
@@ -265,6 +301,12 @@ the backup date (all three from the backup's own header), the log size, every ta
 of the database with its columns, types and row counts marked `read`, `personal` or `unknown` (the last two are never
 read), the rows read, pages skipped and pages with an unverified checksum of each read table, any refused table, and
 `read_trace`, the tables whose records were decoded. It never holds a row of any table.
+
+**Columns the converter does not read.** In a read table, only the columns listed under [Tables](#tables) are decoded.
+Any other column, such as one your server added or the skills tables' `Description`, is skipped by its stored length
+without looking at what it holds, so a value stored in a way the converter cannot read fails neither its row nor its
+table. Of an accepted table that is not read (`K_WARPINFO` and the like) no column is decoded; its rows are only
+counted. Each read table's entry in the report lists these columns under `skipped_columns`, with the reason.
 
 ## Refused data
 
@@ -750,7 +792,6 @@ table, the client's skill table is used.
 | `MagicNum` | i32 | required | Skill number. |
 | `EnName` | text | empty | Copied as stored. |
 | `KrName` | text | empty | Copied as stored. |
-| `Description` | text | empty | Copied as stored. |
 | `BeforeAction` | i32 | `0` | Copied as stored. |
 | `TargetAction` | i32 | `0` | Copied as stored. |
 | `SelfEffect` | i32 | `0` | Copied as stored. |
@@ -783,7 +824,6 @@ used.
 | --- | --- | --- | --- |
 | `iNum` | i32 | required | Skill number. |
 | `Name` | text | empty | Copied as stored. |
-| `Description` | text | empty | Copied as stored. |
 | `Type` | i32 | required | Kind of attack skill. |
 | `HitRate` | i32 | required | Accuracy. |
 | `Hit` | i32 | required | Damage. |
@@ -804,7 +844,6 @@ Skill details of type 2 (archery). Used as `MAGIC_TYPE1`.
 | --- | --- | --- | --- |
 | `iNum` | i32 | required | Skill number. |
 | `Name` | text | empty | Copied as stored. |
-| `Description` | text | empty | Copied as stored. |
 | `HitType` | i32 | required | Kind of shot. |
 | `HitRate` | i32 | required | Accuracy. |
 | `AddDamage` | i32 | required | Added damage. |
@@ -873,7 +912,6 @@ Skill details of type 5. Used as `MAGIC_TYPE1`.
 | --- | --- | --- | --- |
 | `iNum` | i32 | required | Skill number. |
 | `Name` | text | empty | Copied as stored. |
-| `Description` | text | empty | Copied as stored. |
 | `Type` | i32 | required | Kind of recovery; 4 is resurrection. |
 | `ExpRecover` | i32 | required | Experience recovered. |
 | `NeedStone` | i32 | required | Stones used. |
@@ -888,7 +926,6 @@ Skill details of type 8. Used as `MAGIC_TYPE1`.
 | --- | --- | --- | --- |
 | `iNum` | i32 | required | Skill number. |
 | `Name` | text | empty | Copied as stored. |
-| `Description` | text | empty | Copied as stored. |
 | `Target` | i32 | `0` | Copied as stored. |
 | `Radius` | i32 | required | Area radius. |
 | `WarpType` | i32 | required | Kind of warp. |

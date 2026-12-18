@@ -24,7 +24,7 @@ pub(super) fn domains(
     name: &str,
     table: &Table,
     row: &mut Row,
-    maps: &BTreeSet<String>,
+    maps: &super::MapNames<'_>,
     ko1298: bool,
     findings: &mut Vec<Finding>,
 ) -> bool {
@@ -93,10 +93,11 @@ pub(super) fn domains(
                 Error,
                 "must be 1–65535",
             );
-            let map = super::map_file_name(text(table, row, "strZoneName"));
+            // SVD-145 (Q-1995): with `--server-maps`, a map the other source supplies counts as named.
+            let source = maps.find(num("ZoneNo"), line, text(table, row, "strZoneName"));
             check(
                 "strZoneName",
-                maps.contains(&map),
+                source != super::MapSource::None,
                 Error,
                 "strZoneName does not name a classified map file",
             );

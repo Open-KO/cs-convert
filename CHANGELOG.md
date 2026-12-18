@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Maps from another server source.** A server source that came without its map files, such as a database backup
+  alone, can take them from another server's export or backup folder of the same client version with
+  `--server-maps <folder>`: each zone takes the map of its own name from that folder, else the map that folder gives
+  for the same zone number. A zone that takes a map also takes that folder's event script for the zone, when there is
+  one. Only that folder's maps, event scripts and zone list are read. The report lists every zone's map and
+  where it came from, warns about each map taken, and drops and reports the spawns that fall off a taken map's
+  walkable ground. Without the option nothing changes.
+- **More SQL Server backups read.** A backup whose catalog holds a procedure parameter with no name (such as a return
+  value) now reads, and so does a table whose storage shares an extent with the file's free-space page, which falls
+  every 8,088 pages in larger databases.
+- **Columns the converter does not read stay unread in a backup.** A backup's table is read even when a column the
+  converter does not use (one a server added, for example) holds a value stored in a way the converter cannot read:
+  such columns are skipped without being decoded, and the report lists them per table under `skipped_columns`.
+  The skills tables' `Description` columns are among them, so the package's server copies of those tables no
+  longer carry a `description` column.
+
 ## 0.1.12
 
 - **Engine 0.1.12.** `cs-convert` is built against the Crescent Siege engine 0.1.12; pack and serve its packages with

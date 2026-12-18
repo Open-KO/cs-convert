@@ -72,6 +72,8 @@ pub(crate) struct ServerData {
     pub(crate) rental_beginner_hours: u16,
     /// SVD-117 (Q-1332): the realm owner's rates file, read only when `--server-rates` names one.
     pub(crate) rates: Option<ko_formats::server_export::Rates>,
+    /// SVD-145 (Q-1995): the other source the maps were taken from, and every zone's map; only with `--server-maps`.
+    pub(crate) maps: Option<ko_formats::server_export::MapSubstitution>,
     /// The game's own wording found in the user's program files (`program_text`).
     pub(crate) program_texts: std::sync::Arc<crate::program_text::ProgramTexts>,
 }
@@ -94,6 +96,7 @@ impl ServerData {
             disguise_consume_opener: false,
             rental_beginner_hours: 24,
             rates: None,
+            maps: None,
             program_texts: Default::default(),
         }
     }
@@ -695,6 +698,7 @@ fn convert_zones(
         &data.export,
         numbering,
         &data.root,
+        data.maps.as_ref(),
         &client_zones,
         &data.template_keys,
         &data.undrawable_templates,

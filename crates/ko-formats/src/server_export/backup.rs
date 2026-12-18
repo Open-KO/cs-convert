@@ -3,7 +3,8 @@
 //! The backup's tables pass through the same row reader as CSV files ([`Input`]): each read table's records become
 //! rows of cells in the database's own order, and from there SVD-110 to SVD-122 apply unchanged. Records are
 //! decoded only for the tables SVD-103 and SVD-104 name (SVD-142); every other table is described from the catalog
-//! alone, and the reader's read trace shows which tables were decoded.
+//! alone, and the reader's read trace shows which tables were decoded. Within a read table only the columns SVD-103
+//! reads are decoded (Q-1995); the others are skipped by their stored length and listed in the inventory.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +96,21 @@ pub struct CatalogTable {
     /// For a read table: rows left out because a large text value of theirs could not be followed (SVD-143);
     /// absent when there are none.
     pub rows_failed: Option<u64>,
+    /// For a read table: the columns not decoded, skipped by their stored length (SVD-143, Q-1995), in column order.
+    pub skipped_columns: Vec<SkippedColumn>,
 }
+
+/// A column of a read table whose values were skipped by their stored length, never decoded (SVD-143, Q-1995).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedColumn {
+    pub name: String,
+    pub reason: &'static str,
+}
+
+/// Why a column of an SVD-103 table was not decoded.
+const NOT_READ_COLUMN: &str = "not a column SVD-103 reads for this table";
+/// Why a column of an SVD-104 table was not decoded.
+const NOT_READ_TABLE: &str = "the table is accepted but not read (SVD-104)";
 
 /// SVD-144's rule for a table outside SVD-103 and SVD-104: it is `personal` when its name holds one of these parts
 /// (ignoring case), or one of its columns is a personal-data column by SVD-105 step 3 (`account`, `user`, `char`
@@ -237,13 +252,15 @@ pub(super) struct Read {
 }
 
 /// Reads the game database's tables from the backups in `dir`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     dir: &Path,
     backups: &[PathBuf],
     manifest: &Manifest,
-    maps: &BTreeSet<String>,
+    maps: &super::MapNames<'_>,
     choices: Option<&Path>,
     ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
+    only_zone_info: bool,
     findings: &mut Vec<Finding>,
 ) -> Result<Read, ExportError> {
     let opened = backups
@@ -307,7 +324,11 @@ pub(super) fn read(
 
     // Every header first (SVD-105's column check before any row), as for CSV files.
     let mut inputs = Vec::new();
-    for schema in TABLES {
+    // SVD-145: another source's `ZONE_INFO` alone.
+    for schema in TABLES
+        .iter()
+        .filter(|schema| !only_zone_info || schema.name == "ZONE_INFO")
+    {
         let path = table_path(file, schema.name);
         let Ok(table) = database.table(schema.name) else {
             if schema.required {
@@ -371,8 +392,16 @@ pub(super) fn read(
             .collect();
         let mut left_out = Vec::new();
         let line_cell = std::cell::Cell::new(1usize);
-        let scanned = database.scan_with_failed_rows(
+        // SVD-143 (Q-1995): only the columns SVD-103 reads are decoded; the others are skipped by their stored
+        // length, so what they hold fails neither the row nor the table.
+        let unread: BTreeSet<String> = input
+            .unread_columns
+            .iter()
+            .map(|(_, column)| column.to_ascii_lowercase())
+            .collect();
+        let scanned = database.scan_columns(
             table,
+            |column| !unread.contains(&column.name.to_ascii_lowercase()),
             |values| {
                 line_cell.set(line_cell.get() + 1);
                 let line = line_cell.get();
@@ -416,7 +445,11 @@ pub(super) fn read(
         }
         match scanned {
             Ok(stats) => {
-                note_read(&mut inventory, &table.name, &stats);
+                note_read(&mut inventory, table, &stats, |column| {
+                    unread
+                        .contains(&column.name.to_ascii_lowercase())
+                        .then_some(NOT_READ_COLUMN)
+                });
                 tables.insert(
                     name,
                     input.finish(name, manifest.row_order, &mut selections, findings),
@@ -426,16 +459,17 @@ pub(super) fn read(
         }
     }
 
-    // SVD-104 tables: decoded for the inventory, never converted.
+    // SVD-104 tables: their rows counted for the inventory, never converted. SVD-104 names none of their columns, so
+    // none is decoded (Q-1995).
     let mut accepted_not_read = BTreeMap::new();
-    for table in database.tables() {
+    for table in database.tables().iter().filter(|_| !only_zone_info) {
         let Some(name) = classify::accepted_name(&table.name) else {
             continue;
         };
         let path = table_path(file, name);
         if table.compression == Compression::None {
-            match database.scan(table, |_| Ok(())) {
-                Ok(stats) => note_read(&mut inventory, &table.name, &stats),
+            match database.scan_columns(table, |_| false, |_| Ok(()), |_| Ok(())) {
+                Ok(stats) => note_read(&mut inventory, table, &stats, |_| Some(NOT_READ_TABLE)),
                 Err(error) => finding(
                     findings,
                     Severity::Warning,
@@ -520,8 +554,24 @@ fn table_failure(
     }
 }
 
-fn note_read(inventory: &mut BackupInventory, table: &str, stats: &ScanStats) {
-    if let Some(entry) = inventory.tables.iter_mut().find(|t| t.name == table) {
+/// Notes a read table's counts, and the columns `skipped` gives a reason for, which were not decoded.
+fn note_read(
+    inventory: &mut BackupInventory,
+    table: &mssql_bak::Table,
+    stats: &ScanStats,
+    skipped: impl Fn(&mssql_bak::Column) -> Option<&'static str>,
+) {
+    if let Some(entry) = inventory.tables.iter_mut().find(|t| t.name == table.name) {
+        entry.skipped_columns = table
+            .columns
+            .iter()
+            .filter_map(|column| {
+                skipped(column).map(|reason| SkippedColumn {
+                    name: column.name.clone(),
+                    reason,
+                })
+            })
+            .collect();
         entry.rows_read = Some(stats.rows);
         entry.pages_skipped = Some(stats.pages_skipped);
         entry.unverified_checksums = (stats.unverified_checksums > 0).then_some(stats.unverified_checksums);
@@ -551,6 +601,7 @@ fn inventory(file: &Path, backup: &Backup, database: &Database<'_>) -> BackupInv
             unverified_checksums: None,
             upgraded_pages: None,
             rows_failed: None,
+            skipped_columns: Vec::new(),
         })
         .collect();
     BackupInventory {
@@ -576,7 +627,7 @@ fn inventory(file: &Path, backup: &Backup, database: &Database<'_>) -> BackupInv
 mod tests {
     use std::fs;
 
-    use mssql_bak::fixture::{ContainerOptions, DatabaseSpec, HeapColumn, container};
+    use mssql_bak::fixture::{ContainerOptions, DatabaseSpec, HeapColumn, container, software_major_for};
 
     use super::*;
     use crate::server_export::{Cell, Encoding, ServerExport, schema::Storage};
@@ -620,14 +671,25 @@ mod tests {
     type Override<'a> = &'a dyn Fn(&str, &str) -> Option<(HeapColumn, Vec<u8>)>;
 
     fn game_backup_of(missing: &str, cell: Override<'_>) -> Vec<u8> {
+        game_backup_at(539, &|s| s.required && s.name != missing, cell, None)
+    }
+
+    /// A column added after a table's schema columns: the table's name, the column and its stored value.
+    type Extra<'a> = Option<(&'a str, HeapColumn, Vec<u8>)>;
+
+    /// A backup of a database of `version` holding the tables `tables` accepts (one row of plain values each, the
+    /// cells `cell` gives in place of the plain ones, and `extra` after a table's own columns) and a personal table.
+    fn game_backup_at(
+        version: u16,
+        tables: &dyn Fn(&schema::Schema) -> bool,
+        cell: Override<'_>,
+        extra: Extra<'_>,
+    ) -> Vec<u8> {
         let mut db = DatabaseSpec::new("unit_game");
+        db.version = version;
         let mut page = 64;
-        for (i, schema) in TABLES
-            .iter()
-            .filter(|s| s.required && s.name != missing)
-            .enumerate()
-        {
-            let columns: Vec<HeapColumn> = schema
+        for (i, schema) in TABLES.iter().filter(|s| tables(s)).enumerate() {
+            let mut columns: Vec<HeapColumn> = schema
                 .columns
                 .iter()
                 .map(|c| match (cell(schema.name, &c.name), c.storage) {
@@ -637,7 +699,7 @@ mod tests {
                     (None, _) => HeapColumn::int(&c.name),
                 })
                 .collect();
-            let row: Vec<Option<Vec<u8>>> = schema
+            let mut row: Vec<Option<Vec<u8>>> = schema
                 .columns
                 .iter()
                 .map(|c| match (cell(schema.name, &c.name), c.storage) {
@@ -647,6 +709,12 @@ mod tests {
                     (None, _) => Some(1i32.to_le_bytes().to_vec()),
                 })
                 .collect();
+            if let Some((table, column, value)) = &extra
+                && *table == schema.name
+            {
+                columns.push(column.clone());
+                row.push(Some(value.clone()));
+            }
             page = db.add_heap(100 + i as i32, schema.name, &columns, &[row], page);
         }
         db.add_heap(
@@ -656,7 +724,75 @@ mod tests {
             &[vec![Some(b"unit-marker".to_vec())]],
             page,
         );
-        container(&db.data_stream(), ContainerOptions::default())
+        let options = ContainerOptions {
+            software_major: Some(software_major_for(version)),
+            ..ContainerOptions::default()
+        };
+        container(&db.data_stream(), options)
+    }
+
+    /// A varchar column whose value is an in-row root of 10 bytes and type 1024, a layout the reader cannot read.
+    fn unknown_root(name: &str) -> (HeapColumn, Vec<u8>) {
+        let mut column = HeapColumn::varchar(name, 64);
+        column.complex = true;
+        let mut root = 1024u16.to_le_bytes().to_vec();
+        root.resize(10, 0x5a);
+        (column, root)
+    }
+
+    /// SVD-143 (Q-1995, Q-1997): a SQL Server 2022 backup whose `MAGIC.Description`, a column SVD-103 does not read,
+    /// holds a structure the reader cannot follow: the column is skipped by its stored length, the table is read with
+    /// its columns' values, and the inventory lists the column with its reason. The same structure in a column SVD-103
+    /// reads still refuses the table.
+    #[test]
+    fn skips_the_columns_it_does_not_read() {
+        let with_magic = |s: &schema::Schema| s.required || s.name == "MAGIC";
+        let (column, root) = unknown_root("Description");
+        let backup = game_backup_at(957, &with_magic, &|_, _| None, Some(("MAGIC", column, root)));
+        let dir = TempDir::new();
+        fs::write(dir.path().join("game.bak"), backup).unwrap();
+        let export = ServerExport::open(dir.path(), None).unwrap();
+        let inventory = export.backup.as_ref().unwrap();
+        assert_eq!(inventory.release, "SQL Server 2022");
+        assert_eq!(inventory.refused, [], "{:?}", export.findings);
+        let magic = &export.tables["MAGIC"];
+        assert_eq!(magic.input_rows, 1, "{:?}", export.findings);
+        assert_eq!(magic.rows.len(), 1, "{:?}", export.findings);
+        let row = &magic.rows[0];
+        assert_eq!(magic.cell(row, "MagicNum"), Some(&Cell::Integer(1)));
+        assert_eq!(magic.cell(row, "EnName"), Some(&Cell::Text("a.smd".into())));
+        let entry = inventory.tables.iter().find(|t| t.name == "MAGIC").unwrap();
+        assert_eq!((entry.rows_read, entry.rows_failed), (Some(1), None));
+        assert_eq!(
+            entry.skipped_columns,
+            [SkippedColumn {
+                name: "Description".into(),
+                reason: NOT_READ_COLUMN
+            }]
+        );
+        let monsters = inventory.tables.iter().find(|t| t.name == "K_MONSTER").unwrap();
+        assert_eq!(monsters.skipped_columns, []);
+
+        // In a column SVD-103 reads, the same structure refuses the table, which is then treated as absent.
+        let backup = game_backup_at(
+            957,
+            &with_magic,
+            &|table, column| (table == "MAGIC" && column == "EnName").then(|| unknown_root(column)),
+            None,
+        );
+        fs::write(dir.path().join("game.bak"), backup).unwrap();
+        let export = ServerExport::open(dir.path(), None).unwrap();
+        assert!(!export.tables.contains_key("MAGIC"));
+        let refused = &export.backup.as_ref().unwrap().refused;
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].table, "MAGIC");
+        assert!(
+            refused[0].reason.starts_with(
+                "column EnName: a value behind an in-row root of 10 bytes (type 1024), not a row-overflow pointer"
+            ),
+            "{}",
+            refused[0].reason
+        );
     }
 
     #[test]
@@ -679,6 +815,27 @@ mod tests {
         );
         assert!(!inventory.read_trace.iter().any(|t| t == "TB_USER"));
         assert!(inventory.read_trace.iter().any(|t| t == "K_MONSTER"));
+    }
+
+    /// SVD-145 (Q-1995): a backup folder named as the other source gives its maps and its `ZONE_INFO`; no other
+    /// table's records are decoded, the SVD-104 tables' included.
+    #[test]
+    fn another_sources_backup_is_read_for_its_zone_info_alone() {
+        let dir = TempDir::new();
+        fs::write(dir.path().join("game.bak"), game_backup()).unwrap();
+        fs::create_dir(dir.path().join("Map")).unwrap();
+        fs::write(dir.path().join("Map/A.smd"), [0xff]).unwrap();
+        let opened = super::super::open_source(dir.path(), None, &|_| false, None, true).unwrap();
+        assert_eq!(
+            opened.export.tables.keys().copied().collect::<Vec<_>>(),
+            ["ZONE_INFO"]
+        );
+        assert!(opened.export.accepted_not_read.is_empty());
+        let trace = opened.export.backup.unwrap().read_trace;
+        assert_eq!(trace, ["ZONE_INFO"]);
+        let other = crate::server_export::OtherMaps::open(dir.path()).unwrap();
+        assert_eq!(other.zone_map(1), Some("a.smd"));
+        assert_eq!(other.file("a.smd"), Some(Path::new("Map/A.smd")));
     }
 
     /// SVD-105, SVD-140: a backup and a map folder linked into the server folder are not followed. The refusal

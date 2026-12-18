@@ -142,6 +142,19 @@ fn with_page(db: &mut DatabaseSpec, id: u32, change: impl FnOnce(&mut PageSpec))
     change(db.pages.iter_mut().find(|p| p.id == pid(id)).expect("page"));
 }
 
+/// A `sys.syscolpars` row whose name is NULL, as a procedure's return value has, carries no variable-length column.
+/// It belongs to no table, so the catalog reads and the tables are as without it.
+#[test]
+fn reads_a_catalog_with_a_nameless_parameter_row() {
+    let mut db = later_db();
+    db.nameless_parameters = vec![(1_977_058_079, 0), (1_977_058_079, 1)];
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let database = backup.database().unwrap();
+    let names: Vec<&str> = database.tables().iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["BIG", "CALC", "PAGED", "PARTS"]);
+    assert_eq!(database.table("big").unwrap().catalog_row_count, 2);
+}
+
 #[test]
 fn reads_the_later_catalog() {
     let backup = Backup::from_bytes(build(&later_db())).unwrap();
@@ -598,6 +611,100 @@ fn refuses_off_row_structures_it_cannot_read() {
     let backup = Backup::from_bytes(build(&db)).unwrap();
     let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Malformed);
+}
+
+/// An in-row root of 10 bytes and type 1024, a layout no published source gives.
+fn unknown_root() -> Vec<u8> {
+    let mut root = 1024u16.to_le_bytes().to_vec();
+    root.resize(10, 0x5a);
+    root
+}
+
+/// SVD-143 (Q-1995): a column the scan is not asked to decode is skipped by its stored length, so an in-row root the
+/// reader cannot read in it fails neither the row nor the table; the wanted columns' values are as without it, and
+/// the skipped cells come back NULL. The same root in a wanted column refuses the table as before.
+#[test]
+fn skips_columns_it_is_not_asked_to_decode() {
+    let mut db = later_db();
+    with_page(&mut db, 70, |p| {
+        p.records[1] = Some(data_record(
+            &2i32.to_le_bytes(),
+            5,
+            &[],
+            &[(b"abc", false), (&unknown_root(), true)],
+        ));
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let database = backup.database().unwrap();
+    let table = database.table("BIG").unwrap();
+    let mut read = Vec::new();
+    let stats = database
+        .scan_columns(
+            table,
+            |column| column.name != "m",
+            |row| {
+                read.push(row);
+                Ok(())
+            },
+            |row| panic!("row failed: {}", row.reason),
+        )
+        .unwrap();
+    assert_eq!((stats.rows, stats.rows_failed, stats.cells_skipped), (2, 0, 2));
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[0][0], Value::Int(1));
+    assert_eq!(read[0][1], Value::Text(vec![b'x'; 5000]));
+    assert_eq!(read[0][2], Value::Null);
+    assert_eq!(read[0][3], Value::Unicode(WIDE.into()));
+    assert_eq!(
+        read[1][..3],
+        [Value::Int(2), Value::Text(b"abc".to_vec()), Value::Null]
+    );
+    assert_eq!(database.read_trace(), ["BIG"]);
+
+    // Wanted, the same root refuses the table, with a filter or without one.
+    let wanted = database
+        .scan_columns(table, |_| true, |_| Ok(()), |_| Ok(()))
+        .unwrap_err();
+    let plain = rows(&database, "BIG").unwrap_err();
+    for error in [wanted, plain] {
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error.message().contains(
+                "column m: a value behind an in-row root of 10 bytes (type 1024), not a row-overflow pointer"
+            ),
+            "{error}"
+        );
+    }
+
+    // A scan that wants every column reads the unchanged table as a plain scan does.
+    let backup = Backup::from_bytes(build(&later_db())).unwrap();
+    let database = backup.database().unwrap();
+    let (plain, plain_stats) = rows(&database, "BIG").unwrap();
+    let mut all = Vec::new();
+    let stats = database
+        .scan_columns(
+            database.table("BIG").unwrap(),
+            |_| true,
+            |row| {
+                all.push(row);
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!((all, stats.clone()), (plain, plain_stats));
+    assert_eq!(stats.cells_skipped, 0);
+
+    // A computed column the scan does not want is skipped too; wanted, it refuses the table.
+    let calc = database.table("CALC").unwrap();
+    let stats = database
+        .scan_columns(calc, |column| column.name != "c", |_| Ok(()), |_| Ok(()))
+        .unwrap();
+    assert_eq!(stats.rows, 0);
+    let error = database
+        .scan_columns(calc, |_| true, |_| Ok(()), |_| Ok(()))
+        .unwrap_err();
+    assert!(error.message().contains("computed column c"), "{error}");
 }
 
 /// Changes the record offset `sys.sysrscols` gives for column `colid` of the system rowset of `object`.

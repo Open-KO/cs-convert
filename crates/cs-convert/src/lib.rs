@@ -145,7 +145,7 @@ pub mod server_zone_test_support {
         path::Path,
     };
 
-    use ko_formats::server_export::ServerExport;
+    use ko_formats::server_export::{MapSubstitution, ServerExport};
 
     use crate::plugin::FormatResult;
 
@@ -159,10 +159,32 @@ pub mod server_zone_test_support {
         kept_templates: &BTreeSet<u32>,
         still_templates: &BTreeSet<u32>,
     ) -> FormatResult<ZonesOutput> {
+        convert_zones_with_maps_for_test(
+            export,
+            server_dir,
+            None,
+            zones,
+            client_zones,
+            kept_templates,
+            still_templates,
+        )
+    }
+
+    /// As [`convert_zones_for_test`], with the maps taken from another source (SVD-145).
+    pub fn convert_zones_with_maps_for_test(
+        export: &ServerExport,
+        server_dir: &Path,
+        maps: Option<&MapSubstitution>,
+        zones: &ZoneNumbering,
+        client_zones: &BTreeMap<u16, ClientZoneData<'_>>,
+        kept_templates: &BTreeSet<u32>,
+        still_templates: &BTreeSet<u32>,
+    ) -> FormatResult<ZonesOutput> {
         crate::server::zones::convert(
             export,
             zones,
             server_dir,
+            maps,
             client_zones,
             kept_templates,
             &BTreeSet::new(),

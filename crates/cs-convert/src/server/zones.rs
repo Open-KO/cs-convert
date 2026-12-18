@@ -22,7 +22,7 @@ use cs_formats::{
     zone_server::{FORMAT_VERSION, ZoneServer},
 };
 use ko_formats::{
-    server_export::{Cell, Row, ServerExport, Table, map_file_name},
+    server_export::{Cell, MapSource, MapSubstitution, Row, ServerExport, Table, map_file_name},
     server_maps::{
         Smd,
         evt::{MAX_BYTES as MAX_EVT_BYTES, read_evt},
@@ -188,6 +188,9 @@ pub struct ZonesReport {
     pub failed_maps: Vec<MapFailure>,
     /// Map files under `maps/` not named by any `ZONE_INFO` row (SVD-116).
     pub unused_maps: Vec<PathBuf>,
+    /// SVD-145 (Q-1995): every zone's map and where it came from, in zone order; only with `--server-maps`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zone_maps: Vec<ZoneMapSource>,
     /// War zone remappings applied (MAP-144: 101/102/103/111 → 610/620/630/640).
     pub war_zone_mappings: Vec<WarZoneMapping>,
     /// `ZONE_INFO` rows whose client zone row was not converted (SVD-114).
@@ -230,6 +233,24 @@ pub struct MapFailure {
     pub file: PathBuf,
     pub reason: String,
     pub affected_zones: Vec<u16>,
+}
+
+/// SVD-145: one zone's map and where it came from.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ZoneMapSource {
+    pub stock_zone: u16,
+    /// The `ZONE_INFO` row's `strZoneName`.
+    pub map: String,
+    /// `own` (the server source's map folder), `other_by_name` (the `--server-maps` folder, by `map`),
+    /// `other_by_zone` (that folder's map for the same zone number) or `none`.
+    pub source: &'static str,
+    /// The map file taken, relative to the folder it came from; absent for `none`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Q-1997: the zone event script taken with a map from the `--server-maps` folder, relative to it; absent when
+    /// none was taken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -357,6 +378,7 @@ pub fn kept_template_keys(export: &ServerExport) -> BTreeSet<u32> {
 /// - `export`: parsed `ServerExport` (from `ko_formats::server_export::ServerExport::open`).
 /// - `zones`: MAP-144 `ZoneNumbering` constructed from converted client zone IDs.
 /// - `server_dir`: root folder of the server export (containing `maps/<name>.smd` and `.evt`).
+/// - `maps`: SVD-145's maps taken from another source (`--server-maps`), and every zone's map.
 /// - `client_zones`: converted `.cszone` and `.csterrain` assets keyed by CS full zone ID.
 /// - `kept_templates`: MAP-250 template keys kept by template conversion (`sSid` for `K_MONSTER`,
 ///   `100_000 + sSid` for `K_NPC`).
@@ -368,6 +390,7 @@ pub(crate) fn convert(
     export: &ServerExport,
     zones: &ZoneNumbering,
     server_dir: &Path,
+    maps: Option<&MapSubstitution>,
     client_zones: &BTreeMap<u16, ClientZoneData<'_>>,
     kept_templates: &BTreeSet<u32>,
     undrawable_templates: &BTreeSet<u32>,
@@ -388,6 +411,34 @@ pub(crate) fn convert(
         .ok_or("missing required K_NPCPOS table")?;
     let event_table = export.tables.get("EVENT").ok_or("missing required EVENT table")?;
 
+    // SVD-145 (Q-1995): the maps taken from another source, by the `ZONE_INFO` row (its line) they serve.
+    let mut taken: BTreeMap<usize, &Path> = BTreeMap::new();
+    // Q-1997: the other source's zone event scripts taken with their maps, by zone number.
+    let mut taken_events: BTreeMap<u16, &Path> = BTreeMap::new();
+    if let Some(maps) = maps {
+        for map in &maps.zones {
+            let source = match map.source {
+                MapSource::Own => "own",
+                MapSource::OtherByName => "other_by_name",
+                MapSource::OtherByZone => "other_by_zone",
+                MapSource::None => "none",
+            };
+            if let (MapSource::OtherByName | MapSource::OtherByZone, Some(file)) = (map.source, &map.file) {
+                taken.insert(map.line, file);
+                if let Some(events) = &map.events {
+                    taken_events.insert(map.zone, events);
+                }
+            }
+            report.zone_maps.push(ZoneMapSource {
+                stock_zone: map.zone,
+                map: map.name.clone(),
+                source,
+                file: map.file.as_deref().map(ko_formats::paths::slash),
+                events: map.events.as_deref().map(ko_formats::paths::slash),
+            });
+        }
+    }
+
     // Collect ZONE_INFO rows sorted by ZoneNo for determinism (SVD-115, T-SVD-08).
     let mut zone_rows: Vec<ZoneInfoRow> = zone_info_table
         .rows
@@ -397,10 +448,16 @@ pub(crate) fn convert(
             if stock_zone == 0 {
                 return None;
             }
+            let taken = taken.get(&row.line).map(|file| file.to_path_buf());
+            let map_lower = match &taken {
+                Some(file) => map_file_name(&file.file_name()?.to_string_lossy()),
+                None => map_file_name(text_cell(zone_info_table, row, "strZoneName")),
+            };
             Some(ZoneInfoRow {
                 stock_zone,
                 map_name: text_cell(zone_info_table, row, "strZoneName").to_owned(),
-                map_lower: map_file_name(text_cell(zone_info_table, row, "strZoneName")),
+                map_lower,
+                taken,
                 init_x: int_cell(zone_info_table, row, "InitX"),
                 init_z: int_cell(zone_info_table, row, "InitZ"),
             })
@@ -433,6 +490,17 @@ pub(crate) fn convert(
             evt_paths.insert(lower, rel_path);
         }
     }
+    // SVD-145: a map taken from the other source is read from its folder. The reader takes none whose name this
+    // source's own maps hold, so the names never clash.
+    let mut other_smds: BTreeSet<String> = BTreeSet::new();
+    for row in &zone_rows {
+        if let Some(file) = &row.taken
+            && row.map_lower.ends_with(".smd")
+        {
+            smd_paths.insert(row.map_lower.clone(), file.clone());
+            other_smds.insert(row.map_lower.clone());
+        }
+    }
 
     // Unused maps still get checked, but contribute no assets.
     for (lower, rel_path) in &smd_paths {
@@ -447,14 +515,30 @@ pub(crate) fn convert(
     assets_by_id.insert(global.into(), events::asset(global, Vec::new())?);
     let mut zone_event_sets = BTreeMap::new();
 
-    // SVD-116 and MAP-552: rejected scripts still emit an empty set.
+    // The zone event scripts: the source's own, then (Q-1997) those taken with their maps from the other source,
+    // which replace an own script of the same zone; that one is listed as unused and not converted.
+    let mut scripts: Vec<(&Path, PathBuf, Option<u16>)> = Vec::new();
     for (lower, rel_path) in &evt_paths {
         let stem = lower.strip_suffix(".evt").unwrap_or(lower);
         let zone_no = stem.parse::<u16>().ok();
+        if zone_no.is_some_and(|zone| taken_events.contains_key(&zone)) {
+            report.unused_maps.push(rel_path.clone());
+            continue;
+        }
         if !zone_no.is_some_and(|zone| all_zone_info_ids.contains(&zone)) {
             report.unused_maps.push(rel_path.clone());
         }
-        let converted = match read_bounded(&server_dir.join(rel_path), MAX_EVT_BYTES)
+        scripts.push((rel_path, server_dir.join(rel_path), zone_no));
+    }
+    if let Some(maps) = maps {
+        for (&zone, &rel_path) in &taken_events {
+            scripts.push((rel_path, maps.other.root.join(rel_path), Some(zone)));
+        }
+    }
+
+    // SVD-116 and MAP-552: rejected scripts still emit an empty set.
+    for (rel_path, path, zone_no) in scripts {
+        let converted = match read_bounded(&path, MAX_EVT_BYTES)
             .and_then(|bytes| read_evt(&bytes).map_err(|err| err.to_string()))
         {
             Ok(script) => {
@@ -470,7 +554,7 @@ pub(crate) fn convert(
             Err(reason) => {
                 report.evt_failed += 1;
                 report.failed_maps.push(MapFailure {
-                    file: rel_path.clone(),
+                    file: rel_path.to_path_buf(),
                     reason,
                     affected_zones: zone_no.into_iter().collect(),
                 });
@@ -502,7 +586,11 @@ pub(crate) fn convert(
             failed_smd_zones.extend(affected_zones.iter().copied());
             continue;
         };
-        match read_bounded(&server_dir.join(rel_path), MAX_SMD_BYTES)
+        let folder = match maps {
+            Some(maps) if other_smds.contains(map_lower) => maps.other.root.as_path(),
+            _ => server_dir,
+        };
+        match read_bounded(&folder.join(rel_path), MAX_SMD_BYTES)
             .and_then(|bytes| read_smd(&bytes).map_err(|err| err.to_string()))
         {
             Ok(smd) => {
@@ -638,10 +726,22 @@ pub(crate) fn convert(
     let template_by_type = collect_template_by_type(export);
     let npc_looks = collect_npc_looks(export);
     let spawnable: BTreeSet<u32> = kept_templates.difference(undrawable_templates).copied().collect();
+    // SVD-145: the zones whose map came from the other source, whose spawns must fall on its walk grid.
+    let substituted: BTreeMap<u16, (&Smd, String)> = converted_zone_rows
+        .values()
+        .filter_map(|(row, _)| {
+            let file = row.taken.as_deref()?;
+            Some((
+                row.stock_zone,
+                (&parsed_smds[&row.map_lower], ko_formats::paths::slash(file)),
+            ))
+        })
+        .collect();
     let mut spawns_by_zone = convert_spawns(
         npcpos_table,
         &stock_to_converted_cs,
         &failed_smd_zones,
+        &substituted,
         &spawnable,
         still_templates,
         &template_by_type,
@@ -904,6 +1004,8 @@ struct ZoneInfoRow {
     stock_zone: u16,
     map_name: String,
     map_lower: String,
+    /// SVD-145: the map file taken from the other source, relative to its folder.
+    taken: Option<PathBuf>,
     init_x: i32,
     init_z: i32,
 }
@@ -1436,6 +1538,7 @@ fn convert_spawns(
     npcpos: &Table,
     stock_to_converted_cs: &BTreeMap<u16, u16>,
     failed_smd_zones: &BTreeSet<u16>,
+    substituted: &BTreeMap<u16, (&Smd, String)>,
     kept_templates: &BTreeSet<u32>,
     still_templates: &BTreeSet<u32>,
     template_by_type: &BTreeMap<u32, u8>,
@@ -1547,6 +1650,17 @@ fn convert_spawns(
             Vec::new()
         };
 
+        // SVD-145 (Q-1995): a spawn placed for another version's map may fall off the substituted map's walk grid.
+        if let Some((smd, file)) = substituted.get(&stock_zone)
+            && !area_on_walk_grid(smd, [left_x, top_z, right_x, bottom_z])
+        {
+            skip(format!(
+                "zone {stock_zone}'s map {file}, taken from the other server source (SVD-145), has no walkable \
+                 tile in the spawn's area"
+            ));
+            continue;
+        }
+
         // MAP-255: rect = [LeftX, -TopZ, RightX, -BottomZ], unordered, first corner = (LeftX, -TopZ).
         let x1 = normalize_zero(left_x as f32);
         let z1 = normalize_zero(-(top_z as f32));
@@ -1620,6 +1734,23 @@ fn convert_spawns(
     }
 
     spawns_by_zone
+}
+
+/// SVD-145 (Q-1995): whether a spawn area, its stock corners `[LeftX, TopZ, RightX, BottomZ]` in any order, holds a
+/// walkable tile of `smd`'s walk grid: the stock tile of a point is (int(x / unit), int(z / unit)) and walkable when
+/// non-zero (MAP-257), and a point outside the grid is blocked (SVD-021).
+fn area_on_walk_grid(smd: &Smd, [x1, z1, x2, z2]: [i32; 4]) -> bool {
+    let n = smd.grid_size;
+    let tiles = |a: i32, b: i32| {
+        let low = (a.min(b) as f32 / smd.grid_unit).floor().max(0.0);
+        let high = (a.max(b) as f32 / smd.grid_unit).floor().min(n as f32 - 1.0);
+        (low <= high).then_some(low as usize..=high as usize)
+    };
+    let (Some(xs), Some(zs)) = (tiles(x1, x2), tiles(z1, z2)) else {
+        return false;
+    };
+    xs.into_iter()
+        .any(|tx| zs.clone().any(|tz| smd.tiles[tx * n + tz] != 0))
 }
 
 /// MAP-255 (Q-1574, 51k §1.4): a non-zero `byDirection` gives MAP-203's heading of θ = 2 × `byDirection` degrees;

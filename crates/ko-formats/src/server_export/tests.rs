@@ -1389,3 +1389,146 @@ fn format_document_matches_the_schema() {
         }
     }
 }
+
+/// SVD-145 (Q-1995): with another source's maps, each `ZONE_INFO` row takes its own folder's map, else the other
+/// folder's map of the same name, else the map the other `ZONE_INFO` gives for the same zone number, else none (still
+/// SVD-112's error). A map by zone number whose name this source's folder holds is a different map and is not taken.
+/// Only the other folder's `ZONE_INFO` is read: its unreadable `K_MONSTER` file is never opened.
+#[test]
+fn svd_145_maps_from_another_source() {
+    let own = Fixture::minimal();
+    own.table(
+        "ZONE_INFO",
+        &[
+            &[("ZoneNo", "1")],
+            &[("ZoneNo", "2"), ("strZoneName", "Named.SMD  ")],
+            &[("ZoneNo", "3"), ("strZoneName", "old3.smd")],
+            &[("ZoneNo", "4"), ("strZoneName", "gone.smd")],
+            &[("ZoneNo", "5"), ("strZoneName", "old5.smd")],
+        ],
+    );
+    let other = Fixture::new();
+    other.write("export.toml", "format = 1\n");
+    fs::create_dir(other.0.join("maps")).unwrap();
+    // Q-1997: a zone taking a map takes the folder's event script for its number; zones 1 (own map), 4 (none) and 9
+    // (not a zone of this source) take none.
+    for name in [
+        "named.smd",
+        "New3.smd",
+        "test.smd",
+        "1.evt",
+        "03.evt",
+        "4.evt",
+        "9.evt",
+    ] {
+        other.write(&format!("maps/{name}"), [0xff]);
+    }
+    other.table(
+        "ZONE_INFO",
+        &[
+            &[("ZoneNo", "3"), ("strZoneName", "new3.smd")],
+            &[("ZoneNo", "4"), ("strZoneName", "absent.smd")],
+            &[("ZoneNo", "5"), ("strZoneName", "test.smd")],
+        ],
+    );
+    other.write("K_MONSTER.csv", [0xff]);
+
+    // Without the other source the rows whose map is missing are SVD-112 errors, as before.
+    let plain = own.open().unwrap();
+    assert_eq!(plain.tables["ZONE_INFO"].rows.len(), 1);
+    let missing = |export: &ServerExport| -> Vec<usize> {
+        export
+            .findings
+            .iter()
+            .filter(|f| f.reason == "strZoneName does not name a classified map file")
+            .map(|f| f.line)
+            .collect()
+    };
+    assert_eq!(missing(&plain), [3, 4, 5, 6]);
+    assert!(!plain.findings.iter().any(|f| f.reason.contains("SVD-145")));
+    let (same, none) = ServerExport::open_with_maps(&own.0, None, &|_| false, None).unwrap();
+    assert!(none.is_none());
+    assert_eq!(same.findings, plain.findings);
+
+    let maps = OtherMaps::open(&other.0).unwrap();
+    assert_eq!(maps.zone_map(3), Some("new3.smd"));
+    assert_eq!(maps.zone_map(4), None);
+    assert_eq!(maps.file("NAMED.smd"), Some(Path::new("maps/named.smd")));
+    assert_eq!(maps.zone_events(3), Some(Path::new("maps/03.evt")));
+    assert_eq!(maps.zone_events(2), None);
+    let (export, substitution) = ServerExport::open_with_maps(&own.0, None, &|_| false, Some(maps)).unwrap();
+    let substitution = substitution.unwrap();
+    let lines: Vec<usize> = export.tables["ZONE_INFO"]
+        .rows
+        .iter()
+        .map(|row| row.line)
+        .collect();
+    assert_eq!(lines, [2, 3, 4]);
+    assert_eq!(missing(&export), [5, 6]);
+    let zone = |zone: u16, line, name: &str, source, file: Option<&str>| ZoneMap {
+        zone,
+        line,
+        name: name.into(),
+        source,
+        file: file.map(PathBuf::from),
+        events: (zone == 3).then(|| PathBuf::from("maps/03.evt")),
+    };
+    assert_eq!(
+        substitution.zones,
+        [
+            zone(1, 2, "test.smd", MapSource::Own, Some("maps/test.SMD")),
+            zone(2, 3, "Named.SMD", MapSource::OtherByName, Some("maps/named.smd")),
+            zone(3, 4, "old3.smd", MapSource::OtherByZone, Some("maps/New3.smd")),
+            zone(4, 5, "gone.smd", MapSource::None, None),
+            zone(5, 6, "old5.smd", MapSource::None, None),
+        ]
+    );
+    let warnings: Vec<(usize, &str)> = export
+        .findings
+        .iter()
+        .filter(|f| f.reason.starts_with("SVD-145"))
+        .map(|f| {
+            assert_eq!(
+                (f.severity, f.file.as_path(), f.column.as_deref()),
+                (Severity::Warning, Path::new("ZONE_INFO.csv"), Some("strZoneName"))
+            );
+            (f.line, f.reason.as_str())
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            (
+                3,
+                "SVD-145: map maps/named.smd taken from the other server source by name"
+            ),
+            (
+                4,
+                "SVD-145: map maps/New3.smd and events maps/03.evt taken from the other server source, whose ZONE_INFO \
+                 gives the map for zone 3"
+            ),
+            (
+                6,
+                "SVD-145: the other server source's map for zone 5, maps/test.smd, not taken: this source has a \
+                 different map of that name"
+            ),
+        ]
+    );
+}
+
+/// SVD-145: the other source passes SVD-105 as any server source does, and must hold a `ZONE_INFO`.
+#[test]
+fn svd_145_the_other_source_is_checked_as_a_source() {
+    let other = Fixture::new();
+    other.write("export.toml", "format = 1\n");
+    fs::create_dir(other.0.join("maps")).unwrap();
+    other.write("maps/a.smd", [0xff]);
+    let error = OtherMaps::open(&other.0).unwrap_err();
+    assert_eq!(error.to_string(), "ZONE_INFO.csv: missing required table");
+    other.table("ZONE_INFO", &[&[("strZoneName", "a.smd")]]);
+    other.write("accounts.csv", "x\n");
+    let error = OtherMaps::open(&other.0).unwrap_err();
+    assert!(error.reason.contains("accounts.csv"), "{error}");
+    fs::remove_file(other.0.join("accounts.csv")).unwrap();
+    assert_eq!(OtherMaps::open(&other.0).unwrap().zone_map(1), Some("a.smd"));
+}

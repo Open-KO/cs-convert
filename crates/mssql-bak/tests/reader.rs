@@ -743,6 +743,35 @@ fn reads_built_heaps_of_every_numeric_and_text_type_over_extents() {
     }
 }
 
+/// A PFS page starts the extent of each later PFS interval (page 8088, 16176, ...), and that extent's other pages can be
+/// a heap's: the heap's IAM maps the whole extent, the PFS page is skipped as the allocation map's own, and the heap's
+/// rows on the extent's other pages are read.
+#[test]
+fn reads_a_heap_whose_extent_starts_with_a_pfs_page() {
+    for version in FLAVOURS {
+        let mut db = DatabaseSpec::new("pfs");
+        db.version = version;
+        let columns = [HeapColumn::int("id"), HeapColumn::char("c", 200)];
+        let rows: Vec<Vec<Option<Vec<u8>>>> = (0..900i32)
+            .map(|i| vec![Some(i.to_le_bytes().to_vec()), Some(vec![b'x'; 200])])
+            .collect();
+        // The IAM at 8087, so the data starts in the extent at 8088, whose first page is the second PFS page.
+        db.add_heap(200, "LATE", &columns, &rows, 8087);
+        let backup = open(build(&db, ContainerOptions::default()));
+        let database = backup.database().unwrap();
+        let read = rows_of(&database, "LATE");
+        assert_eq!(read.len(), 900);
+        for (i, row) in read.iter().enumerate() {
+            assert_eq!(row[0], Value::Int(i as i64));
+        }
+        let stats = database
+            .scan(database.table("LATE").unwrap(), |_| Ok(()))
+            .unwrap();
+        assert!(stats.pages > 8, "the heap spans whole extents");
+        assert_eq!(stats.rows, 900);
+    }
+}
+
 fn rows_of(database: &Database<'_>, table: &str) -> Vec<Vec<Value>> {
     rows(database, table)
 }

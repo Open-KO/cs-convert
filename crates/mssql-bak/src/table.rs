@@ -33,6 +33,9 @@
 //! The link leads to a DATA fragment (structure type 3), whose bytes follow its 14-byte header. Other in-row roots,
 //! among them the roots of LOB values kept in the row, are refused: no published source this reader uses gives
 //! their layout.
+//!
+//! A scan may decode only some columns (SVD-143, Q-1995): any other column's value is skipped by its stored length
+//! (its end in the record's offset array) and never followed, so what it holds matters to neither row nor table.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -47,6 +50,11 @@ use crate::{
 const PFS_INTERVAL: u32 = 8088;
 const PFS_ALLOCATED: u8 = 0x40;
 const PFS_IAM: u8 = 0x10;
+
+/// The PFS pages: page 1, then the first page of every later interval of `PFS_INTERVAL` pages.
+fn is_pfs_page(page: u32) -> bool {
+    page == 1 || (page >= PFS_INTERVAL && page.is_multiple_of(PFS_INTERVAL))
+}
 const TEXT_POINTER_LEN: usize = 16;
 /// SQL Server 2000's index id of a table's text and image b-tree.
 const TEXT_INDEX_2000: u16 = 255;
@@ -101,6 +109,9 @@ pub struct ScanStats {
     /// Rows not read because a text, ntext or image value of theirs is stored in a structure the reader does not
     /// follow (SVD-143, Q-1832); each was given to the scan's `failed` callback.
     pub rows_failed: u64,
+    /// Cells of columns the scan was not asked to decode (SVD-143, Q-1995): skipped by their stored length, never
+    /// followed, and given as NULL.
+    pub cells_skipped: u64,
 }
 
 /// A row the scan could not read whole: its other cells (the unreadable ones NULL) and why.
@@ -246,6 +257,11 @@ pub(crate) fn allocation_pages(
             }
         }
         for id in candidates {
+            // A PFS page sits in the first extent of each PFS interval, and that extent's other pages can be any
+            // unit's: the page is the allocation map's own, never the unit's.
+            if is_pfs_page(id.page) {
+                continue;
+            }
             let pfs_id = PageId {
                 file: id.file,
                 page: if id.page < PFS_INTERVAL {
@@ -788,10 +804,12 @@ fn column_value(
 }
 
 /// Decodes a record's columns. A value stored as a text tree the reader cannot follow (SVD-143, Q-1832) does not fail
-/// the scan: its cell is NULL and the row comes back with the reason, to be skipped by the caller.
+/// the scan: its cell is NULL and the row comes back with the reason, to be skipped by the caller. A column `wanted`
+/// leaves out (SVD-143, Q-1995) is not decoded: its cell is NULL whatever the record holds.
 fn decode_row(
     store: &PageStore,
     table: &Table,
+    wanted: &[bool],
     record: &DataRecord<'_>,
     stats: &mut ScanStats,
 ) -> Result<(Vec<Value>, Option<String>)> {
@@ -806,7 +824,12 @@ fn decode_row(
     }
     let mut failure = None;
     let mut values = Vec::with_capacity(table.columns.len());
-    for column in &table.columns {
+    for (column, &wanted) in table.columns.iter().zip(wanted) {
+        if !wanted {
+            stats.cells_skipped += 1;
+            values.push(Value::Null);
+            continue;
+        }
         match column_value(store, table, record, column, stats) {
             Ok(value) => values.push(value),
             Err(error) if error.refusal() == Some(Refusal::TextTree) => {
@@ -839,10 +862,13 @@ fn deliver(
 }
 
 /// Calls `visit` with every row of `table` in storage order: heap pages by file and page number, slots in order, a
-/// forwarded row at its stub's place; clustered tables in leaf-chain (key) order. Computed columns are refused.
+/// forwarded row at its stub's place; clustered tables in leaf-chain (key) order. Only the columns `wanted` accepts
+/// are decoded; the others are skipped by their stored length and given as NULL (SVD-143, Q-1995). A computed column
+/// among the wanted ones is refused.
 pub(crate) fn scan(
     store: &PageStore,
     table: &Table,
+    wanted: &dyn Fn(&Column) -> bool,
     mut visit: impl FnMut(Vec<Value>) -> Result<()>,
     mut failed: impl FnMut(FailedRow) -> Result<()>,
 ) -> Result<ScanStats> {
@@ -863,7 +889,13 @@ pub(crate) fn scan(
             format!("table {} uses {kind}; its records are not read", table.name),
         ));
     }
-    if let Some(c) = table.columns.iter().find(|c| c.computed) {
+    let wanted: Vec<bool> = table.columns.iter().map(wanted).collect();
+    if let Some(c) = table
+        .columns
+        .iter()
+        .zip(&wanted)
+        .find_map(|(c, &w)| (w && c.computed).then_some(c))
+    {
         return Err(Error::unsupported(format!(
             "table {} has computed column {}",
             table.name, c.name
@@ -881,8 +913,13 @@ pub(crate) fn scan(
                     let Some(offset) = page.slot(slot)? else { continue };
                     match record_type(page, offset) {
                         RecordType::Primary => {
-                            let row =
-                                decode_row(store, table, &DataRecord::parse(page, offset)?, &mut stats)?;
+                            let row = decode_row(
+                                store,
+                                table,
+                                &wanted,
+                                &DataRecord::parse(page, offset)?,
+                                &mut stats,
+                            )?;
                             deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         RecordType::GhostData | RecordType::GhostVersion => stats.ghost_records += 1,
@@ -919,8 +956,13 @@ pub(crate) fn scan(
                     let Some(offset) = page.slot(slot)? else { continue };
                     match record_type(&page, offset) {
                         RecordType::Primary => {
-                            let row =
-                                decode_row(store, table, &DataRecord::parse(&page, offset)?, &mut stats)?;
+                            let row = decode_row(
+                                store,
+                                table,
+                                &wanted,
+                                &DataRecord::parse(&page, offset)?,
+                                &mut stats,
+                            )?;
                             deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         RecordType::ForwardingStub => {
@@ -945,8 +987,13 @@ pub(crate) fn scan(
                                 )));
                             }
                             stats.forwarding_stubs += 1;
-                            let row =
-                                decode_row(store, table, &DataRecord::parse(&forwarded, at)?, &mut stats)?;
+                            let row = decode_row(
+                                store,
+                                table,
+                                &wanted,
+                                &DataRecord::parse(&forwarded, at)?,
+                                &mut stats,
+                            )?;
                             deliver(row, &mut stats, &mut visit, &mut failed)?;
                         }
                         // Reached through their stubs.

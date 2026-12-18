@@ -10,7 +10,8 @@
 //! error, never a panic or a large allocation.
 //!
 //! The reader decodes only what it is asked to: [`Database::tables`] lists tables and columns from the catalog, and
-//! [`Database::scan`] reads one table's rows. [`Database::read_trace`] names every table whose records a scan
+//! [`Database::scan`] reads one table's rows ([`Database::scan_columns`] only some of its columns, skipping the others
+//! by their stored length). [`Database::read_trace`] names every table whose records a scan
 //! started to decode, so a caller can show which tables it read and which it left alone.
 
 mod catalog;
@@ -146,7 +147,7 @@ impl Database<'_> {
     /// enters the read trace before any record is decoded.
     pub fn scan(&self, table: &Table, visit: impl FnMut(Vec<Value>) -> Result<()>) -> Result<ScanStats> {
         self.trace.borrow_mut().insert(table.name.clone());
-        table::scan(self.store, table, visit, |row| {
+        table::scan(self.store, table, &|_| true, visit, |row| {
             Err(Error::refused(Refusal::TextTree, row.reason))
         })
     }
@@ -160,8 +161,22 @@ impl Database<'_> {
         visit: impl FnMut(Vec<Value>) -> Result<()>,
         failed: impl FnMut(FailedRow) -> Result<()>,
     ) -> Result<ScanStats> {
+        self.scan_columns(table, |_| true, visit, failed)
+    }
+
+    /// As [`Database::scan_with_failed_rows`], decoding only the columns `wanted` accepts (SVD-143, Q-1995). Every
+    /// other column's value is skipped by its stored length and never followed, so a structure the reader cannot
+    /// read in such a column fails neither its row nor the table; its cell comes back as [`Value::Null`], and the
+    /// values still follow `table.columns`. A computed column is refused only when it is wanted.
+    pub fn scan_columns(
+        &self,
+        table: &Table,
+        wanted: impl Fn(&Column) -> bool,
+        visit: impl FnMut(Vec<Value>) -> Result<()>,
+        failed: impl FnMut(FailedRow) -> Result<()>,
+    ) -> Result<ScanStats> {
         self.trace.borrow_mut().insert(table.name.clone());
-        table::scan(self.store, table, visit, failed)
+        table::scan(self.store, table, &wanted, visit, failed)
     }
 
     /// The read trace: the names of the tables whose records [`Database::scan`] was asked to decode, sorted. The

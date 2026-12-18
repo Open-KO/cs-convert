@@ -10,7 +10,8 @@ use std::{
 };
 
 use cs_convert::server_zone_test_support::{
-    ArrivalKind, ClientZoneData, ZoneNumbering, convert_zones_for_test, kept_template_keys,
+    ArrivalKind, ClientZoneData, ZoneNumbering, convert_zones_for_test, convert_zones_with_maps_for_test,
+    kept_template_keys,
     verify::{WALK_GRID_SAMPLE_COUNT, check_spawns, check_walk_grid},
 };
 use cs_formats::{
@@ -24,7 +25,7 @@ use cs_formats::{
 };
 use cs_pack_core::{AssetKind, FolderRules, Role};
 use ko_formats::{
-    server_export::ServerExport,
+    server_export::{OtherMaps, ServerExport},
     server_maps::{MapObject, RespawnArea, Warp, read_smd},
 };
 
@@ -2057,4 +2058,296 @@ fn svd_112_ko1298_move_type_4_spawns_stand_q_1836() {
 
     let ko1534 = ServerExport::open(&dir, None).unwrap();
     assert_eq!(spawns(&ko1534), [(100, SpawnMove::Wander, 1)]);
+}
+
+/// SVD-145 (Q-1995): a zone whose map the export lacks takes the other source's map of the same name, else the map the
+/// other `ZONE_INFO` gives for its zone number, else none. Each taken map is read from the other folder, becomes the
+/// zone's walk grid, and only its spawns must fall on it: one with no walkable tile in its area (blocked or outside the
+/// grid) is dropped and reported, while the own map's spawns are not checked, as before. The other folder's unused
+/// maps are not reported. Without the other source, the same export converts as before and reports no map sources.
+#[test]
+fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+
+    // The own map is blocked everywhere; its spawn stays (own maps are not checked).
+    let mut own_smd = SyntheticSmd::new(n, unit);
+    own_smd.tiles.fill(0);
+    let named_smd = SyntheticSmd::new(n, unit);
+    // The map taken by zone number is walkable only from tile x 16 on.
+    let mut zone_smd = SyntheticSmd::new(n, unit);
+    for tx in 0..16 {
+        for tz in 0..n {
+            zone_smd.set_tile(tx, tz, 0);
+        }
+    }
+
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &[
+            "1,own.smd,400,400",
+            "2,Named.smd,400,400",
+            "3,old3.smd,400,400",
+            "4,gone.smd,400,400",
+        ],
+        &[
+            "1,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "2,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            // Blocked tiles of the taken map.
+            "3,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            // Walkable tiles of the taken map.
+            "3,100,1,0,0,0,0,100,4,104,8,0,0,0,0,1,30,0,",
+            // Outside the taken map's grid.
+            "3,100,1,0,0,0,0,1000,1000,1004,1004,0,0,0,0,1,30,0,",
+            // Overlapping its first walkable column.
+            "3,100,1,0,0,0,0,60,4,64,8,0,0,0,0,1,30,0,",
+            "4,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &[
+            "1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+            "2,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[("own.smd", own_smd.to_bytes())],
+    );
+    // The other source: maps and ZONE_INFO, and a table that cannot be read, which is never opened.
+    let other_dir = temp.path().join("other");
+    fs::create_dir_all(other_dir.join("maps")).unwrap();
+    fs::write(
+        other_dir.join("export.toml"),
+        "format = 1\nencoding = \"utf-8\"\nnull = \"\"\nrow_order = \"database\"\n",
+    )
+    .unwrap();
+    write_csv(
+        &other_dir.join("ZONE_INFO.csv"),
+        "ZoneNo,strZoneName,InitX,InitZ",
+        &["3,new3.smd,400,400", "9,named.smd,400,400"],
+    );
+    fs::write(other_dir.join("K_MONSTER.csv"), [0xff]).unwrap();
+    for (name, smd) in [
+        ("named.smd", &named_smd),
+        ("new3.smd", &zone_smd),
+        ("unused.smd", &named_smd),
+    ] {
+        fs::write(other_dir.join("maps").join(name), smd.to_bytes()).unwrap();
+    }
+
+    let numbering = ZoneNumbering::new([10, 20, 30, 40]);
+    let client_zones: BTreeMap<u16, ClientZoneData<'_>> = [10, 20, 30, 40]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                ClientZoneData {
+                    zone: &zone,
+                    terrain: &terrain,
+                },
+            )
+        })
+        .collect();
+
+    // Without the other source: only the own map's zone has server data, as before.
+    let plain = ServerExport::open(&dir, None).unwrap();
+    let kept = kept_template_keys(&plain);
+    let before =
+        convert_zones_for_test(&plain, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    assert_eq!(before.zone_servers.keys().copied().collect::<Vec<_>>(), [10]);
+    assert!(before.report.zone_maps.is_empty());
+    let json = serde_json::to_value(&before.report).unwrap();
+    assert!(json.get("zone_maps").is_none());
+
+    let other = OtherMaps::open(&other_dir).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let maps = maps.unwrap();
+    let out = convert_zones_with_maps_for_test(
+        &export,
+        &dir,
+        Some(&maps),
+        &numbering,
+        &client_zones,
+        &kept,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    assert_eq!(out.zone_servers.keys().copied().collect::<Vec<_>>(), [10, 20, 30]);
+    let ids: BTreeSet<&str> = out.assets.iter().map(|asset| asset.id.as_str()).collect();
+    for id in ["zones/own.cswalk", "zones/named.cswalk", "zones/new3.cswalk"] {
+        assert!(ids.contains(id), "{id}: {ids:?}");
+    }
+    assert!(!ids.contains("zones/unused.cswalk"));
+    assert_eq!(
+        out.zone_servers[&20].walk_grid.as_deref(),
+        Some("zones/named.cswalk")
+    );
+    assert_eq!(
+        out.zone_servers[&30].walk_grid.as_deref(),
+        Some("zones/new3.cswalk")
+    );
+
+    let r = &out.report;
+    assert_eq!(
+        serde_json::to_value(&r.zone_maps).unwrap(),
+        serde_json::json!([
+            { "stock_zone": 1, "map": "own.smd", "source": "own", "file": "maps/own.smd" },
+            { "stock_zone": 2, "map": "Named.smd", "source": "other_by_name", "file": "maps/named.smd" },
+            { "stock_zone": 3, "map": "old3.smd", "source": "other_by_zone", "file": "maps/new3.smd" },
+            { "stock_zone": 4, "map": "gone.smd", "source": "none" },
+        ])
+    );
+    assert!(r.unused_maps.is_empty(), "{:?}", r.unused_maps);
+    assert!(r.failed_maps.is_empty(), "{:?}", r.failed_maps);
+    assert_eq!(r.smd_parsed, 3);
+
+    let spawns = |cs_zone: u16| out.zone_servers[&cs_zone].spawns.len();
+    assert_eq!((spawns(10), spawns(20), spawns(30)), (1, 1, 2));
+    let off: Vec<usize> = r
+        .skipped_spawns
+        .iter()
+        .filter(|spawn| spawn.reason.contains("has no walkable tile in the spawn's area"))
+        .map(|spawn| {
+            assert_eq!(spawn.stock_zone, 3);
+            assert!(spawn.reason.contains("maps/new3.smd"), "{}", spawn.reason);
+            spawn.line
+        })
+        .collect();
+    assert_eq!(off, [4, 6]);
+}
+
+/// SVD-145 (Q-1997): a zone that takes its map from the other source also takes that folder's event script for its
+/// zone number (event areas go with their map), in place of its own; the taken map's tile event area becomes a warp.
+/// A zone that keeps its own map, a zone with no map and a zone the source does not have take no script from the
+/// other folder.
+#[test]
+fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let own_smd = SyntheticSmd::new(n, unit);
+    // The taken map's event area: tiles of event 1001, which EVENT makes a warp to zone 1.
+    let mut named_smd = SyntheticSmd::new(n, unit);
+    for tx in [2, 3] {
+        named_smd.set_tile(tx, 3, 1001);
+    }
+    let script = |events: &[u32]| -> Vec<u8> {
+        events
+            .iter()
+            .flat_map(|id| format!("EVENT {id}\r\n  E RETURN\r\nEND\r\n").into_bytes())
+            .collect()
+    };
+
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,own.smd,400,400", "2,named.smd,400,400", "4,gone.smd,400,400"],
+        &[],
+        &["2,1001,1,1,40,40"],
+        &[
+            "1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+            "2,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[
+            ("own.smd", own_smd.to_bytes()),
+            // Replaced by the other folder's script of zone 2.
+            ("2.evt", script(&[10])),
+        ],
+    );
+    let other_dir = temp.path().join("other");
+    fs::create_dir_all(other_dir.join("maps")).unwrap();
+    fs::write(
+        other_dir.join("export.toml"),
+        "format = 1\nencoding = \"utf-8\"\nnull = \"\"\nrow_order = \"database\"\n",
+    )
+    .unwrap();
+    write_csv(
+        &other_dir.join("ZONE_INFO.csv"),
+        "ZoneNo,strZoneName,InitX,InitZ",
+        &["9,named.smd,400,400"],
+    );
+    fs::write(other_dir.join("maps/named.smd"), named_smd.to_bytes()).unwrap();
+    for (name, events) in [
+        ("1.evt", &[30, 31, 32][..]),
+        ("2.evt", &[20, 21][..]),
+        ("9.evt", &[90][..]),
+    ] {
+        fs::write(other_dir.join("maps").join(name), script(events)).unwrap();
+    }
+    // Zone 4 has no map in either folder, so its script is not taken.
+    fs::write(other_dir.join("maps/4.evt"), script(&[40])).unwrap();
+
+    let numbering = ZoneNumbering::new([10, 20, 40, 90]);
+    let client_zones: BTreeMap<u16, ClientZoneData<'_>> = [10, 20, 40, 90]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                ClientZoneData {
+                    zone: &zone,
+                    terrain: &terrain,
+                },
+            )
+        })
+        .collect();
+    let other = OtherMaps::open(&other_dir).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let maps = maps.unwrap();
+    let kept = kept_template_keys(&export);
+    let out = convert_zones_with_maps_for_test(
+        &export,
+        &dir,
+        Some(&maps),
+        &numbering,
+        &client_zones,
+        &kept,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let r = &out.report;
+    assert_eq!(
+        serde_json::to_value(&r.zone_maps).unwrap(),
+        serde_json::json!([
+            { "stock_zone": 1, "map": "own.smd", "source": "own", "file": "maps/own.smd" },
+            {
+                "stock_zone": 2,
+                "map": "named.smd",
+                "source": "other_by_name",
+                "file": "maps/named.smd",
+                "events": "maps/2.evt",
+            },
+            { "stock_zone": 4, "map": "gone.smd", "source": "none" },
+        ])
+    );
+    // Zone 2 converts the other folder's script (two events), not its own (one); zones 1, 4 and 9 get none.
+    assert_eq!(r.event_counts, BTreeMap::from([(2, 2)]));
+    assert_eq!(r.evt_parsed, 1);
+    assert_eq!(r.unused_maps, [Path::new("maps/2.evt")]);
+    let ids: BTreeSet<&str> = out.assets.iter().map(|asset| asset.id.as_str()).collect();
+    assert!(ids.contains("events/20.csevt"), "{ids:?}");
+    for id in ["events/10.csevt", "events/40.csevt", "events/90.csevt"] {
+        assert!(!ids.contains(id), "{id}");
+    }
+    assert_eq!(out.zone_servers.keys().copied().collect::<Vec<_>>(), [10, 20]);
+    assert_eq!(out.zone_servers[&20].events.as_deref(), Some("events/20.csevt"));
+    assert_eq!(out.zone_servers[&10].events, None);
+    // The taken map's event area is a warp of zone 2.
+    let warps = &out.zone_servers[&20].warps;
+    assert_eq!(warps.len(), 1, "{warps:?}");
+    assert!(matches!(warps[0].trigger, Some(WarpTrigger::Rects { .. })));
+    // The warning names the script taken with the map.
+    assert!(export.findings.iter().any(|finding| {
+        finding.line == 3
+            && finding.reason
+                == "SVD-145: map maps/named.smd and events maps/2.evt taken from the other server source by name"
+    }));
 }

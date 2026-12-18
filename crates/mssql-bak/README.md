@@ -107,7 +107,10 @@ Bottom up:
 - `value`: typed values. Supported types: integers, bit, char, varchar, nchar, nvarchar, text, ntext, binary,
   varbinary, image, the `max` types, datetime, smalldatetime, float, real, decimal, numeric, money and smallmoney.
 
-`Database::scan` reads one table's rows; nothing else decodes a user table's records. The catalog flavours decode
+`Database::scan` reads one table's rows; nothing else decodes a user table's records. `Database::scan_columns` decodes
+only the columns its caller wants: any other column's value is skipped by its stored length (its end in the record's
+offset array) and never followed, its cell given as NULL (`ScanStats::cells_skipped`), so a value the reader would
+refuse in such a column, or a computed column, fails neither its row nor its table. The catalog flavours decode
 records of the system base tables named above and of no other system table. `Database::read_trace` names every table a
 scan was asked to read, so a caller can show which tables it read and which it left alone.
 `Database::header_slot_count` counts a table's record slots from its data pages' headers without decoding a record.
@@ -127,14 +130,14 @@ caller can tell the operator what to do:
 - a continuation file of a backup spanning several files, and a file that lacks the database's first pages, as one
   file of a backup striped over several files does (`Striped`);
 - per table: row, page and columnstore compression (`TableCompression`), a table with more than one partition, a
-  computed column, and a column whose type in its rowset differs from the catalog's;
+  computed column the scan decodes, and a column whose type in its rowset differs from the catalog's;
 - catalogs whose layout differs from the expected one;
 - per row: a text, ntext or image value whose root is of a structure type other than 0 (a small root), 5 (a text
   tree's root) and 4 (a text tree's root of the observed layout, below), and a text tree that cannot be followed
   (`TextTree`): no published source this reader uses gives the layout of those roots.
   `Database::scan_with_failed_rows` gives such a row to its caller with its other cells (the value NULL) and reads
   on, counting it (`ScanStats::rows_failed`); `Database::scan` refuses it;
-- per table: in-row roots other than the 24-byte row-overflow pointer,
+- per table, in a column the scan decodes: in-row roots other than the 24-byte row-overflow pointer,
   among them the in-row root of a LOB value (`text`, `ntext`, `image` and the `max` types kept in the row), whose
   layout no published source this reader uses gives; row-overflow pointers of a level above 0; and links that lead
   to anything other than a data fragment;

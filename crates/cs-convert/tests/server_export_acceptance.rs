@@ -1526,6 +1526,133 @@ fn svd_116_corrupt_map_is_reported_and_produces_no_server_zone_data() {
     assert!(!strict.join("ko1534.base").exists());
 }
 
+/// SVD-145 (Q-1995): a server source without its map folder takes its maps from another source with
+/// `--server-maps`, which is read for its maps and `ZONE_INFO` alone. The package is the one the source with its own
+/// maps gives; the report lists every zone's map and warns about each one taken. Without the option the source
+/// converts as before and the report has no map list.
+#[test]
+fn svd_145_server_maps_supply_a_source_without_maps() {
+    let root = fixture();
+    let [client_root, server, bare, other, full, plain, taken, refused] = [
+        "client", "server", "bare", "other", "full", "plain", "taken", "refused",
+    ]
+    .map(|name| root.path().join(name));
+    client(&client_root);
+    export(&server, false, false, false, false, &[]);
+    export(&bare, false, false, false, false, &[]);
+    fs::remove_dir_all(bare.join("maps")).unwrap();
+    write(&other.join("export.toml"), "format = 1\nencoding = 'utf-8'\n");
+    write(
+        &other.join("ZONE_INFO.csv"),
+        fs::read(server.join("ZONE_INFO.csv")).unwrap(),
+    );
+    write(
+        &other.join("maps/sample.smd"),
+        fs::read(server.join("maps/sample.smd")).unwrap(),
+    );
+    // A table the other source is never read for.
+    write(&other.join("K_MONSTER.csv"), [0xff]);
+
+    check(convert(&client_root, Some(&server), &full, &[]), 0);
+    let log = report(&full);
+    assert!(log["server"]["zones"].get("zone_maps").is_none());
+
+    check(convert(&client_root, Some(&bare), &plain, &[]), 0);
+    let log = report(&plain);
+    assert!(log["server"]["zones"].get("zone_maps").is_none());
+    assert_eq!(log["server"]["zones"]["spawns_emitted"], 0);
+    assert!(rows(&plain, "ko/server_zone").is_empty());
+
+    let other_arg = other.to_str().unwrap();
+    check(
+        convert(&client_root, Some(&bare), &taken, &["--server-maps", other_arg]),
+        0,
+    );
+    let package = |out: &Path| {
+        let mut files = output_files(out);
+        files.remove(Path::new("report.json"));
+        files
+    };
+    let (taken_files, full_files) = (package(&taken), package(&full));
+    assert_eq!(
+        taken_files.keys().collect::<Vec<_>>(),
+        full_files.keys().collect::<Vec<_>>()
+    );
+    let differing: Vec<_> = taken_files
+        .iter()
+        .filter(|(path, bytes)| full_files[*path] != **bytes)
+        .map(|(path, _)| path)
+        .collect();
+    assert!(differing.is_empty(), "{differing:?}");
+    let log = report(&taken);
+    let zones: Vec<(i64, &str, &str, &str)> = log["server"]["zones"]["zone_maps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|zone| {
+            (
+                zone["stock_zone"].as_i64().unwrap(),
+                zone["map"].as_str().unwrap(),
+                zone["source"].as_str().unwrap(),
+                zone["file"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let by_name = |zone, map| (zone, map, "other_by_name", "maps/sample.smd");
+    assert_eq!(
+        zones,
+        [
+            by_name(1, "SaMpLe.SmD"),
+            by_name(2, "sample.smd"),
+            by_name(11, "sample.smd"),
+            by_name(12, "sample.smd"),
+            by_name(30, "sample.smd"),
+            by_name(62, "sample.smd"),
+            by_name(102, "sample.smd"),
+        ]
+    );
+    let warnings = log["server"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| {
+            finding["severity"] == "warning"
+                && finding["file"] == "ZONE_INFO.csv"
+                && finding["reason"]
+                    == "SVD-145: map maps/sample.smd taken from the other server source by name"
+        })
+        .count();
+    assert_eq!(warnings, zones.len());
+
+    // The option needs --server; an unreadable or refused folder stops the run with exit code 2.
+    let output = Command::new(CONVERT)
+        .args(["convert", "--client"])
+        .arg(&client_root)
+        .arg("--out")
+        .arg(&refused)
+        .args(["--server-maps", other_arg])
+        .output()
+        .unwrap();
+    check(output, 2);
+    let missing = root.path().join("missing");
+    let output = convert(
+        &client_root,
+        Some(&bare),
+        &refused,
+        &["--server-maps", missing.to_str().unwrap()],
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--server-maps"));
+    check(output, 2);
+    write(&other.join("notes.txt"), "unit");
+    let output = convert(&client_root, Some(&bare), &refused, &["--server-maps", other_arg]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        stderr.contains("--server-maps") && stderr.contains("notes.txt"),
+        "{stderr}"
+    );
+    check(output, 2);
+}
+
 #[test]
 fn t_svd_07_row_errors_and_structural_refusals() {
     let root = fixture();
@@ -2210,8 +2337,14 @@ fn c5_server_profile_tables() {
                 };
                 (field.clone(), value)
             })
+            // Q-1997: the skills tables' `Description` is not read, so the copy has no such column.
+            .filter(|(field, _)| field != "description")
             .collect();
         assert_eq!(rows(&real, &name), std::slice::from_ref(&expected), "{name}");
+        let fields: Vec<String> = fields
+            .into_iter()
+            .filter(|field| field != "description")
+            .collect();
         let schema: Table =
             toml::from_str(&fs::read_to_string(package.join(cs_profile::schema_file_id(&name))).unwrap())
                 .unwrap();
@@ -3117,6 +3250,22 @@ fn synthetic_backup_converts_like_its_export(version: u16, release: &str, sql_se
     assert_eq!(monsters["rows_read"], 2);
     assert_eq!(monsters["pages_skipped"], 0);
     assert_eq!(table("K_WARPINFO")["rows_read"], 1);
+    // SVD-143 (Q-1995): the columns of a read table that were not decoded, with the reason; none for a table whose
+    // every column is read.
+    let skipped = table("START_POSITION")["skipped_columns"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(skipped.len(), 4, "{skipped:?}");
+    for column in &skipped {
+        assert!(column["name"].as_str().unwrap().contains("Gate"), "{column}");
+        assert_eq!(column["reason"], "not a column SVD-103 reads for this table");
+    }
+    assert_eq!(
+        table("K_WARPINFO")["skipped_columns"],
+        json!([{ "name": "nIndex", "reason": "the table is accepted but not read (SVD-104)" }])
+    );
+    assert!(monsters.get("skipped_columns").is_none());
     assert_eq!(backup["refused"], json!([]));
     let trace: Vec<&str> = backup["read_trace"]
         .as_array()

@@ -20,8 +20,8 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub use backup::{
-    BackupInventory, CatalogTable, OtherBackup, RefusedFeature, TableStatus, is_game_table, table_status,
-    type_text,
+    BackupInventory, CatalogTable, OtherBackup, RefusedFeature, SkippedColumn, TableStatus, is_game_table,
+    table_status, type_text,
 };
 pub use csv::{check_csv, check_csv_cells};
 pub use manifest::{Encoding, Manifest, RowOrder, Timer};
@@ -66,6 +66,184 @@ const MAX_ROW_BYTES: usize = 1 << 16;
 /// (51k §2), so nothing is added to it.
 pub fn map_file_name(raw: &str) -> String {
     raw.trim_end_matches(' ').to_ascii_lowercase()
+}
+
+/// A folder's classified map files by [`map_file_name`]: of two files with one name (under `maps/` and `Map/`), the
+/// later in lower-case path order.
+pub fn map_index(maps: &[PathBuf]) -> BTreeMap<String, PathBuf> {
+    let mut sorted: Vec<&PathBuf> = maps.iter().collect();
+    sorted.sort_by_key(|path| crate::paths::slash(path).to_ascii_lowercase());
+    sorted
+        .into_iter()
+        .filter_map(|path| Some((path.file_name()?.to_str()?.to_ascii_lowercase(), path.clone())))
+        .collect()
+}
+
+/// SVD-145 (Q-1995): where a zone's map comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapSource {
+    /// The source's own map folder.
+    Own,
+    /// The other source's map folder, by the file name `strZoneName` gives.
+    OtherByName,
+    /// The other source's map folder, by the map its `ZONE_INFO` gives for the same zone number.
+    OtherByZone,
+    /// Neither folder has a map for the zone (SVD-116: no server data).
+    None,
+}
+
+/// SVD-145: one `ZONE_INFO` row's map and where it comes from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZoneMap {
+    pub zone: u16,
+    /// The row's line in its table (SVD-115).
+    pub line: usize,
+    /// `strZoneName` without its padding.
+    pub name: String,
+    pub source: MapSource,
+    /// The map file taken, relative to the folder it comes from; `None` when there is none.
+    pub file: Option<PathBuf>,
+    /// For a map taken from the other source, that folder's zone event script for the zone, when it has one (Q-1997:
+    /// event areas go with their map), relative to that folder.
+    pub events: Option<PathBuf>,
+}
+
+/// SVD-145 (Q-1995): another server source of the same client version (`--server-maps`), read only for its map files
+/// and its `ZONE_INFO`.
+#[derive(Debug)]
+pub struct OtherMaps {
+    /// The folder, as given.
+    pub root: PathBuf,
+    /// Its map files by [`map_index`].
+    files: BTreeMap<String, PathBuf>,
+    /// Its kept `ZONE_INFO` rows: the map file name each zone names, which its own map folder holds (SVD-112).
+    zones: BTreeMap<u16, String>,
+}
+
+impl OtherMaps {
+    /// Opens an export or backup folder as SVD-105 and SVD-140 allow and reads its `ZONE_INFO` alone: no other table
+    /// of it is opened or decoded. Its own findings are not reported; a row whose map its folder lacks gives no map.
+    pub fn open(dir: &Path) -> Result<Self, ExportError> {
+        let opened = open_source(dir, None, &|_| false, None, true)?;
+        let files = map_index(&opened.export.maps);
+        let table = opened
+            .export
+            .tables
+            .get("ZONE_INFO")
+            .ok_or_else(|| ExportError::new(Path::new("ZONE_INFO"), None, "missing required table"))?;
+        let zones = table
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let zone = match table.cell(row, "ZoneNo") {
+                    Some(Cell::Integer(zone)) => u16::try_from(*zone).ok()?,
+                    _ => return None,
+                };
+                let name = match table.cell(row, "strZoneName") {
+                    Some(Cell::Text(name)) => map_file_name(name),
+                    _ => return None,
+                };
+                files.contains_key(&name).then_some((zone, name))
+            })
+            .collect();
+        Ok(Self {
+            root: dir.to_owned(),
+            files,
+            zones,
+        })
+    }
+
+    /// The map file of this name, relative to [`OtherMaps::root`].
+    pub fn file(&self, name: &str) -> Option<&Path> {
+        self.files.get(&map_file_name(name)).map(PathBuf::as_path)
+    }
+
+    /// The map file name this source's `ZONE_INFO` gives for `zone`, when its folder holds it.
+    pub fn zone_map(&self, zone: u16) -> Option<&str> {
+        self.zones.get(&zone).map(String::as_str)
+    }
+
+    /// The zone event script for `zone` in this source's map folder: a `.evt` whose name is the zone number, as a
+    /// source's own scripts are found (SVD-116); of two (`21.evt` and `021.evt`), the later by name.
+    pub fn zone_events(&self, zone: u16) -> Option<&Path> {
+        self.files
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_suffix(".evt")
+                    .and_then(|stem| stem.parse::<u16>().ok())
+                    == Some(zone)
+            })
+            .map(|(_, file)| file.as_path())
+            .next_back()
+    }
+}
+
+/// SVD-145: the other source whose maps a conversion takes, and every zone's map with where it came from, in zone
+/// order.
+#[derive(Debug)]
+pub struct MapSubstitution {
+    pub other: OtherMaps,
+    pub zones: Vec<ZoneMap>,
+}
+
+/// The map files a source's `ZONE_INFO` rows may name (SVD-112), and with `--server-maps` the other source's
+/// (SVD-145), recording where each row's map comes from.
+pub(super) struct MapNames<'a> {
+    own: BTreeMap<String, PathBuf>,
+    other: Option<&'a OtherMaps>,
+    found: std::cell::RefCell<Vec<ZoneMap>>,
+}
+
+impl MapNames<'_> {
+    /// Where the map of the `ZONE_INFO` row at `line`, for zone `zone` naming `raw`, comes from: the own folder, else
+    /// the other folder by name, else by the other `ZONE_INFO`'s map for the zone. A map taken by zone number whose
+    /// name the own folder also holds (a different map) is not taken.
+    fn find(&self, zone: i32, line: usize, raw: &str) -> MapSource {
+        let name = map_file_name(raw);
+        if let Some(file) = self.own.get(&name) {
+            self.record(zone, line, raw, MapSource::Own, Some(file));
+            return MapSource::Own;
+        }
+        let Some(other) = self.other else {
+            return MapSource::None;
+        };
+        let (source, file) = if let Some(file) = other.files.get(&name) {
+            (MapSource::OtherByName, Some(file))
+        } else if let Some(file) = u16::try_from(zone)
+            .ok()
+            .and_then(|zone| other.zones.get(&zone))
+            .filter(|name| !self.own.contains_key(*name))
+            .and_then(|name| other.files.get(name))
+        {
+            (MapSource::OtherByZone, Some(file))
+        } else {
+            (MapSource::None, None)
+        };
+        self.record(zone, line, raw, source, file);
+        source
+    }
+
+    fn record(&self, zone: i32, line: usize, raw: &str, source: MapSource, file: Option<&PathBuf>) {
+        let Some(other) = self.other else {
+            return;
+        };
+        let Some(zone) = u16::try_from(zone).ok().filter(|&zone| zone >= 1) else {
+            return;
+        };
+        // Q-1997: a zone that takes a map also takes that folder's event script for the zone.
+        let events = matches!(source, MapSource::OtherByName | MapSource::OtherByZone)
+            .then(|| other.zone_events(zone))
+            .flatten()
+            .map(Path::to_path_buf);
+        self.found.borrow_mut().push(ZoneMap {
+            zone,
+            line,
+            name: raw.trim_end_matches(' ').to_owned(),
+            source,
+            file: file.cloned(),
+            events,
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -440,7 +618,7 @@ impl Input {
         rows: CsvRows,
         name: &'static str,
         manifest: &Manifest,
-        maps: &BTreeSet<String>,
+        maps: &MapNames<'_>,
         choices: &mut manifest::Choices,
         findings: &mut Vec<Finding>,
     ) -> Result<Table, ExportError> {
@@ -486,7 +664,7 @@ impl Input {
         line: usize,
         fields: &[Field<'_>],
         manifest: &Manifest,
-        maps: &BTreeSet<String>,
+        maps: &MapNames<'_>,
         findings: &mut Vec<Finding>,
     ) -> Result<(), ExportError> {
         let path = &self.table.file;
@@ -712,96 +890,191 @@ impl ServerExport {
         choices: Option<&Path>,
         ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     ) -> Result<Self, ExportError> {
-        let files = classify::classify(dir)?;
-        let from_backup = !files.backups.is_empty();
-        let manifest = match files.manifest.as_deref() {
-            Some(path) => {
-                let bytes = read_toml(&dir.join(path))?;
-                if from_backup {
-                    Manifest::parse_for_backup(&bytes)
-                } else {
-                    Manifest::parse(&bytes)
-                }
-                .map_err(|e| ExportError::new(path, None, e))?
-            }
-            // SVD-140: beside a backup the manifest is optional.
-            None if from_backup => Manifest::backup_default(),
-            None => {
-                return Err(ExportError::new(
-                    Path::new("export.toml"),
-                    None,
-                    "missing manifest",
-                ));
-            }
+        Self::open_with_maps(dir, choices, ko1298, None).map(|(export, _)| export)
+    }
+
+    /// As [`ServerExport::open_with`], taking the maps its own folder lacks from `other` (SVD-145, Q-1995): a
+    /// `ZONE_INFO` row whose map `other` supplies is kept, and each such row is a warning. With `other`, also returns
+    /// every zone's map and where it came from; without, the export is exactly [`ServerExport::open_with`]'s.
+    pub fn open_with_maps(
+        dir: &Path,
+        choices: Option<&Path>,
+        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
+        other: Option<OtherMaps>,
+    ) -> Result<(Self, Option<MapSubstitution>), ExportError> {
+        let Opened { mut export, found } = open_source(dir, choices, ko1298, other.as_ref(), false)?;
+        let Some(other) = other else {
+            return Ok((export, None));
         };
-        let maps: BTreeSet<String> = files
-            .maps
+        let zone_info = &export.tables["ZONE_INFO"];
+        let kept: BTreeSet<usize> = zone_info.rows.iter().map(|row| row.line).collect();
+        let kept_zones: BTreeSet<u16> = found
             .iter()
-            .filter_map(|path| path.file_name()?.to_str())
-            .map(str::to_ascii_lowercase)
+            .filter(|map| kept.contains(&map.line))
+            .map(|map| map.zone)
             .collect();
-        let mut findings = Vec::new();
-        let (mut tables, accepted_not_read, backup, selections) = if from_backup {
-            let read = backup::read(
-                dir,
-                &files.backups,
-                &manifest,
-                &maps,
-                choices,
-                ko1298,
-                &mut findings,
-            )?;
-            (
-                read.tables,
-                read.accepted_not_read,
-                Some(read.inventory),
-                read.selections,
-            )
-        } else {
-            let (tables, selections) = read_csv_tables(
-                dir,
-                &files,
-                &manifest,
-                &maps,
-                choices,
-                ko1298(None),
-                &mut findings,
-            )?;
-            (tables, files.unread.clone(), None, selections)
-        };
-        if let Some(((table, key), line)) = selections.first_key_value() {
+        // Every zone's map: the kept rows', and a zone none of whose rows has a map (its rows are SVD-112 errors).
+        let mut zones: Vec<ZoneMap> = found
+            .into_iter()
+            .filter(|map| {
+                kept.contains(&map.line) || map.source == MapSource::None && !kept_zones.contains(&map.zone)
+            })
+            .collect();
+        zones.sort_by_key(|map| (map.zone, map.line));
+        for map in &zones {
+            let slash = |file: &Option<PathBuf>| file.as_deref().map(crate::paths::slash).unwrap_or_default();
+            // Q-1997: the event script taken with the map.
+            let taken = match &map.events {
+                Some(_) => format!("map {} and events {}", slash(&map.file), slash(&map.events)),
+                None => format!("map {}", slash(&map.file)),
+            };
+            let reason = match map.source {
+                MapSource::Own => continue,
+                MapSource::OtherByName => {
+                    format!("SVD-145: {taken} taken from the other server source by name")
+                }
+                MapSource::OtherByZone => format!(
+                    "SVD-145: {taken} taken from the other server source, whose ZONE_INFO gives the map for zone {}",
+                    map.zone
+                ),
+                MapSource::None => match other.zone_map(map.zone).and_then(|name| other.file(name)) {
+                    Some(file) => format!(
+                        "SVD-145: the other server source's map for zone {}, {}, not taken: this source has a \
+                         different map of that name",
+                        map.zone,
+                        crate::paths::slash(file)
+                    ),
+                    None => continue,
+                },
+            };
+            finding(
+                &mut export.findings,
+                Severity::Warning,
+                &zone_info.file,
+                map.line,
+                Some("strZoneName"),
+                reason,
+            );
+        }
+        Ok((export, Some(MapSubstitution { other, zones })))
+    }
+}
+
+/// A source as [`open_source`] read it, with the `ZONE_INFO` rows' maps it recorded (SVD-145).
+struct Opened {
+    export: ServerExport,
+    found: Vec<ZoneMap>,
+}
+
+/// Opens a server source (SVD-100, SVD-140). `other`: the source to take missing maps from (SVD-145).
+/// `only_zone_info`: read `ZONE_INFO` alone, opening and decoding no other table (SVD-145's other source).
+fn open_source(
+    dir: &Path,
+    choices: Option<&Path>,
+    ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
+    other: Option<&OtherMaps>,
+    only_zone_info: bool,
+) -> Result<Opened, ExportError> {
+    let files = classify::classify(dir)?;
+    let from_backup = !files.backups.is_empty();
+    let manifest = match files.manifest.as_deref() {
+        Some(path) => {
+            let bytes = read_toml(&dir.join(path))?;
+            if from_backup {
+                Manifest::parse_for_backup(&bytes)
+            } else {
+                Manifest::parse(&bytes)
+            }
+            .map_err(|e| ExportError::new(path, None, e))?
+        }
+        // SVD-140: beside a backup the manifest is optional.
+        None if from_backup => Manifest::backup_default(),
+        None => {
             return Err(ExportError::new(
-                choices.expect("choices supplied"),
+                Path::new("export.toml"),
                 None,
-                format!("{table} key {key:?} line {line} names no duplicate"),
+                "missing manifest",
             ));
         }
+    };
+    let maps = MapNames {
+        own: map_index(&files.maps),
+        other,
+        found: Default::default(),
+    };
+    let mut findings = Vec::new();
+    let (mut tables, accepted_not_read, backup, selections) = if from_backup {
+        let read = backup::read(
+            dir,
+            &files.backups,
+            &manifest,
+            &maps,
+            choices,
+            ko1298,
+            only_zone_info,
+            &mut findings,
+        )?;
+        (
+            read.tables,
+            read.accepted_not_read,
+            Some(read.inventory),
+            read.selections,
+        )
+    } else {
+        let (tables, selections) = read_csv_tables(
+            dir,
+            &files,
+            &manifest,
+            &maps,
+            choices,
+            ko1298(None),
+            only_zone_info,
+            &mut findings,
+        )?;
+        (tables, files.unread.clone(), None, selections)
+    };
+    if let Some(((table, key), line)) = selections.first_key_value() {
+        return Err(ExportError::new(
+            choices.expect("choices supplied"),
+            None,
+            format!("{table} key {key:?} line {line} names no duplicate"),
+        ));
+    }
+    if !only_zone_info {
         validate::references(&mut tables, &mut findings);
-        Ok(Self {
+    }
+    Ok(Opened {
+        export: ServerExport {
             manifest,
             tables,
             maps: files.maps,
             accepted_not_read,
             findings,
             backup,
-        })
-    }
+        },
+        found: maps.found.into_inner(),
+    })
 }
 
 type ReadTables = (BTreeMap<&'static str, Table>, manifest::Choices);
 
 /// Reads the CSV tables of an export folder (SVD-100).
+#[allow(clippy::too_many_arguments)]
 fn read_csv_tables(
     dir: &Path,
     files: &classify::Files,
     manifest: &Manifest,
-    maps: &BTreeSet<String>,
+    maps: &MapNames<'_>,
     choices: Option<&Path>,
     ko1298: bool,
+    only_zone_info: bool,
     findings: &mut Vec<Finding>,
 ) -> Result<ReadTables, ExportError> {
     let mut headers = BTreeMap::new();
-    for schema in TABLES {
+    for schema in TABLES
+        .iter()
+        .filter(|schema| !only_zone_info || schema.name == "ZONE_INFO")
+    {
         if let Some(path) = files.tables.get(schema.name) {
             headers.insert(
                 schema.name,
@@ -822,7 +1095,7 @@ fn read_csv_tables(
             );
         }
     }
-    for path in files.unread.values() {
+    for path in files.unread.values().filter(|_| !only_zone_info) {
         finding(
             findings,
             Severity::Warning,

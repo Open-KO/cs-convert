@@ -131,6 +131,10 @@ struct ConvertArgs {
     /// The realm owner's rates file (SVD-117): experience per template, replacing MAP-252's.
     #[arg(long, requires = "server")]
     server_rates: Option<PathBuf>,
+    /// Another server source of the same client version (an export or backup folder with its maps and `ZONE_INFO`)
+    /// to take the maps the server source lacks from (SVD-145).
+    #[arg(long, requires = "server", value_name = "DIR")]
+    server_maps: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "peaceful")]
     npc_hostility: crate::server::NpcHostility,
     /// Convert random journal rewards to a choice, or omit them.
@@ -466,13 +470,26 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
             // SVD-112 (Q-1836): whether the source is ko1298, as CONV-064 settles it below, decides how its
             // `K_NPCPOS` rows are read.
             let server_version = args.server_version;
-            let export = ko_formats::server_export::ServerExport::open_with(
+            // SVD-145 (Q-1995): the other source is read for its maps and `ZONE_INFO` alone.
+            let other_maps = args
+                .server_maps
+                .as_deref()
+                .map(|dir| -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
+                    let named = || format!("--server-maps {}", dir.display());
+                    let root = fs::canonicalize(dir).map_err(|error| format!("{}: {error}", named()))?;
+                    writer::check_input_overlap(&out, &root, "server maps")?;
+                    Ok(ko_formats::server_export::OtherMaps::open(&root)
+                        .map_err(|error| format!("{}: {error}", named()))?)
+                })
+                .transpose()?;
+            let (export, maps) = ko_formats::server_export::ServerExport::open_with_maps(
                 &root,
                 args.server_choices.as_deref(),
                 &|backup| {
                     server_version.unwrap_or_else(|| detected_server_version(backup))
                         == crate::version::ClientVersion::Ko1298
                 },
+                other_maps,
             )?;
             // SVD-117: without the option no rates file is read.
             let rates = args
@@ -482,6 +499,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                 .transpose()?;
             let mut server = crate::server::ServerData::new(root, export, args.npc_hostility);
             server.rates = rates;
+            server.maps = maps;
             server.quest_random_rewards = args.quest_random_rewards;
             server.councillor_entry = args.councillor_entry;
             server.neutral_town = args.ko_neutral_town;
