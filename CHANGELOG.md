@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.1.14
 
+- **Engine 0.1.14.** `cs-convert` is built against the Crescent Siege engine 0.1.14; pack and serve its packages with
+  engine 0.1.14 or later. The package version is 0.1.14: pack it as `ko1534.base@0.1.14`.
 - **Tooltips use the 1.534 tooltip box.** The 1.534 tooltip layout is registered under the name the engine looks up,
   so every tooltip draws with its image and bold text, as in the 1.534 client, instead of the engine's plain box.
 - **The seal window's answer field starts empty.** Its name pieces and placeholder text are converted hidden, as the
