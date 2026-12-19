@@ -30,6 +30,9 @@ pub const CONSTANTS: &[(&str, &str, f64)] = &[
     ("SALE_RULE", "ko.sale_rule", 0.0),
     ("PREMIUM", "ko.premium", 1.0),
     ("REPAIR_RULE", "ko.repair_rule", 0.0),
+    // KOP-123 (Q-2025): 1 when the engine's `repair_price` is signed. It is signed in the engine change that adds
+    // `items.server_durability` (Q-2024), the only source of a durability above the maximum.
+    ("SIGNED_REPAIR", SIGNED_REPAIR, 0.0),
     // KOP-180: `ko.party.server_band` (bool, default true) as 1 or 0.
     ("PARTY_SERVER_BAND", "ko.party.server_band", 1.0),
     // KOP-282: `ko.stalls.wide_style` (bool, default false) as 1 or 0 (MAP-806).
@@ -50,6 +53,9 @@ pub const CONSTANTS: &[(&str, &str, f64)] = &[
         ko_formats::tables::items::VARIANT_DIVISOR as f64,
     ),
 ];
+
+/// KOP-123 (Q-2025): the `ko/constants` row that makes the ko1534 repair quote signed.
+pub const SIGNED_REPAIR: &str = "ko.repair_signed";
 
 /// KOP-193: `ko/stat_reset` (role `server`): each race's five start allocations (str, sta, dex, int, cha).
 pub const STAT_RESET_TABLE: &str = "ko/stat_reset";

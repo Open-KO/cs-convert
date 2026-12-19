@@ -24,6 +24,18 @@ pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
         .into_iter()
         .filter(|(key, _)| schema.entry(key).is_none())
         .collect();
+    if !crate::profile::signed_repair_declared()? {
+        waiting.insert(
+            "repair_price.signed".into(),
+            "KOP-123 (Q-2025): a durability above the maximum quotes a negative price".into(),
+        );
+    }
+    if !seal_confirm_declared()? {
+        waiting.insert(
+            "iwn.services.ko_seal.confirm_at".into(),
+            format!("{}, confirm_layout_nation {}", SEAL_CONFIRM.0, SEAL_CONFIRM.1).into(),
+        );
+    }
     if !tooltip_extras_declared()? {
         waiting.insert(
             "tooltip.lines.extras".into(),
@@ -31,6 +43,32 @@ pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
         );
     }
     Ok(waiting)
+}
+
+/// IWN-088 (Q-2021): the stock seal window confirms in a box of its own, over the window, drawn from nation 2's
+/// message-box layout (MAP `ko_seal` row).
+const SEAL_CONFIRM: (&str, i64) = ("window", 2);
+
+/// `services` with the seal service's own confirm box (Q-2021).
+fn with_seal_confirm(services: &Value) -> FormatResult<Value> {
+    let mut services = services.clone();
+    let seal = services
+        .get_mut("ko_seal")
+        .and_then(Value::as_table_mut)
+        .ok_or("iwn.services has no ko_seal")?;
+    seal.insert("confirm_at".into(), SEAL_CONFIRM.0.into());
+    seal.insert("confirm_layout_nation".into(), SEAL_CONFIRM.1.into());
+    Ok(services)
+}
+
+/// Q-2021: whether the pinned engine's services take `confirm_at` and `confirm_layout_nation`.
+fn seal_confirm_declared() -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry("iwn.services") else {
+        return Ok(false);
+    };
+    let services = values()?.remove("iwn.services").ok_or("no iwn.services")?;
+    Ok(entry.ty.from_toml(&with_seal_confirm(&services)?).is_ok())
 }
 
 /// IWN-051 (Q-2019): the `extras` row marks where the seal and familiar rows go. The ko1534 tooltip puts it after
@@ -86,6 +124,11 @@ pub(super) fn write(
         && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
     {
         write_merchant_tooltip(lines)?;
+    }
+    if seal_confirm_declared()?
+        && let Some(services) = values.get_mut("iwn.services")
+    {
+        *services = with_seal_confirm(services)?;
     }
     if tooltip_extras_declared()?
         && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
@@ -1210,6 +1253,45 @@ mod tests {
         let schema = cs_profile::engine::profile_schema().unwrap();
         let entry = schema.entry("recommend.cooldown").unwrap();
         assert_eq!(entry.default, cs_profile::ProfileValue::Float(10.0));
+    }
+
+    // Q-2021 (IWN-088): the seal service gets its own confirm box from nation 2's layout, and only it; the pinned
+    // engine takes the keys exactly when the report does not hold them.
+    #[test]
+    fn q_2021_seal_confirms_in_its_own_box() {
+        let mut values = values().unwrap();
+        let services = values.remove("iwn.services").unwrap();
+        let with = with_seal_confirm(&services).unwrap();
+        assert_eq!(with["ko_seal"]["confirm_at"].as_str(), Some("window"));
+        assert_eq!(with["ko_seal"]["confirm_layout_nation"].as_integer(), Some(2));
+        let mut seal = with["ko_seal"].as_table().unwrap().clone();
+        seal.remove("confirm_at");
+        seal.remove("confirm_layout_nation");
+        assert_eq!(Value::Table(seal), services["ko_seal"]);
+        for (key, service) in with.as_table().unwrap() {
+            if key != "ko_seal" {
+                assert_eq!(service, &services[key.as_str()], "{key}");
+            }
+        }
+        let declared = seal_confirm_declared().unwrap();
+        assert_eq!(
+            waiting().unwrap().contains_key("iwn.services.ko_seal.confirm_at"),
+            !declared
+        );
+    }
+
+    // Q-2022 (SKC-032): ko1534 sets the hot-key slot tooltip, held by the schema filter until the engine declares it.
+    #[test]
+    fn q_2022_hotkey_slots_carry_their_tooltip() {
+        assert_eq!(
+            values().unwrap()["hotkeys.slot_tooltip"].as_str(),
+            Some("name_description")
+        );
+        let declared = cs_profile::engine::profile_schema()
+            .unwrap()
+            .entry("hotkeys.slot_tooltip")
+            .is_some();
+        assert_eq!(waiting().unwrap().contains_key("hotkeys.slot_tooltip"), !declared);
     }
 
     // Q-2019 (IWN-051): the extras row sits after the class rows (body line 4) and before body line 6, and is held

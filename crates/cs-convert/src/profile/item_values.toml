@@ -169,6 +169,8 @@
 "tooltip.money_line" = "{count:int}  {name}"
 "hotkeys.item_mode" = "use_skill"
 "hotkeys.count_mode" = "first"
+# SKC-032 (Q-2022): every filled hot-key slot carries the stock "[name] description" tooltip (0xFF8080FF, the default).
+"hotkeys.slot_tooltip" = "name_description"
 "hotkeys.recheck" = "move_reply"
 "hotkeys.mirror_layouts" = true
 # KOP-092 (Q-1538): both stock layouts show one slot set, and the bar draws its frame over the icons.

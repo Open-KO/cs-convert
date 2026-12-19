@@ -401,6 +401,8 @@ fn column_layout(
 pub(super) fn window_name(column: usize) -> Option<&'static str> {
     Some(match column {
         // MAP-198 uses zero-based columns. This function uses the 51g one-based numbers.
+        // UIS-040 (Q-2027): the shared tooltip, under the fixed name the engine looks up.
+        26 => "tooltip",
         27 => "message_box",
         28 => "loading",
         54 => "loading_elmorad",
@@ -914,6 +916,19 @@ mod tests {
         // A column without a registry name keeps its stem; MAP-821 keeps the rental NPC menu (column 112).
         assert!(windows.contains_key("co_rookietip"));
         assert!(windows.contains_key("npc_menu_rental"));
+    }
+
+    // UIS-040 (Q-2027): `Co_ToolTip` (column 26) is registered as `tooltip`, as `Co_MessageBox` (27) is as
+    // `message_box`; not under its stem.
+    #[test]
+    fn q_2027_the_tooltip_is_registered_as_tooltip() {
+        let windows = registry(&[
+            (26, "UI_us\\co_tooltip_us.uif"),
+            (27, "UI_us\\co_messagebox_us.uif"),
+        ]);
+        assert!(windows.contains_key("tooltip"));
+        assert!(!windows.contains_key("co_tooltip"));
+        assert!(windows.contains_key("message_box"));
     }
 
     // MAP-819 and MAP-445: the layouts of columns 79, 109 and 107 do not become assets, even with `--all`; nor do

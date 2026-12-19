@@ -130,6 +130,7 @@ fn signature(name: &str) -> RuleSignature {
             vec![("character", view()), ("item", view()), ("instance", view())],
             money(),
         ),
+        // Q-2025: signed, as the engine declares it from the change that adds `items.server_durability`.
         "repair_price" => (
             vec![
                 ("character", view()),
@@ -137,7 +138,7 @@ fn signature(name: &str) -> RuleSignature {
                 ("instance", view()),
                 ("price_percent", ValueType::int_range(0, 1000)),
             ],
-            money(),
+            ValueType::int_range(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER),
         ),
         "shop_tax" => (
             vec![
@@ -742,6 +743,18 @@ fn prices_and_windows() {
     let item = ints([("price", 100), ("durability_max", 100), ("id", 1)]);
     assert_eq!(repair(&mut h, item.clone(), 50), Some(10));
     assert_eq!(repair(&mut h, item.clone(), 100), Some(0));
+    // KOP-123 (Q-2025): a durability above the maximum quotes 0 until the engine's quote is signed; then stock's
+    // signed price, truncated toward zero (base × −0.5 × 0.5 ≈ −10.9 → −10).
+    assert_eq!(repair(&mut h, item.clone(), 150), Some(0));
+    // The signed quote is checked against the fixture's signed signature, which the engine's takes in Q-2025.
+    let mut signed = host_with_fixture_signature(
+        rows(),
+        &[("constant(\"ko.repair_signed\")", "1")],
+        Some("repair_price"),
+    );
+    assert_eq!(repair(&mut signed, item.clone(), 150), Some(-10));
+    assert_eq!(repair(&mut signed, item.clone(), 50), Some(10));
+    assert_eq!(repair(&mut signed, item.clone(), 100), Some(0));
     assert_eq!(repair(&mut nonpremium, item.clone(), 50), Some(21));
     let mut server = host(rows(), &[("constant(\"ko.repair_rule\")", "1")]);
     assert_eq!(repair(&mut server, item, 50), Some(476));

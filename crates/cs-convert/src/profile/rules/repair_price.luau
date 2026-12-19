@@ -10,7 +10,13 @@ local function repair_price(character, item, instance, price_percent)
     -- KOP-123: evaluate in f64 in this order. The profile's repair percent is 100.
     local base = (price - 10) / 10000 + price^0.82
     local missing = (maximum - instance.durability) / maximum
-    return bounded_money(base * missing * (if PREMIUM == 1 then 0.5 else 1))
+    local quote = base * missing * (if PREMIUM == 1 then 0.5 else 1)
+    -- KOP-123 (Q-2025): stock's quote is signed and truncated toward zero, so a durability above the maximum (a
+    -- server durability) quotes a negative price, which is shown and never sent.
+    if SIGNED_REPAIR == 1 then
+        return math.clamp(trunc(quote), -MAX_MONEY, MAX_MONEY)
+    end
+    return bounded_money(quote)
 end
 
 return {repair_price = repair_price}

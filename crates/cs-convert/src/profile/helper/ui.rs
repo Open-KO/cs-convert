@@ -115,6 +115,9 @@ pub(super) fn write(
     );
 
     let mut boards: Table = toml::from_str(include_str!("boards.toml"))?;
+    if tips_effect_declared()? {
+        add_tips_effect(&mut boards);
+    }
     check_sale_board(&boards, package, report)?;
     let mut sets = Vec::new();
     if let Some(end) = window(package, "end_screen")? {
@@ -396,16 +399,37 @@ fn info_follow_left_declared() -> FormatResult<bool> {
     Ok(entry.ty.from_toml(&probe).is_ok())
 }
 
-/// Q-2018: the held `left` of the information box's follow rules, while the pinned engine does not take it.
+/// BLC-033 (Q-2020): the stock client makes the tip fonts bold for the title and plain for the lines, without its
+/// shadow flag, so the stock tips draw with no text effect.
+const TIPS_EFFECT: (&str, &str) = ("blc.tips.effect", "none");
+
+fn tips_effect_declared() -> FormatResult<bool> {
+    Ok(cs_profile::engine::profile_schema()?
+        .entry(TIPS_EFFECT.0)
+        .is_some())
+}
+
+fn add_tips_effect(boards: &mut Table) {
+    boards["blc"]["tips"]
+        .as_table_mut()
+        .expect("blc.tips table")
+        .insert("effect".into(), TIPS_EFFECT.1.into());
+}
+
+/// Q-2018 and Q-2020: the held `left` of the information box's follow rules and the tips' effect, while the pinned
+/// engine does not take them.
 pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
-    Ok(if info_follow_left_declared()? {
-        BTreeMap::new()
-    } else {
-        BTreeMap::from([(
+    let mut waiting = BTreeMap::new();
+    if !info_follow_left_declared()? {
+        waiting.insert(
             "hud.info.follow.left".to_owned(),
             Value::String(INFO_FOLLOW_LEFT.join(", ")),
-        )])
-    })
+        );
+    }
+    if !tips_effect_declared()? {
+        waiting.insert(TIPS_EFFECT.0.to_owned(), TIPS_EFFECT.1.into());
+    }
+    Ok(waiting)
 }
 
 fn check_marker_ring(shape: &[u8], file: &str, report: &mut Report) -> FormatResult<()> {
@@ -918,6 +942,26 @@ mod tests {
             declared
         );
         assert_eq!(waiting().unwrap().contains_key("hud.info.follow.left"), !declared);
+    }
+
+    // Q-2020 (BLC-033): the ko1534 tips draw with no text effect. The written boards carry `effect = "none"` in
+    // `blc.tips` once the pinned engine declares the key, and the report holds it until then.
+    #[test]
+    fn q_2020_tips_effect_is_none() {
+        let mut boards: Table = toml::from_str(include_str!("boards.toml")).unwrap();
+        let before = boards.clone();
+        add_tips_effect(&mut boards);
+        assert_eq!(boards["blc"]["tips"]["effect"].as_str(), Some("none"));
+        let mut tips = boards["blc"]["tips"].as_table().unwrap().clone();
+        tips.remove("effect");
+        assert_eq!(Value::Table(tips), before["blc"]["tips"]);
+        let (_, profile) = super::super::tests::written_hud_profile();
+        let declared = tips_effect_declared().unwrap();
+        assert_eq!(waiting().unwrap().contains_key("blc.tips.effect"), !declared);
+        if declared {
+            let effect = crate::profile::toml_value(profile.get("blc.tips.effect").unwrap());
+            assert_eq!(effect.as_str(), Some("none"));
+        }
     }
 
     #[test]

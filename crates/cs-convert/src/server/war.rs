@@ -2471,7 +2471,10 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
+                format!(
+                    "name='test'\nversion='1.0.0'\nprofile_api='{}'\n[parts]\nvalues=['war']",
+                    crate::PROFILE_API_TARGET
+                ),
             )
             .with(
                 "profile/war.toml",

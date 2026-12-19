@@ -384,7 +384,8 @@ fn replace_fortune_light(node: &mut LayoutNode, asset: &str) {
 /// MAP-210 "Controls that start hidden": the stock client hides these at load, so they are written hidden (LAY-002) and
 /// the behaviour that owns one shows it. The HP bar's mail icons; the chat window's filter base, second entry frame
 /// (never drawn, KOP-086, Q-1396) and knights button (KOP-082); the minimap's war map groups and button (WKC-021);
-/// the target bar's trailing health bars.
+/// the target bar's trailing health bars; the seal window's answer-field name pieces and placeholder text, which the
+/// stock client never shows (51m §7.5, Q-2021).
 const START_HIDDEN: &[(&str, &[&str])] = &[
     ("co_hpbar_us.uif", &["img_mail_normal", "img_mail_on"]),
     (
@@ -405,6 +406,7 @@ const START_HIDDEN: &[(&str, &[&str])] = &[
         "co_targetbar_us.uif",
         &["Progress_HP_slow", "Progress_HP_drop", "Progress_HP_lasting"],
     ),
+    ("co_item_seal_us.uif", &["img_name0", "img_name1", "str_finname"]),
 ];
 
 fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: &mut LayoutNode) {
@@ -991,7 +993,7 @@ pub(crate) mod tests {
         assert!(!other.children[1].hidden);
     }
 
-    // MAP-210: all 13 controls that start hidden are written hidden in their window's layout, nested or not, and
+    // MAP-210 (Q-2021): all 16 controls that start hidden are written hidden in their window's layout, nested or not, and
     // their siblings and the same names in other layouts stay shown.
     #[test]
     fn map_210_controls_that_start_hidden() {
@@ -1033,7 +1035,7 @@ pub(crate) mod tests {
                 "{file}"
             );
         }
-        assert_eq!(total, 13);
+        assert_eq!(total, 16);
     }
 
     /// A converted inventory layout whose `area_samma` holds the destroy panel: `img_Destroy`, the texts `texts` (an

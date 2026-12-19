@@ -34,6 +34,7 @@ mod creation;
 const BASE_FILE: &str = "data/item_org_us.tbl";
 /// MAP-322 (Q-2009): the `items` column for the weight the server counts toward carried weight.
 const CARRY_WEIGHT: &str = "carry_weight";
+const SERVER_DURABILITY: &str = "server_durability";
 const RESOURCE_LIMIT: u32 = 100_000_000;
 
 /// 51g §1.5.1 (Q-1866, Q-1867): item numbers from 10⁹ on reach their extension row by the key
@@ -101,6 +102,10 @@ pub(crate) struct Counts {
     /// MAP-322 (Q-2009): base items given a `carry_weight`, the server's `ITEM.Weight` where it differs from column 19.
     #[serde(skip_serializing_if = "is_zero")]
     carry_weight_items: usize,
+    /// MAP-322 (Q-2024): base items given a `server_durability`, the server's `ITEM.Duration` where it differs from
+    /// column 20.
+    #[serde(skip_serializing_if = "is_zero")]
+    server_durability_items: usize,
     skipped_variant_rows: usize,
     invalid_model_resources: usize,
     unknown_creation_items: BTreeSet<u32>,
@@ -171,6 +176,9 @@ struct Base {
     carry_weight: Option<u32>,
     price: i32,
     durability_max: i16,
+    /// MAP-322 (Q-2024): written only when the engine's `items` schema declares the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_durability: Option<u32>,
     races: Vec<u8>,
     classes: Vec<u16>,
     level_min: i8,
@@ -584,6 +592,11 @@ fn write_for(
     let carry_declared = engine
         .get(ITEMS)
         .is_some_and(|schema| schema.column(CARRY_WEIGHT).is_some());
+    // MAP-322 (Q-2024): likewise `server_durability`, the server's `ITEM.Duration` where it differs from column 20.
+    let server_durations = server.map_or_else(BTreeMap::new, crate::server::companions::item_durations);
+    let durability_declared = engine
+        .get(ITEMS)
+        .is_some_and(|schema| schema.column(SERVER_DURABILITY).is_some());
     let mut bases = Vec::new();
     for row in &base.rows {
         if !row.has_reachable_key() {
@@ -602,6 +615,19 @@ fn write_for(
                     .report
                     .tables_waiting
                     .insert("items.carry_weight", "MAP-322 (Q-2009)");
+            }
+        }
+        if let Some(&duration) = server_durations
+            .get(&row.item_id)
+            .filter(|&&duration| duration != i32::from(row.durability))
+        {
+            if durability_declared {
+                item.server_durability = Some(conversion.server_durability(row.item_id, duration));
+            } else {
+                conversion
+                    .report
+                    .tables_waiting
+                    .insert("items.server_durability", "MAP-322 (Q-2024)");
             }
         }
         bases.push(item);
@@ -1245,6 +1271,7 @@ impl Conversion<'_, '_> {
             carry_weight: None,
             price: row.price.max(0),
             durability_max: row.durability.max(0),
+            server_durability: None,
             races: [row.race]
                 .into_iter()
                 .filter(|race| matches!(race, 1..=4 | 11..=13))
@@ -1274,6 +1301,18 @@ impl Conversion<'_, '_> {
         }
         self.counts.carry_weight_items += 1;
         weight.max(0).unsigned_abs()
+    }
+
+    /// MAP-322 (Q-2024): item `id`'s `server_durability` from its server duration; negative → 0, reported.
+    fn server_durability(&mut self, id: u32, duration: i32) -> u32 {
+        if duration < 0 {
+            self.warn(
+                BASE_FILE,
+                format!("MAP-322: item {id} server_durability clamped to schema range"),
+            );
+        }
+        self.counts.server_durability_items += 1;
+        duration.max(0).unsigned_abs()
     }
 
     fn variant(&mut self, file: &str, set: u8, row: &ItemExtension, hand: bool) -> FormatResult<Variant> {
@@ -2034,6 +2073,14 @@ mod tests {
     /// A synthetic server export (SVD-100) in cp949 with the required tables of the server tests' export and `ITEM`
     /// rows of `Num`, `strName` and `Weight`, the other `ITEM` columns 0. The folder lives as long as the data.
     fn synthetic_server(items: &[(u32, &[u8], i16)]) -> (tempfile::TempDir, crate::server::ServerData) {
+        synthetic_server_with(items, &BTreeMap::new())
+    }
+
+    /// `synthetic_server`, with `ITEM.Duration` from `durations` (0 for the others).
+    fn synthetic_server_with(
+        items: &[(u32, &[u8], i16)],
+        durations: &BTreeMap<u32, i32>,
+    ) -> (tempfile::TempDir, crate::server::ServerData) {
         use crate::server::{NpcHostility, ServerData};
         use ko_formats::server_export::ServerExport;
 
@@ -2048,11 +2095,12 @@ mod tests {
             IceDamage,LightningDamage,PoisonDamage,HPDrain,MPDamage,MPDrain,MirrorDamage,StrB,StaB,DexB,IntelB,MaxHpB,\
             MaxMpB,Weight\n"
             .to_vec();
-        let zeros = b",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,";
         for &(id, name, weight) in items {
             csv.extend(format!("{id},").as_bytes());
             csv.extend(name);
-            csv.extend(zeros);
+            // Kind, Slot, Damage, Delay and Range, then Duration, then the 17 columns before Weight.
+            let duration = durations.get(&id).copied().unwrap_or(0);
+            csv.extend(format!(",0,0,0,0,0,{duration},0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,").as_bytes());
             csv.extend(format!("{weight}\n").as_bytes());
         }
         std::fs::write(server.path().join("ITEM.csv"), csv).unwrap();
@@ -2385,6 +2433,126 @@ mod tests {
         let (_, _, report, without_server) = map_322_carry_weights(false, false);
         assert_eq!(with_server, without_server);
         assert!(report.tables_waiting.is_empty(), "{:?}", report.tables_waiting);
+    }
+
+    /// MAP-322 (Q-2024) fixture: synthetic client bases (51g §2.6, column 20 the durability) 1000 (10000), 2000
+    /// (5000) and 3000 (800), and a synthetic export whose `ITEM.Duration` is 14000 for 1000, 5000 for 2000 and −1
+    /// for 4000, with no row 3000. `declared` converts against the engine tables with `items.server_durability` (u32,
+    /// nullable) added as Q-2024 states it; otherwise against the pinned engine's. Returns each item's
+    /// `server_durability` (`None` for null or no such column), whether the compiled table has the column, and the
+    /// report.
+    fn map_322_server_durabilities(declared: bool) -> (BTreeMap<u32, Option<u64>>, bool, Report) {
+        use ko_formats::tbl::Cell;
+
+        use crate::test_support::{ITEM_BASE, tbl};
+
+        let base = |id: u32, durability: i16| {
+            stock_row(
+                &ITEM_BASE,
+                vec![
+                    (1, Cell::U32(id)),
+                    (2, Cell::U8(4)),
+                    (3, Cell::String(b"Sample".to_vec())),
+                    (20, Cell::I16(durability)),
+                ],
+            )
+        };
+        let client = tempfile::tempdir().unwrap();
+        std::fs::create_dir(client.path().join("data")).unwrap();
+        std::fs::write(
+            client.path().join(BASE_FILE),
+            tbl(
+                &ITEM_BASE,
+                &[
+                    base(1_000, 10_000),
+                    base(2_000, 5_000),
+                    base(3_000, 800),
+                    base(4_000, 900),
+                ],
+            ),
+        )
+        .unwrap();
+        let (_folder, server) = synthetic_server_with(
+            &[(1_000, b"", 0), (2_000, b"", 0), (4_000, b"", 0)],
+            &BTreeMap::from([(1_000, 14_000), (2_000, 5_000), (4_000, -1)]),
+        );
+        let mut engine = engine::engine_tables().unwrap();
+        if declared && engine.get(ITEMS).unwrap().column(SERVER_DURABILITY).is_none() {
+            let items = engine.get(ITEMS).unwrap();
+            let key = items.columns()[items.key_indices()[0]].clone();
+            let column = ColumnDef::scalar(SERVER_DURABILITY, ScalarType::int(IntType::U32)).nullable();
+            engine
+                .declare(ITEMS, Schema::new(vec![key, column]).unwrap())
+                .unwrap();
+        }
+        let (report, package, _) = write_client(&engine, client.path(), Some(&server));
+        let bytes = package
+            .asset(&compiled_table_id(ITEMS).unwrap())
+            .unwrap()
+            .bytes
+            .clone();
+        let compiled = cs_formats::table::Table::from_bytes(&bytes).unwrap();
+        let has_column = compiled.schema().column(SERVER_DURABILITY).is_some();
+        let durabilities = [1_000, 2_000, 3_000, 4_000]
+            .into_iter()
+            .map(|id: u32| {
+                let row = compiled.get(id).unwrap_or_else(|| panic!("item {id}"));
+                let durability = match row.get(SERVER_DURABILITY) {
+                    Some(cs_formats::table::Value::UInt(durability)) => Some(durability),
+                    None | Some(cs_formats::table::Value::Null) => None,
+                    other => panic!("item {id} server_durability {other:?}"),
+                };
+                (id, durability)
+            })
+            .collect();
+        (durabilities, has_column, report)
+    }
+
+    /// MAP-322 (Q-2024): with an engine whose `items` declare `server_durability`, an item whose server
+    /// `ITEM.Duration` differs from column 20 gets it (as 140410000's 14000 against 10000; a negative one as 0,
+    /// reported); an item whose durations agree, or with no server row, gets null, and nothing waits. On an engine
+    /// without the column, nothing is written and the report lists `items.server_durability` as waiting.
+    #[test]
+    fn map_322_server_durability_where_the_server_duration_differs_q_2024() {
+        let (durabilities, has_column, report) = map_322_server_durabilities(true);
+        assert!(has_column);
+        assert_eq!(
+            durabilities,
+            BTreeMap::from([
+                (1_000, Some(14_000)),
+                (2_000, None),
+                (3_000, None),
+                (4_000, Some(0))
+            ])
+        );
+        assert_eq!(report.items.as_ref().unwrap().server_durability_items, 2);
+        let reasons: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.contains("server_durability"))
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(
+            reasons,
+            ["MAP-322: item 4000 server_durability clamped to schema range"]
+        );
+        assert!(!report.tables_waiting.contains_key("items.server_durability"));
+        if engine::engine_tables()
+            .unwrap()
+            .get(ITEMS)
+            .unwrap()
+            .column(SERVER_DURABILITY)
+            .is_none()
+        {
+            let (durabilities, has_column, report) = map_322_server_durabilities(false);
+            assert!(!has_column);
+            assert!(durabilities.values().all(Option::is_none), "{durabilities:?}");
+            assert_eq!(report.items.as_ref().unwrap().server_durability_items, 0);
+            assert_eq!(
+                report.tables_waiting.get("items.server_durability"),
+                Some(&"MAP-322 (Q-2024)")
+            );
+        }
     }
 
     /// KOP-267: supply item 700016000 has no effect. A synthetic `item_org` row (51g §2.6) through the

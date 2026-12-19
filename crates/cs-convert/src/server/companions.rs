@@ -59,16 +59,25 @@ pub(crate) fn item_names<'a>(data: &'a ServerData, ids: &BTreeSet<u32>) -> BTree
 
 /// MAP-322 (Q-2009): the export's `ITEM.Weight` of each item (the first row, SVD-115).
 pub(crate) fn item_weights(data: &ServerData) -> BTreeMap<u32, i32> {
+    item_column(data, "Weight")
+}
+
+/// MAP-322 (Q-2024): each server item's `ITEM.Duration`, the durability the stock server gives a new copy.
+pub(crate) fn item_durations(data: &ServerData) -> BTreeMap<u32, i32> {
+    item_column(data, "Duration")
+}
+
+fn item_column(data: &ServerData, column: &str) -> BTreeMap<u32, i32> {
     let Some(table) = data.export.tables.get("ITEM") else {
         return BTreeMap::new();
     };
-    let mut weights = BTreeMap::new();
+    let mut values = BTreeMap::new();
     for row in &table.rows {
         if let Ok(id) = u32::try_from(integer(table, row, "Num")) {
-            weights.entry(id).or_insert_with(|| integer(table, row, "Weight"));
+            values.entry(id).or_insert_with(|| integer(table, row, column));
         }
     }
-    weights
+    values
 }
 
 fn familiar_items(data: &ServerData) -> impl Iterator<Item = (&Table, &Row, u32, u16)> {

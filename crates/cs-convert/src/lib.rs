@@ -98,7 +98,10 @@ pub fn stock_registry() -> plugin::FormatResult<plugin::Registry> {
 /// its `items` schema restates the column through the engine's own schema. Profile API 2.1 adds the follow rules'
 /// `left` (HUD-108, Q-2018), which the ko1534 information box sets. Profile API 2.2 adds the tooltip rows' `extras`
 /// marker (IWN-051) and STR-010's `{x:W.N}` width (Q-2019), which the ko1534 tooltip and progress formats use.
-pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 2, minor: 2 };
+/// Profile API 2.3 adds `blc.tips.effect` (BLC-033, Q-2020), which ko1534 sets to `none`. Profile API 3.0 adds the
+/// nullable `items.server_durability` column (ITM-010, Q-2024), again a major change, with the seal window's
+/// confirmation (IWN-088, Q-2021), the hot-key slot tooltip (SKC-032, Q-2022) and the signed repair quote (Q-2025).
+pub const PROFILE_API_TARGET: cs_profile::ApiVersion = cs_profile::ApiVersion { major: 3, minor: 0 };
 // The minor comparison is trivially true at minor 0; it is kept for the minors that follow.
 #[allow(clippy::absurd_extreme_comparisons)]
 const _: () = assert!(

@@ -31,6 +31,15 @@ pub(crate) mod settings;
 pub(crate) mod skill_tables;
 pub(crate) mod skills;
 mod stats;
+
+/// Q-2025: whether the pinned engine's `repair_price` is signed, which it is from the change whose `items` declare
+/// `server_durability` (Q-2024).
+pub(crate) fn signed_repair_declared() -> FormatResult<bool> {
+    Ok(cs_profile::engine::engine_tables()?
+        .get("items")
+        .is_some_and(|items| items.column("server_durability").is_some()))
+}
+
 #[cfg(test)]
 mod tooltip_tests;
 
@@ -297,10 +306,15 @@ pub(crate) fn write(
             cs_formats::table::ScalarType::float(cs_formats::table::FloatType::F64),
         ),
     ])?;
+    let signed_repair = signed_repair_declared()?;
     let rows: Vec<_> = rules::CONSTANTS
         .iter()
         .map(|&(_, name, value)| {
-            let value = rules::constant_value(name, value);
+            let value = if name == rules::SIGNED_REPAIR {
+                if signed_repair { 1.0 } else { 0.0 }
+            } else {
+                rules::constant_value(name, value)
+            };
             toml::Table::from_iter([("name".into(), name.into()), ("value".into(), value.into())])
         })
         .collect();

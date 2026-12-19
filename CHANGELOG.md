@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Tooltips use the 1.534 tooltip box.** The 1.534 tooltip layout is registered under the name the engine looks up,
+  so every tooltip draws with its image and bold text, as in the 1.534 client, instead of the engine's plain box.
+- **The seal window's answer field starts empty.** Its name pieces and placeholder text are converted hidden, as the
+  1.534 client never shows them.
+- **The seal window confirms in its own box.** With the 1.534 setup, the seal window's confirmation opens in a box of
+  its own over the window, as the 1.534 client's does.
+- **Hot-key slots show their tooltip.** Every filled hot-key slot shows "[name] description" on hover, as in the 1.534
+  client.
+- **New items take the server's durability.** With server data, an item whose server durability differs from the
+  client's is made with the server's, as the stock server makes it, and the client's stays the maximum shown.
+- **A repair quote can be negative, as in the 1.534 client.** An item made with a server durability above its
+  maximum quotes a negative repair price, truncated toward zero as the 1.534 client computes it; it is shown and
+  never sent.
+- **Tips draw plain, as in the 1.534 client.** The 1.534 tips are written with no text effect on their title and lines,
+  as the 1.534 client draws them.
+- **Profile API 3.0.** The converted profile states profile API 3.0, the engine's version that adds the items' server
+  durability, the seal window's confirmation box, the hot-key slot tooltip and the signed repair quote. Engines on
+  earlier profile APIs refuse the package, so pack and serve it with an engine that implements 3.0.
+
 ## 0.1.13
 
 - **Engine 0.1.13.** `cs-convert` is built against the Crescent Siege engine 0.1.13; pack and serve its packages with
