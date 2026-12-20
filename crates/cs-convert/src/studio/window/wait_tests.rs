@@ -57,16 +57,29 @@ impl Headless {
     }
 }
 
-/// A stand-in for the desktop portal: the dialog stays open until the test answers it.
-struct Answered(mpsc::Receiver<Option<PathBuf>>);
+/// A stand-in for the desktop portal: the dialog stays open until the test answers it, and records the thread it
+/// ran on. It gives up after [`ANSWER_LIMIT`], so a dialog run on the window's thread fails the test, not hangs it.
+struct Answered {
+    answers: mpsc::Receiver<Option<PathBuf>>,
+    ran_on: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+}
+
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
+
+impl Answered {
+    fn answer(&mut self) -> Option<PathBuf> {
+        self.ran_on.lock().unwrap().push(std::thread::current().id());
+        self.answers.recv_timeout(ANSWER_LIMIT).ok().flatten()
+    }
+}
 
 impl Picker for Answered {
     fn pick_folder(&mut self, _: &PickRequest) -> Option<PathBuf> {
-        self.0.recv().ok().flatten()
+        self.answer()
     }
 
     fn pick_file(&mut self, _: &PickRequest) -> Option<PathBuf> {
-        self.0.recv().ok().flatten()
+        self.answer()
     }
 }
 
@@ -124,16 +137,31 @@ fn conv_050_the_dialog_runs_off_the_window_thread() {
     let mut window = StudioWindow::new(Studio::open(workspace(temp.path())), registry());
     let mut headless = Headless::new();
     let (answer, answers) = mpsc::channel();
-    window.set_picker(Box::new(Answered(answers)));
+    let ran_on = Arc::new(Mutex::new(Vec::new()));
+    window.set_picker(Box::new(Answered {
+        answers,
+        ran_on: Arc::clone(&ran_on),
+    }));
     assert_eq!(window.picking(), Picking::Ready);
 
+    // While the dialog waits for an answer the test has not sent, the window keeps drawing: a frame that waited on it
+    // would not return before `ANSWER_LIMIT`, and the dialog would then be closed. The frames' times are not asserted:
+    // on a loaded host a frame can pass the budget without waiting on anything.
     window.apply(Action::Pick(PickPurpose::Client));
     assert!(window.picker_open());
     for _ in 0..5 {
-        let took = headless.frame(&mut window, 0);
-        assert!(took < FRAME_BUDGET, "{took:?}");
+        headless.frame(&mut window, 0);
         assert!(window.picker_open());
     }
+    let started = Instant::now();
+    while ran_on.lock().unwrap().is_empty() {
+        assert!(started.elapsed() < ANSWER_LIMIT, "the dialog never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        !ran_on.lock().unwrap().contains(&std::thread::current().id()),
+        "the dialog ran on the window's thread"
+    );
     window.apply(Action::Pick(PickPurpose::ServerFolder));
     assert!(
         window.status.text().contains("already open"),
