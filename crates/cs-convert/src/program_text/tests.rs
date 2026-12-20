@@ -175,6 +175,29 @@ fn scan_finds_cp949_and_utf16_literals_by_hash() {
     );
 }
 
+/// CONV-014 (Q-2049): a CP949 literal that data runs into with no null between is found when it starts up to 8 bytes
+/// into the run, and not further in.
+#[test]
+fn conv_014_a_run_suffix_up_to_8_bytes_in_is_found_q_2049() {
+    let table = [
+        test_entry(
+            "ko.synthetic.two",
+            Source::Client,
+            "Synthetic two {count} %",
+            &["count"],
+        ),
+        test_entry("ko.synthetic.eight", Source::Client, "Synthetic eight", &[]),
+        test_entry("ko.synthetic.nine", Source::Client, "Synthetic nine", &[]),
+    ];
+    let mut program = b"\xff\0@ASynthetic two %d %%\0".to_vec();
+    program.extend(b"12345678Synthetic eight\0");
+    program.extend(b"123456789Synthetic nine\0");
+    let texts = scan_files(&table, vec![(Source::Client, "knightonline.exe", program)]);
+    assert_eq!(texts.text("ko.synthetic.two"), Some("Synthetic two {count} %"));
+    assert_eq!(texts.text("ko.synthetic.eight"), Some("Synthetic eight"));
+    assert_eq!(texts.text("ko.synthetic.nine"), None);
+}
+
 /// A found original replaces its string where the string namespaces are written; a miss keeps the fallback and is
 /// reported by string id and source, and the report holds no text.
 #[test]
@@ -346,4 +369,51 @@ fn shipped_table_holds_hashes_ids_and_placeholders() {
     ] {
         assert!(ids.contains(id), "{id}");
     }
+}
+
+/// KOP-078: each loading phase with a text is the client program's own wording. The repository holds no stock text,
+/// so the phases are checked against the shipped table: one client entry per phase, with KOP-078's placeholders in
+/// order, and a fallback that uses the same ones. `zone` has an empty text and no entry.
+#[test]
+fn kop_078_loading_phases_are_program_texts() {
+    const PHASES: [(&str, &[&str]); 13] = [
+        ("start", &[]),
+        ("effects", &["percent"]),
+        ("terrain_alloc", &[]),
+        ("terrain_patches", &["percent"]),
+        ("grass", &["percent"]),
+        ("terrain_tiles", &["percent"]),
+        ("terrain_lightmap", &["percent"]),
+        ("water", &[]),
+        ("colour_map", &["percent"]),
+        ("objects", &["percent"]),
+        ("object_effects", &["percent"]),
+        ("characters", &["percent"]),
+        ("world_data", &["page", "count"]),
+    ];
+    let table = super::table().unwrap();
+    let fallbacks: BTreeMap<String, String> =
+        toml::from_str(include_str!("../../profile-source/strings/en/ko.front.toml")).unwrap();
+    let loading = |entry: &&Entry| entry.id.starts_with("ko.front.loading.");
+    assert_eq!(table.iter().filter(loading).count(), PHASES.len());
+    for (phase, placeholders) in PHASES {
+        let id = format!("ko.front.loading.{phase}");
+        let [entry] = table
+            .iter()
+            .filter(|entry| entry.id == id)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(entry.source, Source::Client, "{id}");
+        assert_eq!(entry.placeholders, placeholders, "{id}");
+        let fallback = &fallbacks[&id];
+        let used: Vec<_> = tokens(fallback)
+            .filter_map(|token| match token {
+                Token::Marker(marker) => Some(marker.trim_matches(['{', '}']).to_owned()),
+                Token::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(used, placeholders, "{id} fallback");
+    }
+    assert_eq!(fallbacks["ko.front.loading.zone"], "");
 }

@@ -232,6 +232,20 @@ pub(crate) fn package_rows(package: &Package, table: &str) -> FormatResult<Vec<T
     Ok(toml::from_slice::<Rows>(&asset.bytes)?.row)
 }
 
+/// MAP-487: the item kinds a weapon family selects from. The package holds items only as the compiled
+/// `tables/items.cstbl`, never as `tables/items.toml`, so they are read from the compiled table.
+fn compiled_item_kinds(package: &Package) -> FormatResult<BTreeSet<i64>> {
+    Ok(crate::server::item_table(package, "items")?
+        .iter()
+        .flat_map(|table| table.rows())
+        .filter_map(|row| match row.get("kind")? {
+            cs_formats::table::Value::UInt(kind) => i64::try_from(kind).ok(),
+            cs_formats::table::Value::Int(kind) => Some(kind),
+            _ => None,
+        })
+        .collect())
+}
+
 /// MAP-834: reserve the three stock lists and number extra items in item order.
 pub(crate) fn write_form_choices(
     sources: &Sources,
@@ -510,10 +524,7 @@ pub(crate) fn write(
         .iter()
         .filter_map(|row| row["id"].as_integer())
         .collect();
-    let weapon_kinds: BTreeSet<_> = package_rows(package, "items")?
-        .iter()
-        .filter_map(|row| row.get("kind")?.as_integer())
-        .collect();
+    let weapon_kinds = compiled_item_kinds(package)?;
     let fx = context.reference::<ko_formats::effects::FxTable>(crate::effects_table::STOCK);
     warning(
         report,
@@ -1247,32 +1258,17 @@ pub(crate) fn write(
         );
     }
     write_bindings(bindings, &form_overrides, form_sit_effect, package)?;
-    let mut items = package_rows(package, "items")?;
-    let mut changed = false;
+    // MAP-508: the continuance items' `use_consume` is written with the items themselves (`kinds/items.rs`), which
+    // are compiled before the skills; 810022000 has no client row and is reported here.
     if continuance.contains(&500107)
-        && !items
-            .iter()
-            .any(|item| item.get("id").and_then(Value::as_integer) == Some(810022000))
+        && crate::server::item_table(package, "items")?
+            .is_none_or(|items| items.get(810_022_000_u32).is_none())
     {
         warning(
             report,
             "data/item_org_us.tbl",
             "MAP-508: continuance item 810022000 has no converted client row",
         );
-    }
-    for item in &mut items {
-        if !stock_continuance
-            && item
-                .get("use_skill")
-                .and_then(Value::as_integer)
-                .is_some_and(|skill| continuance.contains(&skill))
-        {
-            put(item, "use_consume", 1);
-            changed = true;
-        }
-    }
-    if changed {
-        emit(package, "items", items)?;
     }
     text.insert("ko.extra.frozen".into(), "Frozen.".into());
     text.insert("ko.extra.petrified".into(), "Turned to stone.".into());

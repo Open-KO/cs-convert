@@ -62,7 +62,9 @@ fn c1_stock_t_conv_01_02_03_t_kop_01_04_convert_package_and_verify() {
     let report = json_file(&one.join("report.json"));
     assert_eq!(report["full_client"], true);
     let package = one.join("ko1534.base");
+    kop_078_loading_texts_found(&report);
     map_502_hotkeys(&package);
+    map_487_weapon_families(&package);
     map_414_416_item_strings(&package);
     map_408_status_page(&package);
     map_410_tooltip_rows(&package);
@@ -157,7 +159,8 @@ fn c1_stock_t_conv_01_02_03_t_kop_01_04_convert_package_and_verify() {
         ("MAP-205 select clips", 21),
         ("MAP-205 layout bounds", 16),
         ("MAP-205 creation rows", 15),
-        ("MAP-205 front-end texts", 103),
+        // KOP-073 (Q-1719) adds the stock logout countdown text to MAP-205's 103.
+        ("MAP-205 front-end texts", 104),
         ("MAP-200 message box roles", 7),
         ("T-KOP-04 absent optional controls", 80),
         ("MAP-333 dressed creation appearances", 180),
@@ -249,16 +252,20 @@ fn map_414_416_item_strings(package: &Path) {
     use cs_profile::engine::items_ui::ItemString;
     let strings: toml::Table =
         toml::from_slice(&fs::read(package.join("strings/en/items.toml")).unwrap()).unwrap();
+    // A string with declared arguments is written as a table of `text` and `args`; the others as the text alone.
+    fn text(value: &toml::Value) -> Option<&str> {
+        value.as_str().or_else(|| value.get("text")?.as_str())
+    }
     let lookup = |key: &str| -> Option<&str> {
         if let Some(value) = strings.get(key) {
-            return value.as_str();
+            return text(value);
         }
         let mut parts = key.split('.');
         let mut value = strings.get(parts.next()?)?;
         for part in parts {
             value = value.get(part)?;
         }
-        value.as_str()
+        text(value)
     };
     let mut bound = 0;
     for string in ItemString::ALL {
@@ -375,6 +382,71 @@ fn map_414_416_item_strings(package: &Path) {
         .unwrap();
     assert_eq!(row["kind"].as_str(), Some("ui"));
     assert!(row["asset"].as_str().unwrap().starts_with("snd/ui_button1."));
+}
+
+/// KOP-078, CONV-014 (Q-2049): every loading phase with a text takes the stock client program's own wording; none
+/// falls back.
+fn kop_078_loading_texts_found(report: &Value) {
+    let found: BTreeSet<_> = report["program_text"]["client"]["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|id| id.as_str()?.strip_prefix("ko.front.loading."))
+        .collect();
+    let phases = [
+        "start",
+        "effects",
+        "terrain_alloc",
+        "terrain_patches",
+        "grass",
+        "terrain_tiles",
+        "terrain_lightmap",
+        "water",
+        "colour_map",
+        "objects",
+        "object_effects",
+        "characters",
+        "world_data",
+    ];
+    assert_eq!(found, BTreeSet::from(phases));
+}
+
+/// MAP-487: a weapon family selects the converted item kinds k with k ÷ 10 = f. Skills 108600 and 108615 have family 1
+/// in the stock main table, so both list only family-1 kinds. Every family row lists some kind: the kinds come from the
+/// compiled items table, the only form the package holds.
+fn map_487_weapon_families(package: &Path) {
+    let skills =
+        toml::from_slice::<toml::Table>(&fs::read(package.join("tables/skills.toml")).unwrap()).unwrap();
+    let rows = skills["row"].as_array().unwrap();
+    let weapon = |id: i64| {
+        let row = rows
+            .iter()
+            .find(|row| row["id"].as_integer() == Some(id))
+            .unwrap();
+        row["weapon"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_integer().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for id in [108600, 108615] {
+        let kinds = weapon(id);
+        assert!(
+            !kinds.is_empty() && kinds.iter().all(|kind| kind / 10 == 1),
+            "{id}: {kinds:?}"
+        );
+    }
+    let empty: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row.get("weapon")
+                .and_then(toml::Value::as_array)
+                .is_some_and(Vec::is_empty)
+        })
+        .filter_map(|row| row["id"].as_integer())
+        .collect();
+    assert!(empty.is_empty(), "skills with an empty weapon list: {empty:?}");
 }
 
 fn map_502_hotkeys(package: &Path) {

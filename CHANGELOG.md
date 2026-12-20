@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Skills keep their weapon requirement.** A skill that needs a weapon family, such as daggers or bows, now lists
+  that family's item kinds, as the 1.534 client's skill table gives them. Before, every such skill converted with an
+  empty weapon list.
+- **The continuance item is converted as used up on use.** The item that doubles the duration of help skills now
+  carries a use count of one, as the 1.534 server uses it up, unless `--ko-continuance stock` is set. Before, it was
+  converted without one.
+- **More of the 1.534 client's own wording is found.** The converter now finds a text in the client's program even
+  when other data runs straight into it. So the effects step of the loading screen and one character stat label now
+  read as in the 1.534 client, instead of the converter's stand-in wording.
+
 ## 0.1.14
 
 - **Engine 0.1.14.** `cs-convert` is built against the Crescent Siege engine 0.1.14; pack and serve its packages with

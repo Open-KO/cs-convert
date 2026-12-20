@@ -16,7 +16,9 @@
 //!
 //! **Scan.** Each candidate program file is read once, as bytes. It is never executed or loaded, and no instruction
 //! is decoded: this is a raw byte scan for text. Files over 256 MiB are skipped. Its string literals are
-//! - the null-terminated runs of printable bytes, decoded as Windows-949 (ASCII is a subset);
+//! - the null-terminated runs of printable bytes, decoded as Windows-949 (ASCII is a subset), and each such run's
+//!   suffixes starting 1 to 8 bytes in: data before a literal can run into it with no null between, and the
+//!   whole-text hash keeps a suffix from matching anything but the entry's own text (Q-2049);
 //! - the runs of printable UTF-16LE code units at even offsets that end at a null or another C0 control unit: dialog
 //!   templates end each text with a null, string-table resources put each text's length before the next.
 //!
@@ -59,6 +61,8 @@ pub(crate) const MARKER: char = '\u{FFFC}';
 pub(crate) const MAX_FILE_BYTES: u64 = 256 << 20;
 /// Longer runs, in bytes or UTF-16 code units, are not string literals the table can hold.
 const MAX_LITERAL: usize = 4096;
+/// CONV-014 (Q-2049): the furthest a CP949 run's suffix may start into the run.
+const MAX_SUFFIX_START: usize = 8;
 /// The printf length modifiers, longest first where one is a prefix of another.
 const LENGTHS: [&str; 12] = ["hh", "ll", "I64", "I32", "h", "l", "L", "z", "j", "t", "I", "w"];
 
@@ -268,12 +272,12 @@ fn literals(bytes: &[u8], mut visit: impl FnMut(&str)) {
         if matches!(byte, b'\t' | b'\n' | b'\r' | 0x20..=0x7e | 0x81..=0xfe) {
             continue;
         }
-        if byte == 0
-            && at > start
-            && at - start <= MAX_LITERAL
-            && let Ok(text) = ko_formats::text::decode_cp949(&bytes[start..at])
-        {
-            visit(&text);
+        if byte == 0 && at > start && at - start <= MAX_LITERAL {
+            for from in start..at.min(start + MAX_SUFFIX_START + 1) {
+                if let Ok(text) = ko_formats::text::decode_cp949(&bytes[from..at]) {
+                    visit(&text);
+                }
+            }
         }
         start = at + 1;
     }

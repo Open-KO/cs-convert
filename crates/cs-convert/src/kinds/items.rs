@@ -190,6 +190,8 @@ struct Base {
     swing_sound: Option<u32>,
     struck_sound: Option<u32>,
     use_skill: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    use_consume: Option<u32>,
     flags: BTreeSet<&'static str>,
     #[serde(flatten)]
     requirements: BTreeMap<&'static str, i16>,
@@ -393,6 +395,9 @@ struct Conversion<'a, 'b> {
     /// MAP-322 (Q-1477): the skills of the stock resurrection-window test, when the server data sets `use_dead`.
     stock_resurrection_skills: Option<BTreeSet<u32>>,
     hotkey_skills: BTreeSet<u32>,
+    /// MAP-508, MAP-537 (Q-197): the continuance skills (main column 15 = 240), whose items are consumed on use;
+    /// empty with `--ko-continuance stock`.
+    continuance_skills: BTreeSet<u32>,
     effects: EffectReferences,
     hands: BTreeSet<u32>,
     /// CONV-070 (51b §5.6): the base items that load a skeletal plug, with their models.
@@ -493,6 +498,7 @@ fn write_for(
                 .collect()
         }),
         // MAP-407: detail type 6 or pair (0, 1) can be placed on a hotkey.
+        continuance_skills: continuance_skills(sources, context),
         hotkey_skills: sources
             .table("skill_magic_main")
             .into_iter()
@@ -934,7 +940,7 @@ fn asset_schema(asset: &ValidatedAsset) -> FormatResult<Schema> {
     Ok(Schema::from_toml(std::str::from_utf8(&asset.asset().bytes)?)?)
 }
 
-fn compile_items<T: Serialize>(
+pub(crate) fn compile_items<T: Serialize>(
     name: &str,
     role: Role,
     schema: &Schema,
@@ -1017,6 +1023,29 @@ pub(crate) fn category(row: &ItemBase) -> &'static str {
 
 /// MAP-322 (Q-1477): the stock client offers its resurrection window for an item whose skill is in 480000–489999,
 /// other than 480004, and targets the player (Skill_Magic_Main column 15 = 1; 51j §12.2).
+/// MAP-508, MAP-537 (Q-197): the skills whose main column 15 is 240. By default the item that uses one gets
+/// `use_consume` 1; `--ko-continuance stock` writes it without (none here).
+fn continuance_skills(sources: &Sources, context: &ConversionContext<'_>) -> BTreeSet<u32> {
+    if matches!(
+        context.options.ko_continuance,
+        Some(crate::report::Continuance::Stock)
+    ) {
+        return BTreeSet::new();
+    }
+    sources
+        .table("skill_magic_main")
+        .into_iter()
+        .flat_map(|table| &table.rows)
+        .filter(|(_, row)| {
+            matches!(
+                row.get(14),
+                Some(Cell::U32(240) | Cell::I32(240) | Cell::I16(240) | Cell::U16(240) | Cell::U8(240))
+            )
+        })
+        .map(|(&id, _)| id)
+        .collect()
+}
+
 fn stock_resurrection_skill(id: u32, target: Option<&Cell>) -> bool {
     let target = match target {
         Some(Cell::I32(value)) => i64::from(*value),
@@ -1286,6 +1315,8 @@ impl Conversion<'_, '_> {
             swing_sound: self.reference(BASE_FILE, "items.swing_sound", row.attack_sound, self.sounds),
             struck_sound: self.reference(BASE_FILE, "items.struck_sound", row.struck_sound, self.sounds),
             use_skill: (row.use_skill != 0).then_some(row.use_skill),
+            use_consume: (row.use_skill != 0 && self.continuance_skills.contains(&row.use_skill))
+                .then_some(1),
             flags,
             requirements: requirements(row.required_stats.map(i16::from)),
         })
@@ -2555,46 +2586,118 @@ mod tests {
         }
     }
 
-    /// KOP-267: supply item 700016000 has no effect. A synthetic `item_org` row (51g §2.6) through the
-    /// stock table reader passes as the stock row is (kind 174, no skill) and is reported with a use skill or the
-    /// loot supply's kind.
-    #[test]
-    fn kop_267_supply_item_has_no_effect() {
+    /// A stock base item table (51g §2.6) holding `rows` of (id, kind, wear position, use skill), encrypted as the
+    /// client keeps it; every other column is 0 or empty.
+    fn item_org(rows: &[(u32, u8, u8, u32)]) -> Vec<u8> {
         use ko_formats::tbl::Column::{self, I8, I16, I32, String, U8, U32};
 
         const BASE: [Column; 39] = [
             U32, U8, String, String, U32, U8, U32, U32, U32, U32, U8, U8, U8, U8, U8, I16, I16, I16, I16,
             I16, I32, I32, I16, U8, U32, U32, I8, I8, U8, U8, U8, U8, U8, U8, U8, U8, U8, I32, I16,
         ];
-        let warnings = |kind: u8, use_skill: u32| {
-            let mut bytes: Vec<u8> = (BASE.len() as u32).to_le_bytes().into();
-            for column in BASE {
-                bytes.extend((column as u32).to_le_bytes());
-            }
-            bytes.extend(1_u32.to_le_bytes());
-            bytes.extend(SUPPLY_ITEM_700016000.to_le_bytes());
+        let mut bytes: Vec<u8> = (BASE.len() as u32).to_le_bytes().into();
+        for column in BASE {
+            bytes.extend((column as u32).to_le_bytes());
+        }
+        bytes.extend((rows.len() as u32).to_le_bytes());
+        for &(id, kind, wear, use_skill) in rows {
+            bytes.extend(id.to_le_bytes());
             for (index, column) in BASE.iter().enumerate().skip(1) {
                 match column {
-                    // Column 11 is the item kind, 13 the wear position (26), 25 the use skill.
+                    // Column 11 is the item kind, 13 the wear position, 25 the use skill.
                     U8 if index == 10 => bytes.push(kind),
-                    U8 if index == 12 => bytes.push(26),
+                    U8 if index == 12 => bytes.push(wear),
                     U32 if index == 24 => bytes.extend(use_skill.to_le_bytes()),
                     I8 | U8 => bytes.push(0),
                     I16 => bytes.extend([0; 2]),
                     _ => bytes.extend([0; 4]),
                 }
             }
-            let mut key = 0x0816_u16;
-            for byte in &mut bytes {
-                *byte ^= (key >> 8) as u8;
-                key = key
-                    .wrapping_add(u16::from(*byte))
-                    .wrapping_mul(0x6081)
-                    .wrapping_add(0x1608);
-            }
+        }
+        let mut key = 0x0816_u16;
+        for byte in &mut bytes {
+            *byte ^= (key >> 8) as u8;
+            key = key
+                .wrapping_add(u16::from(*byte))
+                .wrapping_mul(0x6081)
+                .wrapping_add(0x1608);
+        }
+        bytes
+    }
+
+    /// MAP-508, MAP-537 (Q-197): an item whose use skill has main column 15 = 240 is written with `use_consume` 1,
+    /// through the stock reader and the compiled items table; an item of another skill is not, and
+    /// `--ko-continuance stock` writes neither.
+    #[test]
+    fn map_508_continuance_item_is_consumed() {
+        use cs_formats::table::Value;
+
+        let consumed = |options: &crate::report::RunOptions| {
             let directory = tempfile::tempdir().unwrap();
             std::fs::create_dir(directory.path().join("data")).unwrap();
-            std::fs::write(directory.path().join(BASE_FILE), bytes).unwrap();
+            std::fs::write(
+                directory.path().join(BASE_FILE),
+                item_org(&[(800_022_000, 0, 0, 500_039), (800_023_000, 0, 0, 101_010)]),
+            )
+            .unwrap();
+            let index = crate::index::ClientIndex::build(directory.path()).unwrap();
+            let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+            let mut sources = Sources::load(&index, &mut report);
+            let main = |id: u32, moral: u32| {
+                let mut row: Vec<_> = (0..33).map(|_| Cell::I32(0)).collect();
+                row[0] = Cell::U32(id);
+                row[14] = Cell::U32(moral);
+                (id, row)
+            };
+            sources.insert_fixture(
+                "skill_magic_main",
+                ko_formats::tbl::Table {
+                    columns: vec![ko_formats::tbl::Column::I32; 33],
+                    rows: BTreeMap::from([main(500_039, 240), main(101_010, 7)]),
+                    row_order: Vec::new(),
+                    duplicate_rows: 0,
+                    trailing_bytes: 0,
+                },
+            );
+            let context = ConversionContext {
+                index: &index,
+                parsed: &BTreeMap::new(),
+                texture_uses: &BTreeMap::new(),
+                options,
+                package: None,
+                unresolved: None,
+            };
+            let mut package = Package::default();
+            write(&sources, &context, None, None, &mut report, &mut package).unwrap();
+            let items = crate::server::item_table(&package, ITEMS).unwrap().unwrap();
+            [800_022_000_u32, 800_023_000].map(|id| match items.get(id).unwrap().get("use_consume") {
+                Some(Value::UInt(count)) => count,
+                other => panic!("{id}: use_consume {other:?}"),
+            })
+        };
+        assert_eq!(consumed(&crate::report::RunOptions::default()), [1, 0]);
+        assert_eq!(
+            consumed(&crate::report::RunOptions {
+                ko_continuance: Some(crate::report::Continuance::Stock),
+                ..Default::default()
+            }),
+            [0, 0]
+        );
+    }
+
+    /// KOP-267: supply item 700016000 has no effect. A synthetic `item_org` row (51g §2.6) through the
+    /// stock table reader passes as the stock row is (kind 174, no skill) and is reported with a use skill or the
+    /// loot supply's kind.
+    #[test]
+    fn kop_267_supply_item_has_no_effect() {
+        let warnings = |kind: u8, use_skill: u32| {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::create_dir(directory.path().join("data")).unwrap();
+            std::fs::write(
+                directory.path().join(BASE_FILE),
+                item_org(&[(SUPPLY_ITEM_700016000, kind, 26, use_skill)]),
+            )
+            .unwrap();
             let index = crate::index::ClientIndex::build(directory.path()).unwrap();
             let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
             let sources = Sources::load(&index, &mut report);

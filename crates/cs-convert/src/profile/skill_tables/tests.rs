@@ -1648,8 +1648,9 @@ fn q_1260_repeat_statuses_name_converted_statuses() {
 }
 
 /// Runs the skill writer over a continuance skill (500039, moral 240), a resurrection scroll (101010, type 5
-/// kind 4), a stone resurrection (101011, type 5 kind 3) and two items, with the given switches.
-fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Table>, Vec<Table>) {
+/// kind 4) and a stone resurrection (101011, type 5 kind 3), with the given switches. The continuance item's
+/// `use_consume` is the items' own (`kinds::items` tests).
+fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Table>) {
     use server_export::{Cell as ExportCell, Column, Storage};
 
     let root = tempfile::tempdir().unwrap();
@@ -1723,17 +1724,6 @@ fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Ta
     );
     let mut report = Report::new(Default::default(), Default::default(), Default::default());
     let mut package = Package::default();
-    emit(
-        &mut package,
-        "items",
-        [(800022000i64, 500039i64), (800023000, 101010)]
-            .into_iter()
-            .map(|(id, skill)| {
-                Table::from_iter([("id".into(), id.into()), ("use_skill".into(), skill.into())])
-            })
-            .collect(),
-    )
-    .unwrap();
     write(
         &sources,
         Some(&server),
@@ -1746,7 +1736,6 @@ fn stock_switch_rows(options: &crate::report::RunOptions) -> (Vec<Table>, Vec<Ta
     (
         package_rows(&package, "skills").unwrap(),
         package_rows(&package, "skill_effects").unwrap(),
-        package_rows(&package, "items").unwrap(),
     )
 }
 
@@ -1775,7 +1764,7 @@ fn conv_001_map_515_scroll_resurrection_switch() {
         ko_scroll_resurrection: Some(ScrollResurrection::Stock),
         ..RunOptions::default()
     });
-    for (skills, _, _) in [&default, &stock] {
+    for (skills, _) in [&default, &stock] {
         let [scroll] = row_of(skills, "id", 101010).try_into().unwrap();
         assert_eq!(scroll["aim"].as_str(), Some("self"));
         assert_eq!(scroll["affects"].as_str(), Some("self"));
@@ -1796,7 +1785,7 @@ fn conv_001_map_515_scroll_resurrection_switch() {
     assert!(!effects[0].contains_key("target_item_count"));
     assert_eq!(effects[1]["status"].as_integer(), Some(602));
     assert!(row_of(&stock.1, "skill", 101010).is_empty());
-    // The switch leaves kind 3, the continuance skill and the items as they are.
+    // The switch leaves kind 3 and the continuance skill as they are.
     assert_eq!(
         row_of(&stock.1, "skill", 101011),
         row_of(&default.1, "skill", 101011)
@@ -1810,12 +1799,11 @@ fn conv_001_map_515_scroll_resurrection_switch() {
         row_of(&default.1, "skill", 500039)
     );
     assert_eq!(stock.0, default.0);
-    assert_eq!(stock.2, default.2);
 }
 
-// CONV-001, MAP-537, KOP-300 (Q-197): by default the moral-240 skill has its `extend` row and its item
-// `use_consume` 1 (MAP-508); `--ko-continuance stock` writes the skill without the row and the item without
-// `use_consume`, and changes nothing else.
+// CONV-001, MAP-537, KOP-300 (Q-197): by default the moral-240 skill has its `extend` row (MAP-508);
+// `--ko-continuance stock` writes the skill without the row and changes nothing else. The item's `use_consume` is
+// tested with the items (`kinds::items`).
 #[test]
 fn conv_001_map_537_kop_300_continuance_switch() {
     use crate::report::{Continuance, RunOptions};
@@ -1825,7 +1813,7 @@ fn conv_001_map_537_kop_300_continuance_switch() {
         ko_continuance: Some(Continuance::Stock),
         ..RunOptions::default()
     });
-    for (skills, _, _) in [&default, &stock] {
+    for (skills, _) in [&default, &stock] {
         let [skill] = row_of(skills, "id", 500039).try_into().unwrap();
         assert_eq!(skill["aim"].as_str(), Some("own_status"));
         assert_eq!(skill["affects"].as_str(), Some("self"));
@@ -1835,16 +1823,6 @@ fn conv_001_map_537_kop_300_continuance_switch() {
     assert_eq!(extend["percent"].as_integer(), Some(100));
     assert_eq!(extend["order"].as_integer(), Some(0));
     assert!(row_of(&stock.1, "skill", 500039).is_empty());
-    let [item] = row_of(&default.2, "id", 800022000).try_into().unwrap();
-    assert_eq!(item["use_consume"].as_integer(), Some(1));
-    let [item] = row_of(&stock.2, "id", 800022000).try_into().unwrap();
-    assert!(!item.contains_key("use_consume"));
-    assert_eq!(item["use_skill"].as_integer(), Some(500039));
-    // An item whose skill is no continuance skill never gets `use_consume` here.
-    for (_, _, items) in [&default, &stock] {
-        let [other] = row_of(items, "id", 800023000).try_into().unwrap();
-        assert!(!other.contains_key("use_consume"));
-    }
     // The switch leaves the skill rows and the resurrection rows as they are.
     assert_eq!(stock.0, default.0);
     assert_eq!(
@@ -2139,14 +2117,11 @@ fn map_480_to_527_synthetic_skill_rows() {
             .into(),
     )
     .unwrap();
-    emit(
+    // Items as a converted package holds them: compiled, with no `tables/items.toml`.
+    compiled_items(
         &mut package,
-        "items",
-        [(110_000_000_i64, 11_i64), (170_000_000, 70), (171_000_000, 71)]
-            .map(|(id, kind)| Table::from_iter([("id".into(), id.into()), ("kind".into(), kind.into())]))
-            .into(),
-    )
-    .unwrap();
+        &[(110_000_000, 11), (170_000_000, 70), (171_000_000, 71)],
+    );
     let mut text = BTreeMap::new();
     write(&sources, None, &context, &mut text, &mut report, &mut package).unwrap();
     // MAP-482 and MAP-500: names as `ko.skill.<id>`; two of the fixed native-language messages in English.
@@ -2534,4 +2509,27 @@ fn map_779_server_only_guard_summons_are_not_converted() {
                 Some(110826 | 210826)
             ))
     );
+}
+
+/// Adds `rows` of (id, kind) to `package` as the compiled items table, through the converter's own items compiler.
+fn compiled_items(package: &mut Package, rows: &[(u32, u16)]) {
+    let schema = Schema::new(vec![
+        ColumnDef::scalar("id", ScalarType::int(IntType::U32)).key(),
+        ColumnDef::scalar("kind", ScalarType::int(IntType::U16)),
+    ])
+    .unwrap();
+    let rows = rows
+        .iter()
+        .map(|&(id, kind)| {
+            Table::from_iter([
+                ("id".into(), i64::from(id).into()),
+                ("kind".into(), i64::from(kind).into()),
+            ])
+        })
+        .collect();
+    package
+        .add(vec![
+            crate::items::compile_items("items", Role::Both, &schema, rows).unwrap(),
+        ])
+        .unwrap();
 }
