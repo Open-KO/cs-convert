@@ -302,6 +302,10 @@ fn write_declared(
     for (file, values) in files {
         let role = match file.as_str() {
             "profile/npc.toml" | "profile/quests_party.toml" => Role::Both,
+            // The client reads these server files' keys too: INP-064's approach clamp `combat.radius_share`,
+            // `combat.reach_slack`, `combat.player_radius` and `combat.approach_margin`; the HUD experience bar's
+            // `level.experience_mode` (HUD-181, WLD-094); and `level.max`, the fallback of the party level band.
+            "profile/combat.toml" | "profile/level.toml" => Role::Both,
             // The helper conversion also writes client values to this file.
             "profile/ui/quests_party.toml" => Role::Client,
             // KOP-216: `entities.quest_state_bits` joins the entity profile the client conversion writes; the file
@@ -430,6 +434,14 @@ mod tests {
         assert!(report.value_groups.contains("gm"));
         let gm = package.asset(&"profile/gm.toml".parse().unwrap()).unwrap();
         assert_eq!(gm.role, Role::Server);
+        // INP-064, WLD-094: the server files whose keys the client reads too reach both.
+        for file in ["profile/combat.toml", "profile/level.toml"] {
+            assert_eq!(
+                package.asset(&file.parse().unwrap()).unwrap().role,
+                Role::Both,
+                "{file}"
+            );
+        }
         let files: Vec<_> = ["profile/gm.toml", "profile/ui/quests_party.toml"]
             .into_iter()
             .map(|file| {

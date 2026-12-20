@@ -12,6 +12,10 @@
   when other data runs straight into it. So the effects step of the loading screen and one character stat label now
   read as in the 1.534 client, instead of the converter's stand-in wording.
 
+- **The client gets the combat and level settings.** The converted combat settings (the attack approach distance)
+  and level settings (how the experience bar counts, the level cap) now reach the client as well as the server.
+  Before, only the server had them, so the client used the engine's defaults.
+
 ## 0.1.14
 
 - **Engine 0.1.14.** `cs-convert` is built against the Crescent Siege engine 0.1.14; pack and serve its packages with
