@@ -75,8 +75,9 @@ const KO1298_CONTROLS: &[Control] = &[
     // The task bar is the 1.298 command bar: one bar of named buttons.
     ("task_bar", Ids::Hud, "btn_00", "btn_stand"),
     ("task_bar", Ids::Hud, "btn_01", "btn_sit"),
-    ("task_bar", Ids::Hud, "btn_02", "btn_invite"),
-    ("task_bar", Ids::Hud, "btn_03", ""),
+    // MAP-797: the invite button gets its own row (`KO1298_BUTTONS`), and the 1534 trade button is `btn_control`.
+    ("task_bar", Ids::Hud, "btn_02", ""),
+    ("task_bar", Ids::Hud, "btn_03", "btn_control"),
     ("task_bar", Ids::Hud, "btn_04", "btn_skill"),
     ("task_bar", Ids::Hud, "btn_05", "btn_character"),
     ("task_bar", Ids::Hud, "btn_06", "btn_inventory"),
@@ -129,8 +130,6 @@ const KO1298_CONTROLS: &[Control] = &[
     ("inventory", Ids::Items, "btn_bag_cancel", ""),
     ("inventory", Ids::Items, "btn_bag1", ""),
     ("inventory", Ids::Items, "btn_bag2", ""),
-    ("status", Ids::Items, "Btn_State_active", ""),
-    ("status", Ids::Items, "Btn_Friends_active", ""),
     ("status_page", Ids::Items, "Title_Strength", "img_str"),
     ("status_page", Ids::Items, "Title_Stamina", "img_sta"),
     ("status_page", Ids::Items, "Title_Dexterity", "img_dex"),
@@ -239,44 +238,79 @@ const KO1298_WEAK: &[(&str, &str, &str)] = &[
 /// and the group's control ID. The 1.298 minimap is the state bar's (the HP bar's) `Group_MiniMap`.
 const KO1298_GROUPS: &[(&str, &str, &str)] = &[("minimap", "hp_bar", "Group_MiniMap")];
 
-/// A task-bar button of the version bound to a profile action by meaning (HUD-033, Q-1839): the control, the action,
-/// its argument and the `show_when` terms.
-type Button = (
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    &'static [&'static str],
-);
+/// A task-bar row of the version (HUD-033, MAP-797): the control, the action, its argument and the `show_when` terms.
+type Row = (&'static str, Option<&'static str>, &'static [&'static str]);
 
-/// The 1.298 command bar's buttons that the 1534 task-bar rows do not already bind (through `KO1298_CONTROLS`),
-/// each bound by its name. `btn_walk` and `btn_run` share one place, as do `btn_invite` and `btn_disband`. The
-/// disband button is shown only to a party's leader (HLP-020's `party_leader`, Q-1840).
+/// A task-bar button of the version bound by its stock meaning (MAP-797): the control, the row, and the row bound
+/// while the pinned engine does not accept it yet (`None`: the button stays inert until then).
+type Button = (&'static str, Row, Option<Row>);
+
+/// The 1.298 command bar's rows (MAP-797, Q-2057) that the 1534 task-bar rows do not already bind through
+/// `KO1298_CONTROLS` (stand, sit, trade, skills, character and inventory). `btn_walk` and `btn_run` share one place,
+/// as do `btn_invite` and `btn_disband`.
 const KO1298_BUTTONS: &[Button] = &[
-    ("btn_walk", "gait", None, &[]),
-    ("btn_run", "gait", None, &[]),
-    ("btn_exit", "exit", None, &[]),
-    ("btn_disband", "server", Some("party_disband"), &["party_leader"]),
+    (
+        "btn_invite",
+        ("server", Some("party_invite_quiet"), &["party_invite_shown"]),
+        Some(("server", Some("party_invite_quiet"), &[])),
+    ),
+    (
+        "btn_disband",
+        ("server", Some("party_button"), &["party_button_shown"]),
+        Some(("server", Some("party_disband"), &["party_leader"])),
+    ),
+    ("btn_option", ("window", Some("command_list"), &[]), None),
+    ("btn_map", ("window", Some("minimap"), &[]), None),
+    ("btn_exit", ("exit", None, &[]), None),
+    (
+        "btn_walk",
+        ("gait", None, &["running"]),
+        Some(("gait", None, &[])),
+    ),
+    ("btn_run", ("gait", None, &["walking"]), Some(("gait", None, &[]))),
+    ("btn_attack", ("input", Some("auto_attack"), &[]), None),
+    ("btn_camera", ("input", Some("next_view"), &[]), None),
 ];
 
-/// The 1.298 command bar's buttons left inert, with why (Q-1839).
-const KO1298_INERT: &[(&str, &str, &str)] = &[
-    ("task_bar", "btn_map", "its target, the world map, is left out"),
+/// The 1.298 character frame's tabs (MAP-797): the tab control and its page window, with no pressed-tab control (the
+/// stock frame draws the selected tab button pressed). A tab whose page window is not in the package gets no row and
+/// is listed. The clan tabs are CSC-020's `clans.tab` (`KO1298_CLAN_TAB`).
+const KO1298_TABS: &[(&str, &str)] = &[
+    ("btn_state", "status_page"),
+    ("btn_quest", "ka_page_quest"),
+    ("btn_friends", "friends"),
+];
+
+/// The 1.298 status page's lines that the 1534 page lacks (MAP-408, Q-2057): control and text rows `(when, text)`.
+/// The race names are texts 3605, 3607, 3608, 3606 for races 1 to 4 and 3602, 3603, 3604 for races 11 to 13; any
+/// other race matches no row, so the line clears (IWN-032).
+const KO1298_STATUS_LINES: &[(&str, &[(&str, &str)])] = &[
+    ("Text_HP", &[("", "ko.status.hp")]),
+    ("Text_MP", &[("", "ko.status.mp")]),
+    ("Text_Weight", &[("", "ko.status.weight")]),
     (
-        "task_bar",
-        "btn_option",
-        "its target, the settings window, is not in the 1.298 package",
+        "Text_Race",
+        &[
+            ("race = 1", "ko.text.3605"),
+            ("race = 2", "ko.text.3607"),
+            ("race = 3", "ko.text.3608"),
+            ("race = 4", "ko.text.3606"),
+            ("race = 11", "ko.text.3602"),
+            ("race = 12", "ko.text.3603"),
+            ("race = 13", "ko.text.3604"),
+        ],
     ),
-    (
-        "task_bar",
-        "btn_attack",
-        "the profile has no task-bar action that attacks",
-    ),
-    (
-        "task_bar",
-        "btn_camera",
-        "the profile has no task-bar action that changes the camera view",
-    ),
-    ("task_bar", "btn_control", "no profile action matches its name"),
+];
+
+/// The 1.298 status page's main-statistic labels (MAP-408, Q-2056): the label and its statistic. The stock 1.298
+/// client hides all five and shows the class's pair, never recolouring them, so each gets a `show = true` row with the
+/// main-statistics test of the 1534 title it stands for.
+const KO1298_STAT_LABELS: &[(&str, &str)] = &[
+    ("img_str", "Title_Strength"),
+    ("img_sta", "Title_Stamina"),
+    ("img_dex", "Title_Dexterity"),
+    ("img_int", "Title_Intelligence"),
+    ("img_map", "Title_MagicAttack"),
 ];
 
 /// The HUD changes of one version.
@@ -288,7 +322,9 @@ pub(crate) struct VersionHud {
     weak: &'static [(&'static str, &'static str, &'static str)],
     groups: &'static [(&'static str, &'static str, &'static str)],
     buttons: &'static [Button],
-    inert: &'static [(&'static str, &'static str, &'static str)],
+    tabs: &'static [(&'static str, &'static str)],
+    status_lines: &'static [(&'static str, &'static [(&'static str, &'static str)])],
+    stat_labels: &'static [(&'static str, &'static str)],
 }
 
 impl VersionHud {
@@ -303,7 +339,9 @@ impl VersionHud {
                 weak: KO1298_WEAK,
                 groups: KO1298_GROUPS,
                 buttons: KO1298_BUTTONS,
-                inert: KO1298_INERT,
+                tabs: KO1298_TABS,
+                status_lines: KO1298_STATUS_LINES,
+                stat_labels: KO1298_STAT_LABELS,
             }),
         }
     }
@@ -334,6 +372,11 @@ pub(crate) struct HudReport {
     /// Per window, each of the version's controls bound to a profile action by meaning: the action and argument.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) controls_bound: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per window, each of the version's controls whose row the pinned engine does not accept yet, with that row;
+    /// the control is bound by its interim row in `controls_bound`, or else has no row until then (MAP-797,
+    /// Q-2057).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) rows_waiting: BTreeMap<String, BTreeMap<String, String>>,
     /// Per window, each of the version's controls left inert, with why.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) controls_inert: BTreeMap<String, BTreeMap<String, String>>,
@@ -351,14 +394,16 @@ pub(crate) struct HudReport {
 
 /// Applies the version's HUD changes to the written package, once every profile file is written.
 pub(crate) fn apply(package: &mut Package, report: &mut Report) -> FormatResult<()> {
-    apply_with(package, report, hud_role_declared)
+    apply_with(package, report, hud_role_declared, engine_accepts)
 }
 
-/// `apply`, with `declared` telling whether the engine binds a role in a window (`hud_role_declared`).
+/// `apply`, with `declared` telling whether the engine binds a role in a window (`hud_role_declared`), and `accepts`
+/// whether it accepts a profile key's value (`engine_accepts`).
 fn apply_with(
     package: &mut Package,
     report: &mut Report,
     declared: impl Fn(&str, &str) -> FormatResult<bool>,
+    accepts: impl Fn(&str, Value) -> FormatResult<bool>,
 ) -> FormatResult<()> {
     let Some(version) = report.versions.as_ref().map(|versions| versions.client) else {
         return Ok(());
@@ -485,45 +530,109 @@ fn apply_with(
         }
     }
     settings_off(package, &mut files, &present, &mut changes.settings_off)?;
-    // The version's own buttons bound by meaning, and those left inert (HUD-033).
+    // The version's own buttons bound by their stock meaning (HUD-033, MAP-797). A row the pinned engine does not
+    // accept yet waits: its interim row is bound, or the button stays inert, until an engine that accepts it.
     if present.contains("task_bar")
         && let Some(doc) = files.get(package, "profile/hud.toml")?
     {
-        let rows = table_at(doc, &["taskbar"])
-            .entry("buttons")
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(rows) = rows.as_array_mut() {
-            for &(control, action, arg, show_when) in hud.buttons {
-                let mut row = Table::from_iter([
-                    ("control".to_owned(), Value::from(control)),
-                    ("action".to_owned(), Value::from(action)),
-                ]);
-                if let Some(arg) = arg {
-                    row.insert("arg".to_owned(), Value::from(arg));
-                }
-                if !show_when.is_empty() {
-                    row.insert("show_when".to_owned(), Value::from(show_when.to_vec()));
-                }
-                rows.push(Value::Table(row));
-                if show_when.contains(&"never") {
-                    continue;
-                }
+        let mut written = Vec::new();
+        for &(control, wanted, interim) in hud.buttons {
+            let (action, arg, _) = wanted;
+            if action == "window"
+                && let Some(target) = arg
+                && !present.contains(target)
+            {
                 changes
-                    .controls_bound
+                    .controls_inert
                     .entry("task_bar".to_owned())
                     .or_default()
                     .insert(
                         control.to_owned(),
-                        arg.map_or_else(|| action.to_owned(), |arg| format!("{action} {arg}")),
+                        format!("its target, the {target} window, is left out"),
                     );
+                continue;
             }
-        }
-        for &(window, control, reason) in hud.inert {
+            let row = if accepts(
+                "hud.taskbar.buttons",
+                Value::Array(vec![button_row(control, wanted)]),
+            )? {
+                wanted
+            } else {
+                changes
+                    .rows_waiting
+                    .entry("task_bar".to_owned())
+                    .or_default()
+                    .insert(control.to_owned(), row_text(wanted));
+                // With no interim row the button gets no row, and is listed only as waiting.
+                let Some(row) = interim else { continue };
+                row
+            };
+            written.push(button_row(control, row));
             changes
-                .controls_inert
-                .entry(window.to_owned())
+                .controls_bound
+                .entry("task_bar".to_owned())
                 .or_default()
-                .insert(control.to_owned(), reason.to_owned());
+                .insert(control.to_owned(), row_text(row));
+        }
+        let rows = table_at(doc, &["taskbar"])
+            .entry("buttons")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(rows) = rows.as_array_mut() {
+            rows.extend(written);
+        }
+    }
+    // MAP-797: the character frame's tabs, and MAP-408 (Q-2056, Q-2057): the status page's own lines and labels.
+    if present.contains("status")
+        && let Some(doc) = files.get(package, "profile/iwn.toml")?
+    {
+        if !hud.tabs.is_empty() {
+            let mut tabs = Vec::new();
+            for &(control, window) in hud.tabs {
+                if present.contains(window) {
+                    tabs.push(Value::Table(Table::from_iter([
+                        ("control".to_owned(), Value::from(control)),
+                        ("window".to_owned(), Value::from(window)),
+                    ])));
+                } else {
+                    changes
+                        .controls_inert
+                        .entry("status".to_owned())
+                        .or_default()
+                        .insert(
+                            control.to_owned(),
+                            format!("its page, the {window} window, is left out"),
+                        );
+                }
+            }
+            table_at(doc, &["status"]).insert("tabs".to_owned(), Value::Array(tabs));
+        }
+        if present.contains("status_page") {
+            let lines = table_at(doc, &["status"])
+                .entry("lines")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(lines) = lines.as_array_mut() {
+                for &(control, texts) in hud.status_lines {
+                    let text = match texts {
+                        [("", text)] => Value::from(*text),
+                        texts => Value::Array(
+                            texts
+                                .iter()
+                                .map(|&(when, text)| {
+                                    Value::Table(Table::from_iter([
+                                        ("text".to_owned(), Value::from(text)),
+                                        ("when".to_owned(), Value::from(when)),
+                                    ]))
+                                })
+                                .collect(),
+                        ),
+                    };
+                    lines.push(Value::Table(Table::from_iter([
+                        ("control".to_owned(), Value::from(control)),
+                        ("text".to_owned(), text),
+                    ])));
+                }
+            }
+            stat_labels(doc, hud.stat_labels, &accepts, &mut changes)?;
         }
     }
     files.write(package)?;
@@ -542,6 +651,17 @@ fn apply_with(
                 report,
                 cs_formats::layout::registry::ASSET_ID,
                 format!("the {version} {window} window's {control} stays inert: {reason}"),
+            );
+        }
+    }
+    for (window, controls) in &changes.rows_waiting {
+        for (control, row) in controls {
+            warn(
+                report,
+                cs_formats::layout::registry::ASSET_ID,
+                format!(
+                    "the {version} {window} window's {control} waits for an engine that accepts its row ({row})"
+                ),
             );
         }
     }
@@ -600,6 +720,132 @@ fn apply_with(
         versions.hud = Some(changes);
     }
     Ok(())
+}
+
+/// A task-bar row (HUD-033) for `control`.
+fn button_row(control: &str, (action, arg, show_when): Row) -> Value {
+    let mut row = Table::from_iter([
+        ("control".to_owned(), Value::from(control)),
+        ("action".to_owned(), Value::from(action)),
+    ]);
+    if let Some(arg) = arg {
+        row.insert("arg".to_owned(), Value::from(arg));
+    }
+    if !show_when.is_empty() {
+        row.insert("show_when".to_owned(), Value::from(show_when.to_vec()));
+    }
+    Value::Table(row)
+}
+
+/// A row as the report lists it: the action, its argument, and `when <terms>`.
+fn row_text((action, arg, show_when): Row) -> String {
+    let mut text = arg.map_or_else(|| action.to_owned(), |arg| format!("{action} {arg}"));
+    if !show_when.is_empty() {
+        text.push_str(&format!(" when {}", show_when.join(", ")));
+    }
+    text
+}
+
+/// MAP-408 (Q-2056): the status page's main-statistic labels replace its recoloured titles once the pinned engine
+/// accepts IWN-032's `show` rows. Each label's row keeps the `when` of the 1534 title it stands for; the titles'
+/// rows go, the realm-point title's with them (the 1.298 page has no such title). Until then the recoloured titles
+/// stay, and the labels are listed as waiting.
+fn stat_labels(
+    doc: &mut Table,
+    labels: &[(&str, &str)],
+    accepts: &impl Fn(&str, Value) -> FormatResult<bool>,
+    changes: &mut HudReport,
+) -> FormatResult<()> {
+    let titles = table_at(doc, &["status"])
+        .get("titles")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if labels.is_empty() || titles.is_empty() {
+        return Ok(());
+    }
+    let when = |title: &str| {
+        titles
+            .iter()
+            .find(|row| row.get("control").and_then(Value::as_str) == Some(title))
+            .and_then(|row| row.get("when"))
+            .cloned()
+    };
+    let rows: Vec<Value> = labels
+        .iter()
+        .filter_map(|&(label, title)| {
+            Some(Value::Table(Table::from_iter([
+                ("control".to_owned(), Value::from(label)),
+                ("when".to_owned(), when(title)?),
+                ("show".to_owned(), Value::Boolean(true)),
+            ])))
+        })
+        .collect();
+    if rows.len() != labels.len() {
+        return Err(format!("MAP-408: the 1534 status titles lack a row for one of {labels:?}").into());
+    }
+    if accepts("iwn.status.titles", Value::Array(rows.clone()))? {
+        table_at(doc, &["status"]).insert("titles".to_owned(), Value::Array(rows));
+    } else {
+        for &(label, _) in labels {
+            changes
+                .rows_waiting
+                .entry("status_page".to_owned())
+                .or_default()
+                .insert(label.to_owned(), "show".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the engine the converter is built against accepts `value` for the profile key `key`: a profile holding
+/// just that key loads under its schema and checks (MAP-797, Q-2057).
+///
+/// The key is written as the package writes it: in its group's own file (`profile/<group>.toml`), under its path in
+/// the group. The schema files the item window's keys under `profile/ui/items.toml` by their whole names, so a
+/// placement by schema file alone loads a profile that misses the group's file and never accepts them.
+fn engine_accepts(key: &str, value: Value) -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry(key) else {
+        return Ok(false);
+    };
+    let group = entry.group();
+    let mut file = Table::new();
+    let mut table = &mut file;
+    let mut parts = key
+        .strip_prefix(group)
+        .and_then(|suffix| suffix.strip_prefix('.'))
+        .unwrap_or(key)
+        .split('.')
+        .peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_some() {
+            table = table
+                .entry(part.to_owned())
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+                .ok_or("profile key path")?;
+        } else {
+            table.insert(part.to_owned(), value.clone());
+        }
+    }
+    let files = BTreeMap::from([(format!("profile/{group}.toml"), file)]);
+    let manifest = format!(
+        "name = 'row_check'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = ['{group}']",
+        cs_profile::PROFILE_API
+    );
+    let mut source = cs_profile::MemorySource::new()
+        .with_deferred_references()
+        .with(cs_profile::MANIFEST_ID, manifest.into_bytes());
+    for (file, table) in files {
+        source.insert(
+            &file,
+            toml::to_string(&table)
+                .map_err(|error| error.to_string())?
+                .into_bytes(),
+        );
+    }
+    Ok(cs_profile::Profile::load(&source, &schema, &cs_profile::engine::engine_tables()?).is_ok())
 }
 
 /// Whether the engine the converter is built against binds the role `control` in the HUD window `window` (HUD-001,
@@ -1286,6 +1532,10 @@ control = "fixture_two"
         package
     }
 
+    fn report_for(client: Option<ClientVersion>) -> Report {
+        report(client)
+    }
+
     fn report(client: Option<ClientVersion>) -> Report {
         let mut report = Report::new(Default::default(), Default::default(), Default::default());
         report.versions = client.map(|client| VersionReport {
@@ -1391,7 +1641,9 @@ control = "fixture_two"
         let ids = |window: &str| hud["windows"][window]["ids"].as_table().unwrap().clone();
         assert_eq!(ids("chat")["btn_option"].as_str(), Some(""));
         assert_eq!(ids("task_bar")["btn_04"].as_str(), Some("btn_skill"));
-        assert_eq!(ids("task_bar")["btn_03"].as_str(), Some(""));
+        // MAP-797: the 1534 trade button is the 1.298 `btn_control`; the invite button has its own row.
+        assert_eq!(ids("task_bar")["btn_03"].as_str(), Some("btn_control"));
+        assert_eq!(ids("task_bar")["btn_02"].as_str(), Some(""));
         // A window not in the registry gets no `ids` (this fixture's registry has no help window).
         assert!(hud["windows"].get("help").is_none());
 
@@ -1540,56 +1792,336 @@ rect = [-20, -2, 256, 250]
         assert!(hud_report.controls_weak["status_page"]["Title_RealmPoint"].starts_with("position only"));
     }
 
-    /// CONV-062 (Q-1839, Q-1840): the version's buttons are bound to the profile's actions by meaning, and the ones
-    /// whose target is left out or that have no action stay inert and are listed. The disband button is shown to a
-    /// party's leader (HLP-020).
-    #[test]
-    fn conv_062_buttons_are_bound_by_meaning_or_listed_inert() {
+    /// The state-bar fixture with a command list, so `btn_option` has its target.
+    fn package_with_command_list() -> Package {
         let mut package = package_with_state_bar();
-        let mut report = report(Some(ClientVersion::Ko1298));
-        apply(&mut package, &mut report).unwrap();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry.extend(
+            toml::from_str::<Table>("[command_list.layout]\n1 = \"ui_us/fixture_list.cslayout\"\n").unwrap(),
+        );
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        package
+    }
 
-        let hud = doc(&package, "profile/hud.toml");
-        let row = |control: &str| {
-            hud["taskbar"]["buttons"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["control"].as_str() == Some(control))
-                .cloned()
+    fn taskbar_row(package: &Package, control: &str) -> Option<Value> {
+        doc(package, "profile/hud.toml")["taskbar"]["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["control"].as_str() == Some(control))
+            .cloned()
+    }
+
+    /// MAP-797 (Q-2057, HUD-033): the 1.298 command bar under an engine without HUD-118's `input`, NQP-067's
+    /// `party_button` and HLP-020's gait and party terms. Rows it accepts are bound as MAP gives them: "Command"
+    /// (`btn_option`) toggles the command list, `btn_map` the minimap. A row it does not accept waits: the invite,
+    /// disband, walk and run buttons keep their interim rows, and attack and camera stay inert; each is listed and
+    /// warned once.
+    #[test]
+    fn map_797_command_bar_rows_wait_for_an_engine_without_them_q_2057() {
+        let mut package = package_with_command_list();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        let older = |key: &str, value: Value| {
+            let text = value.to_string();
+            let new = [
+                "input",
+                "party_button",
+                "party_invite_shown",
+                "running",
+                "walking",
+            ];
+            if new.iter().any(|term| text.contains(term)) {
+                Ok(false)
+            } else {
+                engine_accepts(key, value)
+            }
         };
-        assert_eq!(row("btn_walk").unwrap()["action"].as_str(), Some("gait"));
-        assert_eq!(row("btn_run").unwrap()["action"].as_str(), Some("gait"));
+        apply_with(&mut package, &mut report, hud_role_declared, older).unwrap();
+
+        let row = |control: &str| taskbar_row(&package, control);
+        let option = row("btn_option").unwrap();
+        assert_eq!(
+            (option["action"].as_str(), option["arg"].as_str()),
+            (Some("window"), Some("command_list"))
+        );
+        assert_eq!(row("btn_map").unwrap()["arg"].as_str(), Some("minimap"));
         assert_eq!(row("btn_exit").unwrap()["action"].as_str(), Some("exit"));
+        let walk = row("btn_walk").unwrap();
+        assert_eq!(walk["action"].as_str(), Some("gait"));
+        assert!(walk.get("show_when").is_none());
         let disband = row("btn_disband").unwrap();
         assert_eq!(disband["arg"].as_str(), Some("party_disband"));
         assert_eq!(
             disband["show_when"].as_array().unwrap(),
             &vec![Value::from("party_leader")]
         );
-        assert!(row("btn_map").is_none());
+        let invite = row("btn_invite").unwrap();
+        assert_eq!(invite["arg"].as_str(), Some("party_invite_quiet"));
+        assert!(invite.get("show_when").is_none());
+        assert!(row("btn_attack").is_none());
+        assert!(row("btn_camera").is_none());
 
         let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
-        assert_eq!(hud_report.controls_bound["task_bar"]["btn_walk"], "gait");
+        assert_eq!(
+            hud_report.controls_bound["task_bar"]["btn_option"],
+            "window command_list"
+        );
         assert_eq!(
             hud_report.controls_bound["task_bar"]["btn_disband"],
-            "server party_disband"
+            "server party_disband when party_leader"
         );
-        let inert = &hud_report.controls_inert["task_bar"];
-        assert!(inert["btn_map"].contains("world map"));
-        assert!(!inert.contains_key("btn_disband"));
-        assert!(
-            !report
-                .warnings
-                .iter()
-                .any(|warning| warning.reason.contains("btn_disband stays inert"))
+        let waiting = &hud_report.rows_waiting["task_bar"];
+        assert_eq!(waiting["btn_walk"], "gait when running");
+        assert_eq!(waiting["btn_run"], "gait when walking");
+        assert_eq!(
+            waiting["btn_disband"],
+            "server party_button when party_button_shown"
         );
+        assert_eq!(
+            waiting["btn_invite"],
+            "server party_invite_quiet when party_invite_shown"
+        );
+        assert_eq!(waiting["btn_attack"], "input auto_attack");
+        assert!(!waiting.contains_key("btn_option"));
+        assert_eq!(waiting["btn_camera"], "input next_view");
+        assert!(!hud_report.controls_bound["task_bar"].contains_key("btn_camera"));
         assert!(
+            hud_report
+                .controls_inert
+                .get("task_bar")
+                .is_none_or(BTreeMap::is_empty)
+        );
+        let warned = |text: &str| {
             report
                 .warnings
                 .iter()
-                .any(|warning| warning.reason.contains("btn_map stays inert"))
+                .filter(|warning| warning.reason.contains(text))
+                .count()
+        };
+        assert_eq!(
+            warned("btn_attack waits for an engine that accepts its row (input auto_attack)"),
+            1
         );
+        assert_eq!(warned("btn_attack"), 1);
+
+        // Without a command list, "Command" has no target and stays inert.
+        let mut package = package_with_state_bar();
+        let mut bare = report_for(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut bare).unwrap();
+        assert!(taskbar_row(&package, "btn_option").is_none());
+        let hud_report = bare.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.controls_inert["task_bar"]["btn_option"].contains("command_list window"));
+    }
+
+    /// MAP-797 (Q-2057): the pinned engine accepts every 1.298 command-bar row, so none waits.
+    #[test]
+    fn map_797_the_pinned_engine_accepts_the_command_bar_rows_q_2057() {
+        let mut package = package_with_command_list();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(
+            hud_report
+                .rows_waiting
+                .get("task_bar")
+                .is_none_or(BTreeMap::is_empty),
+            "{:?}",
+            hud_report.rows_waiting
+        );
+        let row = |control: &str| taskbar_row(&package, control).unwrap();
+        assert_eq!(row("btn_attack")["action"].as_str(), Some("input"));
+        assert_eq!(row("btn_disband")["arg"].as_str(), Some("party_button"));
+    }
+
+    /// MAP-797 (Q-2057): under an engine that accepts every row, each 1.298 command-bar button gets MAP's row, and
+    /// none waits.
+    #[test]
+    fn map_797_command_bar_rows_under_an_engine_that_accepts_them_q_2057() {
+        let mut package = package_with_command_list();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply_with(&mut package, &mut report, hud_role_declared, |_, _| Ok(true)).unwrap();
+
+        let row = |control: &str| taskbar_row(&package, control).unwrap();
+        let terms = |control: &str| row(control)["show_when"].as_array().unwrap().clone();
+        assert_eq!(row("btn_disband")["arg"].as_str(), Some("party_button"));
+        assert_eq!(terms("btn_disband"), vec![Value::from("party_button_shown")]);
+        assert_eq!(terms("btn_invite"), vec![Value::from("party_invite_shown")]);
+        assert_eq!(terms("btn_walk"), vec![Value::from("running")]);
+        assert_eq!(terms("btn_run"), vec![Value::from("walking")]);
+        assert_eq!(row("btn_attack")["action"].as_str(), Some("input"));
+        assert_eq!(row("btn_attack")["arg"].as_str(), Some("auto_attack"));
+        assert_eq!(row("btn_camera")["arg"].as_str(), Some("next_view"));
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.rows_waiting.is_empty());
+        assert!(
+            !hud_report
+                .controls_inert
+                .get("task_bar")
+                .is_some_and(|inert| inert.contains_key("btn_attack"))
+        );
+    }
+
+    const STATUS_FIXTURE: &str = r#"
+[status]
+tabs = [
+    { control = "Btn_State", window = "status_page", active = "Btn_State_active" },
+    { control = "Btn_Friends", window = "friends", active = "Btn_Friends_active" },
+]
+lines = [{ control = "Text_ID", text = "ko.status.name" }]
+titles = [
+    { control = "Title_Strength", tooltip = "ko.text.15800", colour = 0xFF0033FF, when = "class = 101" },
+    { control = "Title_Stamina", tooltip = "ko.text.15801", colour = 0xFF0033FF, when = "class = 102" },
+    { control = "Title_Dexterity", tooltip = "ko.text.15802", colour = 0xFF0033FF, when = "class = 107" },
+    { control = "Title_Intelligence", tooltip = "ko.text.15803", colour = 0xFF0033FF, when = "class = 103" },
+    { control = "Title_MagicAttack", tooltip = "ko.text.15804", colour = 0xFF0033FF, when = "class = 109" },
+    { control = "Title_RealmPoint", tooltip = "ko.text.15805", colour = 0xFF0033FF, when = "class = 0" },
+]
+"#;
+
+    /// The state-bar fixture with the character frame, its friends page and the 1534 status rows.
+    fn package_with_status() -> Package {
+        let mut package = package_with_state_bar();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry.extend(
+            toml::from_str::<Table>(
+                "[status.layout]\n1 = \"ui_us/fixture_frame.cslayout\"\n\
+                 [friends.layout]\n1 = \"ui_us/fixture_friends.cslayout\"\n",
+            )
+            .unwrap(),
+        );
+        for asset in [
+            ValidatedAsset::toml(
+                cs_formats::layout::registry::ASSET_ID,
+                AssetKind::Profile,
+                Role::Both,
+                &registry,
+            ),
+            ValidatedAsset::toml(
+                "profile/iwn.toml",
+                AssetKind::Profile,
+                Role::Both,
+                &toml::from_str::<Table>(STATUS_FIXTURE).unwrap(),
+            ),
+        ] {
+            package.replace(asset.unwrap()).unwrap();
+        }
+        package
+    }
+
+    /// MAP-797 and MAP-408 (Q-2056, Q-2057): the 1.298 character frame's tabs are `btn_state` and `btn_friends` with
+    /// no pressed-tab control, and `btn_quest` is listed while the package has no quest page. The status page gains
+    /// the HP, MP, weight and race lines. The pinned engine accepts `show` rows, so the five labels replace the titles
+    /// with the titles' tests; the written lines, tabs and titles load under it. Under an engine that does not accept
+    /// them, the recoloured titles stay and the five labels wait.
+    #[test]
+    fn map_797_408_frame_tabs_status_lines_and_labels_q_2056_q_2057() {
+        let mut package = package_with_status();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let iwn = doc(&package, "profile/iwn.toml");
+        let tabs: Vec<_> = iwn["status"]["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tab| {
+                (
+                    tab["control"].as_str().unwrap(),
+                    tab["window"].as_str().unwrap(),
+                    tab.get("active"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                ("btn_state", "status_page", None),
+                ("btn_friends", "friends", None)
+            ]
+        );
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.controls_inert["status"]["btn_quest"].contains("ka_page_quest window"));
+
+        let lines = iwn["status"]["lines"].as_array().unwrap();
+        let line = |control: &str| {
+            lines
+                .iter()
+                .find(|line| line["control"].as_str() == Some(control))
+                .unwrap()
+        };
+        assert_eq!(line("Text_ID")["text"].as_str(), Some("ko.status.name"));
+        assert_eq!(line("Text_HP")["text"].as_str(), Some("ko.status.hp"));
+        assert_eq!(line("Text_Weight")["text"].as_str(), Some("ko.status.weight"));
+        let race: Vec<_> = line("Text_Race")["text"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["when"].as_str().unwrap(), row["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(race[0], ("race = 1", "ko.text.3605"));
+        assert_eq!(race[6], ("race = 13", "ko.text.3604"));
+        assert_eq!(race.len(), 7);
+
+        let titles: Vec<_> = iwn["status"]["titles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert_eq!(row["show"].as_bool(), Some(true));
+                assert!(row.get("colour").is_none() && row.get("tooltip").is_none());
+                (row["control"].as_str().unwrap(), row["when"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("img_str", "class = 101"),
+                ("img_sta", "class = 102"),
+                ("img_dex", "class = 107"),
+                ("img_int", "class = 103"),
+                ("img_map", "class = 109"),
+            ]
+        );
+        assert!(!hud_report.rows_waiting.contains_key("status_page"));
+        let profile = crate::profile::load_written(
+            &["iwn"],
+            &[(
+                "profile/iwn.toml".to_owned(),
+                package
+                    .asset(&"profile/iwn.toml".parse().unwrap())
+                    .unwrap()
+                    .bytes
+                    .clone(),
+            )],
+        );
+        assert!(crate::profile::is_written(&profile, "iwn.status.tabs"));
+        assert!(crate::profile::is_written(&profile, "iwn.status.titles"));
+
+        let mut package = package_with_status();
+        let mut report = report_for(Some(ClientVersion::Ko1298));
+        let older = |key: &str, value: Value| {
+            if key == "iwn.status.titles" {
+                Ok(false)
+            } else {
+                engine_accepts(key, value)
+            }
+        };
+        apply_with(&mut package, &mut report, hud_role_declared, older).unwrap();
+        let iwn = doc(&package, "profile/iwn.toml");
+        assert_eq!(iwn["status"]["titles"].as_array().unwrap().len(), 6);
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert_eq!(hud_report.rows_waiting["status_page"]["img_str"], "show");
     }
 
     /// CSC-020 (Q-1839): the status window's clan pages stay in a ko1298 package. `clans.tab` is written whole, with
@@ -1869,11 +2401,16 @@ rect = [-20, -2, 256, 250]
         for declared in [true, false] {
             let mut package = package_with_exp_bar();
             let mut report = report(Some(ClientVersion::Ko1298));
-            apply_with(&mut package, &mut report, |window, control| {
-                assert_eq!(window, "hp_bar");
-                assert!(EXP_ROLES.iter().any(|(role, _)| *role == control), "{control}");
-                Ok(declared)
-            })
+            apply_with(
+                &mut package,
+                &mut report,
+                |window, control| {
+                    assert_eq!(window, "hp_bar");
+                    assert!(EXP_ROLES.iter().any(|(role, _)| *role == control), "{control}");
+                    Ok(declared)
+                },
+                engine_accepts,
+            )
             .unwrap();
             let hud = doc(&package, "profile/hud.toml");
             let ids = hud["windows"]["hp_bar"]["ids"].as_table().unwrap();
@@ -1906,7 +2443,7 @@ rect = [-20, -2, 256, 250]
         let mut package = package_with_exp_bar();
         let before = bytes(&package);
         let mut report = report(Some(ClientVersion::Ko1534));
-        apply_with(&mut package, &mut report, |_, _| Ok(true)).unwrap();
+        apply_with(&mut package, &mut report, |_, _| Ok(true), |_, _| Ok(true)).unwrap();
         assert_eq!(bytes(&package), before);
     }
 

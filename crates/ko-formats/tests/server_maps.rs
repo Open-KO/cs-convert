@@ -5,7 +5,8 @@ use std::{
 };
 
 use ko_formats::server_maps::{
-    EvtCheckError, EvtError, SmdCheckError, SmdError, check_smd, evt, parse_evt_int, read_evt, read_smd, smd,
+    EvtCheckError, EvtError, EvtUnreadable, SmdCheckError, SmdError, check_smd, evt, parse_evt_int, read_evt,
+    read_quests_evt, read_smd, smd,
 };
 
 struct SmdOffsets {
@@ -768,6 +769,64 @@ fn svd_116_stock_server_maps_and_events_match_51k_2_5() {
         let actions: usize = parsed.events.iter().map(|e| e.actions.len()).sum();
         assert_eq!((conditions, actions), (4, 19));
     }
+}
+
+/// 51k §2.3 (Q-2065): a `;` ends the line's tokens wherever it stands, so a comment's text is never a token, even
+/// with no space before it.
+#[test]
+fn q_2065_a_semicolon_ends_the_tokens_wherever_it_stands() {
+    let parsed =
+        read_evt(b"EVENT 7742;note 9\r\nE ROB_NOAH 50000;5 6\r\nA CHECK_NATION 1 ; 2\r\nEND\r\n").unwrap();
+    let event = parsed.event(7742).unwrap();
+    assert_eq!(event.actions[0].verb, "ROB_NOAH");
+    assert_eq!(event.actions[0].args, ["50000"]);
+    assert_eq!(event.conditions[0].args, ["1"]);
+    assert!(parsed.unreadable.is_empty());
+}
+
+/// SVD-146 (Q-2065): a `quests/` script that is valid UTF-8 (its byte-order mark dropped) is read as UTF-8. A U+FFFD
+/// inside a comment is ignored; outside one it makes its line unreadable: an `A` line stays as an unreadable
+/// condition, an `E` line is dropped, and an `EVENT` line drops its event to its `END`. The same file as a `maps/`
+/// script is CP949 and fails.
+#[test]
+fn svd_146_quests_scripts_read_utf8_and_mark_unreadable_lines_q_2065() {
+    let script = "\u{FEFF}; \u{D55C}\u{AE00} comment \u{FFFD}\r\n\
+                  EVENT 7742;\u{FFFD}\r\n\
+                  A CHECK_NATION \u{FFFD}\r\n\
+                  A CHECK_NATION 2\r\n\
+                  E GIVE_ITEM \u{FFFD} 1\r\n\
+                  E ROB_NOAH 50000;\u{FFFD}\r\n\
+                  END\r\n\
+                  EVENT 8 \u{FFFD}\r\n\
+                  E RETURN\r\n\
+                  END\r\n\
+                  EVENT 9\r\n\
+                  E RETURN\r\n\
+                  END\r\n";
+    let parsed = read_quests_evt(script.as_bytes()).unwrap();
+    assert_eq!(parsed.comment_count, 1);
+    assert_eq!(
+        parsed.events.iter().map(|event| event.id).collect::<Vec<_>>(),
+        [7742, 9]
+    );
+    let event = parsed.event(7742).unwrap();
+    assert_eq!(event.conditions.len(), 2);
+    assert!(event.conditions[0].unreadable && event.conditions[0].verb.is_empty());
+    assert_eq!(
+        (event.conditions[1].verb.as_str(), event.conditions[1].unreadable),
+        ("CHECK_NATION", false)
+    );
+    assert_eq!(event.actions.len(), 1);
+    assert_eq!(event.actions[0].args, ["50000"]);
+    let line = |line, kind| EvtUnreadable { line, kind };
+    assert_eq!(parsed.unreadable, [line(3, "A"), line(5, "E"), line(8, "EVENT")]);
+
+    // Not valid UTF-8: CP949, where a byte it rejects outside a comment makes its line unreadable.
+    let cp949 = b"; \xB0\xA1 \x81\r\nEVENT 1\r\nA CHECK_NATION 1\x81\r\nE RETURN ;\x81\r\nEND\r\n";
+    let parsed = read_quests_evt(cp949).unwrap();
+    assert_eq!(parsed.unreadable, [line(3, "A")]);
+    assert_eq!(parsed.event(1).unwrap().actions[0].verb, "RETURN");
+    assert_eq!(read_evt(cp949), Err(EvtError::InvalidCp949));
 }
 
 #[test]

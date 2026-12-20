@@ -11,6 +11,7 @@ use ko_formats::{
     server_maps::evt::{Evt, EvtStatement},
     tbl::{Cell, Table},
 };
+use serde::Serialize;
 use toml::{Table as Fields, Value};
 
 use crate::{asset::Asset, plugin::FormatResult};
@@ -254,11 +255,26 @@ fn action(
     })
 }
 
+/// SVD-146: one script's verbs MAP-552 has no row for, counted by verb: conditions (each converted to `never`) and
+/// actions (each dropped).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct VerbCounts {
+    pub never_conditions: BTreeMap<String, usize>,
+    pub dropped_actions: BTreeMap<String, usize>,
+}
+
+impl VerbCounts {
+    pub fn is_empty(&self) -> bool {
+        self.never_conditions.is_empty() && self.dropped_actions.is_empty()
+    }
+}
+
 pub(super) fn convert(
     script: &Evt,
     file: &Path,
     dialogue: &Dialogue,
     strings: &mut BTreeMap<String, String>,
+    verbs: &mut VerbCounts,
     mut warn: impl FnMut(String),
 ) -> Vec<Event> {
     let ids = script
@@ -267,6 +283,20 @@ pub(super) fn convert(
         .map(|event| event.id)
         .filter(|&id| id >= 0)
         .collect();
+    // SVD-146 (Q-2065): each line whose text outside a comment could not be read.
+    for line in &script.unreadable {
+        let effect = match line.kind {
+            "A" => "the condition never holds",
+            "E" => "the action is dropped",
+            _ => "the event is dropped to its END",
+        };
+        warn(format!(
+            "{}:{}: unreadable text outside a comment on an {} line; {effect}",
+            ko_formats::paths::slash(file),
+            line.line,
+            line.kind
+        ));
+    }
     let mut events = Vec::new();
     for event in &script.events {
         let mut warning = |line, reason| {
@@ -284,7 +314,12 @@ pub(super) fn convert(
             .conditions
             .iter()
             .map(|statement| {
+                // SVD-146 (Q-2065): an unreadable line never holds; it is reported below.
+                if statement.unreadable {
+                    return op("never", []);
+                }
                 condition(statement).unwrap_or_else(|| {
+                    *verbs.never_conditions.entry(statement.verb.clone()).or_default() += 1;
                     warning(
                         statement.line,
                         format!("unsupported condition {}", statement.verb),
@@ -297,9 +332,13 @@ pub(super) fn convert(
             .actions
             .iter()
             .filter_map(|statement| {
-                action(statement, &ids, dialogue, &mut |reason| {
+                let converted = action(statement, &ids, dialogue, &mut |reason| {
                     warning(statement.line, reason)
-                })
+                });
+                if converted.is_none() {
+                    *verbs.dropped_actions.entry(statement.verb.clone()).or_default() += 1;
+                }
+                converted
             })
             .collect();
         for operation in &actions {
@@ -325,6 +364,98 @@ pub(super) fn convert(
         });
     }
     events
+}
+
+/// MAP-552 "Names the package lacks" (Q-2067): every event set's operations that name an item or a quest the package
+/// does not hold (a source whose tables are smaller than its scripts), rewritten by [`rewrite_names_lacking`]. Returns
+/// each change as (set, reason), for the report.
+pub(super) fn drop_names_the_package_lacks(
+    package: &mut crate::writer::Package,
+) -> FormatResult<Vec<(String, String)>> {
+    // The keys the package checks against: the compiled `items` table's and the `quests` table's.
+    let items = super::items::item_table(package, "items")?;
+    let quests: BTreeSet<i64> = crate::profile::skill_tables::package_rows(package, "quests")?
+        .iter()
+        .filter_map(|row| row.get("id")?.as_integer())
+        .collect();
+    let holds_item = |id: i64| u32::try_from(id).is_ok_and(|id| super::items::has_item(items.as_ref(), id));
+    let holds_quest = |id: i64| quests.contains(&id);
+    let sets: Vec<_> = package
+        .ids()
+        .filter(|id| id.as_str().starts_with("events/"))
+        .cloned()
+        .collect();
+    let mut changes = Vec::new();
+    let mut rewritten = Vec::new();
+    for id in sets {
+        let Some(source) = package.asset(&id) else {
+            continue;
+        };
+        let mut set = EventSet::from_slice(&source.bytes)?;
+        let reasons = rewrite_names_lacking(&mut set.events, &holds_item, &holds_quest);
+        if !reasons.is_empty() {
+            changes.extend(reasons.into_iter().map(|reason| (id.to_string(), reason)));
+            rewritten.push(crate::asset::ValidatedAsset::new(asset(
+                id.as_str(),
+                set.events,
+            )?)?);
+        }
+    }
+    for asset in rewritten {
+        package.replace(asset)?;
+    }
+    Ok(changes)
+}
+
+/// MAP-552 "Names the package lacks" (Q-2067): a condition (`quest`, `item`, `fits`, and `not` of these) naming an
+/// item or quest the package does not hold converts to `never`; a `take_item` or `give_item` of such an item converts
+/// to `stop`; nothing else in the event changes. Returns one reason per change.
+fn rewrite_names_lacking(
+    events: &mut [Event],
+    holds_item: &dyn Fn(i64) -> bool,
+    holds_quest: &dyn Fn(i64) -> bool,
+) -> Vec<String> {
+    let lacks = |operation: &Fields, field: &str, holds: &dyn Fn(i64) -> bool| {
+        operation
+            .get(field)
+            .and_then(Value::as_integer)
+            .filter(|&id| !holds(id))
+    };
+    let mut reasons = Vec::new();
+    for event in events {
+        for condition in &mut event.conditions {
+            let missing = match condition.get("op").and_then(Value::as_str) {
+                Some("quest") => lacks(condition, "quest", holds_quest).map(|id| ("quest", id)),
+                Some("item" | "fits") => lacks(condition, "item", holds_item).map(|id| ("item", id)),
+                _ => None,
+            };
+            if let Some((kind, missing)) = missing {
+                reasons.push(format!(
+                    "MAP-552 (Q-2067): event {}: {kind} {missing} is not in the package; the condition never holds",
+                    event.id
+                ));
+                *condition = op("never", []);
+            }
+        }
+        for action in &mut event.actions {
+            let name = action
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if matches!(name.as_str(), "give_item" | "take_item")
+                && let Some(missing) = lacks(action, "item", holds_item)
+            {
+                reasons.push(format!(
+                    "MAP-552 (Q-2067): event {}: item {missing} of {name} is not in the package; the action stops \
+                     the run",
+                    event.id
+                ));
+                *action = op("stop", []);
+            }
+        }
+    }
+    reasons
 }
 
 pub(super) fn write_coupons(
@@ -404,12 +535,23 @@ E RUN_EXCHANGE 23";
         dialogue.portraits.insert(7, 42);
         let mut strings = BTreeMap::new();
         let mut warnings = Vec::new();
+        let mut verbs = VerbCounts::default();
         let events = convert(
             &script,
             Path::new("101.evt"),
             &dialogue,
             &mut strings,
+            &mut verbs,
             |warning| warnings.push(warning),
+        );
+        // SVD-146: the verbs without a row, counted; a known verb with arguments out of range is not among them.
+        assert_eq!(
+            verbs.never_conditions,
+            BTreeMap::from([("UNKNOWN".to_owned(), 1)])
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("RUN_EXCHANGE".to_owned(), 1)])
         );
         let asset = asset("events/1010.csevt", events).unwrap();
         let set = EventSet::from_slice(&asset.bytes).unwrap();
@@ -436,6 +578,55 @@ E RUN_EXCHANGE 23";
             warnings
                 .iter()
                 .any(|warning| warning.contains("event 1101: unsupported RUN_EXCHANGE 23"))
+        );
+    }
+
+    /// MAP-552 "Names the package lacks" (Q-2067): conditions naming an absent quest or item (`not` included) become
+    /// `never`, a `give_item` or `take_item` of an absent item becomes `stop`, and everything held, or naming nothing,
+    /// stays; each change is reported with its set and event.
+    #[test]
+    fn q_2067_names_the_package_lacks_never_hold_and_stop() {
+        let event = Event {
+            id: 7020,
+            conditions: vec![
+                op("quest", [("quest", 1.into()), ("status", vec!["done"].into())]),
+                op("quest", [("quest", 5.into()), ("status", vec!["done"].into())]),
+                op("item", [("item", 99.into()), ("min", 1.into())]),
+                op(
+                    "fits",
+                    [("item", 99.into()), ("count", 1.into()), ("not", true.into())],
+                ),
+                op("nation", [("in", vec![1].into())]),
+            ],
+            actions: vec![
+                op("give_item", [("item", 17.into()), ("count", 1.into())]),
+                op("take_item", [("item", 99.into()), ("count", 1.into())]),
+                op("give_money", [("amount", 5.into())]),
+            ],
+            otherwise: None,
+        };
+        let mut events = vec![event];
+        let reasons = rewrite_names_lacking(&mut events, &|id| id == 17, &|id| id == 1);
+        let ops = |list: &Vec<Fields>| -> Vec<String> {
+            list.iter()
+                .map(|operation| operation["op"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let event = &events[0];
+        assert_eq!(
+            ops(&event.conditions),
+            ["quest", "never", "never", "never", "nation"]
+        );
+        assert_eq!(event.conditions[0]["quest"].as_integer(), Some(1));
+        assert_eq!(ops(&event.actions), ["give_item", "stop", "give_money"]);
+        assert_eq!(reasons.len(), 4);
+        assert_eq!(
+            reasons[0],
+            "MAP-552 (Q-2067): event 7020: quest 5 is not in the package; the condition never holds"
+        );
+        assert_eq!(
+            reasons[3],
+            "MAP-552 (Q-2067): event 7020: item 99 of take_item is not in the package; the action stops the run"
         );
     }
 }

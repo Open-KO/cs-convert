@@ -25,7 +25,7 @@ use ko_formats::{
     server_export::{Cell, MapSource, MapSubstitution, Row, ServerExport, Table, map_file_name},
     server_maps::{
         Smd,
-        evt::{MAX_BYTES as MAX_EVT_BYTES, read_evt},
+        evt::{MAX_BYTES as MAX_EVT_BYTES, read_evt, read_quests_evt},
         smd::{MAX_BYTES as MAX_SMD_BYTES, read_smd},
     },
 };
@@ -186,8 +186,12 @@ pub struct ZonesReport {
     pub event_roots: BTreeMap<u16, Vec<u32>>,
     /// Map files (`.smd` or `.evt`) that failed to read or validate (SVD-116).
     pub failed_maps: Vec<MapFailure>,
-    /// Map files under `maps/` not named by any `ZONE_INFO` row (SVD-116).
+    /// Map files under `maps/` not named by any `ZONE_INFO` row (SVD-116); with a `quests/` folder, every `.evt` under
+    /// `maps/` and each `quests/` script whose stem is no `ZONE_INFO` zone number (SVD-146).
     pub unused_maps: Vec<PathBuf>,
+    /// SVD-146: each converted script's verbs MAP-552 has no row for, counted by verb, by the script's path.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unmapped_verbs: BTreeMap<String, events::VerbCounts>,
     /// SVD-145 (Q-1995): every zone's map and where it came from, in zone order; only with `--server-maps`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zone_maps: Vec<ZoneMapSource>,
@@ -543,7 +547,32 @@ pub(crate) fn convert(
 
     // The zone event scripts: the source's own, then (Q-1997) those taken with their maps from the other source,
     // which replace an own script of the same zone; that one is listed as unused and not converted.
-    let mut scripts: Vec<(&Path, PathBuf, Option<u16>)> = Vec::new();
+    // SVD-146: a `quests/` folder holds the zone scripts instead; the `.evt` files under `maps/` are then the AI
+    // server's room events, each unused, and a map taken from the other source brings no script.
+    let mut quest_paths = export.quests.clone();
+    quest_paths.sort_by_key(|p| ko_formats::paths::slash(p).to_ascii_lowercase());
+    // The last field: a `quests/` script, read by SVD-146's text rule (Q-2065).
+    let mut scripts: Vec<(&Path, PathBuf, Option<u16>, bool)> = Vec::new();
+    if !quest_paths.is_empty() {
+        report.unused_maps.extend(evt_paths.values().cloned());
+        evt_paths.clear();
+        taken_events.clear();
+    }
+    for rel_path in &quest_paths {
+        let lower = rel_path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let zone_no = lower
+            .strip_suffix(".evt")
+            .and_then(|stem| stem.parse::<u16>().ok())
+            .filter(|zone| all_zone_info_ids.contains(zone));
+        if zone_no.is_none() {
+            report.unused_maps.push(rel_path.clone());
+            continue;
+        }
+        scripts.push((rel_path, server_dir.join(rel_path), zone_no, true));
+    }
     for (lower, rel_path) in &evt_paths {
         let stem = lower.strip_suffix(".evt").unwrap_or(lower);
         let zone_no = stem.parse::<u16>().ok();
@@ -554,28 +583,41 @@ pub(crate) fn convert(
         if !zone_no.is_some_and(|zone| all_zone_info_ids.contains(&zone)) {
             report.unused_maps.push(rel_path.clone());
         }
-        scripts.push((rel_path, server_dir.join(rel_path), zone_no));
+        scripts.push((rel_path, server_dir.join(rel_path), zone_no, false));
     }
     if let Some(maps) = maps {
         for (&zone, &rel_path) in &taken_events {
-            scripts.push((rel_path, maps.other.root.join(rel_path), Some(zone)));
+            scripts.push((rel_path, maps.other.root.join(rel_path), Some(zone), false));
         }
     }
 
     // SVD-116 and MAP-552: rejected scripts still emit an empty set.
-    for (rel_path, path, zone_no) in scripts {
-        let converted = match read_bounded(&path, MAX_EVT_BYTES)
-            .and_then(|bytes| read_evt(&bytes).map_err(|err| err.to_string()))
-        {
+    for (rel_path, path, zone_no, quests) in scripts {
+        let converted = match read_bounded(&path, MAX_EVT_BYTES).and_then(|bytes| {
+            if quests {
+                read_quests_evt(&bytes)
+            } else {
+                read_evt(&bytes)
+            }
+            .map_err(|err| err.to_string())
+        }) {
             Ok(script) => {
                 report.evt_parsed += 1;
-                events::convert(&script, rel_path, dialogue, &mut strings, |reason| {
-                    report.warnings.push(ZoneWarning {
-                        cs_zone: zone_no.and_then(|zone| zones.resolve_converted(zone)),
-                        file: ko_formats::paths::slash(rel_path),
-                        reason,
+                let mut verbs = events::VerbCounts::default();
+                let converted =
+                    events::convert(&script, rel_path, dialogue, &mut strings, &mut verbs, |reason| {
+                        report.warnings.push(ZoneWarning {
+                            cs_zone: zone_no.and_then(|zone| zones.resolve_converted(zone)),
+                            file: ko_formats::paths::slash(rel_path),
+                            reason,
+                        });
                     });
-                })
+                if !verbs.is_empty() {
+                    report
+                        .unmapped_verbs
+                        .insert(ko_formats::paths::slash(rel_path), verbs);
+                }
+                converted
             }
             Err(reason) => {
                 report.evt_failed += 1;

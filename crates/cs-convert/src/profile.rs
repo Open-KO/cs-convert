@@ -950,6 +950,7 @@ mod tests {
                     manifest: Manifest::parse(manifest.as_bytes()).unwrap(),
                     tables: Default::default(),
                     maps: Vec::new(),
+                    quests: Vec::new(),
                     accepted_not_read: Default::default(),
                     backup: None,
                     findings: Vec::new(),

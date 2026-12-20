@@ -339,6 +339,9 @@ pub struct ServerExport {
     pub tables: BTreeMap<&'static str, Table>,
     /// Paths relative to the export folder.
     pub maps: Vec<PathBuf>,
+    /// SVD-146: the zone event scripts of a `quests/` folder, relative to the export folder; when there are any, they
+    /// are the zone scripts and the map folder's `.evt` files are not.
+    pub quests: Vec<PathBuf>,
     pub accepted_not_read: BTreeMap<&'static str, PathBuf>,
     pub findings: Vec<Finding>,
     /// SVD-144: the backup's inventory when the tables came from a database backup.
@@ -1048,16 +1051,24 @@ fn open_source(
     if !only_zone_info {
         validate::references(&mut tables, &mut findings);
     }
+    let mut found_maps = maps.found.into_inner();
+    // SVD-146: with its own `quests/` scripts, a source takes no script with a map from the other source.
+    if !files.quests.is_empty() {
+        for map in &mut found_maps {
+            map.events = None;
+        }
+    }
     Ok(Opened {
         export: ServerExport {
             manifest,
             tables,
             maps: files.maps,
+            quests: files.quests,
             accepted_not_read,
             findings,
             backup,
         },
-        found: maps.found.into_inner(),
+        found: found_maps,
     })
 }
 

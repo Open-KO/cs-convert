@@ -22,6 +22,18 @@ use crate::{
 const KIND: &str = "cursor_resources";
 pub(crate) const MISSING_PROGRAM: &str = "MAP-129: stock cursor program missing";
 
+/// MAP-129 (Q-2058): the stock texture-mode cursors that stand in when the program's cursor resources can't be read:
+/// the program group each takes the place of, its client file and the hot spot of that group in the stock program.
+const TEXTURE_CURSORS: [(u16, &str, [u16; 2]); 7] = [
+    (4, "ui/cursorka01.dxt", [0, 0]),
+    (5, "ui/cursorel01.dxt", [0, 0]),
+    (2, "ui/cursorka02.dxt", [0, 0]),
+    (3, "ui/cursorel02.dxt", [0, 0]),
+    (1, "ui/cursorattack.dxt", [3, 6]),
+    (7, "ui/cursorrepair01.dxt", [6, 17]),
+    (6, "ui/cursorrepair02.dxt", [7, 25]),
+];
+
 #[derive(Serialize)]
 struct CursorMap {
     shared: BTreeMap<&'static str, Entry>,
@@ -84,13 +96,30 @@ pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Pack
         && index.version() != crate::version::ClientVersion::Ko1534
         && index.lookup(CURSOR_PROGRAM).is_some()
     {
+        // MAP-129 (Q-2058): when none of the program's cursors could be read, the client's texture cursors,
+        // converted as its other UI textures, stand in for them with the hot spots of the groups they replace.
+        let mut stand_ins = 0;
+        if images.is_empty() {
+            for (group, file, hotspot) in TEXTURE_CURSORS {
+                if index.lookup(file).is_some() {
+                    let image = crate::asset::with_extension(file, "ktx2")?.to_string();
+                    images.insert(group, CursorImage { image, hotspot });
+                    stand_ins += 1;
+                }
+            }
+        }
+        let version = index.version();
+        let reason = if stand_ins == 0 {
+            format!("{failure}; the {version} client's cursors are not converted (CONV-062)")
+        } else {
+            format!(
+                "{failure}; the {version} client's {stand_ins} texture cursors stand in for them (Q-2058)"
+            )
+        };
         report.warnings.insert(crate::report::Warning {
             file: CURSOR_PROGRAM.to_owned(),
             class: crate::report::WarningClass::Absent,
-            reason: format!(
-                "{failure}; the {} client's cursors are not converted (CONV-062)",
-                index.version()
-            ),
+            reason,
         });
     } else if let Some(failure) = failure {
         report.fail(KIND, CURSOR_PROGRAM, ErrorStage::Read, failure);
@@ -198,6 +227,87 @@ mod tests {
     use super::*;
     use cs_formats::cursor::CursorState;
     use cs_profile::engine::cursors::{CursorEntry, CursorMap as EngineCursorMap};
+
+    /// MAP-129 (Q-2058): a ko1298 client whose program's cursor resources can't be read uses its texture cursors in
+    /// their place, with the hot spots of the groups they replace, under one warning; the engine's cursor map reads
+    /// the result. Without the textures the states keep the default shape.
+    #[test]
+    fn map_129_texture_cursors_stand_in_for_an_unreadable_program_q_2058() {
+        for with_textures in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(CURSOR_PROGRAM), b"MZ not a readable program").unwrap();
+            if with_textures {
+                std::fs::create_dir(root.path().join("UI")).unwrap();
+                for (_, file, _) in TEXTURE_CURSORS {
+                    let name = file.strip_prefix("ui/").unwrap().replace("cursor", "Cursor");
+                    std::fs::write(root.path().join("UI").join(name), b"texture").unwrap();
+                }
+            }
+            let mut index = ClientIndex::build(root.path()).unwrap();
+            index.set_version(crate::version::ClientVersion::Ko1298);
+            let mut report = Report::new(Default::default(), index.counts(), Default::default());
+            let mut package = Package::default();
+            write(&index, &mut report, &mut package).unwrap();
+
+            assert!(report.errors.is_empty());
+            let warnings: Vec<_> = report
+                .warnings
+                .iter()
+                .filter(|warning| warning.file == CURSOR_PROGRAM)
+                .collect();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(
+                warnings[0]
+                    .reason
+                    .contains("the ko1298 client's 7 texture cursors stand in for them (Q-2058)"),
+                with_textures,
+                "{}",
+                warnings[0].reason
+            );
+            let doc =
+                toml::from_slice(&package.asset(&CURSORS_FILE.parse().unwrap()).unwrap().bytes).unwrap();
+            let map = EngineCursorMap::from_document(&doc).unwrap();
+            let image = |nation, state| match map.entries().get(&(nation, state)) {
+                Some(CursorEntry::Image { image, .. }) => Some((image.asset.to_string(), image.hotspot)),
+                _ => None,
+            };
+            if with_textures {
+                assert_eq!(
+                    image(None, CursorState::Normal),
+                    Some(("ui/cursorka01.ktx2".to_owned(), [0, 0]))
+                );
+                assert_eq!(
+                    image(Some(2), CursorState::Normal),
+                    Some(("ui/cursorel01.ktx2".to_owned(), [0, 0]))
+                );
+                assert_eq!(
+                    image(Some(2), CursorState::Click),
+                    Some(("ui/cursorel02.ktx2".to_owned(), [0, 0]))
+                );
+                assert_eq!(
+                    image(None, CursorState::Attack),
+                    Some(("ui/cursorattack.ktx2".to_owned(), [3, 6]))
+                );
+                assert_eq!(
+                    image(None, CursorState::Repair),
+                    Some(("ui/cursorrepair01.ktx2".to_owned(), [6, 17]))
+                );
+                assert_eq!(
+                    image(None, CursorState::Repairing),
+                    Some(("ui/cursorrepair02.ktx2".to_owned(), [7, 25]))
+                );
+            } else {
+                assert_eq!(image(None, CursorState::Normal), None);
+            }
+            assert_eq!(image(None, CursorState::SkillTarget), None);
+            assert!(!map.entries().contains_key(&(None, CursorState::SkillPicked)));
+            // The textures are the UI conversion's; this step writes no cursor texture of its own.
+            assert_eq!(
+                package.ids().filter(|id| id.as_str().ends_with(".ktx2")).count(),
+                0
+            );
+        }
+    }
 
     #[test]
     fn t_kop_100_cursor_profile_and_partial_fallback() {

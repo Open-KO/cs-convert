@@ -17,12 +17,32 @@ pub struct Evt {
     pub events: Vec<EvtEvent>,
     /// Number of comment lines (starting with `;` or `/`).
     pub comment_count: usize,
+    /// SVD-146 (Q-2065): the lines of a `quests/` script whose text outside a `;` comment could not be read, in file
+    /// order. An `A` line is kept as an unreadable condition, an `E` line is dropped, and an `EVENT` line drops its
+    /// event to its `END`.
+    pub unreadable: Vec<EvtUnreadable>,
+}
+
+/// SVD-146 (Q-2065): one line of a `quests/` script whose text outside a `;` comment could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvtUnreadable {
+    /// 1-based line number.
+    pub line: usize,
+    /// The line's kind: `A`, `E` or `EVENT`.
+    pub kind: &'static str,
 }
 
 impl Evt {
     /// Parse and check one `.evt` script from raw bytes (CP949, SVD-101).
     pub fn from_slice(bytes: &[u8]) -> Result<Self, EvtError> {
         read_evt(bytes)
+    }
+
+    /// Parse and check one `quests/` script (SVD-146, Q-2065): UTF-8 when the file is valid UTF-8 (a leading byte-order
+    /// mark dropped), otherwise CP949; a line whose text outside a `;` comment cannot be read is recorded in
+    /// [`Evt::unreadable`] instead of failing the file.
+    pub fn from_quests_slice(bytes: &[u8]) -> Result<Self, EvtError> {
+        read_quests_evt(bytes)
     }
 
     /// Look up an event by number.
@@ -53,9 +73,11 @@ pub struct EvtStatement {
     pub verb: String,
     /// Whitespace-separated parameter tokens following the verb.
     ///
-    /// Per 51r §3.1 and §8, `;` is not a token separator: trailing comments separated
-    /// by spaces appear as extra tokens after a verb's fixed parameters.
+    /// A `;` ends the line's tokens wherever it stands (51k §2.3, Q-2065), so a trailing comment is never a token.
     pub args: Vec<String>,
+    /// SVD-146 (Q-2065): an `A` line of a `quests/` script whose text outside a comment could not be read; it has no
+    /// verb or arguments.
+    pub unreadable: bool,
 }
 
 impl EvtStatement {
@@ -206,6 +228,31 @@ fn stock_lines(bytes: &[u8]) -> Result<Vec<(usize, Vec<u8>)>, EvtError> {
 
 /// Parse and check a stock `.evt` script (51k §2.3, 51r §3.1 and §8, SVD-116).
 pub fn read_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
+    parse(bytes, Text::Cp949)
+}
+
+/// Parse and check a `quests/` script (SVD-146, Q-2065): see [`Evt::from_quests_slice`].
+pub fn read_quests_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if std::str::from_utf8(body).is_ok() {
+        parse(body, Text::Utf8)
+    } else {
+        parse(bytes, Text::Cp949Lines)
+    }
+}
+
+/// How a script's text is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Text {
+    /// CP949; a byte it rejects anywhere fails the file (SVD-101).
+    Cp949,
+    /// SVD-146 (Q-2065): UTF-8, the whole file valid; a U+FFFD outside a comment makes its line unreadable.
+    Utf8,
+    /// SVD-146 (Q-2065): CP949, where a byte it rejects outside a comment makes its line unreadable.
+    Cp949Lines,
+}
+
+fn parse(bytes: &[u8], text: Text) -> Result<Evt, EvtError> {
     if bytes.len() > MAX_BYTES {
         return Err(EvtError::InputTooLarge {
             len: bytes.len(),
@@ -216,20 +263,92 @@ pub fn read_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
     let mut seen_ids = BTreeSet::new();
     let mut current: Option<EvtEvent> = None;
     let mut comment_count = 0usize;
+    let mut unreadable = Vec::new();
+    // SVD-146 (Q-2065): an unreadable `EVENT` line drops its event to its `END`.
+    let mut skipping = false;
 
     for (line_no, raw_line) in stock_lines(bytes)? {
-        let line = decode_cp949(&raw_line).map_err(|_| EvtError::InvalidCp949)?;
-        let line: &str = &line;
         // 51k §2.3, 51r §3.1: a line whose first byte is `;` or `/` is a comment.
-        if matches!(line.as_bytes().first(), Some(b';' | b'/')) {
+        if matches!(raw_line.first(), Some(b';' | b'/')) {
+            if text == Text::Cp949 {
+                decode_cp949(&raw_line).map_err(|_| EvtError::InvalidCp949)?;
+            }
             comment_count += 1;
             continue;
         }
+        // 51k §2.3 (Q-2065): a `;` ends the line's tokens wherever it stands. A `;` byte is never part of a CP949 or
+        // UTF-8 multi-byte character.
+        let code = raw_line.split(|&byte| byte == b';').next().unwrap_or_default();
+        let (line, readable) = match text {
+            Text::Cp949 => {
+                decode_cp949(&raw_line).map_err(|_| EvtError::InvalidCp949)?;
+                let line = decode_cp949(code).map_err(|_| EvtError::InvalidCp949)?;
+                (line, true)
+            }
+            Text::Utf8 => {
+                let line = String::from_utf8_lossy(code);
+                let readable = !line.contains('\u{FFFD}');
+                (line, readable)
+            }
+            Text::Cp949Lines => match decode_cp949(code) {
+                Ok(line) => {
+                    let readable = !line.contains('\u{FFFD}');
+                    (line, readable)
+                }
+                Err(_) => (crate::text::decode_cp949_lossy(code), false),
+            },
+        };
+        let line: &str = &line;
         // 51r §3.1: split on spaces and tabs only.
         let mut tokens = line.split([' ', '\t']).filter(|token| !token.is_empty());
         let Some(kind) = tokens.next() else {
             continue;
         };
+        if skipping {
+            if kind == "END" {
+                skipping = false;
+            }
+            continue;
+        }
+        if !readable {
+            match kind {
+                "EVENT" => {
+                    unreadable.push(EvtUnreadable {
+                        line: line_no,
+                        kind: "EVENT",
+                    });
+                    if current.is_none() {
+                        skipping = true;
+                        continue;
+                    }
+                }
+                "A" => {
+                    unreadable.push(EvtUnreadable {
+                        line: line_no,
+                        kind: "A",
+                    });
+                    if let Some(event) = current.as_mut() {
+                        event.conditions.push(EvtStatement {
+                            line: line_no,
+                            verb: String::new(),
+                            args: Vec::new(),
+                            unreadable: true,
+                        });
+                        continue;
+                    }
+                }
+                "E" => {
+                    unreadable.push(EvtUnreadable {
+                        line: line_no,
+                        kind: "E",
+                    });
+                    if current.is_some() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
         match kind {
             "EVENT" => {
                 let id = tokens.next().map_or(0, parse_evt_int);
@@ -267,6 +386,7 @@ pub fn read_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
                     line: line_no,
                     verb,
                     args,
+                    unreadable: false,
                 });
             }
             "E" => {
@@ -282,6 +402,7 @@ pub fn read_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
                     line: line_no,
                     verb,
                     args,
+                    unreadable: false,
                 });
             }
             "END" => {
@@ -307,5 +428,6 @@ pub fn read_evt(bytes: &[u8]) -> Result<Evt, EvtError> {
     Ok(Evt {
         events,
         comment_count,
+        unreadable,
     })
 }

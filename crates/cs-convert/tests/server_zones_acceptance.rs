@@ -2352,6 +2352,178 @@ fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
     }));
 }
 
+/// SVD-146 (Q-2061): a `quests/` folder holds the zone scripts. Each `quests/<zone number>.evt` converts by MAP-552;
+/// the `.evt` files under `maps/` (the AI server's room events, in another format) are unused and not read; a map
+/// taken from the other source brings no script; a `quests/` file whose stem is no `ZONE_INFO` zone is unused. The
+/// report counts each script's verbs MAP-552 has no row for.
+#[test]
+fn svd_146_quests_folder_holds_the_zone_scripts_q_2061() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let script = |events: &[u32]| -> Vec<u8> {
+        events
+            .iter()
+            .flat_map(|id| format!("EVENT {id}\r\n  E RETURN\r\nEND\r\n").into_bytes())
+            .collect()
+    };
+
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,own.smd,400,400", "2,named.smd,400,400"],
+        &[],
+        &[],
+        &[
+            "1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+            "2,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[
+            ("own.smd", SyntheticSmd::new(n, unit).to_bytes()),
+            // A room event file of the AI server: not a script, and never read as one.
+            ("1.evt", vec![0xff, 0x00, 0x13]),
+        ],
+    );
+    fs::create_dir_all(dir.join("QUESTS")).unwrap();
+    fs::write(
+        dir.join("QUESTS/1.evt"),
+        "EVENT 7001\r\nA CHECK_LEVEL 1 10\r\nA CHECK_LEVEL 11 20\r\nA CHECK_NATION 1\r\nE SAY 1 2\r\nE RETURN\r\nEND\r\n\
+         EVENT 7002\r\nE RETURN\r\nEND\r\n",
+    )
+    .unwrap();
+    // Q-2065: UTF-8 with a byte-order mark; the replacement character after `;` is a comment, the one in the `A` line
+    // makes that line unreadable.
+    fs::write(
+        dir.join("QUESTS/2.evt"),
+        "\u{FEFF}EVENT 35001;\u{FFFD}\r\nA CHECK_NATION \u{FFFD}\r\nE RETURN\r\nEND\r\n",
+    )
+    .unwrap();
+    fs::write(dir.join("QUESTS/77.evt"), script(&[1])).unwrap();
+    fs::write(dir.join("QUESTS/notes.evt"), script(&[2])).unwrap();
+
+    let other_dir = temp.path().join("other");
+    fs::create_dir_all(other_dir.join("maps")).unwrap();
+    fs::write(
+        other_dir.join("export.toml"),
+        "format = 1\nencoding = \"utf-8\"\nnull = \"\"\nrow_order = \"database\"\n",
+    )
+    .unwrap();
+    write_csv(
+        &other_dir.join("ZONE_INFO.csv"),
+        "ZoneNo,strZoneName,InitX,InitZ",
+        &["2,named.smd,400,400"],
+    );
+    fs::write(
+        other_dir.join("maps/named.smd"),
+        SyntheticSmd::new(n, unit).to_bytes(),
+    )
+    .unwrap();
+    // Not taken with its map: the source's own `quests/2.evt` stays.
+    fs::write(other_dir.join("maps/2.evt"), script(&[20, 21, 22])).unwrap();
+
+    let numbering = ZoneNumbering::new([10, 20]);
+    let client_zones: BTreeMap<u16, ClientZoneData<'_>> = [10, 20]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                ClientZoneData {
+                    zone: &zone,
+                    terrain: &terrain,
+                },
+            )
+        })
+        .collect();
+    let other = OtherMaps::open(&other_dir).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let maps = maps.unwrap();
+    let kept = kept_template_keys(&export);
+    let out = convert_zones_with_maps_for_test(
+        &export,
+        &dir,
+        Some(&maps),
+        &numbering,
+        &client_zones,
+        &kept,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let r = &out.report;
+    assert_eq!(
+        serde_json::to_value(&r.zone_maps).unwrap(),
+        serde_json::json!([
+            { "stock_zone": 1, "map": "own.smd", "source": "own", "file": "maps/own.smd" },
+            { "stock_zone": 2, "map": "named.smd", "source": "other_by_name", "file": "maps/named.smd" },
+        ])
+    );
+    assert!(export.findings.iter().any(|finding| {
+        finding.reason == "SVD-145: map maps/named.smd taken from the other server source by name"
+    }));
+    assert_eq!(r.event_counts, BTreeMap::from([(1, 2), (2, 1)]));
+    assert_eq!((r.evt_parsed, r.evt_failed), (2, 0));
+    assert!(r.failed_maps.is_empty(), "{:?}", r.failed_maps);
+    assert_eq!(
+        r.unused_maps,
+        [
+            Path::new("maps/1.evt"),
+            Path::new("QUESTS/77.evt"),
+            Path::new("QUESTS/notes.evt")
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&r.unmapped_verbs).unwrap(),
+        serde_json::json!({
+            "QUESTS/1.evt": {
+                "never_conditions": { "CHECK_LEVEL": 2 },
+                "dropped_actions": { "SAY": 1 },
+            },
+        })
+    );
+    let sets: BTreeMap<&str, Vec<u32>> = out
+        .assets
+        .iter()
+        .filter(|asset| {
+            asset.id.as_str().starts_with("events/") && asset.id.as_str() != "events/global.csevt"
+        })
+        .map(|asset| {
+            let set = cs_formats::events::EventSet::from_slice(&asset.bytes).unwrap();
+            (
+                asset.id.as_str(),
+                set.events.iter().map(|event| event.id).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        BTreeMap::from([
+            ("events/10.csevt", vec![7001, 7002]),
+            ("events/20.csevt", vec![35001])
+        ])
+    );
+    assert_eq!(out.zone_servers[&10].events.as_deref(), Some("events/10.csevt"));
+    assert_eq!(out.zone_servers[&20].events.as_deref(), Some("events/20.csevt"));
+    // Q-2065: the unreadable condition never holds, and is reported with its file and line.
+    let set = out
+        .assets
+        .iter()
+        .find(|asset| asset.id.as_str() == "events/20.csevt")
+        .map(|asset| cs_formats::events::EventSet::from_slice(&asset.bytes).unwrap())
+        .unwrap();
+    assert_eq!(set.events[0].conditions[0]["op"].as_str(), Some("never"));
+    assert!(
+        r.warnings.iter().any(|warning| warning.file == "QUESTS/2.evt"
+            && warning.reason
+                == "QUESTS/2.evt:2: unreadable text outside a comment on an A line; the condition never holds"),
+        "{:?}",
+        r.warnings
+    );
+}
+
 /// MAP-255 (Q-2014, Q-2015): the first `id_index` is the number of NPCs the stock monster program makes from the map
 /// object records of every `ZONE_INFO` row: kinds 1, 2 and 3 with an index above 0, counted once for each row naming
 /// the map (zones 21 and 22 share one), the map of an unconverted zone (23) included, and nothing from an unused map.

@@ -42,7 +42,48 @@ pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
             format!("before body {EXTRAS_BEFORE}").into(),
         );
     }
+    if !worn_counts_declared()? {
+        waiting.insert(
+            "iwn.area_kinds.count_offset".into(),
+            "\"none\" on the inventory's worn rows (areas 0 and 2)".into(),
+        );
+    }
     Ok(waiting)
+}
+
+/// IWN-002 (Q-2059): the inventory's worn areas, whose cells draw no count; stock draws counts on bag cells only.
+const WORN_AREAS: [i64; 2] = [0, 2];
+
+/// `area_kinds` with `count_offset = "none"` on the inventory's worn rows (MAP-403, Q-2059).
+fn without_worn_counts(rows: &Value) -> FormatResult<Value> {
+    let mut rows = rows.clone();
+    let mut worn = 0;
+    for row in rows.as_array_mut().ok_or("iwn.area_kinds is not a list")? {
+        if row.get("window").and_then(Value::as_str) == Some("inventory")
+            && row
+                .get("area")
+                .and_then(Value::as_integer)
+                .is_some_and(|area| WORN_AREAS.contains(&area))
+            && let Some(row) = row.as_table_mut()
+        {
+            row.insert("count_offset".into(), "none".into());
+            worn += 1;
+        }
+    }
+    if worn == 0 {
+        return Err("iwn.area_kinds has no worn inventory row".into());
+    }
+    Ok(rows)
+}
+
+/// Q-2059: whether the pinned engine's `area_kinds` take `count_offset = "none"`.
+fn worn_counts_declared() -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry("iwn.area_kinds") else {
+        return Ok(false);
+    };
+    let rows = values()?.remove("iwn.area_kinds").ok_or("no iwn.area_kinds")?;
+    Ok(entry.ty.from_toml(&without_worn_counts(&rows)?).is_ok())
 }
 
 /// IWN-088 (Q-2021): the stock seal window confirms in a box of its own, over the window, drawn from nation 2's
@@ -134,6 +175,11 @@ pub(super) fn write(
         && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
     {
         add_tooltip_extras(lines)?;
+    }
+    if worn_counts_declared()?
+        && let Some(rows) = values.get_mut("iwn.area_kinds")
+    {
+        *rows = without_worn_counts(rows)?;
     }
     for (key, value) in values {
         if let Some(entry) = schema.entry(&key) {
@@ -1276,6 +1322,47 @@ mod tests {
         let declared = seal_confirm_declared().unwrap();
         assert_eq!(
             waiting().unwrap().contains_key("iwn.services.ko_seal.confirm_at"),
+            !declared
+        );
+    }
+
+    // Q-2059 (IWN-002, MAP-403): the inventory's worn rows (areas 0 and 2) get `count_offset = "none"` and the bag
+    // rows keep their counts; the pinned engine takes it exactly when the report does not hold it.
+    #[test]
+    fn q_2059_worn_cells_draw_no_count() {
+        let rows = values().unwrap().remove("iwn.area_kinds").unwrap();
+        let without = without_worn_counts(&rows).unwrap();
+        let offsets: Vec<_> = without
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["window"].as_str() == Some("inventory"))
+            .map(|row| {
+                (
+                    row["kind"].as_integer().unwrap(),
+                    row.get("area").and_then(Value::as_integer),
+                    row.get("count_offset").cloned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            offsets,
+            [
+                (1, Some(0), Some(Value::from("none"))),
+                (2, Some(1), None),
+                (17, Some(0), Some(Value::from("none"))),
+                (17, Some(2), Some(Value::from("none"))),
+                (18, Some(3), Some(Value::from(28))),
+            ]
+        );
+        for (before, after) in rows.as_array().unwrap().iter().zip(without.as_array().unwrap()) {
+            if before["window"].as_str() != Some("inventory") {
+                assert_eq!(before, after);
+            }
+        }
+        let declared = worn_counts_declared().unwrap();
+        assert_eq!(
+            waiting().unwrap().contains_key("iwn.area_kinds.count_offset"),
             !declared
         );
     }

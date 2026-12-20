@@ -35,6 +35,8 @@ my-export/
   maps/
     <map>.smd           the server's map files
     <zone>.evt          the server's zone event scripts
+  quests/               optional: the zone event scripts, for a server that keeps them apart from its maps
+    <zone>.evt
 ```
 
 - `export.toml` is required.
@@ -43,7 +45,8 @@ my-export/
   refused.
 - The folder may hold only `export.toml`, the CSV files of the tables in [Tables](#tables) and of the tables in
   [Tables that are accepted but not read](#tables-that-are-accepted-but-not-read), and `.smd` and `.evt` files
-  directly in `maps/`. Any other file, including a file in a subfolder of `maps/`, is refused.
+  directly in `maps/`, and `.evt` files directly in `quests/`. Any other file, including a file in a subfolder of
+  `maps/`, is refused.
 - Every file must be a regular file of at most 1 GiB. Symbolic links are refused.
 - `cs-convert` only reads the folder. Keep the output folder, the choices file and the rates file outside it.
 
@@ -179,12 +182,49 @@ The checks, at the level the converter reads these files:
 | File | Checks |
 | --- | --- |
 | `.smd` | At most 64 MiB. The grid size is at least 1 and the grid unit is a positive number; the map's width and length equal (grid size − 1) × grid unit. Counts fit the remaining bytes, numbers are finite, collision faces point at existing vertices, warp names and texts end with a NUL byte, and no bytes follow the warp list. Text is CP949. |
-| `.evt` | At most 16 MiB, CP949 text, lines of at most 4096 bytes. Lines starting with `;` or `/` are comments. Each `EVENT <number>` starts an event that `END` closes, with `A` (condition) and `E` (action) lines between them. An `EVENT` inside an open event, a repeated event number, or an `A`, `E` or `END` line outside an event fails the file. |
+| `.evt` | At most 16 MiB, CP949 text, lines of at most 4096 bytes. Lines starting with `;` or `/` are comments, and a `;` anywhere else starts a comment that runs to the end of the line, with or without a space before it (`EVENT 7742;note` is event 7742). Each `EVENT <number>` starts an event that `END` closes, with `A` (condition) and `E` (action) lines between them. An `EVENT` inside an open event, a repeated event number, or an `A`, `E` or `END` line outside an event fails the file. |
 
 A map file that fails is listed in the report under `server.zones.failed_maps` with its reason, for example
 `SMD check failed: 12 trailing bytes at offset 4096` or `EVT check failed: line 7: duplicate EVENT number 3`.
 The zones that use a failed `.smd` are not converted, and their spawns and events are skipped. A failed `.evt`
 gives its zone no events. The run goes on in both cases.
+
+### Event scripts kept apart from the maps (`quests/`)
+
+Some servers of the 1.298 era keep the game server's zone event scripts in a folder of their own (`QUESTS`), and the
+`.evt` files in their map folder are the AI server's room events, in another format. Give such a server's scripts in
+a `quests/` folder beside `maps/`, in an export or a backup folder alike: `quests/21.evt` for zone 21. Only files
+directly in `quests/` with the extension `.evt` (in any letter case) are accepted.
+
+A `quests/` script that is valid UTF-8 (with or without a byte-order mark) is read as UTF-8, since some sources keep
+their scripts so; any other is read as CP949, as `maps/` scripts are. Text that can't be read (an invalid byte, or the
+replacement character U+FFFD) is ignored inside a comment. Outside one it makes its line unreadable, which doesn't
+fail the file: an `A` line becomes a condition that never holds, an `E` line is left out, and an `EVENT` line leaves
+out its whole event up to its `END`. Each such line is a warning with its file and line.
+
+When `quests/` holds a script:
+
+- each `quests/<zone>.evt` is that zone's event script, checked and converted as a `maps/` script would be;
+- the `.evt` files in `maps/` are not read; each is listed in the report as unused;
+- a script whose name is not a zone number in `ZONE_INFO` is listed as unused and not converted;
+- a map taken from another server source (`--server-maps`, below) brings no script: the server's own `quests/`
+  scripts stay, since they name its own NPCs and quests.
+
+Without `quests/`, the scripts come from `maps/` as before.
+
+For every converted script, wherever it comes from, the report counts the condition and action verbs the converter has
+no rule for, by verb, under `server.zones.unmapped_verbs`, keyed by the script's path:
+
+```json
+{ "quests/21.evt": { "never_conditions": { "CHECK_LEVEL": 12 }, "dropped_actions": { "SAY": 3 } } }
+```
+
+A condition counted there never holds; an action counted there is left out. Each one is also a warning with its line.
+
+A script may name an item or a quest that the converted package doesn't hold, when the server's tables are smaller
+than its scripts. Such a condition (holding an item, having room for it, or a quest's state) never holds, and giving or
+taking such an item ends the event's run there, as a failed action does on the stock server. Each one is a warning on
+its event set, with the event and the missing id; nothing else in the event changes.
 
 ### Maps from another server source (`--server-maps`)
 
@@ -206,7 +246,8 @@ A map taken from the other folder is checked and converted like an own map: it b
 (`zones/<map>.cswalk`, named after the taken file), and its warps, objects and events apply. A zone that takes a map
 also takes the other folder's zone event script for the same zone number (`<zone>.evt`), when it has one, since event
 areas go with their map; it replaces a script of that zone in the server source's own folder, which is then listed as
-unused. A zone that keeps its own map, or has none, takes no script from the other folder. Each map taken, with its
+unused. A zone that keeps its own map, or has none, takes no script from the other folder, and when the server
+source has a `quests/` folder no zone takes one. Each map taken, with its
 script, is a warning on its `ZONE_INFO` row. A spawn in a zone whose map was taken, whose area holds no walkable tile
 of that map (for example a spawn placed for another version's map, or outside the map), is dropped and listed under
 `server.zones.skipped_spawns`. The other folder's own findings and unused files are not reported.
@@ -234,6 +275,8 @@ my-export/
   game.bak              the full backup of your server's game database
   maps/
     <map>.smd           the server's map files, as above
+    <zone>.evt
+  quests/               optional, as above
     <zone>.evt
   export.toml           optional
 ```

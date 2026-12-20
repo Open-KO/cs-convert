@@ -16,6 +16,28 @@
   and level settings (how the experience bar counts, the level cap) now reach the client as well as the server.
   Before, only the server had them, so the client used the engine's defaults.
 
+- **1.298: the command bar, the character frame's tabs and more of the status page.** Every command-bar button now
+  has its stock action: "Command" opens the command list, "Map" the minimap, "Trade" trades, attack toggles auto
+  attack and camera changes the view. Walk and run show by the current gait, invite only when an invitation is
+  possible, and disband as the party button, as in the 1.298 client. The character frame's Character, Quest and
+  Friend tabs are bound, and the status page shows HP, MP, weight and race, with the main-statistic labels by class.
+- **1.298: the client's own cursors.** The 1.298 program's cursors can't be read from the file, so the client's
+  texture cursors are used in their place, with the stock hot spots.
+- **Worn slots draw no item count.** The inventory's worn slots are written to show no count, as stock draws counts
+  on bag cells only; in the 1.298 layout a worn slot and a bag cell share a count text.
+- **Event scripts kept apart from the maps.** A server folder may now hold a `quests/` folder of zone event scripts
+  (`quests/21.evt` for zone 21), as servers of the 1.298 era keep them. When it does, those are the zone scripts, and
+  the `.evt` files under `maps/` are listed as unused instead of being read as scripts. For every script, the report
+  now counts the condition and action verbs the converter has no rule for, by verb.
+- **`quests/` scripts may be UTF-8.** A `quests/` script that is valid UTF-8 is read as UTF-8, as the OpenKO server
+  keeps its scripts; others are read as CP949. A line with unreadable text outside a comment no longer fails the
+  whole script: that line alone is left out (a condition on it never holds) and reported.
+- **A `;` always starts a comment in event scripts.** Text after a `;` is no longer read as further values, even with
+  no space before it, so `EVENT 7742;note` is event 7742.
+- **Scripts naming missing items or quests still pack.** When a server's scripts name items or quests its tables
+  don't have, as the 1.298 OpenKO scripts do, the converter now writes those conditions as never holding and those
+  item gifts and takes as ending the run, each reported. Before, such a package was refused when packed.
+
 ## 0.1.14
 
 - **Engine 0.1.14.** `cs-convert` is built against the Crescent Siege engine 0.1.14; pack and serve its packages with

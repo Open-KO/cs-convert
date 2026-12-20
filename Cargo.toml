@@ -15,15 +15,15 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 # The Crescent Siege engine, at the commit this converter is built against.
-cs-engine = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-pack = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-platform = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-render = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-world = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-script = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-tool-shell = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-ui = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
-cs-viewer = { git = "https://github.com/crescentsiege/crescentsiege", rev = "41e3c1788f9d12e92e7585476bb3be3600ef4e43" }
+cs-engine = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-formats = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-pack = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-pack-core = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-profile = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-platform = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-render = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-world = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-script = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-tool-shell = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-ui = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }
+cs-viewer = { git = "https://github.com/crescentsiege/crescentsiege", rev = "5448ae79acff87ef87ceab8874507a290db252b2" }

@@ -1247,6 +1247,10 @@ fn status_formats(entries: &mut BTreeMap<String, String>, report: &mut Report) {
             "ko.status.stat_points".to_owned(),
             "{stat.free_stat_points}".to_owned(), // MAP-408 (Q-1330)
         ),
+        // MAP-408 (Q-2057): the 1.298 page's lines; the weight has no spaces, as the 1.298 client draws it.
+        ("ko.status.hp".to_owned(), "{hp} / {hp_max}".to_owned()),
+        ("ko.status.mp".to_owned(), "{mp} / {mp_max}".to_owned()),
+        ("ko.status.weight".to_owned(), "{weight}/{capacity}".to_owned()),
     ];
     for stat in STATUS_STATS {
         formats.push((
@@ -1654,6 +1658,7 @@ mod tests {
                     manifest: Default::default(),
                     tables: Default::default(),
                     maps: Vec::new(),
+                    quests: Vec::new(),
                     accepted_not_read: Default::default(),
                     backup: None,
                     findings: Vec::new(),

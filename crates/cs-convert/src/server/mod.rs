@@ -543,6 +543,9 @@ pub(crate) fn convert(
             .collect::<Result<_, _>>()?,
     )?;
     quests::add_events(package, quest_events)?;
+    for (set, reason) in events::drop_names_the_package_lacks(package)? {
+        report.find(Severity::Warning, std::path::Path::new(&set), 0, None, reason);
+    }
     c7::write(
         &numbering,
         output.zone_servers.contains_key(&610).then_some(610),
@@ -784,6 +787,7 @@ mod tests {
                     manifest: Default::default(),
                     tables: Default::default(),
                     maps: Vec::new(),
+                    quests: Vec::new(),
                     accepted_not_read: accepted
                         .iter()
                         .map(|&name| (name, PathBuf::from(format!("{name}.csv"))))

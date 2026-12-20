@@ -289,6 +289,7 @@ mod tests {
                 manifest: Default::default(),
                 tables: BTreeMap::new(),
                 maps: Vec::new(),
+                quests: Vec::new(),
                 accepted_not_read: Default::default(),
                 backup: None,
                 findings: Vec::new(),

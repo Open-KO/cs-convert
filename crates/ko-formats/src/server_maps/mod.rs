@@ -3,7 +3,10 @@
 pub mod evt;
 pub mod smd;
 
-pub use evt::{Evt, EvtCheckError, EvtError, EvtEvent, EvtStatement, parse_evt_int, read_evt};
+pub use evt::{
+    Evt, EvtCheckError, EvtError, EvtEvent, EvtStatement, EvtUnreadable, parse_evt_int, read_evt,
+    read_quests_evt,
+};
 pub use smd::{
     CollisionCell, CollisionMesh, MapObject, RespawnArea, Smd, SmdCheckError, SmdError, SubCells, Warp,
     check_smd, read_smd,

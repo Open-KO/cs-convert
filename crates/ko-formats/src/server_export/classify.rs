@@ -25,6 +25,8 @@ pub(super) struct Files {
     pub manifest: Option<PathBuf>,
     pub tables: BTreeMap<&'static str, PathBuf>,
     pub maps: Vec<PathBuf>,
+    /// SVD-146: the zone event scripts kept apart from the maps (`quests/<zone number>.evt`).
+    pub quests: Vec<PathBuf>,
     pub unread: BTreeMap<&'static str, PathBuf>,
     /// SVD-140: database backups (`.bak` files at the top of the folder), sorted.
     pub backups: Vec<PathBuf>,
@@ -93,6 +95,11 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
             .is_some_and(|file| !file.contains('/') && (file.ends_with(".SMD") || file.ends_with(".EVT")))
         {
             files.maps.push(path);
+        } else if name
+            .strip_prefix("QUESTS/")
+            .is_some_and(|file| !file.contains('/') && file.ends_with(".EVT"))
+        {
+            files.quests.push(path);
         } else if let Some(table) = name.strip_suffix(".CSV") {
             if let Some(schema) = TABLES.iter().find(|schema| schema.name == table) {
                 files.tables.insert(schema.name, path);
