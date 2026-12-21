@@ -73,6 +73,11 @@ impl Bytes {
     }
 
     fn grid(&mut self, extra: bool) {
+        self.grid_listing(extra, &[0, 1]);
+    }
+
+    /// The grid with its one cell listing the given objects.
+    fn grid_listing(&mut self, extra: bool, listed: &[u16]) {
         self.float(&[16.0, 16.0]);
         self.words(&[1]);
         self.float(&[0.0, 2.0, 0.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0]);
@@ -80,8 +85,9 @@ impl Bytes {
         if extra {
             self.zeros(2);
         } else {
-            self.words(&[2]);
-            self.0.extend([0, 0, 1, 0]);
+            self.words(&[listed.len() as i32]);
+            self.0
+                .extend(listed.iter().flat_map(|object| object.to_le_bytes()));
         }
         self.words(&[1, 0, 1, 2]);
         self.zeros(15 * 4);
@@ -112,6 +118,11 @@ pub fn placement(layout: Layout) -> Vec<u8> {
 }
 
 pub fn placement_with_event_kind(layout: Layout, event_kind: i32) -> Vec<u8> {
+    placement_listing(layout, event_kind, &[0, 1])
+}
+
+/// A placement whose grid lists only the given objects of its two: an object no cell lists has no home cell.
+pub fn placement_listing(layout: Layout, event_kind: i32, listed: &[u16]) -> Vec<u8> {
     let mut f = Bytes::default();
     if layout == Layout::Current {
         f.check(0);
@@ -120,7 +131,7 @@ pub fn placement_with_event_kind(layout: Layout, event_kind: i32) -> Vec<u8> {
         f.words(&[1]);
         f.string("sample");
     }
-    f.grid(false);
+    f.grid_listing(false, listed);
     f.words(&[2]);
     f.object(15, event_kind);
     if layout == Layout::Current {
@@ -423,6 +434,19 @@ pub fn conversion_terrain() -> Vec<u8> {
     f.words(&[-1]);
     f.check(2);
     f.words(&[-1]);
+    f.0
+}
+
+/// `conversion_terrain` as the 1.097 client ships it: 51c §2.6's old layout's version 1 body without its header.
+pub fn headerless_terrain() -> Vec<u8> {
+    const SIDE: i32 = 33;
+    let mut f = Bytes::default();
+    f.words(&[SIDE]);
+    for _ in 0..SIDE * SIDE {
+        f.words(&[0, (1023 << 11) | (1023 << 21)]);
+    }
+    f.zeros(4 * 4 * 8 + SIDE as usize * SIDE as usize + 260);
+    f.zeros(16);
     f.0
 }
 

@@ -42,6 +42,8 @@ pub(super) struct Objects {
     pub assets: Vec<ValidatedAsset>,
     pub material_fallbacks: usize,
     pub scale_fallbacks: usize,
+    /// Placed objects in no cell of the grid, left out (Q-2127).
+    pub homeless: usize,
 }
 
 pub(super) fn convert(
@@ -56,7 +58,13 @@ pub(super) fn convert(
     let mut seen = BTreeMap::new();
     let mut material_fallbacks = 0;
     let mut scale_fallbacks = 0;
+    let mut homeless = 0;
     for (index, stock) in placement.data.objects.iter().enumerate() {
+        // 51d §3.5 (Q-2127): the stock client never draws an object in no cell of its grid, so it is left out.
+        let Some(home_cell) = homes.get(index).copied().flatten() else {
+            homeless += 1;
+            continue;
+        };
         let transform = &stock.shape.transform;
         let animated = transform.position_track.is_some()
             || transform.rotation_track.is_some()
@@ -124,11 +132,6 @@ pub(super) fn convert(
         }
 
         let p = &stock.shape.placement;
-        let home_cell = homes
-            .get(index)
-            .copied()
-            .flatten()
-            .ok_or("placed object has no home cell")?;
         let (position, rotation, scale) = if on_root {
             ([0.0; 3], IDENTITY, [1.0; 3])
         } else {
@@ -163,6 +166,7 @@ pub(super) fn convert(
         assets,
         material_fallbacks,
         scale_fallbacks,
+        homeless,
     })
 }
 

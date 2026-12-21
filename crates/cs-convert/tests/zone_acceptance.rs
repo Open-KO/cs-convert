@@ -28,6 +28,13 @@ fn conv_002_inspects_all_51d_inputs() {
             "/objects/1/shape/placement/event_id",
             json!(16),
         ),
+        // 1.097's placement: the legacy layout without its marker and name (four, four and six bytes).
+        (
+            "c.opd",
+            fixture::placement(Layout::Legacy)[14..].to_vec(),
+            "/objects/1/shape/placement/event_id",
+            json!(16),
+        ),
         (
             "a.opdext",
             fixture::extra(Layout::Current),

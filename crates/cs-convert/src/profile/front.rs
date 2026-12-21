@@ -84,8 +84,13 @@ impl Sources {
             // The normal registry pass reports errors in the UI resource table.
             if let Ok(table) = read_source(index, UI_TABLE, UiTable::read) {
                 for row in table.rows {
+                    // MAP-198A (Q-2131): when the client ships no 1534 create or select layout (MAP-198's 122 and
+                    // 121), its separate older ones (24 and 25) are the windows it draws, and are kept.
+                    let ships = |column| row.path(column).and_then(|path| index.lookup(path)).is_some();
+                    let older = !ships(121) || !ships(122);
                     for path in [24, 25, 104, 111]
                         .into_iter()
+                        .filter(|column| !(older && matches!(column, 24 | 25)))
                         .filter_map(|column| row.path(column))
                     {
                         if let Some(file) = index.lookup(path) {
@@ -135,7 +140,7 @@ impl Sources {
 }
 
 /// The front end's windows (MAP-198): its screens, the loading screens (KOP-078) and the splash's window.
-fn windows() -> FormatResult<BTreeSet<String>> {
+pub(crate) fn windows() -> FormatResult<BTreeSet<String>> {
     let screens: Table = toml::from_str(include_str!("front/screens.toml"))?;
     let splash: Table = toml::from_str(include_str!("front/splash.toml"))?;
     let splash = splash.get("window").and_then(Value::as_str).unwrap_or("splash");
@@ -199,9 +204,6 @@ pub(crate) fn write(
     report: &mut Report,
     package: &mut Package,
 ) -> FormatResult<()> {
-    if context.reference::<TextTable>(TEXTS).is_none() {
-        return Err("MAP-197: missing stock text table".into());
-    }
     let zones: ZoneRows = toml::from_slice(&required(package, "tables/zones.toml")?.bytes)?;
     let mut assets = Vec::new();
     for ext in ["n3camera", "n3light"] {
@@ -232,18 +234,16 @@ pub(crate) fn write(
     };
     table_mut(&mut values, "loading")?.insert("version_value".into(), Value::String(version));
     version_values(&mut values, context.index.version())?;
-    values.insert(
-        "music".into(),
-        Value::String(sound(context.index, package, MUSIC, AssetKind::Music)?),
-    );
+    if let Some(music) = optional_sound(context.index, package, report, MUSIC, AssetKind::Music)? {
+        values.insert("music".into(), Value::String(music));
+    }
     assets.push(profile_asset(FRONT_FILE, &values)?);
     report.unused_files.remove(SERVER_INI);
 
     let mut splash: Table = toml::from_str(include_str!("front/splash.toml"))?;
-    splash.insert(
-        "sound".into(),
-        Value::String(sound(context.index, package, SPLASH_SOUND, AssetKind::Sound)?),
-    );
+    if let Some(sound) = optional_sound(context.index, package, report, SPLASH_SOUND, AssetKind::Sound)? {
+        splash.insert("sound".into(), Value::String(sound));
+    }
     // CONV-062 (Q-1840): a client of another version without a splash group has that group left out.
     if context.index.version() != crate::version::ClientVersion::Ko1534 {
         splash_groups_off(&mut splash, package, report, context.index.version())?;
@@ -313,7 +313,10 @@ pub(crate) fn write(
             present
         });
         screen_roles_mapped(&mut screens, report, context.index.version())?;
+        let older = older_windows(package)?;
+        older_roles_mapped(&mut screens, &older, package, report)?;
         screen_roles_off(&mut screens, package, report, context.index.version())?;
+        older_required(&screens, &older)?;
     }
     check_controls(&screens, &splash, package, report)?;
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
@@ -411,6 +414,26 @@ fn version_value(value: i32) -> String {
     format!("{sign}{}.{:03}", magnitude / 1000, magnitude % 1000)
 }
 
+/// Q-2121 (MAP-172): a front-end sound the client does not ship is left out, with no stand-in: the front end is
+/// silent there, and the report warns once. A sound the client ships must convert.
+fn optional_sound(
+    index: &ClientIndex,
+    package: &Package,
+    report: &mut Report,
+    file: &str,
+    kind: AssetKind,
+) -> FormatResult<Option<String>> {
+    if index.lookup(file).is_none() {
+        report.warnings.insert(Warning {
+            file: file.to_owned(),
+            class: WarningClass::Absent,
+            reason: format!("MAP-172 (Q-2121): the client has no {file}; the front end plays nothing there"),
+        });
+        return Ok(None);
+    }
+    sound(index, package, file, kind).map(Some)
+}
+
 fn sound(index: &ClientIndex, package: &Package, file: &str, kind: AssetKind) -> FormatResult<String> {
     let sound = MappedSound::new(index, file)?;
     let asset = package
@@ -450,6 +473,35 @@ fn read_source<T, E: std::fmt::Display>(
 ) -> FormatResult<T> {
     let input = index.open(path)?;
     read(input).map_err(|error| format!("{path}: {error}").into())
+}
+
+/// CONV-073 (Q-2104): a front-end look over a base package whose registry holds the look's front-end windows: the
+/// look version's front-end entries written for its layouts, as `write` writes them for a client of that version.
+/// Its screen roles mapped and turned off, its splash groups left out, and its login values (GST-052, GST-059).
+/// Every window stays in the registry, so no screen or loading variant is left out.
+pub(crate) fn apply_look(
+    package: &mut Package,
+    report: &mut Report,
+    version: crate::version::ClientVersion,
+) -> FormatResult<()> {
+    let read = |package: &Package, id: &str| -> FormatResult<Table> {
+        Ok(toml::from_slice(&required(package, id)?.bytes)?)
+    };
+    let mut values = read(package, FRONT_FILE)?;
+    version_values(&mut values, version)?;
+    package.replace(profile_asset(FRONT_FILE, &values)?)?;
+    let mut splash = read(package, SPLASH_FILE)?;
+    splash_groups_off(&mut splash, package, report, version)?;
+    package.replace(profile_asset(SPLASH_FILE, &splash)?)?;
+    let mut screens = read(package, SCREENS_FILE)?;
+    screen_roles_mapped(&mut screens, report, version)?;
+    let older = older_windows(package)?;
+    older_roles_mapped(&mut screens, &older, package, report)?;
+    screen_roles_off(&mut screens, package, report, version)?;
+    older_required(&screens, &older)?;
+    check_controls(&screens, &splash, package, report)?;
+    package.replace(profile_asset(SCREENS_FILE, &screens)?)?;
+    Ok(())
 }
 
 fn profile_asset(id: &str, doc: &Table) -> FormatResult<ValidatedAsset> {
@@ -498,12 +550,28 @@ fn check_controls(
             );
         }
     }
-    for (id, layout) in layouts("splash", &registry, package)? {
-        for group in splash
-            .get("groups")
-            .and_then(Value::as_array)
-            .ok_or("missing splash groups")?
-        {
+    check_splash(splash, &registry, package, report)
+}
+
+/// MAP-199: each splash group is a child of the splash window's layout. A splash with no groups, as a client without
+/// a splash window gets (MAP-198A, GST-030), has no layout to check.
+fn check_splash(
+    splash: &Table,
+    registry: &registry::WindowRegistry,
+    package: &Package,
+    report: &mut Report,
+) -> FormatResult<()> {
+    let groups = splash
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or("missing splash groups")?;
+    let splash_layouts = if groups.is_empty() {
+        Vec::new()
+    } else {
+        layouts("splash", registry, package)?
+    };
+    for (id, layout) in splash_layouts {
+        for group in groups {
             let name = group
                 .get("id")
                 .and_then(Value::as_str)
@@ -544,6 +612,95 @@ fn screen_roles_mapped(
                 .entry(window.to_owned())
                 .or_default()
                 .insert(role.to_owned(), path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// MAP-198A (Q-2129, Q-2131): the front-end windows drawn from their older layouts (`version::OLDER_FRONT_STEMS`).
+fn older_windows(package: &Package) -> FormatResult<BTreeSet<&'static str>> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    let mut older = BTreeSet::new();
+    for (window, stems) in crate::version::OLDER_FRONT_STEMS {
+        let ids: Vec<&str> = match registry.get(window).and_then(|entry| entry.layout.as_ref()) {
+            Some(registry::WindowLayout::Shared(id)) => vec![id.as_str()],
+            Some(registry::WindowLayout::ByNation(ids)) => ids.values().map(String::as_str).collect(),
+            None => continue,
+        };
+        let is_older = |id: &str| {
+            let file = id.rsplit('/').next().unwrap_or(id);
+            let stem = file.strip_suffix(".cslayout").unwrap_or(file);
+            stems.iter().any(|older| {
+                stem == *older
+                    || stem
+                        .strip_prefix(older)
+                        .is_some_and(|tail| tail.starts_with('_') && !tail.starts_with("_intro"))
+            })
+        };
+        if !ids.is_empty() && ids.iter().all(|id| is_older(id)) {
+            older.insert(window);
+        }
+    }
+    Ok(older)
+}
+
+/// MAP-198A (Q-2129, Q-2132): an older window's roles take its own controls by meaning (`version::OLDER_FRONT_ROLES`),
+/// listed in the report's `versions` section as CONV-062's mapped roles are.
+fn older_roles_mapped(
+    screens: &mut Table,
+    older: &BTreeSet<&'static str>,
+    package: &Package,
+    report: &mut Report,
+) -> FormatResult<()> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    for &(window, role, paths) in crate::version::OLDER_FRONT_ROLES {
+        if !older.contains(window) {
+            continue;
+        }
+        let Some(controls) = screens.get_mut(window).and_then(Value::as_table_mut) else {
+            continue;
+        };
+        let layouts = layouts(window, &registry, package)?;
+        let has = |path: &str| {
+            expand_path(window, path).iter().any(|path| {
+                layouts
+                    .iter()
+                    .any(|(_, layout)| layout.root.find_path(path.split('/')).is_some())
+            })
+        };
+        // A role none of whose paths the window has keeps its 1534 path, turned off and reported below.
+        let Some(&path) = paths.iter().find(|path| has(path)) else {
+            continue;
+        };
+        controls.insert(role.to_owned(), Value::from(path));
+        if let Some(versions) = report.versions.as_mut() {
+            versions
+                .screen_roles_mapped
+                .entry(window.to_owned())
+                .or_default()
+                .insert(role.to_owned(), path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// MAP-198A (Q-2129): an older screen left without a binding it cannot run without is an error naming it.
+fn older_required(screens: &Table, older: &BTreeSet<&'static str>) -> FormatResult<()> {
+    // GST-104A: with `select_or_create` a click in the start region starts, so the select window needs no `start`.
+    let select_or_create = cs_profile::engine::profile_schema()?
+        .entry("front.select.select_or_create")
+        .is_some();
+    for (window, role) in crate::version::OLDER_FRONT_REQUIRED {
+        if !older.contains(window) || (select_or_create && (window, role) == ("character_select", "start")) {
+            continue;
+        }
+        let bound = screens
+            .get(window)
+            .and_then(|controls| controls.get(role))
+            .and_then(Value::as_str)
+            .is_some_and(|path| !path.is_empty());
+        if !bound {
+            return Err(format!("MAP-198A: the older {window} window has no control for {role}").into());
         }
     }
     Ok(())
@@ -634,17 +791,36 @@ fn splash_groups_off(
         .and_then(Value::as_str)
         .unwrap_or("splash")
         .to_owned();
+    let Some(Value::Array(groups)) = splash.get("groups").cloned() else {
+        return Ok(());
+    };
+    // MAP-198A (Q-2129): with no splash window the splash has no groups, which is no splash (GST-030).
     if registry
         .get(&window)
         .and_then(|entry| entry.layout.as_ref())
         .is_none()
     {
+        report.warnings.insert(Warning {
+            file: SPLASH_FILE.to_owned(),
+            class: WarningClass::Absent,
+            reason: format!(
+                "MAP-198A: the {version} client has no {window} window; the splash has no groups and is not shown \
+                 (GST-030)"
+            ),
+        });
+        if let Some(versions) = report.versions.as_mut() {
+            versions.splash_groups_off.extend(
+                groups
+                    .iter()
+                    .filter_map(|group| group.get("id").and_then(Value::as_str))
+                    .map(str::to_owned),
+            );
+        }
+        splash.remove("sound_fade_group");
+        splash.insert("groups".into(), Value::Array(Vec::new()));
         return Ok(());
     }
     let layouts = layouts(&window, &registry, package)?;
-    let Some(Value::Array(groups)) = splash.get("groups").cloned() else {
-        return Ok(());
-    };
     let fade = splash
         .get("sound_fade_group")
         .and_then(Value::as_integer)
@@ -846,6 +1022,9 @@ pub(crate) const NAME_TEXTS: [(&str, u32); 9] = [
     ("ko.front.race.13", 3604),
 ];
 
+/// Q-2120: the one report line for a client with no stock text table under any tail.
+pub(crate) const NO_TEXT_TABLE: &str = "MAP-197, MAP-499A (Q-2120): the client has no stock text table under any tail; every text it binds is empty";
+
 pub(crate) fn write_texts(
     texts: Option<&TextTable>,
     entries: &mut BTreeMap<String, String>,
@@ -854,8 +1033,20 @@ pub(crate) fn write_texts(
     entries.extend(toml::from_str::<BTreeMap<String, String>>(include_str!(
         "../../profile-source/strings/en/ko.front.toml"
     ))?);
+    // Q-2120: with no stock text table under any tail (1.097), every text the front end binds is written empty, with
+    // no placeholder check, and one line names the missing table (MAP-499A's too).
     let Some(texts) = texts else {
-        return Err("MAP-197: missing stock text table".into());
+        report.warnings.insert(Warning {
+            file: TEXTS.to_owned(),
+            class: WarningClass::Absent,
+            reason: NO_TEXT_TABLE.to_owned(),
+        });
+        let ids: Vec<u32> = text_ids().collect();
+        for id in &ids {
+            entries.insert(format!("ko.text.{id}"), String::new());
+        }
+        report.count_references("front.texts", 0, ids.len());
+        return Ok(());
     };
     let mut args = BTreeMap::<u32, &[&str]>::new();
     let messages: Table = toml::from_str(include_str!("front/messages.toml"))?;
@@ -1144,6 +1335,9 @@ mod tests {
             screen_roles_waiting: BTreeMap::new(),
             screen_roles_off: BTreeMap::new(),
             splash_groups_off: BTreeSet::new(),
+            select_scenes_absent: BTreeSet::new(),
+            look: None,
+            select_rigs_absent: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),
             formats: BTreeMap::new(),
             later: None,
@@ -1247,6 +1441,141 @@ mod tests {
             ])
             .unwrap();
         package
+    }
+
+    /// MAP-198A (Q-2129, Q-2131, Q-2132): windows drawn from their older layouts take their own controls by meaning,
+    /// each role the first candidate path the window has (a nested nation window here, as 1.264's); a role with no
+    /// counterpart is turned off and reported; an older select window without `start` is the error MAP-198A names.
+    /// A window whose layout is not an older one (`co_nation_select`, 1534's) keeps its roles.
+    #[test]
+    fn map_198a_older_windows_map_their_roles_by_meaning() {
+        use crate::asset::Asset;
+
+        let node = |kind: &str, id: &str, children: &str| {
+            format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
+        };
+        let layout = |id: &str, children: &[String]| {
+            let bytes = format!(
+                "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, 0, \
+                 1024, 768], children = [{}] }}\n",
+                children.join(", ")
+            );
+            ValidatedAsset::new(Asset {
+                id: id.parse().unwrap(),
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: bytes.into_bytes(),
+            })
+            .unwrap()
+        };
+        let nations = [
+            node(
+                "window",
+                "nation_karus",
+                &[
+                    node("button", "btn_karus_selection", ""),
+                    node("static", "text_karus_notice", ""),
+                ]
+                .join(", "),
+            ),
+            node("window", "nation_elmo", &node("button", "btn_elmo_selection", "")),
+        ];
+        let select: Vec<_> = ["bt_delete", "bt_exit", "bt_left", "bt_right"]
+            .map(|id| node("button", id, ""))
+            .into_iter()
+            .chain([node("static", "text00", "")])
+            .collect();
+        let registry = "[nation_select]\nlayout = \"ui_us/co_nationselect_us.cslayout\"\n\
+                        [character_select]\nlayout = { 1 = \"ui_us/ka_characterselect_us.cslayout\", 2 = \
+                        \"ui_us/el_characterselect_us.cslayout\" }\n[login]\nlayout = \"ui_us/co_login_intro_sub_us.cslayout\"\n";
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: registry::ASSET_ID.parse().unwrap(),
+                    kind: AssetKind::Profile,
+                    role: Role::Client,
+                    bytes: registry.as_bytes().to_vec(),
+                })
+                .unwrap(),
+                layout("ui_us/co_nationselect_us.cslayout", &nations),
+                layout("ui_us/ka_characterselect_us.cslayout", &select),
+                layout("ui_us/el_characterselect_us.cslayout", &select),
+                layout("ui_us/co_login_intro_sub_us.cslayout", &[]),
+            ])
+            .unwrap();
+        let older = older_windows(&package).unwrap();
+        assert_eq!(older, BTreeSet::from(["character_select", "nation_select"]));
+
+        let source: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let mut screens: Table = ["nation_select", "character_select", "login"]
+            .into_iter()
+            .map(|window| (window.to_owned(), source[window].clone()))
+            .collect();
+        let version = crate::version::ClientVersion::Ko1264;
+        let mut report = version_report(version);
+        older_roles_mapped(&mut screens, &older, &package, &mut report).unwrap();
+        let nation = screens["nation_select"].as_table().unwrap();
+        assert_eq!(
+            nation["nation_button.1"].as_str(),
+            Some("nation_karus/btn_karus_selection")
+        );
+        assert_eq!(
+            nation["nation_button.2"].as_str(),
+            Some("nation_elmo/btn_elmo_selection")
+        );
+        assert_eq!(
+            nation["nation_text.1"].as_str(),
+            Some("nation_karus/text_karus_notice")
+        );
+        let chosen = screens["character_select"].as_table().unwrap();
+        assert_eq!(chosen["delete"].as_str(), Some("bt_delete"));
+        assert_eq!(chosen["name"].as_str(), Some("text00"));
+        // A login that is not the older window keeps its 1534 paths.
+        assert_eq!(screens["login"], source["login"]);
+        let mapped = &report.versions.as_ref().unwrap().screen_roles_mapped;
+        assert_eq!(
+            mapped["nation_select"]["nation_button.1"],
+            "nation_karus/btn_karus_selection"
+        );
+
+        screen_roles_off(&mut screens, &package, &mut report, version).unwrap();
+        let off = &report.versions.as_ref().unwrap().screen_roles_off;
+        assert!(off["nation_select"].contains("back"));
+        assert!(off["nation_select"].contains("nation_text.2"));
+        assert!(off["character_select"].contains("start"));
+        assert!(!off["character_select"].contains("delete"));
+        // GST-104A (Q-2134): the pinned engine's `select_or_create` makes the select window's `start` optional, so
+        // the older select window, which has none, is not an error.
+        assert!(
+            cs_profile::engine::profile_schema()
+                .unwrap()
+                .entry("front.select.select_or_create")
+                .is_some()
+        );
+        older_required(&screens, &older).unwrap();
+
+        // With no splash window the splash has no groups and no fade group (GST-030), each group reported.
+        let mut splash: Table = toml::from_str(include_str!("front/splash.toml")).unwrap();
+        let ids: BTreeSet<String> = splash["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["id"].as_str().unwrap().to_owned())
+            .collect();
+        splash_groups_off(&mut splash, &package, &mut report, version).unwrap();
+        assert!(splash["groups"].as_array().unwrap().is_empty());
+        // The emptied splash needs no splash layout when the controls are checked.
+        let registry = registry::read(&required(&package, registry::ASSET_ID).unwrap().bytes).unwrap();
+        check_splash(&splash, &registry, &package, &mut report).unwrap();
+        assert!(splash.get("sound_fade_group").is_none());
+        assert_eq!(report.versions.as_ref().unwrap().splash_groups_off, ids);
+        assert!(report.warnings.iter().any(|warning| {
+            warning.file == SPLASH_FILE
+                && warning
+                    .reason
+                    .contains("has no splash window; the splash has no groups")
+        }));
     }
 
     /// A report for a client read as `version`, with the `versions` section the pipeline gives it.
@@ -1445,6 +1774,66 @@ mod tests {
         );
         crate::profile::assert_values(&profile, r#""front.login.centre_panels" = true"#);
         assert!(crate::profile::is_written(&profile, "front.login.centre_panels"));
+    }
+
+    #[test]
+    fn map_197_no_text_table_writes_every_text_empty_q_2120() {
+        let mut entries = BTreeMap::new();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        write_texts(None, &mut entries, &mut report).unwrap();
+        assert_eq!(
+            entries
+                .get(&format!("ko.text.{LOGOUT_COUNTDOWN}"))
+                .map(String::as_str),
+            Some("")
+        );
+        assert!(text_ids().all(|id| {
+            entries
+                .get(&format!("ko.text.{id}"))
+                .is_some_and(String::is_empty)
+        }));
+        let reasons: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(reasons, [NO_TEXT_TABLE]);
+    }
+
+    #[test]
+    fn map_172_a_front_sound_the_client_lacks_is_left_out_q_2121() {
+        let client = crate::test_support::Client::new();
+        let index = client.index();
+        let package = Package::default();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        assert_eq!(
+            optional_sound(&index, &package, &mut report, MUSIC, AssetKind::Music).unwrap(),
+            None
+        );
+        assert_eq!(
+            optional_sound(&index, &package, &mut report, SPLASH_SOUND, AssetKind::Sound).unwrap(),
+            None
+        );
+        let warned: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.file.as_str())
+            .collect();
+        assert_eq!(warned, [SPLASH_SOUND, MUSIC]);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| warning.class == WarningClass::Absent)
+        );
+        // A sound the client ships still has to convert.
+        client.file("Snd/Intro_Sound.mp3", b"not converted");
+        let index = client.index();
+        let error = optional_sound(&index, &package, &mut report, MUSIC, AssetKind::Music).unwrap_err();
+        assert!(
+            error.to_string().contains("MAP-172: missing converted"),
+            "{error}"
+        );
     }
 
     #[test]

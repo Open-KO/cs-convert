@@ -89,7 +89,9 @@ pub enum OptionValue {
 /// Why a `convert` option is not a recipe option, when a recipe gives it elsewhere.
 fn given_elsewhere(name: &str) -> Option<&'static str> {
     match name {
-        "client" | "server" => Some("the recipe's [[source]] and [layers] give it"),
+        "client" | "server" | "front-end-client" | "hud-client" => {
+            Some("the recipe's [[source]] and [layers] give it")
+        }
         "out" => Some("the recipe's [output] dir gives it"),
         "only" => Some("a build converts everything the recipe chooses"),
         _ => None,
@@ -427,6 +429,21 @@ impl Recipe {
             "--out".into(),
             self.output.dir.clone().into(),
         ];
+        // CONV-072: a look's source supplies the layers it is chosen for.
+        if let Some((look, layers)) = self
+            .layers
+            .look()
+            .map_err(|choice| RecipeError(choice.to_string()))?
+        {
+            let look = source(look);
+            for layer in layers {
+                let option = match layer {
+                    Layer::FrontEnd => "--front-end-client",
+                    _ => "--hud-client",
+                };
+                args.extend([option.into(), look.path.clone().into()]);
+            }
+        }
         if let Some(server) = self.layers.server().map(source) {
             if server.path.is_file() {
                 return error(format!(
@@ -731,6 +748,12 @@ ko-continuance = "stock"
             .unwrap_err()
             .0;
         assert!(error.contains("not yet supported"), "{error}");
+        // CONV-072: the HUD from another client source is the look, a build option.
+        let look = parse(&mixed.replacen("hud = \"client\"", "hud = \"other\"", 1)).unwrap();
+        let args = look.convert_args().unwrap();
+        let hud = args.iter().position(|arg| arg == "--hud-client").unwrap();
+        assert!(std::path::Path::new(&args[hud + 1]).ends_with("o"), "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "--front-end-client"), "{args:?}");
         let error = parse(&GOOD.replacen("zones = \"client\"\n", "", 1))
             .unwrap_err()
             .0;

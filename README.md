@@ -419,6 +419,8 @@ has the details.
 | --- | --- | --- |
 | 1534 | `ko1534` | Fully, with its server data. |
 | 1.298 US | `ko1298` | The client: its models, textures, sounds, interface, texts and front end, under the same rules as 1534. With its server's database backup and `Map` folder: rows whose large text values are stored as text trees are left out and reported. |
+| 1.264 US | `ko1264` | Recognised; its tables are read in the 1534 layouts for now, so those with other layouts are reported as errors. |
+| 1.097 | `ko1097` | Recognised; as for 1.264, and its terrain and some layouts are not yet read. |
 
 `cs-convert` tells the version from the client's own files and records it in the report's `versions` section. A
 client's own build number, the `Files` value under `[Version]` in its `Server.ini`, is shown beside the version as
@@ -428,14 +430,33 @@ data. A 1.298 client converts into the same `ko1534.base` package; where 1.298 l
 column, a window, the petal weather), that part is left out and the report says so. Its damaged file
 `fx/ice_target1_1.fxb` is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
 version was assumed and lists the formats it found. A later client's packs are read in place; its version 7 textures
-and the tables in its later table container are reported as found and not decoded. To read a client as another version than its files show, give `--client-version ko1298` or
-`--client-version ko1534`; the report warns when the files disagree. The details, table by table, are in
+and the tables in its later table container are reported as found and not decoded. To read a client as another version than its files show, give `--client-version` with one of
+the version names above; the report warns when the files disagree. The details, table by table, are in
 [docs/versions/ko1298.md](https://github.com/Open-KO/cs-convert/blob/main/docs/versions/ko1298.md).
 
 Tables that hold displayed text carry a language tail in their file names: `_us` in the 1534 client
 (`Data\Texts_us.tbl`), other tails or none in other clients. A client is read with its own tail, taken from its
 `UIs` table: `_us` if it has one, else its only tail, else `_en`, then no tail, then the first by name. The report's
 `client_tail` and the studio's sources name the tail used; `--client-tail` reads another.
+
+### A 1.298 look over a 1534 client
+
+`--front-end-client` and `--hud-client` take a second client folder whose windows the package draws: the look of
+the login and selection screens, and of the HUD and every other window. Only a 1.298 client over a 1534 client is
+offered for now, and one folder for both when both are given. The 1534 client's zones, items, effects, texts and
+version stay the package's:
+
+```text
+cs-convert convert --client ~/ko1534 --hud-client ~/ko1298 --front-end-client ~/ko1298 --out ~/my-realm
+```
+
+The second client converts alone first, then its windows replace the first client's of the same name: their layouts
+and images, under `ko1298/` where its files differ from the first client's of the same name. A window only the
+first client has keeps its own. The look's version then decides what those windows show, as it does in a 1.298
+package: a control the 1.298 window lacks is turned off. The cursors follow the HUD. The report's `versions.look`
+names the version each part took, and its `look` section lists each window with its source, the files put under
+`ko1298/` and the first client's layouts no window draws any more. A second client the converter does not
+recognise is refused.
 
 ## Build from a recipe
 
@@ -485,11 +506,14 @@ ko-neutral-town = true
   (`client` or `server`) and its `path`. A server source is the export folder, or the folder holding your database
   backup and its `maps` folder.
 - **`[layers]`:** `front_end`, `hud`, `zones`, `items`, `effects` and `strings` name the client source, and must
-  all name the same one; `server` names the server source and may be left out for a client-only conversion.
+  all name the same one, except that `front_end` and `hud` may name a second client source, a
+  [1.298 look](#a-1298-look-over-a-1534-client); `server` names the server source and may be left out for a
+  client-only conversion.
 - **`[output]`:** `dir` is the folder `--out` takes. `realm` and `channel` name the release `build --pack` makes
   (see below). `package` may be left out; if given, it must be the package the build writes, `ko1534.base@` and the
   version of `cs-convert`.
-- **`[options]`:** any `convert` option except `client`, `server`, `out` and `only`, named without the leading
+- **`[options]`:** any `convert` option except `client`, `server`, `front-end-client`, `hud-client`, `out` and
+  `only`, named without the leading
   `--`, with the values `convert` takes: `true` or `false` for an option that takes no value, such as
   `strict = true`; one value for an option that takes one, such as `jobs = 4` or `server-programs = "programs"`; and
   a list for an option you can give more than once, such as `ko-preview-npcs = [10, 20]`. The options that need
@@ -586,7 +610,8 @@ name; hold the pointer over it to see the whole text.
 
 For now:
 
-- A build takes one client folder: every client part of the game must name the same client source.
+- A build takes one client folder for every client part of the game but the front end and the HUD, which may take
+  a 1.298 client over a 1534 one ([a 1.298 look](#a-1298-look-over-a-1534-client)).
 - An effect preview plays no sound and has no timeline or speed controls.
 - The window needs a desktop session. On Linux the folder and file dialog is the desktop portal's
   (`xdg-desktop-portal`); without one, type the paths instead.
@@ -885,8 +910,10 @@ cs-convert convert --client <folder> --out <folder> [options]
 | `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
 | `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
-| `--client-version ko1298\|ko1534` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
+| `--client-version ko1534\|ko1298\|ko1264\|ko1097` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
 | `--client-tail <tail>` | Read the client's tables that hold displayed text with this language tail (such as `_en`, or `none` for no tail) instead of the client's own ([which versions convert](#which-client-versions-convert)). |
+| `--front-end-client <folder>` | Draw the login and selection screens from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
+| `--hud-client <folder>` | Draw the HUD and every other window from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
 | `--server-version ko1298\|ko1534` | With `--server`: read the server data as this version. Only the 1534 server data is read for now; another value is reported as a warning. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |
 | `--server-rates <file>` | With `--server`: your realm's experience rates, a TOML file kept outside the export folder ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#the-rates-file---server-rates)). Each value replaces that monster's or NPC's experience. An error in the file stops the run with exit code 2. |

@@ -30,6 +30,10 @@ pub enum ClientVersion {
     Ko1534,
     /// The 1.298 US client.
     Ko1298,
+    /// The 1.264 US client.
+    Ko1264,
+    /// The 1.097 client.
+    Ko1097,
 }
 
 impl ClientVersion {
@@ -37,6 +41,8 @@ impl ClientVersion {
         match self {
             Self::Ko1534 => "ko1534",
             Self::Ko1298 => "ko1298",
+            Self::Ko1264 => "ko1264",
+            Self::Ko1097 => "ko1097",
         }
     }
 
@@ -44,7 +50,14 @@ impl ClientVersion {
         match version {
             Version::Ko1534 => Some(Self::Ko1534),
             Version::Ko1298 => Some(Self::Ko1298),
-            Version::Unknown => None,
+            Version::Ko1264 => Some(Self::Ko1264),
+            Version::Ko1097 => Some(Self::Ko1097),
+            Version::Ko1705
+            | Version::Ko1861
+            | Version::Ko2145
+            | Version::Ko2613
+            | Version::UskoSteam
+            | Version::Unknown => None,
         }
     }
 
@@ -53,6 +66,8 @@ impl ClientVersion {
         match self {
             Self::Ko1534 => &[],
             Self::Ko1298 => KO1298_TABLES,
+            Self::Ko1264 => KO1264_TABLES,
+            Self::Ko1097 => KO1097_TABLES,
         }
     }
 
@@ -61,6 +76,8 @@ impl ClientVersion {
         let defects: &[(&str, &str)] = match self {
             Self::Ko1534 => &[],
             Self::Ko1298 => KO1298_DEFECTS,
+            Self::Ko1264 => KO1264_DEFECTS,
+            Self::Ko1097 => KO1097_DEFECTS,
         };
         defects
             .iter()
@@ -94,6 +111,8 @@ pub(crate) struct VersionTable {
     /// CONV-070: integer columns 1534 lacks that the spec names (51g §1.5.1, 51b §5.6), each by name and the version's
     /// column: settled from its type and position, kept beside the 1534 layout, not left out.
     pub(crate) named: &'static [(&'static str, usize)],
+    /// Q-2114: what the version's key is multiplied by to give the 1534 key (1: the same key).
+    pub(crate) key_times: u32,
 }
 
 /// How a version's table becomes the 1534 layout.
@@ -151,6 +170,10 @@ impl VersionTable {
                 }
             }
         }
+        // Q-2114: a version keyed by another number takes its key times the factor.
+        if self.key_times != 1 {
+            fill[0] = Fill::Times(0, self.key_times);
+        }
         let derived = self.derived.iter().map(|(to, _)| *to).collect();
         let absent = (0..target.len())
             .filter(|index| fill[*index] == Fill::Zero)
@@ -164,7 +187,9 @@ impl VersionTable {
             .filter(|index| {
                 !fill
                     .iter()
-                    .any(|fill| matches!(fill, Fill::Column(from) | Fill::Convert(from) if from == index))
+                    .any(|fill| {
+                        matches!(fill, Fill::Column(from) | Fill::Convert(from) | Fill::Times(from, _) if from == index)
+                    })
                     && !self.named.iter().any(|(_, column)| column == index)
             })
             .collect();
@@ -201,19 +226,58 @@ fn column(code: u32) -> Result<Column, String> {
     })
 }
 
+/// 51g §2.9: no clan-point price (5) and no cloak class (6).
+const KO1298_CLOAK: VersionTable = VersionTable {
+    file: "data/cloak.tbl",
+    layout: "u32 s u32 u32 u8",
+    target: None,
+    same: 0..5,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+/// 51g §2.23: no portrait (2) and no sound (3).
+const KO1298_QUEST_TALK: VersionTable = VersionTable {
+    file: "data/quest_talk_us.tbl",
+    layout: "u32 s",
+    target: None,
+    same: 0..2,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+/// 51g §2.13: no allowed nation (28).
+const KO1298_SKILL_MAGIC_6: VersionTable = VersionTable {
+    file: "data/skill_magic_6.tbl",
+    layout: "u32 s s 17×i32 u8 u32 u32 u32 u32 u8 u32 u32",
+    target: Some("u32 s s 17×i32 u8 u32 u32 u32 u32 u8 u32 u32 i32"),
+    same: 0..28,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+/// 51g §2.12: no pet auto-use flag (30) and no skill level (31); the icon number (32) is the skill ID (0).
+const KO1298_SKILL_MAGIC_MAIN: VersionTable = VersionTable {
+    file: "data/skill_magic_main_us.tbl",
+    layout: "u32 3×s 15×i32 u32 u32 i32 i32 f32 f32 i32 u32 u32 i32 i32",
+    target: None,
+    same: 0..30,
+    moved: &[],
+    derived: &[(32, 0)],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
 /// CONV-061: the 1.298 layouts (`docs/versions/ko1298.md` gives the evidence for each). Column numbers are from 0.
 const KO1298_TABLES: &[VersionTable] = &[
-    // 51g §2.9: no clan-point price (5) and no cloak class (6).
-    VersionTable {
-        file: "data/cloak.tbl",
-        layout: "u32 s u32 u32 u8",
-        target: None,
-        same: 0..5,
-        moved: &[],
-        derived: &[],
-        shifted: &[],
-        named: &[],
-    },
+    KO1298_CLOAK,
     // 51g §2.6: no national-point price (37) and no fixed shop slot (38).
     VersionTable {
         file: "data/item_org_us.tbl",
@@ -224,40 +288,11 @@ const KO1298_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[],
         named: &[],
+        key_times: 1,
     },
-    // 51g §2.23: no portrait (2) and no sound (3).
-    VersionTable {
-        file: "data/quest_talk_us.tbl",
-        layout: "u32 s",
-        target: None,
-        same: 0..2,
-        moved: &[],
-        derived: &[],
-        shifted: &[],
-        named: &[],
-    },
-    // 51g §2.13: no allowed nation (28).
-    VersionTable {
-        file: "data/skill_magic_6.tbl",
-        layout: "u32 s s 17×i32 u8 u32 u32 u32 u32 u8 u32 u32",
-        target: Some("u32 s s 17×i32 u8 u32 u32 u32 u32 u8 u32 u32 i32"),
-        same: 0..28,
-        moved: &[],
-        derived: &[],
-        shifted: &[],
-        named: &[],
-    },
-    // 51g §2.12: no pet auto-use flag (30) and no skill level (31); the icon number (32) is the skill ID (0).
-    VersionTable {
-        file: "data/skill_magic_main_us.tbl",
-        layout: "u32 3×s 15×i32 u32 u32 i32 i32 f32 f32 i32 u32 u32 i32 i32",
-        target: None,
-        same: 0..30,
-        moved: &[],
-        derived: &[(32, 0)],
-        shifted: &[],
-        named: &[],
-    },
+    KO1298_QUEST_TALK,
+    KO1298_SKILL_MAGIC_6,
+    KO1298_SKILL_MAGIC_MAIN,
     // 51g §2.4: windows 0–143 as in 1534, the last column is 1534's 153; the rest are absent.
     VersionTable {
         file: "data/uis_us.tbl",
@@ -268,6 +303,7 @@ const KO1298_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[],
         named: &[],
+        key_times: 1,
     },
     // 51g §2.5: no monster preload list (24).
     VersionTable {
@@ -279,7 +315,241 @@ const KO1298_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[],
         named: &[],
+        key_times: 1,
     },
+];
+
+/// 1534's columns 0–3: no column 4 (1.264, 1.097).
+const KO1264_FX: VersionTable = VersionTable {
+    file: "data/fx.tbl",
+    layout: "u32 s s i32",
+    target: None,
+    same: 0..4,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// CONV-061: the 1.264 layouts (`docs/versions/ko1264.md` gives the evidence for each). Each was settled from the
+/// table's column types and by aligning its columns with 1.298's or 1534's on rows both clients hold. Column numbers
+/// are from 0.
+const KO1264_TABLES: &[VersionTable] = &[
+    KO1298_CLOAK,
+    // 1.298's columns 0–35: no 1.298 column 36 (1534's 36) and, as 1.298, no 37 or 38.
+    VersionTable {
+        file: "data/item_org_us.tbl",
+        layout: "u32 u8 s s u32 u8 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 i8 8×u8",
+        target: None,
+        same: 0..36,
+        moved: &[],
+        derived: &[],
+        shifted: &[],
+        named: &[],
+        key_times: 1,
+    },
+    KO1264_FX,
+    KO1298_QUEST_TALK,
+    KO1298_SKILL_MAGIC_6,
+    // 1534's columns, column 5 a u8 (0 in every row) where 1534 has an i32.
+    VersionTable {
+        file: "data/skill_magic_9.tbl",
+        layout: "u32 s s 7×u8 i32 3×u8",
+        target: Some("u32 s s u8 u8 i32 4×u8 i32 3×u8"),
+        same: 0..14,
+        moved: &[],
+        derived: &[],
+        shifted: &[],
+        named: &[],
+        key_times: 1,
+    },
+    KO1298_SKILL_MAGIC_MAIN,
+    // 1.298's windows 0–130; the rest are absent.
+    VersionTable {
+        file: "data/uis_us.tbl",
+        layout: "u32 130×s",
+        target: None,
+        same: 0..131,
+        moved: &[],
+        derived: &[],
+        shifted: &[],
+        named: &[],
+        key_times: 1,
+    },
+    // 1.298's columns without the extended collision file (1534's 6); as 1.298, no monster preload list (24).
+    VersionTable {
+        file: "data/zones.tbl",
+        layout: "u32 7×s i32 i32 s s i32 s f32 s 4×u32 s i32 s",
+        target: None,
+        same: 0..6,
+        moved: &[],
+        derived: &[],
+        shifted: &[(7..24, 6)],
+        named: &[],
+        key_times: 1,
+    },
+];
+
+/// CONV-061: the 1.097 layouts (`docs/versions/ko1097.md` gives the evidence for each). Each was settled from the
+/// table's column types and by aligning its columns with 1.264's on rows both clients hold; a column that aligns
+/// with none is left out, never guessed. The keys are the `_us` names the index gives 1.097's untailed tables.
+/// Column numbers are from 0.
+const KO1097_TABLES: &[VersionTable] = &[
+    // 1534's 0–1; 1.097's 2–3 are 1534's 3–4 and its 4–49 1534's 7–52; 2, 5 and 6 absent.
+    VersionTable {
+        file: "data/item_ext_{0..23}_us.tbl",
+        layout: "u32 s s u32 u8 13×i16 9×u8 13×i16 u32 u32 8×i16",
+        target: Some("u32 s u32 s 3×u32 u8 13×i16 9×u8 13×i16 2×u32 8×i16"),
+        same: 0..2,
+        moved: &[],
+        derived: &[],
+        shifted: &[(3..5, 2), (7..53, 4)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's 0–3; 1.097's 4–18 are 1534's 6–20, 20–24 its 22–26 and 25–32 its 28–35; 1.097's 19 aligns with no column (left out).
+    VersionTable {
+        file: "data/item_org_us.tbl",
+        layout: "u32 u8 s s 4×u32 5×u8 5×i16 i32 i32 i16 u8 u32 u32 i8 8×u8",
+        target: None,
+        same: 0..4,
+        moved: &[],
+        derived: &[],
+        shifted: &[(6..21, 4), (22..27, 20), (28..36, 25)],
+        named: &[],
+        key_times: 1,
+    },
+    KO1264_FX,
+    KO1298_QUEST_TALK,
+    // 1534's 0–7; 8–19 absent.
+    VersionTable {
+        file: "data/newchrvalue.tbl",
+        layout: "u32 s 6×i32",
+        target: Some("u32 s 6×i32 12×u32"),
+        same: 0..8,
+        moved: &[],
+        derived: &[],
+        shifted: &[],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's columns 0–10; 1.097's 11–25 are 1534's 18–32; 11–17 and 33–37 absent.
+    VersionTable {
+        file: "data/npc_looks.tbl",
+        layout: "u32 10×s 15×i32",
+        target: None,
+        same: 0..11,
+        moved: &[],
+        derived: &[],
+        shifted: &[(18..33, 11)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's 0–2; 1.097's 3–4 are 1534's 4–5; 3 absent.
+    VersionTable {
+        file: "data/skill_magic_2.tbl",
+        layout: "u32 4×i32",
+        target: Some("u32 5×i32"),
+        same: 0..3,
+        moved: &[],
+        derived: &[],
+        shifted: &[(4..6, 3)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's 0; 1.097's 1–5 are 1534's 2–6; 1 absent.
+    VersionTable {
+        file: "data/skill_magic_3.tbl",
+        layout: "u32 5×i32",
+        target: Some("u32 6×i32"),
+        same: 0..1,
+        moved: &[],
+        derived: &[],
+        shifted: &[(2..7, 1)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's 0–1; 1.097's 2–7 are 1534's 3–8, 8–9 its 10–11 and 10–20 its 14–24; 2, 9, 12, 13 and 25 absent.
+    VersionTable {
+        file: "data/skill_magic_4.tbl",
+        layout: "u32 20×i32",
+        target: Some("u32 25×i32"),
+        same: 0..2,
+        moved: &[],
+        derived: &[],
+        shifted: &[(3..9, 2), (10..12, 8), (14..25, 10)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's 0–23; 1.097's 24–27 are 1534's 25–28; as 1.298, the icon number (32) is the skill ID (0).
+    VersionTable {
+        file: "data/skill_magic_main_us.tbl",
+        layout: "u32 3×s 15×i32 u32 u32 i32 i32 f32 i32 u32 u32 i32",
+        target: None,
+        same: 0..24,
+        moved: &[],
+        derived: &[(32, 0)],
+        shifted: &[(25..29, 24)],
+        named: &[],
+        key_times: 1,
+    },
+    // Windows 0–19, 21 and 23–50 as in 1534; 1.097's 51–57 are 1534's 52–58. 1.097's 20 and 22 name layouts that match no 1.264 window (left out).
+    VersionTable {
+        file: "data/uis_us.tbl",
+        layout: "u32 57×s",
+        target: None,
+        same: 0..20,
+        moved: &[],
+        derived: &[],
+        shifted: &[(21..22, 21), (23..51, 23), (52..59, 51)],
+        named: &[],
+        key_times: 1,
+    },
+    // 1534's columns 0–10; 1.097's 11–25 are 1534's 18–32; 11–17 and 33–37 absent.
+    VersionTable {
+        file: "data/upc_defaultlooks.tbl",
+        layout: "u32 10×s 15×i32",
+        target: None,
+        same: 0..11,
+        moved: &[],
+        derived: &[],
+        shifted: &[(18..33, 11)],
+        named: &[],
+        key_times: 1,
+    },
+    // Q-2114: keyed by K, the zone's ID K × 10. 1534's 0–1; 1.097's 2–4 are 1534's 3–5 and 5–14 its 7–16, as
+    // 1.264's columns align on rows both hold (key × 10); 2, 6 and 17–24 absent.
+    VersionTable {
+        file: "data/zones.tbl",
+        layout: "u32 6×s i32 i32 s s i32 s f32 s",
+        target: None,
+        same: 0..2,
+        moved: &[],
+        derived: &[],
+        shifted: &[(3..6, 2), (7..17, 5)],
+        named: &[],
+        key_times: 10,
+    },
+];
+
+/// CONV-063: the 1.264 client ships the same damaged effect file as 1.298.
+const KO1264_DEFECTS: &[(&str, &str)] = &[(
+    "fx/ice_target1_1.fxb",
+    "CONV-063: damaged in the ko1264 client as shipped (ends early); not converted",
+)];
+
+/// CONV-063: the 1.097 client's damaged effect files: its copy of the icy target effect also ends early, and its
+/// death effect names a mesh shape (`fx/object/30116man_deatha/`) the client does not ship.
+const KO1097_DEFECTS: &[(&str, &str)] = &[
+    (
+        "fx/ice_target1_1.fxb",
+        "CONV-063: damaged in the ko1097 client as shipped (ends early); not converted",
+    ),
+    (
+        "fx/man_death.fxb",
+        "CONV-063: names a mesh shape the ko1097 client does not ship; not converted",
+    ),
 ];
 
 /// CONV-070 (Q-1864): the table layouts of a later client (51g §1.5), which the character studio reads; `convert`
@@ -382,6 +652,7 @@ const KO1861_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[(4..26, 4), (28..38, 28)],
         named: &[],
+        key_times: 1,
     },
     // 51g §2.7: every 1534 column aligns; the version's 53 and 54 are new and left out.
     VersionTable {
@@ -393,6 +664,7 @@ const KO1861_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[],
         named: &[],
+        key_times: 1,
     },
     LATER_LOOKS,
     // 51g §2.18: 1534's layout; the name (1) does not align.
@@ -405,6 +677,7 @@ const KO1861_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[(2..5, 2)],
         named: &[],
+        key_times: 1,
     },
 ];
 
@@ -421,6 +694,7 @@ const KO2145_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[(4..26, 4), (28..38, 28)],
         named: &[(SKELETAL_PLUG, 39)],
+        key_times: 1,
     },
     LATER_EXTENSIONS,
     LATER_LOOKS,
@@ -446,6 +720,7 @@ const KO2613_TABLES: &[VersionTable] = &[
         derived: &[],
         shifted: &[(4..26, 4), (28..38, 28)],
         named: &[(SKELETAL_PLUG, 39)],
+        key_times: 1,
     },
     LATER_EXTENSIONS,
     LATER_LOOKS,
@@ -465,6 +740,7 @@ const LATER_EXTENSIONS: VersionTable = VersionTable {
     derived: &[],
     shifted: &[(4..16, 4), (16..29, 17), (30..53, 31)],
     named: &[],
+    key_times: 1,
 };
 
 /// 51g §2.10: 1534's layout; the label (1) and three sound numbers (23, 24, 27) do not align.
@@ -477,6 +753,7 @@ const LATER_LOOKS: VersionTable = VersionTable {
     derived: &[],
     shifted: &[(2..23, 2), (25..27, 25), (28..38, 28)],
     named: &[],
+    key_times: 1,
 };
 
 /// 51g §2.11: 1534's layout; the starting items (8 to 11, 13 to 15) do not align, the face entry (12) and the four
@@ -490,6 +767,7 @@ const LATER_CREATION: VersionTable = VersionTable {
     derived: &[],
     shifted: &[(16..20, 16)],
     named: &[],
+    key_times: 1,
 };
 
 /// 51g §2.18: the sound number (3) is a `u32`, converted to 1534's `i32`; the name (1) does not align and the
@@ -503,6 +781,7 @@ const LATER_EFFECTS: VersionTable = VersionTable {
     derived: &[],
     shifted: &[(2..5, 2)],
     named: &[],
+    key_times: 1,
 };
 
 /// 51g §2.7: the extension layout from 2145 on.
@@ -545,11 +824,116 @@ const KO1298_WINDOW_COLUMNS: [(&str, usize); 4] = [
     ("npc_dialogue", 51),
 ];
 
+/// MAP-198A (Q-2129, Q-2131): the older windows of the front end, by 51h's stems, in this crate's one-based column
+/// numbers (51h's 1, 23, 24 and 54 counted from 0): `co_login`, `ka_`/`el_charactercreate`, `ka_`/`el_characterselect`
+/// and `co_nationselect`. A front-end window with no layout the client ships takes its older window's.
+pub(crate) const OLDER_FRONT_WINDOWS: [(&str, usize); 4] = [
+    ("login", 2),
+    ("character_create", 24),
+    ("character_select", 25),
+    ("nation_select", 56),
+];
+
+/// MAP-198A: the layout stems of each older front-end window (51h; a tail such as `_us` may follow).
+pub(crate) const OLDER_FRONT_STEMS: [(&str, &[&str]); 4] = [
+    ("login", &["co_login"]),
+    ("character_create", &["ka_charactercreate", "el_charactercreate"]),
+    ("character_select", &["ka_characterselect", "el_characterselect"]),
+    ("nation_select", &["co_nationselect"]),
+];
+
+/// MAP-198A (Q-2129, Q-2132): the screen roles of an older front-end window mapped by meaning onto its own controls
+/// (window, role, and the control paths it may have, the first its layouts have taken: 1.097's nation window is flat,
+/// 1.264's groups each nation's controls), in place of the 1534 profile's paths. A role not listed keeps its 1534 path, and is
+/// turned off and reported when the older window has no such control (CONV-062). The older create window has the
+/// 1534 window's controls without their groups; the older select window's start and create are GST-104A's
+/// `select_or_create` (`OLDER_FRONT_VALUES`), and the older login's world list is its list control (GST-052A).
+pub(crate) const OLDER_FRONT_ROLES: &[(&str, &str, &[&str])] = &[
+    ("login", "submit", &["Group_LogIn/Btn_Login"]),
+    ("login", "register", &["Group_LogIn/btn_join"]),
+    ("login", "connect", &["Group_ServerList/Btn_Connect"]),
+    ("login", "world_list", &["Group_ServerList/List_Server"]),
+    ("character_create", "race_button.1", &["btn_race_ka_at"]),
+    ("character_create", "race_button.2", &["btn_race_ka_tu"]),
+    ("character_create", "race_button.3", &["btn_race_ka_wt"]),
+    ("character_create", "race_button.4", &["btn_race_ka_pt"]),
+    ("character_create", "race_button.11", &["btn_race_el_ba"]),
+    ("character_create", "race_button.12", &["btn_race_el_rm"]),
+    ("character_create", "race_button.13", &["btn_race_el_rf"]),
+    ("character_create", "description", &["text_desc"]),
+    ("character_create", "create", &["btn_create"]),
+    ("character_create", "cancel", &["btn_cancel"]),
+    ("character_create", "class_button.1", &["btn_class_warrior"]),
+    ("character_create", "class_button.2", &["btn_class_rogue"]),
+    ("character_create", "class_button.3", &["btn_class_mage"]),
+    ("character_create", "class_button.4", &["btn_class_priest"]),
+    ("character_create", "class_disabled.1", &["img_warrior"]),
+    ("character_create", "class_disabled.2", &["img_rogue"]),
+    ("character_create", "class_disabled.3", &["img_mage"]),
+    ("character_create", "class_disabled.4", &["img_priest"]),
+    ("character_create", "stat_value.{key}", &["text_{key}"]),
+    ("character_create", "stat_area.{key}", &["area_{key}"]),
+    ("character_create", "stat_plain.{key}", &["{key}_01"]),
+    ("character_create", "stat_favoured.{key}", &["{key}_02"]),
+    ("character_create", "stat_down.{key}", &["btn_{key}_left"]),
+    ("character_create", "stat_up.{key}", &["btn_{key}_right"]),
+    ("character_create", "points", &["text_bonus"]),
+    ("character_create", "face_prev", &["btn_face_left"]),
+    ("character_create", "face_next", &["btn_face_right"]),
+    ("character_create", "hair_prev", &["btn_hair_left"]),
+    ("character_create", "hair_next", &["btn_hair_right"]),
+    ("character_create", "name", &["edit_name"]),
+    ("character_select", "delete", &["bt_delete"]),
+    ("character_select", "exit", &["bt_exit"]),
+    ("character_select", "back", &["bt_back"]),
+    ("character_select", "left", &["bt_left"]),
+    ("character_select", "right", &["bt_right"]),
+    ("character_select", "name", &["text00"]),
+    (
+        "nation_select",
+        "nation_button.1",
+        &["bt_karus", "nation_karus/btn_karus_selection"],
+    ),
+    (
+        "nation_select",
+        "nation_button.2",
+        &["bt_elmo", "nation_elmo/btn_elmo_selection"],
+    ),
+    (
+        "nation_select",
+        "nation_text.1",
+        &["nation_karus/text_karus_notice"],
+    ),
+    (
+        "nation_select",
+        "nation_text.2",
+        &["nation_elmo/text_elmo_notice"],
+    ),
+];
+
+/// MAP-198A (Q-2129): the bindings an older front-end screen cannot run without; one left without its control is an
+/// error naming it. The select window's `start` is not required where the pinned schema declares GST-104A's
+/// `select_or_create`, which the older profiles set.
+pub(crate) const OLDER_FRONT_REQUIRED: [(&str, &str); 4] = [
+    ("login", "account"),
+    ("login", "password"),
+    ("character_create", "create"),
+    ("character_select", "start"),
+];
+
+/// MAP-198A: the older column of a front-end window, if it has one.
+pub(crate) fn older_front_column(window: &str) -> Option<usize> {
+    OLDER_FRONT_WINDOWS
+        .iter()
+        .find(|(name, _)| *name == window)
+        .map(|(_, column)| *column)
+}
+
 /// The registry windows a version draws from another UI-table column than the window's 1534 column, each with it.
 pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str, usize)] {
     match version {
-        ClientVersion::Ko1534 => &[],
-        ClientVersion::Ko1298 => &KO1298_WINDOW_COLUMNS,
+        ClientVersion::Ko1534 | ClientVersion::Ko1097 => &[],
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 => &KO1298_WINDOW_COLUMNS,
     }
 }
 
@@ -570,8 +954,8 @@ const KO1298_START_HIDDEN: &[(&str, &[&str])] = &[
 /// The layout controls (stock file name, control IDs) a version writes hidden besides MAP-210's.
 pub(crate) fn start_hidden(version: ClientVersion) -> &'static [(&'static str, &'static [&'static str])] {
     match version {
-        ClientVersion::Ko1534 => &[],
-        ClientVersion::Ko1298 => KO1298_START_HIDDEN,
+        ClientVersion::Ko1534 | ClientVersion::Ko1097 => &[],
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 => KO1298_START_HIDDEN,
     }
 }
 
@@ -600,8 +984,8 @@ const KO1298_UNNAMED_TEXTS: &[UnnamedText] = &[UnnamedText {
 /// The unnamed text controls a version names in its converted layouts.
 pub(crate) fn unnamed_texts(version: ClientVersion) -> &'static [UnnamedText] {
     match version {
-        ClientVersion::Ko1534 => &[],
-        ClientVersion::Ko1298 => KO1298_UNNAMED_TEXTS,
+        ClientVersion::Ko1534 | ClientVersion::Ko1097 => &[],
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 => KO1298_UNNAMED_TEXTS,
     }
 }
 
@@ -625,7 +1009,7 @@ const KO1298_SCREEN_ROLES: &[(&str, &str, &str)] = &[
 /// 1534 profile's paths.
 pub(crate) fn screen_roles(version: ClientVersion) -> &'static [(&'static str, &'static str, &'static str)] {
     match version {
-        ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1534 | ClientVersion::Ko1264 | ClientVersion::Ko1097 => &[],
         ClientVersion::Ko1298 => KO1298_SCREEN_ROLES,
     }
 }
@@ -634,10 +1018,15 @@ pub(crate) fn screen_roles(version: ClientVersion) -> &'static [(&'static str, &
 /// panel and the server list each centred in it.
 const KO1298_FRONT_VALUES: &[(&str, bool)] = &[("front.login.centre_panels", true)];
 
+/// MAP-198A (Q-2132): an older select window starts the slot's character, or opens create on an empty slot, from a
+/// click in its start region (GST-104A).
+pub(crate) const OLDER_FRONT_VALUES: &[(&str, bool)] = &[("front.select.select_or_create", true)];
+
 /// The front-end profile values (key, value) a version sets in place of the profile's defaults.
 pub(crate) fn front_values(version: ClientVersion) -> &'static [(&'static str, bool)] {
     match version {
         ClientVersion::Ko1534 => &[],
+        ClientVersion::Ko1264 | ClientVersion::Ko1097 => OLDER_FRONT_VALUES,
         ClientVersion::Ko1298 => KO1298_FRONT_VALUES,
     }
 }
@@ -687,8 +1076,8 @@ const KO1298_WINDOW_ANCHORS: [(&str, &str, [AnchorSpan; 2]); 4] = [
 /// 1534 placement, if any.
 pub(crate) fn window_anchor(version: ClientVersion, window: &str) -> Option<(&'static str, [AnchorSpan; 2])> {
     let anchors: &[(&str, &str, [AnchorSpan; 2])] = match version {
-        ClientVersion::Ko1534 => &[],
-        ClientVersion::Ko1298 => &KO1298_WINDOW_ANCHORS,
+        ClientVersion::Ko1534 | ClientVersion::Ko1097 => &[],
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 => &KO1298_WINDOW_ANCHORS,
     };
     anchors
         .iter()
@@ -706,7 +1095,7 @@ pub(crate) fn window_column(version: ClientVersion, window: &str) -> Option<usiz
 
 /// The `hotkeys.window.layouts` value of a version whose hot-key bar differs from 1534's, if any.
 pub(crate) fn hotkey_layouts(version: ClientVersion) -> Option<toml::Value> {
-    if version != ClientVersion::Ko1298 {
+    if !matches!(version, ClientVersion::Ko1298 | ClientVersion::Ko1264) {
         return None;
     }
     let list = |ids: &[&str]| toml::Value::Array(ids.iter().map(|id| (*id).into()).collect());
@@ -736,13 +1125,22 @@ pub(crate) struct Adapted {
     pub(crate) adaptation: Adaptation,
 }
 
+/// The versions older than 1534 with layouts of their own (CONV-061).
+const OLDER: [ClientVersion; 3] = [
+    ClientVersion::Ko1298,
+    ClientVersion::Ko1264,
+    ClientVersion::Ko1097,
+];
+
 /// Every known layout of another version than 1534 a header can tell apart: the 1.298 layouts, and the later
 /// layouts (CONV-070) other than 1534's own column list, which the header alone cannot tell from 1534's table.
 fn known_layouts() -> impl Iterator<Item = (String, &'static VersionTable)> {
-    let older = ClientVersion::Ko1298
-        .tables()
-        .iter()
-        .map(|table| (ClientVersion::Ko1298.to_string(), table));
+    let older = OLDER.into_iter().flat_map(|version| {
+        version
+            .tables()
+            .iter()
+            .map(move |table| (version.to_string(), table))
+    });
     let later = LaterLayouts::ALL.into_iter().flat_map(|layouts| {
         layouts
             .tables()
@@ -782,7 +1180,8 @@ pub(crate) fn adapt_known(key: &str, bytes: &[u8]) -> Option<Adapted> {
 /// tables the later layouts cover and its columns are neither 1534's nor any known version's: the table and the first
 /// column no known layout of it has at that place. `None` when a known layout reads it.
 pub(crate) fn unsettled(key: &str, found: &[Column]) -> Option<String> {
-    let covered: Vec<Vec<Column>> = [ClientVersion::Ko1298.tables()]
+    let covered: Vec<Vec<Column>> = OLDER
+        .map(ClientVersion::tables)
         .into_iter()
         .chain(LaterLayouts::ALL.map(LaterLayouts::tables))
         .flatten()
@@ -866,9 +1265,9 @@ pub(crate) fn client_says(index: &ClientIndex) -> Option<String> {
 pub(crate) fn version_line(detected: Version, says: Option<&str>) -> String {
     match (detected, says) {
         (version, None) => version.to_string(),
-        (Version::Unknown, Some(says)) => {
+        (version, Some(says)) if version.converts_as() != version => {
             format!(
-                "unknown (client says {says}), converts as {}",
+                "{version} (client says {says}), converts as {}",
                 ClientVersion::Ko1534
             )
         }
@@ -893,6 +1292,24 @@ pub(crate) fn detect(index: &ClientIndex) -> Result<ClientVersion, String> {
     Err(first_miss.unwrap_or_else(|| "no fingerprint matches".into()))
 }
 
+/// Whether a report's `client_detected` names no version `convert` reads in its own layouts: an unknown client
+/// (CONV-060) or a later one (CONV-065), which convert as ko1534.
+pub(crate) fn converted_as_assumed(detected: &str) -> bool {
+    Version::from_id(detected).is_none_or(|version| version.converts_as() != version)
+}
+
+/// CONV-065 (Q-2135): the later client whose fingerprint the client matches, if any: one `convert` reads as ko1534.
+pub(crate) fn detect_later(index: &ClientIndex) -> Option<Version> {
+    crate::studio::detect::fingerprints()
+        .iter()
+        .filter(|fingerprint| {
+            fingerprint.version != Version::Unknown
+                && ClientVersion::from_studio(fingerprint.version).is_none()
+        })
+        .find(|fingerprint| miss(index, &fingerprint.files, &fingerprint.tables).is_none())
+        .map(|fingerprint| fingerprint.version)
+}
+
 /// CONV-060: settles the client version `convert` reads (`--client-version`, else the detected version, else
 /// ko1534, the profile's own) and sets the index to it. Returns what the report records, `None` for a ko1534 client
 /// no option overrides, whose report stays as it was.
@@ -914,11 +1331,17 @@ pub(crate) fn settle(
         return None;
     }
     let mut warnings = Vec::new();
+    // CONV-065 (Q-2135): a later client is named, and converts as ko1534 until its layouts are settled.
+    let later = detected.is_err().then(|| detect_later(index)).flatten();
     // CONV-060 (Q-1830): a client matching no fingerprint converts as ko1534, and the report says it was assumed.
-    if let (None, Err(miss)) = (client, &detected) {
-        warnings.push(format!(
+    match (client, &detected, later) {
+        (None, Err(_), Some(later)) => warnings.push(format!(
+            "the client is {later}, which converts as ko1534 until its layouts are settled (CONV-065)"
+        )),
+        (None, Err(miss), None) => warnings.push(format!(
             "no fingerprint matches the client ({miss}); converted as ko1534, an assumed version"
-        ));
+        )),
+        _ => {}
     }
     if let Some(forced) = client {
         match &detected {
@@ -973,11 +1396,13 @@ pub(crate) fn settle(
     };
     Some(VersionReport {
         client: used,
-        client_detected: detected
-            .as_ref()
-            .map_or("unknown", |version| version.as_str())
-            .to_owned(),
-        client_detail: detected.err(),
+        client_detected: match (&detected, later) {
+            (Ok(version), _) => version.as_str(),
+            (Err(_), Some(later)) => later.as_str(),
+            (Err(_), None) => "unknown",
+        }
+        .to_owned(),
+        client_detail: detected.err().filter(|_| later.is_none()),
         client_says: client_says(index),
         server: server_used,
         server_detected: server_detected.map(|version| version.as_str().to_owned()),
@@ -988,6 +1413,9 @@ pub(crate) fn settle(
         screen_roles_waiting: BTreeMap::new(),
         screen_roles_off: BTreeMap::new(),
         splash_groups_off: BTreeSet::new(),
+        select_scenes_absent: BTreeSet::new(),
+        look: None,
+        select_rigs_absent: BTreeSet::new(),
         effects_dropped: BTreeSet::new(),
         formats,
         later: None,
@@ -1003,11 +1431,16 @@ fn miss(index: &ClientIndex, files: &[String], tables: &BTreeMap<String, Vec<u32
         let Some(found) = index.lookup(file) else {
             return Some(format!("{file} is missing"));
         };
-        let mut header = Vec::new();
-        let read = index
-            .open_stored(found)
-            .and_then(|opened| opened.take(4 + 4 * 1024).read_to_end(&mut header));
-        match read.and_then(|_| tbl::columns(&header)) {
+        let read = |limit: u64| {
+            let mut bytes = Vec::new();
+            index
+                .open_stored(found)
+                .and_then(|opened| opened.take(limit).read_to_end(&mut bytes))
+                .and_then(|_| tbl::columns(&bytes))
+        };
+        // The 1534 header is in the first bytes; a later container (51g §1.5) unwraps only whole, within the table
+        // reader's limit.
+        match read(4 + 4 * 1024).or_else(|_| read(16 << 20)) {
             Err(_) => return Some(format!("{file} is not a readable table")),
             Ok(columns)
                 if columns
@@ -1067,6 +1500,15 @@ pub(crate) struct VersionReport {
     /// CONV-062 (Q-1836): each skill effect left out because its target is missing in the client: `<skill> <order>`.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) effects_dropped: BTreeSet<String>,
+    /// CONV-062 (Q-2111): the select scenes left out because the client has no zone row for either.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) select_scenes_absent: BTreeSet<String>,
+    /// CONV-075: the version each look layer took, when either took another client's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) look: Option<LookVersions>,
+    /// CONV-062 (Q-2113): the select rigs left out with the select scenes.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) select_rigs_absent: BTreeSet<String>,
     /// CONV-065: for a client no fingerprint matches, the formats found, each with its file count.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) formats: BTreeMap<String, usize>,
@@ -1077,6 +1519,13 @@ pub(crate) struct VersionReport {
     /// Override warnings, moved into the report's warnings.
     #[serde(skip)]
     pub(crate) warnings: Vec<String>,
+}
+
+/// CONV-075: the version the `front_end` and the `hud` layer each took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct LookVersions {
+    pub(crate) front_end: ClientVersion,
+    pub(crate) hud: ClientVersion,
 }
 
 /// CONV-070: what the character studio's run on a later client reports of its layouts.
@@ -1112,6 +1561,86 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, sparse_tbl(&columns, &[&[(1, 1)]])).unwrap();
         }
+    }
+
+    /// CONV-060: each version's synthetic client is detected as that version, and only its own fingerprint matches.
+    #[test]
+    fn conv_060_each_fingerprint_matches_only_its_own_version() {
+        let versions = [Version::Ko1534, Version::Ko1298, Version::Ko1264, Version::Ko1097];
+        for version in versions {
+            let root = tempfile::tempdir().unwrap();
+            fingerprinted(root.path(), version);
+            let index = ClientIndex::build(root.path()).unwrap();
+            assert_eq!(
+                detect(&index),
+                Ok(ClientVersion::from_studio(version).unwrap()),
+                "{version}"
+            );
+            for other in versions.into_iter().filter(|&other| other != version) {
+                let fingerprint = crate::studio::detect::fingerprints()
+                    .iter()
+                    .find(|fingerprint| fingerprint.version == other)
+                    .unwrap();
+                assert!(
+                    miss(&index, &fingerprint.files, &fingerprint.tables).is_some(),
+                    "a {version} client matches {other}"
+                );
+            }
+        }
+    }
+
+    /// CONV-065 (Q-2135): each later client's synthetic client matches its own fingerprint only, converts as ko1534,
+    /// and its report names it, with a warning that it converts as ko1534 in place of the assumed-version one.
+    #[test]
+    fn conv_065_later_clients_are_named_and_convert_as_1534() {
+        let later = [
+            Version::Ko1705,
+            Version::Ko1861,
+            Version::Ko2145,
+            Version::Ko2613,
+            Version::UskoSteam,
+        ];
+        let every: Vec<_> = crate::studio::detect::fingerprints()
+            .iter()
+            .map(|fingerprint| fingerprint.version)
+            .collect();
+        for version in later {
+            let root = tempfile::tempdir().unwrap();
+            fingerprinted(root.path(), version);
+            let mut index = ClientIndex::build(root.path()).unwrap();
+            assert!(detect(&index).is_err(), "{version}");
+            assert_eq!(detect_later(&index), Some(version));
+            for other in every.iter().filter(|&&other| other != version) {
+                let fingerprint = crate::studio::detect::fingerprints()
+                    .iter()
+                    .find(|fingerprint| fingerprint.version == *other)
+                    .unwrap();
+                assert!(
+                    miss(&index, &fingerprint.files, &fingerprint.tables).is_some(),
+                    "a {version} client matches {other}"
+                );
+            }
+            let report = settle(&mut index, None, None, None).unwrap();
+            assert_eq!(
+                (report.client, report.client_detected.as_str()),
+                (ClientVersion::Ko1534, version.as_str())
+            );
+            assert!(report.client_detail.is_none());
+            assert!(converted_as_assumed(&report.client_detected));
+            assert!(report.warnings.iter().any(|warning| {
+                warning == &format!("the client is {version}, which converts as ko1534 until its layouts are settled (CONV-065)")
+            }));
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("assumed version"))
+            );
+            assert_eq!(version.converts_as(), Version::Ko1534);
+            assert_eq!(Version::from_id(version.as_str()), Some(version));
+        }
+        assert!(!converted_as_assumed("ko1298"));
+        assert!(converted_as_assumed("unknown"));
     }
 
     #[test]
@@ -1451,6 +1980,133 @@ mod tests {
         assert_eq!(adaptation.absent.len(), 226 - 145);
     }
 
+    /// CONV-061: the 1.264 layouts (`docs/versions/ko1264.md`), each settled by aligning its columns with 1.298's or
+    /// 1534's on rows both hold; four are 1.298's own layouts.
+    #[test]
+    fn conv_061_every_ko1264_layout_maps_onto_the_1534_layout() {
+        let table = |file: &str| {
+            ClientVersion::Ko1264
+                .tables()
+                .iter()
+                .find(|table| table.file == file)
+                .unwrap_or_else(|| panic!("{file}"))
+                .adaptation()
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        for table in ClientVersion::Ko1264.tables() {
+            let adaptation = table.adaptation().unwrap_or_else(|error| panic!("{error}"));
+            assert!(
+                adaptation.source.len() <= adaptation.target.len(),
+                "{}",
+                table.file
+            );
+            assert!(adaptation.left_out.is_empty(), "{}", table.file);
+        }
+        // Zones: 1.298's columns without 1534's extended collision file (6); the monster preload list (24) absent.
+        let zones = table("data/zones.tbl");
+        assert_eq!(zones.source.len(), 23);
+        assert_eq!(zones.fill[5], Fill::Column(5));
+        assert_eq!(zones.fill[7], Fill::Column(6));
+        assert_eq!(zones.fill[23], Fill::Column(22));
+        assert_eq!(zones.absent, vec![6, 24]);
+        let uis = table("data/uis_us.tbl");
+        assert_eq!(uis.source.len(), 131);
+        assert_eq!(uis.fill[130], Fill::Column(130));
+        assert_eq!(uis.absent.len(), 226 - 131);
+        assert_eq!(table("data/item_org_us.tbl").absent, vec![36, 37, 38]);
+        assert_eq!(table("data/fx.tbl").absent, vec![4]);
+        assert_eq!(table("data/skill_magic_9.tbl").fill[5], Fill::Convert(5));
+        for file in [
+            "data/cloak.tbl",
+            "data/quest_talk_us.tbl",
+            "data/skill_magic_6.tbl",
+            "data/skill_magic_main_us.tbl",
+        ] {
+            let ko1298 = KO1298_TABLES.iter().find(|table| table.file == file).unwrap();
+            assert_eq!(table(file), ko1298.adaptation().unwrap(), "{file}");
+        }
+        // CONV-063: the effect file damaged in 1.298 ships the same in 1.264.
+        assert!(
+            ClientVersion::Ko1264
+                .known_defect("fx/ice_target1_1.fxb")
+                .is_some()
+        );
+        // Its zone table names the old terrain, placement and extra collision layouts, as 1.298's does.
+        assert!(crate::terrain::reads_old_layout(ClientVersion::Ko1264));
+    }
+
+    /// CONV-061: the 1.097 layouts (`docs/versions/ko1097.md`), each settled by aligning its columns with 1.264's on
+    /// rows both hold (1.264's columns of these tables are 1534's, but for its own `Item_Org`, `UIs` and
+    /// `Skill_Magic_Main`, which are 1534's first columns); a column that aligns with none is left out.
+    #[test]
+    fn conv_061_every_ko1097_layout_maps_onto_the_1534_layout() {
+        let table = |file: &str| {
+            ClientVersion::Ko1097
+                .tables()
+                .iter()
+                .find(|table| table.files().iter().any(|name| name == file))
+                .unwrap_or_else(|| panic!("{file}"))
+                .adaptation()
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        for table in ClientVersion::Ko1097.tables() {
+            let adaptation = table.adaptation().unwrap_or_else(|error| panic!("{error}"));
+            assert!(
+                adaptation.source.len() < adaptation.target.len(),
+                "{}",
+                table.file
+            );
+        }
+        let org = table("data/item_org_us.tbl");
+        assert_eq!(org.source.len(), 33);
+        assert_eq!(org.fill[6], Fill::Column(4));
+        assert_eq!(org.fill[20], Fill::Column(18));
+        assert_eq!(org.fill[22], Fill::Column(20));
+        assert_eq!(org.fill[35], Fill::Column(32));
+        assert_eq!(org.absent, vec![4, 5, 21, 27, 36, 37, 38]);
+        assert_eq!(org.left_out, vec![19]);
+        let ext = table("data/item_ext_0_us.tbl");
+        assert_eq!(ext.fill[3], Fill::Column(2));
+        assert_eq!(ext.fill[52], Fill::Column(49));
+        assert_eq!(ext.absent, vec![2, 5, 6]);
+        let main = table("data/skill_magic_main_us.tbl");
+        assert_eq!(main.fill[25], Fill::Column(24));
+        assert_eq!(main.fill[32], Fill::Column(0));
+        assert_eq!(table("data/skill_magic_2.tbl").fill[4], Fill::Column(3));
+        assert_eq!(table("data/skill_magic_3.tbl").fill[2], Fill::Column(1));
+        let four = table("data/skill_magic_4.tbl");
+        assert_eq!(four.absent, vec![2, 9, 12, 13, 25]);
+        assert_eq!(table("data/newchrvalue.tbl").absent, (8..20).collect::<Vec<_>>());
+        for looks in ["data/npc_looks.tbl", "data/upc_defaultlooks.tbl"] {
+            let looks = table(looks);
+            assert_eq!(looks.fill[10], Fill::Column(10));
+            assert_eq!(looks.fill[18], Fill::Column(11));
+            assert_eq!(looks.fill[32], Fill::Column(25));
+        }
+        let uis = table("data/uis_us.tbl");
+        assert_eq!(uis.fill[21], Fill::Column(21));
+        assert_eq!(uis.fill[52], Fill::Column(51));
+        assert_eq!(uis.left_out, vec![20, 22]);
+        assert_eq!(table("data/fx.tbl").absent, vec![4]);
+        assert_eq!(table("data/quest_talk_us.tbl").absent, vec![2, 3]);
+        // Q-2114: its zone table is keyed by K, the zone's ID K × 10; its 15 columns are 1534's, less 2, 6 and 17–24.
+        let zones = table("data/zones.tbl");
+        assert_eq!(zones.fill[0], Fill::Times(0, 10));
+        assert_eq!(zones.fill[1], Fill::Column(1));
+        assert_eq!(zones.fill[3], Fill::Column(2));
+        assert_eq!(zones.fill[7], Fill::Column(5));
+        assert_eq!(zones.fill[16], Fill::Column(14));
+        assert_eq!(zones.absent, [2, 6].into_iter().chain(17..25).collect::<Vec<_>>());
+        // Its terrain is the old layout's body without its header.
+        assert!(crate::terrain::reads_old_layout(ClientVersion::Ko1097));
+        // CONV-063: its icy target effect ends early, and its death effect names a shape it does not ship.
+        for file in ["fx/ice_target1_1.fxb", "fx/man_death.fxb"] {
+            assert!(ClientVersion::Ko1097.known_defect(file).is_some(), "{file}");
+            assert!(ClientVersion::Ko1534.known_defect(file).is_none(), "{file}");
+        }
+        assert!(ClientVersion::Ko1264.known_defect("fx/man_death.fxb").is_none());
+    }
+
     /// The value a synthetic later table holds in its column `index` (from 0): the column's number, or `c<number>`.
     fn later_cell(column: Column, index: usize) -> Cell {
         let number = index as i64 + 1;
@@ -1537,6 +2193,7 @@ mod tests {
                                     (_, cell) => cell,
                                 }
                             }
+                            Fill::Times(..) => unreachable!("later layouts keep their keys"),
                             Fill::Zero => match adaptation.target[to] {
                                 Column::String => Cell::String(Vec::new()),
                                 Column::U8 => Cell::U8(0),

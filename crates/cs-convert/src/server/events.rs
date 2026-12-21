@@ -757,8 +757,8 @@ pub(super) fn drop_names_the_package_lacks(
 }
 
 /// MAP-552 "Names the package lacks" (Q-2067): a condition (`quest`, `item`, `fits`, and `not` of these) naming an
-/// item or quest the package does not hold converts to `never`; a `take_item` or `give_item` of such an item converts
-/// to `stop`; nothing else in the event changes. Returns one reason per change.
+/// item or quest the package does not hold converts to `never`; a `take_item`, `give_item` or `name_change` of such an
+/// item converts to `stop`; nothing else in the event changes. Returns one reason per change.
 ///
 /// Quest states aside (Q-2074): a `quest` condition on one client state ([`QUEST_STATES`]) of a quest the package
 /// lacks reads the variable `ko.quest.<q>` at that state instead, and a `quest_set` of one sets it.
@@ -840,7 +840,9 @@ fn rewrite_names_lacking(
                 );
                 continue;
             }
-            if matches!(name.as_str(), "give_item" | "take_item")
+            // A `name_change`, which uses up its item (NQS-022), converts as a `take_item` does (MAP-899's offer event
+            // where the package lacks the name-change item: its `item` condition is already `never`).
+            if matches!(name.as_str(), "give_item" | "take_item" | "name_change")
                 && let Some(missing) = lacks(action, "item", holds_item)
             {
                 reasons.push(format!(
@@ -1203,6 +1205,7 @@ E RUN_EXCHANGE 23";
             actions: vec![
                 op("give_item", [("item", 17.into()), ("count", 1.into())]),
                 op("take_item", [("item", 99.into()), ("count", 1.into())]),
+                op("name_change", [("kind", "character".into()), ("item", 99.into())]),
                 op("give_money", [("amount", 5.into())]),
             ],
             otherwise: None,
@@ -1220,8 +1223,8 @@ E RUN_EXCHANGE 23";
             ["quest", "never", "never", "never", "nation"]
         );
         assert_eq!(event.conditions[0]["quest"].as_integer(), Some(1));
-        assert_eq!(ops(&event.actions), ["give_item", "stop", "give_money"]);
-        assert_eq!(reasons.len(), 4);
+        assert_eq!(ops(&event.actions), ["give_item", "stop", "stop", "give_money"]);
+        assert_eq!(reasons.len(), 5);
         assert_eq!(
             reasons[0],
             "MAP-552 (Q-2067): event 7020: quest 5 is not in the package; the condition never holds"
@@ -1229,6 +1232,10 @@ E RUN_EXCHANGE 23";
         assert_eq!(
             reasons[3],
             "MAP-552 (Q-2067): event 7020: item 99 of take_item is not in the package; the action stops the run"
+        );
+        assert_eq!(
+            reasons[4],
+            "MAP-552 (Q-2067): event 7020: item 99 of name_change is not in the package; the action stops the run"
         );
     }
 

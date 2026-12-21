@@ -272,6 +272,10 @@ pub enum Fill {
     Convert(usize),
     /// The type's zero: 0, or an empty string.
     Zero,
+    /// The source table's integer column with this index, times the factor, written in the target column's integer
+    /// type; a product that type cannot hold is refused. It may fill the key (a client keyed by a zone's number,
+    /// whose ID is ten times it).
+    Times(usize, u32),
 }
 
 /// Rewrites a stock table (51g §1) into another column layout: the source must have exactly `source` columns, and
@@ -285,14 +289,14 @@ pub fn adapt(bytes: &[u8], source: &[Column], target: &[Column], fill: &[Fill]) 
     }
     if target.len() != fill.len()
         || target.first() != Some(&Column::U32)
-        || fill.first() != Some(&Fill::Column(0))
+        || !matches!(fill.first(), Some(Fill::Column(0) | Fill::Times(0, _)))
     {
         return Err(invalid("invalid table adaptation"));
     }
     for (column, fill) in target.iter().zip(fill) {
         let valid = match fill {
             Fill::Column(index) => source.get(*index) == Some(column),
-            Fill::Convert(index) => {
+            Fill::Convert(index) | Fill::Times(index, _) => {
                 column.is_integer() && source.get(*index).is_some_and(|source| source.is_integer())
             }
             Fill::Zero => true,
@@ -331,7 +335,16 @@ pub fn adapt(bytes: &[u8], source: &[Column], target: &[Column], fill: &[Fill]) 
         for (column, fill) in target.iter().zip(fill) {
             match fill {
                 Fill::Column(index) => out.extend_from_slice(cells[*index]),
-                Fill::Convert(index) => convert(cells[*index], source[*index], *column, &mut out)?,
+                Fill::Convert(index) => convert(cells[*index], source[*index], *column, 1, &mut out)?,
+                Fill::Times(index, factor) => {
+                    convert(
+                        cells[*index],
+                        source[*index],
+                        *column,
+                        i64::from(*factor),
+                        &mut out,
+                    )?;
+                }
                 Fill::Zero => out.extend(std::iter::repeat_n(0, column.min_bytes())),
             }
         }
@@ -361,8 +374,8 @@ fn layout_bytes(bytes: &[u8], source: &[Column]) -> io::Result<Vec<u8>> {
     Ok(stock)
 }
 
-/// One integer cell of type `from`, written as type `to`; a value `to` cannot hold is refused.
-fn convert(mut cell: &[u8], from: Column, to: Column, out: &mut Vec<u8>) -> io::Result<()> {
+/// One integer cell of type `from`, times `factor`, written as type `to`; a value `to` cannot hold is refused.
+fn convert(mut cell: &[u8], from: Column, to: Column, factor: i64, out: &mut Vec<u8>) -> io::Result<()> {
     let value = match from.read_cell(&mut cell)? {
         Cell::I8(value) => i64::from(value),
         Cell::U8(value) => i64::from(value),
@@ -374,6 +387,7 @@ fn convert(mut cell: &[u8], from: Column, to: Column, out: &mut Vec<u8>) -> io::
         _ => return Err(invalid("invalid table adaptation")),
     };
     let range = || invalid("table cell out of range for the adapted column type");
+    let value = value.checked_mul(factor).ok_or_else(range)?;
     match to {
         Column::I8 => out.extend(i8::try_from(value).map_err(|_| range())?.to_le_bytes()),
         Column::U8 => out.extend(u8::try_from(value).map_err(|_| range())?.to_le_bytes()),
@@ -641,6 +655,32 @@ mod tests {
                 &source,
                 &target,
                 &[Fill::Column(0), Fill::Convert(1), Fill::Column(1)]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn adapt_scales_an_integer_column_and_the_key() {
+        let source = [Column::U32, Column::String, Column::U8];
+        let bytes = table(&source, &[row(7, b"ab", 3), row(21, b"", 4)], &[]);
+        let target = [Column::U32, Column::String, Column::I32];
+        let fill = [Fill::Times(0, 10), Fill::Column(1), Fill::Times(2, 100)];
+        let adapted = Table::from_slice(&adapt(&bytes, &source, &target, &fill).unwrap()).unwrap();
+        assert_eq!(adapted.row_order, [70, 210]);
+        assert_eq!(
+            adapted.rows[&70],
+            [Cell::U32(70), Cell::String(b"ab".to_vec()), Cell::I32(300)]
+        );
+        // A product the column's type cannot hold is refused, and a text column cannot be scaled.
+        let narrow = [Column::U32, Column::String, Column::U8];
+        assert!(adapt(&bytes, &source, &narrow, &fill).is_err());
+        assert!(
+            adapt(
+                &bytes,
+                &source,
+                &target,
+                &[Fill::Times(0, 10), Fill::Times(1, 2), Fill::Zero]
             )
             .is_err()
         );

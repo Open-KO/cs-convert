@@ -27,6 +27,12 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The next `i32`, not consumed.
+    pub(super) fn peek_i32(&self) -> Option<i32> {
+        let bytes = self.bytes.first_chunk::<4>()?;
+        Some(i32::from_le_bytes(*bytes))
+    }
+
     pub(super) fn remaining(&self) -> usize {
         self.bytes.len()
     }

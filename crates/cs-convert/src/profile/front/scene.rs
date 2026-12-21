@@ -245,6 +245,17 @@ fn scene_document(nation: &str, zone: &str) -> FormatResult<Table> {
     Ok(scene)
 }
 
+/// The zone table the select scenes' rows come from.
+const ZONE_TABLE: &str = "data/zones.tbl";
+
+fn warn_absent(report: &mut Report, file: &str, reason: &str) {
+    report.warnings.insert(crate::report::Warning {
+        file: file.to_owned(),
+        class: crate::report::WarningClass::Absent,
+        reason: reason.to_owned(),
+    });
+}
+
 pub(super) fn write(
     index: &ClientIndex,
     zones: &super::ZoneRows,
@@ -252,7 +263,41 @@ pub(super) fn write(
     report: &mut Report,
     assets: &mut Vec<ValidatedAsset>,
 ) -> FormatResult<()> {
-    for (zone_id, nation) in NATIONS {
+    // Q-2111: a client with neither row (1.264) has no select scenes; the front end clears to its backdrop
+    // (GST-080). Its scene cameras and lights stay unread.
+    let has_row = |zone_id| zones.row.iter().any(|row| row.id == zone_id);
+    let scenes = if NATIONS.iter().any(|&(zone_id, _)| has_row(zone_id)) {
+        &NATIONS[..]
+    } else {
+        warn_absent(
+            report,
+            ZONE_TABLE,
+            "MAP-191 (Q-2111): no select scenes: the zone table has neither row 10000 nor row 10001",
+        );
+        if let Some(versions) = report.versions.as_mut() {
+            versions
+                .select_scenes_absent
+                .extend(NATIONS.map(|(_, nation)| nation.to_owned()));
+        }
+        &[]
+    };
+    // Q-2113: nor its select rigs; their files stay unread, and no 1534 rig stands in.
+    let rigs = if scenes.is_empty() {
+        warn_absent(
+            report,
+            "chrselect",
+            "MAP-194 (Q-2113): no select rigs: the client has no select scenes",
+        );
+        if let Some(versions) = report.versions.as_mut() {
+            versions
+                .select_rigs_absent
+                .extend(SELECT_RIGS.map(|(_, race)| race.to_owned()));
+        }
+        &[][..]
+    } else {
+        &SELECT_RIGS[..]
+    };
+    for &(zone_id, nation) in scenes {
         let zone =
             zones.row.iter().find(|row| row.id == zone_id).ok_or_else(|| {
                 format!("MAP-191: select scene {nation} has no converted zone row {zone_id}")
@@ -290,7 +335,7 @@ pub(super) fn write(
         assets.push(profile_asset(&format!("{SCENES_PREFIX}{nation}.toml"), &scene)?);
     }
 
-    for (_, race) in SELECT_RIGS {
+    for &(_, race) in rigs {
         let rig = rig_source(race, "n3joint");
         let skeleton = Target::Skeleton.asset_id(&rig)?;
         let timeline = Target::Timeline.asset_id(&rig)?;
@@ -419,8 +464,8 @@ mod tests {
         );
     }
 
-    /// MAP-191: scene `ka` takes the zone of zone-table row 10001 and `el` that of row 10000; without such a row the
-    /// front end fails naming MAP-191. MAP-194: each of the seven select rigs gets a descriptor naming its
+    /// MAP-191: scene `ka` takes the zone of zone-table row 10001 and `el` that of row 10000; without one of the rows
+    /// the front end fails naming MAP-191, and without both (Q-2111) it has no select scenes. MAP-194: each of the seven select rigs gets a descriptor naming its
     /// skeleton, timeline and three-clip table with no parts and no plugs; a clip table without exactly three clips
     /// fails. Synthetic stock cameras and lights through the stock readers.
     #[test]
@@ -530,6 +575,42 @@ mod tests {
         }
         let error = run(&zones(&[10000]), &package(3)).unwrap_err().to_string();
         assert_eq!(error, "MAP-191: select scene ka has no converted zone row 10001");
+        // Q-2111: a client with neither row gets no select scenes and no scene cameras: one absent warning, both
+        // scenes listed in the report's versions section. Q-2113: nor select-rig descriptors: one more warning, and
+        // the rigs listed too.
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        report.versions = Some(crate::version::VersionReport::default());
+        let mut assets = Vec::new();
+        write(&index, &zones(&[]), &package(3), &mut report, &mut assets).unwrap();
+        assert!(!assets.iter().any(|asset| {
+            let id = asset.asset().id.as_str();
+            id.starts_with(SCENES_PREFIX) || id.starts_with(CAMERA_PREFIX)
+        }));
+        assert!(assets.is_empty());
+        let warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("MAP-191"))
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        let rigs: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("MAP-194"))
+            .collect();
+        assert_eq!(rigs.len(), 1);
+        assert_eq!(rigs[0].class, crate::report::WarningClass::Absent);
+        assert_eq!(warnings[0].class, crate::report::WarningClass::Absent);
+        assert_eq!(warnings[0].file, "data/zones.tbl");
+        let versions = report.versions.unwrap();
+        assert_eq!(
+            versions.select_scenes_absent,
+            ["el", "ka"].map(str::to_owned).into()
+        );
+        assert_eq!(
+            versions.select_rigs_absent,
+            SELECT_RIGS.map(|(_, race)| race.to_owned()).into()
+        );
         let error = run(&zones(&[10000, 10001]), &package(2)).unwrap_err().to_string();
         assert!(
             error.starts_with("MAP-194: ") && error.ends_with("must hold exactly three clips"),

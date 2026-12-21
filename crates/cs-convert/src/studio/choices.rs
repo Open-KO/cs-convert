@@ -46,6 +46,9 @@ impl Layer {
         }
     }
 
+    /// CONV-072: the layers a look may supply from another client source than the rest.
+    pub const LOOK: [Self; 2] = [Self::FrontEnd, Self::Hud];
+
     /// The kind of source the layer takes.
     pub fn source_kind(self) -> SourceKind {
         match self {
@@ -84,7 +87,8 @@ pub enum ChoiceError {
         source: String,
         kind: SourceKind,
     },
-    /// S1 takes one client source for every client layer (CONV-055).
+    /// One client source for every client layer but the look's (CONV-055, CONV-072); a look from two sources is not
+    /// yet supported either.
     MixedClients(Vec<(Layer, String)>),
     MissingClient(Vec<Layer>),
     MissingServer,
@@ -174,19 +178,47 @@ impl Choices {
         Ok(())
     }
 
-    /// The one client source of every client layer chosen so far, if any (S1).
+    /// The base client source: the one of every client layer chosen so far but the look's (CONV-072), or the
+    /// look's one when only its layers are chosen.
     pub fn client(&self) -> Result<Option<&str>, ChoiceError> {
         let chosen: Vec<(Layer, &str)> = self.iter().filter(|(layer, _)| *layer != Layer::Server).collect();
-        match chosen.first() {
-            None => Ok(None),
-            Some((_, first)) if chosen.iter().all(|(_, source)| source == first) => Ok(Some(first)),
-            Some(_) => Err(ChoiceError::MixedClients(
+        let mixed = || {
+            ChoiceError::MixedClients(
                 chosen
-                    .into_iter()
-                    .map(|(layer, source)| (layer, source.to_owned()))
+                    .iter()
+                    .map(|(layer, source)| (*layer, (*source).to_owned()))
                     .collect(),
-            )),
+            )
+        };
+        let (look, data): (Vec<_>, Vec<_>) = chosen
+            .iter()
+            .copied()
+            .partition(|(layer, _)| Layer::LOOK.contains(layer));
+        let base = one(&data).ok_or_else(mixed)?;
+        // A look's layers take one source other than the base's.
+        let looks: Vec<&str> = look
+            .iter()
+            .map(|(_, source)| *source)
+            .filter(|source| Some(*source) != base)
+            .collect();
+        if looks.windows(2).any(|pair| pair[0] != pair[1]) {
+            return Err(mixed());
         }
+        Ok(base.or_else(|| one(&look).flatten()))
+    }
+
+    /// CONV-072: the look source and the layers it supplies, when the front end or the HUD names another client
+    /// source than the base's.
+    pub fn look(&self) -> Result<Option<(&str, Vec<Layer>)>, ChoiceError> {
+        let base = self.client()?;
+        let layers: Vec<(Layer, &str)> = Layer::LOOK
+            .into_iter()
+            .filter_map(|layer| Some((layer, self.get(layer)?)))
+            .filter(|(_, source)| Some(*source) != base)
+            .collect();
+        Ok(layers
+            .first()
+            .map(|(_, source)| (*source, layers.iter().map(|(layer, _)| *layer).collect())))
     }
 
     /// The client source when every client layer names it (what a build takes).
@@ -204,6 +236,17 @@ impl Choices {
 
     pub fn server(&self) -> Option<&str> {
         self.get(Layer::Server)
+    }
+}
+
+/// The one source the layers name: `Some(None)` when none is chosen, `None` when they name more than one.
+fn one<'a>(layers: &[(Layer, &'a str)]) -> Option<Option<&'a str>> {
+    match layers.first() {
+        None => Some(None),
+        Some((_, first)) => layers
+            .iter()
+            .all(|(_, source)| source == first)
+            .then_some(Some(*first)),
     }
 }
 
@@ -394,10 +437,25 @@ mod tests {
             choices.set(layer, "a");
         }
         assert_eq!(choices.complete_client(), Ok("a"));
+        assert_eq!(choices.look(), Ok(None));
         choices.set(Layer::Zones, "b");
         let error = choices.client().unwrap_err();
         assert!(error.to_string().contains("not yet supported"), "{error}");
         assert!(error.to_string().contains("zones = b"), "{error}");
+        choices.set(Layer::Zones, "a");
+
+        // CONV-072: the front end and the HUD may take another client source, the look; the base stays the build's.
+        choices.set(Layer::Hud, "b");
+        assert_eq!(choices.complete_client(), Ok("a"));
+        assert_eq!(choices.look(), Ok(Some(("b", vec![Layer::Hud]))));
+        choices.set(Layer::FrontEnd, "b");
+        assert_eq!(choices.look(), Ok(Some(("b", vec![Layer::FrontEnd, Layer::Hud]))));
+        // A look from two sources is not yet supported.
+        choices.set(Layer::FrontEnd, "c");
+        let error = choices.client().unwrap_err();
+        assert!(error.to_string().contains("not yet supported"), "{error}");
+        choices.set(Layer::FrontEnd, "a");
+        choices.set(Layer::Hud, "a");
         let kinds = |id: &str| match id {
             "a" | "b" => Some(SourceKind::Client),
             "s" => Some(SourceKind::Server),

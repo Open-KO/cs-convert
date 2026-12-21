@@ -43,6 +43,8 @@ max_notes = 256
 editor_gap = 16
 gm_level = 1
 gm_move = "goto {zone} {x} {z}"
+# HLP-064 (Q-2137): the page list's row spacing at each of the world map's size indexes (base, 1280, 1600).
+list_spacing = [3, 4, 8]
 
 # MAP-713 (Q-1349): the stock minimap puts its note tip 32 px right of and below the mark's top-left.
 [hlp.minimap]

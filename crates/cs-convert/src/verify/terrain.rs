@@ -373,14 +373,16 @@ fn check_water(stock: &gtd::TerrainData, asset: &Terrain, result: &mut Verificat
         result.count("MAP-116 river vertices", body.vertices.len());
         result.count("MAP-116 river triangles", body.triangles().count());
     }
-    for pond in stock.ponds.bodies.iter().flatten() {
+    // Q-2118: a pond without a wave texture is not written.
+    for pond in stock
+        .ponds
+        .bodies
+        .iter()
+        .flatten()
+        .filter(|pond| !pond.texture_name.is_empty())
+    {
         let width = pond.row_width;
-        let reference = water::Pond::new(
-            width,
-            pond.vertices.iter().map(|v| v.position).collect(),
-            pond.wave_height,
-        )
-        .ok_or("MAP-117 invalid stock pond")?;
+        let reference = crate::terrain::water::reference_pond(pond).ok_or("MAP-117 invalid stock pond")?;
         let body = bodies.next().ok_or("MAP-117 pond missing")?;
         check_body(body, WaterKind::Pond, width, &pond.vertices, reference.bounds())?;
         if body.ceiling != reference.ceiling() || body.ripple_limit != reference.ripple_limit() {

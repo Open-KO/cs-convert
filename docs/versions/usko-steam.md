@@ -2,8 +2,8 @@
 
 The Steam client names its tailed tables with the tail `_st` (`Item_Org_st.tbl`, CONV-060) and has the 2613 client's table layouts: every table below has the 2613 header, so `LaterLayouts::detect` reads it with the 2613 layouts (`ko2613.md`). The evidence below is the Steam client's own.
 
-`convert` and `build` do not change for this client: it is not a known version (CONV-065), so they read it as
-1534, as before. Only the character studio reads the layouts below (CONV-070). Columns are numbered from 1; every
+`convert` and `build` do not change for this client: they name it `usko-steam` by its fingerprint (CONV-065, Q-2135)
+and read it as 1534, as before. Only the character studio reads the layouts below (CONV-070). Columns are numbered from 1; every
 count below is of rows or columns, made on the data files alone.
 
 ## How the layouts are settled
@@ -255,3 +255,6 @@ clip tables, and are skipped and counted (Q-1873).
 - **`ChrTypePartItem.tbl`** (6 columns `u32 s i32 u8 u8 u8`, 121 rows) has no 1534 counterpart, so no column can be
   aligned; it is not used yet, and the equipment slots stay 1534's (51g §1.5.1).
 - **`NPC_Looks.tbl`** (39 columns: 1534's 38 align, the 39th is new) is not one of CONV-070's tables.
+
+How each of its files differs from 1534, and what a `convert` run does with it today, is catalogued in
+[steam-era.md](steam-era.md).

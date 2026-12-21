@@ -3,7 +3,7 @@
 use super::{BTreeMap, FormatResult, Package, ValidatedAsset, table_asset};
 use crate::profile::front;
 use cs_pack_core::{AssetId, Role};
-use ko_formats::tables::creation::CreationTable;
+use ko_formats::tables::creation::{CreationRow, CreationTable};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -79,6 +79,44 @@ const RACES: [(u32, u8, u32, u32); 7] = [
     (12, 2, 3206, 202),
     (13, 2, 3204, 204),
 ];
+
+/// The classes 1534's creation rows give each race (MAP-195): the classes a row keyed by its race alone stands for.
+const RACE_CLASSES: [(u32, &[u32]); 7] = [
+    (1, &[101]),
+    (2, &[102, 104]),
+    (3, &[103]),
+    (4, &[103, 104]),
+    (11, &[201]),
+    (12, &[201, 202, 203, 204]),
+    (13, &[201, 202, 203, 204]),
+];
+
+/// An older client's creation row keyed by its race alone (a key below 10,000, as in 1.097 and 1.264) stands for each
+/// class 1534's rows give that race, keyed race × 10,000 + class with the row's values (Q-2133). Returns each race so
+/// expanded with its classes; a race with no 1534 classes keeps its row, which `unknown_races` then counts.
+pub(super) fn by_class(table: &mut CreationTable) -> Vec<(u32, &'static [u32])> {
+    let mut expanded = Vec::new();
+    let mut rows = Vec::with_capacity(table.rows.len());
+    for row in std::mem::take(&mut table.rows) {
+        let classes = (row.key < 10_000)
+            .then(|| RACE_CLASSES.iter().find(|(race, _)| *race == row.key))
+            .flatten();
+        let Some((race, classes)) = classes else {
+            rows.push(row);
+            continue;
+        };
+        expanded.push((*race, *classes));
+        for class in *classes {
+            rows.push(CreationRow {
+                key: race * 10_000 + class,
+                race_name: row.race_name.clone(),
+                ..row
+            });
+        }
+    }
+    table.rows = rows;
+    expanded
+}
 
 /// CONV-070: the keys of the creation rows whose race is none of the stock profile's (a later client's new races, the
 /// Steam client's 6 and 14), which `write` leaves out and the report counts: they wait for the profile to have those
@@ -304,6 +342,36 @@ mod tests {
     fn rows(asset: &ValidatedAsset) -> Vec<toml::Value> {
         let table: toml::Table = toml::from_slice(&asset.asset().bytes).unwrap();
         table["row"].as_array().unwrap().clone()
+    }
+
+    /// MAP-195 (Q-2133): an older client's row keyed by its race alone stands for each class 1534's rows give that race, with
+    /// the row's values; a race-keyed row of a race with no 1534 classes, and a race × 10,000 + class row, are kept.
+    #[test]
+    fn map_195_a_race_keyed_row_stands_for_its_classes() {
+        let mut items = [0; 12];
+        items[0] = 120_000;
+        let mut stock = CreationTable::from_slice(&table(&[
+            (4, [50, 60, 70, 80, 90, 10], items),
+            (13, [65, 65, 60, 50, 50, 9], [0; 12]),
+            (7, [1, 1, 1, 1, 1, 1], [0; 12]),
+            (10101, [2, 2, 2, 2, 2, 2], [0; 12]),
+        ]))
+        .unwrap();
+        let races: Vec<_> = super::by_class(&mut stock)
+            .into_iter()
+            .map(|(race, _)| race)
+            .collect();
+        assert_eq!(races, [4, 13]);
+        let keys: Vec<_> = stock.rows.iter().map(|row| row.key).collect();
+        assert_eq!(keys, [40103, 40104, 7, 130_201, 130_202, 130_203, 130_204, 10101]);
+        let line = &stock.rows[1];
+        assert_eq!((line.race(), line.class()), (4, 104));
+        assert_eq!(
+            (line.stats, line.free_points, line.right_hand),
+            ([50, 60, 70, 80, 90], 10, 120_000)
+        );
+        assert_eq!(stock.rows[3].free_points, 9);
+        assert_eq!(super::unknown_races(&stock), [7]);
     }
 
     /// MAP-195 and MAP-196: each row → a `creation` row: id, race = key div 10,000, class = key mod 10,000, the five base stats,

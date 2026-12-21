@@ -183,18 +183,29 @@ pub struct Pond {
 
 impl Pond {
     /// Apply the initial disturbance. Warm-up is camera-dependent and runs separately.
-    pub fn new(width: usize, mut vertices: Vec<[f32; 3]>, wave_height: f32) -> Option<Self> {
+    pub fn new(width: usize, vertices: Vec<[f32; 3]>, wave_height: f32) -> Option<Self> {
+        Self::raised(width, vertices, [wave_height; 3])
+    }
+
+    /// 51c §2.6 (Q-2117): a headerless-form pond, which has no wave height: vertex 0 raised by 0.2, vertex W by 0.2,
+    /// then vertex 0 by 0.3 more, in place of the wave-height raises.
+    pub fn with_fixed_raises(width: usize, vertices: Vec<[f32; 3]>) -> Option<Self> {
+        Self::raised(width, vertices, [0.2, 0.2, 0.3])
+    }
+
+    /// The set-up of 51c §9.5 with its three raises: vertex 0, vertex W, then vertex 0 again.
+    fn raised(width: usize, mut vertices: Vec<[f32; 3]>, raises: [f32; 3]) -> Option<Self> {
         if width < 2
             || vertices.len().checked_div(width)? < 2
             || !vertices.len().is_multiple_of(width)
-            || !wave_height.is_finite()
+            || !raises.iter().all(|raise| raise.is_finite())
             || !vertices.iter().flatten().all(|value| value.is_finite())
         {
             return None;
         }
-        vertices[0][1] += wave_height;
-        vertices[width][1] += wave_height;
-        vertices[0][1] += wave_height;
+        vertices[0][1] += raises[0];
+        vertices[width][1] += raises[1];
+        vertices[0][1] += raises[2];
         let ceiling = vertices[0][1];
         if !ceiling.is_finite() || !vertices[width][1].is_finite() {
             return None;

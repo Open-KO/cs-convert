@@ -55,10 +55,9 @@ pub(crate) fn parse_fingerprints(text: &str) -> Result<Vec<Fingerprint>, String>
     file.version
         .into_iter()
         .map(|entry| {
-            let version = match entry.id.as_str() {
-                "ko1534" => Version::Ko1534,
-                "ko1298" => Version::Ko1298,
-                other => return Err(format!("unknown version {other:?}")),
+            let version = match Version::from_id(&entry.id) {
+                Some(Version::Unknown) | None => return Err(format!("unknown version {:?}", entry.id)),
+                Some(version) => version,
             };
             let mut tables = BTreeMap::new();
             for table in entry.tables {
@@ -323,13 +322,36 @@ mod tests {
     use super::*;
 
     /// The shipped fingerprints: ko1534 holds every start-up table of 51g §2.1 (42 names and the 43 extension
-    /// tables); ko1298 the 17 of them in the 1.298 client and its 24 extension tables, in their 1.298 layouts
-    /// (CONV-060).
+    /// tables); ko1298 the 17 of them in the 1.298 client and its 24 extension tables, in their 1.298 layouts; ko1264
+    /// its 17 and 24 extension tables, and ko1097 its 10 untailed ones and 24 extension tables (CONV-060).
     #[test]
     fn the_shipped_fingerprints_parse() {
-        let [ko1534, ko1298] = fingerprints() else {
-            panic!("two versions");
+        let [ko1534, ko1298, ko1264, ko1097, later @ ..] = fingerprints() else {
+            panic!("nine versions");
         };
+        // CONV-065 (Q-2135): the later clients, each by its base, first extension and window tables.
+        let later: Vec<_> = later
+            .iter()
+            .map(|fingerprint| (fingerprint.version, fingerprint.tables.len()))
+            .collect();
+        assert_eq!(
+            later,
+            [
+                (Version::Ko1705, 3),
+                (Version::Ko1861, 3),
+                (Version::Ko2145, 3),
+                (Version::Ko2613, 3),
+                (Version::UskoSteam, 3),
+            ]
+        );
+        assert_eq!(ko1264.version, Version::Ko1264);
+        assert_eq!(ko1264.tables.len(), 24 + 17);
+        assert_eq!(ko1264.tables["data/uis_us.tbl"].len(), 131);
+        assert_eq!(ko1264.tables["data/item_org_us.tbl"].len(), 36);
+        assert_eq!(ko1097.version, Version::Ko1097);
+        assert_eq!(ko1097.tables.len(), 24 + 10);
+        assert_eq!(ko1097.tables["data/uis.tbl"].len(), 58);
+        assert_eq!(ko1097.tables["data/item_ext_23.tbl"].len(), 50);
         assert_eq!(ko1534.version, Version::Ko1534);
         assert_eq!(ko1534.tables.len(), 43 + 42);
         assert_eq!(ko1534.tables["data/item_org_us.tbl"].len(), 39);

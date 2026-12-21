@@ -37,14 +37,32 @@ pub(super) fn colour(
         let z = side - 1 - row;
         for x in 0..side {
             let record = &map.records[x * side + z];
-            if record.format != Format::A1R5G5B5
-                || record.levels.first().is_none_or(|level| {
-                    level.layout.width != COLOUR_SIDE || level.layout.height != COLOUR_SIDE
-                })
+            if record
+                .levels
+                .first()
+                .is_none_or(|level| level.layout.width != COLOUR_SIDE || level.layout.height != COLOUR_SIDE)
             {
-                return Err("expected 128x128 A1R5G5B5 colour-map record".into());
+                return Err("expected a 128x128 colour-map record".into());
             }
             let id = format!("{stem}.cmap.{x}_{row}.ktx2");
+            // Q-2119 (51c §3.2): a record in another 51a format (1.097's DXT1) converts as any stock texture does:
+            // the stored chain, the fallback copy dropped. A texel with alpha 0 is reported.
+            if record.format != Format::A1R5G5B5 {
+                let transparent = transparent_texels(record);
+                if transparent > 0 {
+                    output.deviations.push(crate::plugin::DeviationNote {
+                        requirement: "MAP-114".into(),
+                        reason: format!(
+                            "colour-map record {x}_{row} has {transparent} texels with alpha 0 (Q-2119)"
+                        ),
+                    });
+                }
+                output
+                    .assets
+                    .push(crate::texture::convert_dxt(id.parse()?, source, record)?);
+                records.push(id);
+                continue;
+            }
             // The stock top row is already at maximum stock Z, which mirrors to minimum CS Z.
             let mips = record
                 .levels
@@ -135,6 +153,31 @@ pub(super) fn light(
     })
 }
 
+/// The texels of a DXT1 record's stored chain that are transparent: index 3 of a block whose first colour does not
+/// exceed its second (the three-colour mode). Other formats are not counted.
+fn transparent_texels(record: &ko_formats::textures::dxt::Record) -> usize {
+    if record.format != Format::Dxt1 {
+        return 0;
+    }
+    record
+        .levels
+        .iter()
+        .flat_map(|level| {
+            level
+                .bytes
+                .get(..level.layout.byte_len)
+                .unwrap_or_default()
+                .as_chunks::<8>()
+                .0
+        })
+        .filter(|block| u16::from_le_bytes([block[0], block[1]]) <= u16::from_le_bytes([block[2], block[3]]))
+        .map(|block| {
+            let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+            (0..16).filter(|texel| (indices >> (2 * texel)) & 3 == 3).count()
+        })
+        .sum()
+}
+
 fn write_texture(
     id: &str,
     side: u32,
@@ -175,6 +218,40 @@ fn write_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q-2119 (51c §3.2): a DXT1 colour-map record converts as stored, to BC1 with its fallback copy dropped, and its
+    /// transparent texels are reported.
+    #[test]
+    fn map_114_a_dxt1_colour_map_converts_as_stored_q_2119() {
+        let mut bytes = 0_u32.to_le_bytes().to_vec();
+        bytes.extend(b"NTF\x03");
+        for field in [COLOUR_SIDE, COLOUR_SIDE, u32::from_le_bytes(*b"DXT1"), 0] {
+            bytes.extend(field.to_le_bytes());
+        }
+        let blocks = (COLOUR_SIDE / 4).pow(2) as usize;
+        // The first block is in the three-colour mode with two transparent texels; the rest are opaque.
+        bytes.extend([0, 0, 0xff, 0xff, 0b1111, 0, 0, 0]);
+        for _ in 1..blocks {
+            bytes.extend([0xff, 0xff, 0, 0, 0b1111, 0, 0, 0]);
+        }
+        bytes.resize(bytes.len() + (COLOUR_SIDE as usize / 2).pow(2) * 2, 0x7f);
+        let stock = tct::read(&bytes).unwrap();
+        let mut output = Converted::default();
+        let map = colour("synthetic", "synthetic.tct", 4, &stock, &mut output).unwrap();
+        assert_eq!(map.records, ["synthetic.cmap.0_0.ktx2"]);
+        let written = texture::read(&output.assets[0].bytes).unwrap();
+        assert_eq!(written.info().payload, Payload::Native(PixelFormat::Bc1Rgba));
+        assert_eq!(written.levels().len(), 1);
+        let reasons: Vec<_> = output
+            .deviations
+            .iter()
+            .map(|note| note.reason.as_str())
+            .collect();
+        assert_eq!(
+            reasons,
+            ["colour-map record 0_0 has 2 texels with alpha 0 (Q-2119)"]
+        );
+    }
 
     #[test]
     fn t_conv_01_map_114_ter_021_022_sample_stored_colour_map_texels() {

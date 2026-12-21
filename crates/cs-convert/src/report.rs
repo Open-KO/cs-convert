@@ -198,6 +198,9 @@ pub struct Report {
     /// CONV-060: the client and server versions used, when either is not the plain ko1534 the profile is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) versions: Option<crate::version::VersionReport>,
+    /// CONV-075: a look's windows, their sources and the IDs it prefixed, when a layer took another client's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) look: Option<crate::look::LookReport>,
     pub kinds: BTreeMap<&'static str, KindCounts>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full_client: bool,
@@ -282,6 +285,7 @@ impl Report {
             input,
             packs: Vec::new(),
             client_tail: None,
+            look: None,
             kinds,
             full_client: false,
             source_formats: BTreeMap::new(),

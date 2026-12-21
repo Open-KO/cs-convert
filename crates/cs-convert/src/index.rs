@@ -276,6 +276,9 @@ pub struct TailReport {
     /// Whether `--client-tail` gave it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub given: bool,
+    /// Q-2115: each layout file whose name carries another of the client's tails, not converted, with its tail.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub layouts_unread: BTreeMap<String, String>,
 }
 
 impl ClientIndex {
@@ -367,7 +370,23 @@ impl ClientIndex {
             tail: self.tail.clone(),
             found: self.tails_found(),
             given: self.tail_given,
+            layouts_unread: self
+                .files
+                .keys()
+                .filter_map(|key| Some((key.clone(), self.other_tail(key)?)))
+                .collect(),
         }
+    }
+
+    /// Q-2115 (CONV-060): the tail a layout file's name carries, when it is another of the client's tails than the
+    /// one read (1.097's `_ch` and `_tw` layouts, read with no tail). Such a file is not converted.
+    pub(crate) fn other_tail(&self, key: &str) -> Option<String> {
+        let stem = key.strip_suffix(".uif")?;
+        self.tails_found()
+            .into_iter()
+            .filter(|tail| !tail.is_empty() && stem.ends_with(tail.as_str()))
+            .max_by_key(String::len)
+            .filter(|tail| *tail != self.tail)
     }
 
     /// The client's file a tailed table's stock name (`data/<name>_us.tbl`) stands for under the tail read; any other
@@ -695,10 +714,9 @@ impl ClientIndex {
     /// Absolute references can match the indexed root. Other volumes and paths
     /// outside the root have no entry and are never opened.
     pub fn lookup(&self, reference: &str) -> Option<&ClientFile> {
-        let absolute = reference.starts_with(['/', '\\'])
-            || reference.contains([':', '\0'])
-            || reference.contains("//")
-            || reference.contains("\\\\");
+        // CONV-010 (Q-2128): repeated separators inside a path collapse, as Windows file functions do; a path that
+        // starts with one (a root or a network share) is absolute.
+        let absolute = reference.starts_with(['/', '\\']) || reference.contains([':', '\0']);
         let folded = fold(reference);
         let relative = if absolute {
             self.root_spellings
@@ -1132,6 +1150,7 @@ mod tests {
                 tail: String::new(),
                 found: vec![String::new(), "_ch".into(), "_tw".into()],
                 given: false,
+                layouts_unread: BTreeMap::new(),
             }
         );
 
@@ -1144,6 +1163,42 @@ mod tests {
         );
         assert_eq!(index.stock_name("data/zones.tbl"), None);
         assert!(index.tail_report().given);
+    }
+
+    // CONV-060 (Q-2115): a layout file whose name carries another of the client's tails than the one read is not
+    // converted, and the tail report lists it with its tail; a layout of the tail read, or of no tail the client
+    // has, converts.
+    #[test]
+    fn conv_060_layouts_of_another_tail_are_unread() {
+        let temp = tempfile::tempdir().unwrap();
+        files(
+            temp.path(),
+            &[
+                ("Data/UIs.tbl", "untailed"),
+                ("Data/UIs_ch.tbl", "ch"),
+                ("Data/UIs_tw.tbl", "tw"),
+                ("UI/ka_cmd.uif", "layout"),
+                ("UI/ka_cmd_tw.uif", "layout"),
+                ("UI_CH/ka_cmd_ch.uif", "layout"),
+                ("UI/co_bar_us.uif", "layout"),
+            ],
+        );
+        let mut index = ClientIndex::build(temp.path()).unwrap();
+        assert_eq!(index.other_tail("ui/ka_cmd_tw.uif").as_deref(), Some("_tw"));
+        assert_eq!(index.other_tail("ui_ch/ka_cmd_ch.uif").as_deref(), Some("_ch"));
+        assert_eq!(index.other_tail("ui/ka_cmd.uif"), None);
+        assert_eq!(index.other_tail("ui/co_bar_us.uif"), None);
+        assert_eq!(index.other_tail("data/uis_ch.tbl"), None);
+        assert_eq!(
+            index.tail_report().layouts_unread,
+            BTreeMap::from([
+                ("ui/ka_cmd_tw.uif".to_owned(), "_tw".to_owned()),
+                ("ui_ch/ka_cmd_ch.uif".to_owned(), "_ch".to_owned()),
+            ])
+        );
+        index.set_tail("_ch");
+        assert_eq!(index.other_tail("ui_ch/ka_cmd_ch.uif"), None);
+        assert_eq!(index.other_tail("ui/ka_cmd_tw.uif").as_deref(), Some("_tw"));
     }
 
     // CONV-010: the index is built once at start; references resolve as the stock client resolves them: backslash
@@ -1178,6 +1233,16 @@ mod tests {
         assert!(index.lookup("linked.dxt").is_none());
         assert!(index.lookup(r"..\outside.dxt").is_none());
         assert!(index.lookup(r"X:\client\Data\Item_Org.tbl").is_none());
+        // Q-2128: repeated separators inside a path collapse; a leading pair is a network share, never the root.
+        assert_eq!(
+            index.lookup(r"ui\\Co_Login.uif").unwrap().key(),
+            "ui/co_login.uif"
+        );
+        assert_eq!(
+            index.lookup("data//item_org.tbl").unwrap().key(),
+            "data/item_org.tbl"
+        );
+        assert!(index.lookup(r"\\server\Data\Item_Org.tbl").is_none());
         // Built once: a file added later is not seen.
         files(&client, &[("Data/Later.tbl", "")]);
         assert!(index.lookup("data/later.tbl").is_none());

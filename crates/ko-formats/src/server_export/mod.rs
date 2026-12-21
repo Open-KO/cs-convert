@@ -425,8 +425,18 @@ impl Field<'_> {
     }
 }
 
-/// A text value without its trailing spaces (SVD-102).
+/// A text value without its trailing spaces (SVD-102), and up to its first NUL: a fixed-width field that holds a
+/// NUL-terminated string, whose bytes after the terminator are undefined.
 fn without_padding(text: Cow<'_, str>) -> Cow<'_, str> {
+    let text = match text {
+        Cow::Borrowed(text) => Cow::Borrowed(text.split('\0').next().unwrap_or_default()),
+        Cow::Owned(mut text) => {
+            if let Some(end) = text.find('\0') {
+                text.truncate(end);
+            }
+            Cow::Owned(text)
+        }
+    };
     match text {
         Cow::Borrowed(text) => Cow::Borrowed(text.trim_end_matches(' ')),
         Cow::Owned(text) if text.ends_with(' ') => Cow::Owned(text.trim_end_matches(' ').to_owned()),
@@ -700,7 +710,8 @@ impl Input {
             };
             // SVD-102 (Q-1836, Q-1845): every text value loses its trailing spaces before any check, whatever the
             // column's type in the source, as the stock server's reads ignore a fixed-width column's padding. A
-            // value that is empty after that is the empty string, not NULL.
+            // value ends at its first NUL, as a NUL-terminated string in a fixed field does. A value that is empty
+            // after that is the empty string, not NULL.
             let text = match text {
                 Some(text) if column.storage == Storage::Text => Some(without_padding(text)),
                 text => text,

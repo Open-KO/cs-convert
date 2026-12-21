@@ -3,7 +3,7 @@
 #[path = "terrain/maps.rs"]
 mod maps;
 #[path = "terrain/water.rs"]
-mod water;
+pub(crate) mod water;
 
 use std::{collections::BTreeMap, io::Read};
 
@@ -31,9 +31,13 @@ pub struct TerrainFormat;
 const OLD_LAYOUT_DEFECT: &str = "MAP-118: old terrain layout is unavailable in the stock client";
 
 /// CONV-061: whether a version's client reads the old terrain, placement and extra collision layouts (51c §2.6,
-/// 51d §3.4, §4.3). The 1534 client does not (MAP-118); the 1.298 client's zone table names them.
+/// 51d §3.4, §4.3). The 1534 client does not (MAP-118); the 1.298 and 1.264 clients' zone tables name them, and the
+/// 1.097 client's terrain is the old layout's body without its header.
 pub(crate) fn reads_old_layout(version: ClientVersion) -> bool {
-    version == ClientVersion::Ko1298
+    matches!(
+        version,
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 | ClientVersion::Ko1097
+    )
 }
 pub struct Source {
     pub(crate) data: Option<gtd::TerrainData>,
@@ -64,7 +68,16 @@ pub(crate) fn read_stock(input: impl Read) -> FormatResult<Source> {
             old_data: gtd::read_old(&bytes).ok().and_then(|terrain| terrain.data),
             maps: Default::default(),
         }),
-        Err(error) => Err(error.into()),
+        // CONV-061: the old layout's body without its header (1.097), kept apart as the old layout is.
+        Err(error) => match gtd::read_headerless(&bytes) {
+            Ok(terrain) => Ok(Source {
+                data: None,
+                old_layout: true,
+                old_data: terrain.data,
+                maps: Default::default(),
+            }),
+            Err(_) => Err(error.into()),
+        },
     }
 }
 
@@ -190,7 +203,7 @@ impl Format for TerrainFormat {
         let light_map = lights
             .map(|map| maps::light(stem, data.patches_per_side(), map, &mut output))
             .transpose()?;
-        let water = water::convert(data, context)?;
+        let water = water::convert(data, context, &mut output.deviations)?;
         let terrain = Terrain {
             header: Header {
                 samples_per_side: side as u32,
@@ -836,5 +849,24 @@ mod in_process_tests {
                     .reason
                     .contains("MAP-118: old terrain layout is unavailable in the stock client")
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CONV-061: a headerless old-layout terrain (1.097) is kept as old-layout data, read only for a version whose
+    /// client reads the old layout; bytes that read as neither layout still fail.
+    #[test]
+    fn conv_061_headerless_terrain_is_kept_as_old_layout() {
+        let mut body: Vec<u8> = 9_i32.to_le_bytes().to_vec();
+        body.resize(body.len() + 9 * 9 * 8 + 8 + 9 * 9 + 260, 0);
+        body.extend([0_u8; 16]);
+        let source = read_stock(body.as_slice()).unwrap();
+        assert!(source.old_layout && source.data.is_none());
+        assert_eq!(source.old_data.unwrap().samples_per_side, 9);
+        body.push(0);
+        assert!(read_stock(body.as_slice()).is_err());
     }
 }

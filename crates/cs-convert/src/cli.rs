@@ -125,6 +125,14 @@ struct ConvertArgs {
     /// the tail of its `UIs` table (CONV-060).
     #[arg(long, value_parser = parse_tail, value_name = "TAIL")]
     client_tail: Option<String>,
+    /// Take the front end's windows from this client instead (its look, CONV-072): a ko1298 client over a ko1534
+    /// base.
+    #[arg(long, value_name = "DIR", conflicts_with = "only")]
+    front_end_client: Option<PathBuf>,
+    /// Take the HUD's and every other window from this client instead (its look, CONV-072): a ko1298 client over a
+    /// ko1534 base.
+    #[arg(long, value_name = "DIR", conflicts_with = "only")]
+    hud_client: Option<PathBuf>,
     /// Read the server data as this version instead of the version its schema shows (CONV-060).
     #[arg(long, value_enum, requires = "server", value_name = "VERSION")]
     server_version: Option<crate::version::ClientVersion>,
@@ -194,7 +202,14 @@ struct ConvertArgs {
 }
 
 /// The `convert` options a recipe gives in its own sections, not in `[options]` (CONV-057).
-const RECIPE_SECTIONS: [&str; 4] = ["client", "server", "out", "only"];
+const RECIPE_SECTIONS: [&str; 6] = [
+    "client",
+    "server",
+    "out",
+    "only",
+    "front-end-client",
+    "hud-client",
+];
 
 /// What a `convert` option takes on the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +429,155 @@ struct Converted {
     wrote_package: bool,
 }
 
+/// CONV-072: the look source and the layers it supplies. In 0.2.1 one client supplies both layers it is named for.
+fn look_source(
+    registry: &Registry,
+    front_end: Option<&Path>,
+    hud: Option<&Path>,
+    out: &Path,
+) -> Result<Option<(PathBuf, crate::look::Layers)>, CommandError> {
+    let Some(named) = front_end.or(hud) else {
+        return Ok(None);
+    };
+    if !registry.cover_all_by_default {
+        return Err((2, "a look (CONV-072) needs the stock profile".into()));
+    }
+    let root =
+        fs::canonicalize(named).map_err(|error| (2, format!("{}: {error}", named.display()).into()))?;
+    for other in [front_end, hud].into_iter().flatten() {
+        let other =
+            fs::canonicalize(other).map_err(|error| (2, format!("{}: {error}", other.display()).into()))?;
+        if other != root {
+            return Err((
+                2,
+                "a front end and a HUD from two different look sources are not yet supported (CONV-072)"
+                    .into(),
+            ));
+        }
+    }
+    writer::check_input_overlap(out, &root, "look").map_err(|error| (2, error))?;
+    Ok(Some((
+        root,
+        crate::look::Layers {
+            front_end: front_end.is_some(),
+            hud: hud.is_some(),
+        },
+    )))
+}
+
+/// CONV-072 to CONV-075: converts the look source alone and merges its windows into the base's package. Only a
+/// ko1298 look over a ko1534 base is offered; a look of unknown version is refused, any other mix is not yet
+/// supported. The base's version stays the package's.
+fn apply_look(
+    registry: &Registry,
+    jobs: Option<NonZeroUsize>,
+    root: &Path,
+    layers: crate::look::Layers,
+    package: &mut writer::Package,
+    report: &mut crate::report::Report,
+) -> Result<(), CommandError> {
+    use crate::version::ClientVersion;
+    let base = report
+        .versions
+        .as_ref()
+        .map_or(ClientVersion::Ko1534, |versions| versions.client);
+    let mut index = client_index(root)?;
+    let versions = crate::version::settle(&mut index, None, None, None);
+    let detected = versions
+        .as_ref()
+        .map_or("ko1534".to_owned(), |versions| versions.client_detected.clone());
+    let version = versions
+        .as_ref()
+        .map_or(ClientVersion::Ko1534, |versions| versions.client);
+    if crate::version::converted_as_assumed(&detected) {
+        return Err((
+            2,
+            format!(
+                "{}: a look source of {} version is refused (CONV-072)",
+                root.display(),
+                detected
+            )
+            .into(),
+        ));
+    }
+    if (base, version) != (ClientVersion::Ko1534, ClientVersion::Ko1298) {
+        return Err((
+            2,
+            format!("a {version} look over a {base} base is not yet supported (CONV-072)").into(),
+        ));
+    }
+    let options = RunOptions {
+        versions,
+        ..RunOptions::default()
+    };
+    let (look, look_report) =
+        pipeline::run(&index, registry, jobs, options, None).map_err(|error| (1, error))?;
+    if !look_report.errors.is_empty() {
+        return Err((
+            1,
+            format!(
+                "{}: the look source's own conversion has {} errors; convert it alone to see them (CONV-073)",
+                root.display(),
+                look_report.errors.len()
+            )
+            .into(),
+        ));
+    }
+    let front = crate::profile::front::windows().map_err(|error| (1, error))?;
+    let mut merged =
+        crate::look::merge(package, &look, version, layers, &front).map_err(|error| (1, error))?;
+    // The look's own entries are recorded in the report's versions section, beside the version each layer took.
+    report
+        .versions
+        .get_or_insert_with(|| crate::version::VersionReport {
+            client: base,
+            client_detected: base.as_str().to_owned(),
+            ..Default::default()
+        });
+    if layers.front_end {
+        crate::profile::front::apply_look(package, report, version).map_err(|error| (1, error))?;
+    }
+    // The cursors follow the HUD layer: a look whose cursors stand in for its program's says so (Q-2058).
+    if merged.cursors == crate::look::Source::Look {
+        for warning in look_report
+            .warnings
+            .iter()
+            .filter(|warning| warning.file == crate::index::CURSOR_PROGRAM)
+        {
+            report.warnings.insert(crate::report::Warning {
+                file: warning.file.clone(),
+                class: crate::report::WarningClass::Absent,
+                reason: format!("the {version} look's cursors: {}", warning.reason),
+            });
+        }
+    }
+    if layers.hud {
+        let ours = merged
+            .windows
+            .iter()
+            .filter(|(window, source)| **source == crate::look::Source::Look && !front.contains(*window))
+            .map(|(window, _)| window.clone())
+            .collect();
+        merged.hud = Some(
+            crate::profile::older_hud::apply_look(package, report, version, &ours)
+                .map_err(|error| (1, error))?,
+        );
+    }
+    let versions = report
+        .versions
+        .get_or_insert_with(|| crate::version::VersionReport {
+            client: base,
+            client_detected: base.as_str().to_owned(),
+            ..Default::default()
+        });
+    versions.look = Some(crate::version::LookVersions {
+        front_end: if layers.front_end { version } else { base },
+        hud: if layers.hud { version } else { base },
+    });
+    report.look = Some(merged);
+    Ok(())
+}
+
 fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, CommandError> {
     let only: BTreeSet<_> = args.only.into_iter().collect();
     if let Some(kind) = only.iter().find(|kind| {
@@ -535,7 +699,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         Some(mut versions)
             if args.scope.is_some()
                 && args.client_version.is_none()
-                && versions.client_detected == "unknown" =>
+                && crate::version::converted_as_assumed(&versions.client_detected) =>
         {
             if let Some(layouts) = crate::version::LaterLayouts::detect(&index) {
                 index.set_later(layouts);
@@ -562,8 +726,17 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         versions,
         sharing: args.sharing,
     };
-    let (package, report) =
+    let look = look_source(
+        registry,
+        args.front_end_client.as_deref(),
+        args.hud_client.as_deref(),
+        &out,
+    )?;
+    let (mut package, mut report) =
         pipeline::run(&index, registry, args.jobs, options, server).map_err(|error| (1, error))?;
+    if let Some((root, layers)) = look {
+        apply_look(registry, args.jobs, &root, layers, &mut package, &mut report)?;
+    }
     writer::write(&out, package, &report).map_err(|error| (1, error))?;
     Ok(Converted {
         code: u8::from(

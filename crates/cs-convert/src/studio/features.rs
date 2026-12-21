@@ -35,13 +35,10 @@ pub struct Need {
 }
 
 impl Need {
-    /// Whether it applies to a client of `version`; a source of unknown version is judged as ko1534 (CONV-060).
+    /// Whether it applies to a client of `version`; a source of unknown version is judged as ko1534 (CONV-060), and so
+    /// is a later client (CONV-065, Q-2135).
     pub fn applies_to(&self, version: Version) -> bool {
-        let version = if version == Version::Unknown {
-            Version::Ko1534
-        } else {
-            version
-        };
+        let version = version.converts_as();
         self.versions.is_empty() || self.versions.contains(&version)
     }
 
@@ -168,6 +165,8 @@ impl Features {
                     .map(|version| match version.as_str() {
                         "ko1534" => Ok(Version::Ko1534),
                         "ko1298" => Ok(Version::Ko1298),
+                        "ko1264" => Ok(Version::Ko1264),
+                        "ko1097" => Ok(Version::Ko1097),
                         other => Err(bad(format!("unknown version {other:?}"))),
                     })
                     .collect::<Result<Vec<_>, _>>()?;

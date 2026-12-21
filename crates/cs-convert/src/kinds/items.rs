@@ -710,7 +710,15 @@ fn write_for(
         variant_schema,
     ];
     if let Some(table) = sources.table(raw_table::CREATION) {
-        let creation = CreationTable::from_table(table)?;
+        let mut creation = CreationTable::from_table(table)?;
+        for (race, classes) in creation::by_class(&mut creation) {
+            conversion.warn(
+                "data/newchrvalue.tbl",
+                format!(
+                    "MAP-195 (Q-2133): creation row {race} is keyed by race alone and stands for classes {classes:?}"
+                ),
+            );
+        }
         for row in &creation.rows {
             for id in [row.right_hand, row.left_hand].into_iter().chain(row.body_items) {
                 if id != 0 && resolves(id, &base_sets, &variant_ids).is_none() {

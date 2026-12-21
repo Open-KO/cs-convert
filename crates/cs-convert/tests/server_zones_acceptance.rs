@@ -2816,3 +2816,69 @@ fn map_255_553_object_npc_serials_follow_zone_info_stored_order_q_2015() {
         assert_eq!((r.id_index_spawns, r.id_index_object_npc_spawns), (0, 0));
     }
 }
+
+/// MAP-255 (Q-2139): a spawn whose area lies wholly or partly outside the converted terrain (TER-033, here 128 m with
+/// a one-cell margin, so x and -z from 4 to 124), or whose walk path leaves it, is left out with one report line naming
+/// the zone and the area or point; the zone's other spawns convert.
+#[test]
+fn map_255_spawns_outside_the_terrain_are_left_out_q_2139() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33;
+    let unit = 4.0;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 3.0);
+    let zone = build_synthetic_zone(n, unit, "zones/edge.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,edge.smd,0,0"],
+        &[
+            "1,100,1,0,0,0,0,20,20,24,24,0,0,0,0,1,30,0,",
+            "1,100,1,0,0,0,0,120,20,130,24,0,0,0,0,2,30,0,",
+            "1,100,1,0,0,0,0,500,500,510,510,0,0,0,0,3,30,0,",
+            "1,100,2,0,0,0,0,20,20,24,24,0,0,0,0,4,30,2,0020002002000020",
+        ],
+        &[],
+        &[
+            "1,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+            "2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[("edge.smd", SyntheticSmd::new(n, unit).to_bytes())],
+    );
+    let numbering = ZoneNumbering::new([10]);
+    let client_zones = BTreeMap::from([(
+        10_u16,
+        ClientZoneData {
+            zone: &zone,
+            terrain: &terrain,
+        },
+    )]);
+    let export = ServerExport::open(&dir, None).unwrap();
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    let counts: Vec<u16> = out.zone_servers[&10]
+        .spawns
+        .iter()
+        .map(|spawn| spawn.count)
+        .collect();
+    assert_eq!(counts, [1]);
+    let skipped: Vec<&str> = out
+        .report
+        .skipped_spawns
+        .iter()
+        .map(|spawn| spawn.reason.as_str())
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            "MAP-255 (Q-2139): zone 10's spawn area [120.0, -20.0, 130.0, -24.0] is not wholly inside the converted \
+             terrain (TER-033)",
+            "MAP-255 (Q-2139): zone 10's spawn area [500.0, -500.0, 510.0, -510.0] is not wholly inside the \
+             converted terrain (TER-033)",
+            "MAP-255 (Q-2139): zone 10's spawn path point [200.0, -20.0] is not inside the converted terrain \
+             (TER-033)",
+        ]
+    );
+}

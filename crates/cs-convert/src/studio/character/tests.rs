@@ -1661,6 +1661,7 @@ fn later_character_client(root: &Path) {
         let adaptation = table.adaptation().unwrap();
         let from = |number: usize| match adaptation.fill[number - 1] {
             Fill::Column(from) | Fill::Convert(from) => Some(from + 1),
+            Fill::Times(..) => unreachable!("later layouts keep their keys"),
             Fill::Zero => None,
         };
         let mut later_numbers: Vec<(usize, i64)> = numbers

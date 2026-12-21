@@ -408,6 +408,34 @@ fn svd_112_ko1298_act_types_4_and_104_stand() {
     assert_eq!(findings, expected);
 }
 
+/// SVD-102: a text value ends at its first NUL, as a NUL-terminated string in a fixed-width field does; whatever
+/// follows the terminator, NULs or other bytes, is not part of it, and its trailing spaces go as before.
+#[test]
+fn svd_102_text_ends_at_its_first_nul() {
+    let fixture = Fixture::minimal();
+    fixture.table(
+        "K_MONSTER",
+        &[
+            &[("sSid", "1"), ("strName", "ab\0\0\0")],
+            &[("sSid", "2"), ("strName", "cd \0x\0y")],
+            &[("sSid", "3"), ("strName", "\0z")],
+        ],
+    );
+    let export = fixture.open().unwrap();
+    assert!(
+        !export.findings.iter().any(|f| f.severity == Severity::Error),
+        "{:?}",
+        export.findings
+    );
+    let monster = &export.tables["K_MONSTER"];
+    let names: Vec<_> = monster
+        .rows
+        .iter()
+        .map(|row| monster.cell(row, "strName").cloned())
+        .collect();
+    assert_eq!(names, ["ab", "cd", ""].map(|name| Some(Cell::Text(name.into()))));
+}
+
 /// SVD-102 (Q-1836, Q-1845): in a CSV export, every text value loses its trailing spaces before any check; a value
 /// of spaces alone is the empty string, not NULL.
 #[test]

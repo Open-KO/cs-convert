@@ -112,6 +112,27 @@ pub(crate) struct Unresolved {
     value: u32,
 }
 
+/// KOP-010: a table the converter reads in its typed form must have that form's column types, not only its column
+/// count; one that does not is the table's read error, as a wrong count is, and the run goes on without it.
+fn typed_read(name: &str, table: &Table) -> io::Result<()> {
+    use ko_formats::tables::{
+        creation::CreationTable,
+        items::{ItemBaseTable, ItemExtensionTable},
+    };
+    let typed = match name {
+        BASE => ItemBaseTable::from_table(table).map(drop),
+        EXTENSIONS => ItemExtensionTable::from_table(table).map(drop),
+        CREATION => CreationTable::from_table(table).map(drop),
+        _ => Ok(()),
+    };
+    typed.map_err(|error| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("KOP-010: the {name} columns' types are not the 1534 layout's ({error})"),
+        )
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Sources {
     tables: BTreeMap<&'static str, Vec<(u8, Table)>>,
@@ -146,6 +167,7 @@ impl Sources {
                             ),
                         ));
                     }
+                    typed_read(spec.name, &table)?;
                     if sources
                         .table(spec.name)
                         .is_some_and(|first| first.columns != table.columns)
@@ -900,6 +922,8 @@ mod tests {
         for row in rows {
             for cell in row {
                 match cell {
+                    Cell::U8(n) => bytes.extend(n.to_le_bytes()),
+                    Cell::I16(n) => bytes.extend(n.to_le_bytes()),
                     Cell::U32(n) => bytes.extend(n.to_le_bytes()),
                     Cell::I32(n) => bytes.extend(n.to_le_bytes()),
                     Cell::String(text) => {
@@ -1005,12 +1029,30 @@ mod tests {
             .iter()
             .find(|spec| spec.name == EXTENSIONS)
             .unwrap();
-        let ext_columns: Vec<_> = std::iter::once(Column::U32)
-            .chain(std::iter::repeat_n(Column::I32, extension.column_count() - 1))
+        // The stock extension layout's types (51g §2.2), which the typed read checks (KOP-010).
+        let ext_columns: Vec<_> = "U32 S U32 S U32 U32 U32 U8 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 U8 U8 U8 \
+                                   U8 U8 U8 U8 U8 U8 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 I16 U32 U32 I16 I16 \
+                                   I16 I16 I16 I16 I16 I16"
+            .split_whitespace()
+            .map(|code| match code {
+                "U32" => Column::U32,
+                "S" => Column::String,
+                "U8" => Column::U8,
+                _ => Column::I16,
+            })
             .collect();
+        assert_eq!(ext_columns.len(), extension.column_count());
         for (ext, key) in [(0, 5), (3, 5)] {
             let row: Vec<_> = std::iter::once(Cell::U32(key))
-                .chain((1..extension.column_count()).map(|n| Cell::I32(i32::try_from(n).unwrap() + ext)))
+                .chain(ext_columns.iter().enumerate().skip(1).map(|(n, column)| {
+                    let value = u8::try_from(n).unwrap() + ext;
+                    match column {
+                        Column::U32 => Cell::U32(value.into()),
+                        Column::String => Cell::String(Vec::new()),
+                        Column::U8 => Cell::U8(value),
+                        _ => Cell::I16(value.into()),
+                    }
+                }))
                 .collect();
             std::fs::write(
                 data.join(format!("item_ext_{ext}_us.tbl")),
@@ -1077,5 +1119,38 @@ mod tests {
             [(5, 0, 5, 8), ((3 << 32) | 5, 3, 5, 11)]
         );
         assert_eq!(report.raw_tables["ko/item_ext"].files, 2);
+    }
+
+    /// KOP-010: a base item table with 1534's column count but other column types (a later client's) is the table's
+    /// read error, as a wrong count is, and loading goes on without it, where the typed item read would stop the run.
+    #[test]
+    fn kop_010_a_table_whose_types_differ_is_a_read_error() {
+        let client = tempfile::tempdir().unwrap();
+        let data = client.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let base = columns::TABLES.iter().find(|spec| spec.name == BASE).unwrap();
+        let types = vec![Column::U32; base.column_count()];
+        let row: Vec<_> = (0..base.column_count())
+            .map(|n| Cell::U32(n.try_into().unwrap()))
+            .collect();
+        std::fs::write(data.join("item_org_us.tbl"), tbl(&types, &[row])).unwrap();
+
+        let index = ClientIndex::build(client.path()).unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let sources = Sources::load(&index, &mut report);
+        assert!(sources.table(BASE).is_none());
+        let errors: Vec<_> = report
+            .errors
+            .iter()
+            .map(|error| (error.file.as_str(), &error.reason))
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "data/item_org_us.tbl");
+        assert!(
+            errors[0]
+                .1
+                .starts_with("KOP-010: the item_org columns' types are not the 1534 layout's"),
+            "{errors:?}"
+        );
     }
 }

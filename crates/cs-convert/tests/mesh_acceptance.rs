@@ -141,12 +141,16 @@ fn mesh_t_conv_01_conv_002_plain_and_progressive_convert_and_inspect() {
     // The synthetic program holds none of the game's own wording: every client program text falls back, each with
     // a warning naming the client programs. The two others are the meshes'; the synthetic client matches no version's
     // fingerprint, so a third says ko1534 was assumed (CONV-060). The `front.` message roles the client has no text
-    // for are fallbacks too, listed without a warning (KOP-073, Q-1717, Q-1719).
-    let (program, meshes): (Vec<_>, Vec<_>) = report["warnings"]
-        .as_array()
-        .unwrap()
+    // for are fallbacks too, listed without a warning (KOP-073, Q-1717, Q-1719). The client has no stock text table, so
+    // the texts the profiles name are written empty under one line naming it (MAP-499A, Q-2120).
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning["file"] == "data/texts_us.tbl"
+        && warning["reason"]
+            == "MAP-197, MAP-499A (Q-2120): the client has no stock text table under any tail; every text it binds is \
+                empty"));
+    let (program, meshes): (Vec<_>, Vec<_>) = warnings
         .iter()
-        .filter(|warning| warning["class"] != "version")
+        .filter(|warning| warning["class"] != "version" && warning["file"] != "data/texts_us.tbl")
         .partition(|warning| warning["file"] == "client programs");
     assert_eq!(report["versions"]["client_detected"], "unknown");
     assert_eq!(meshes.len(), 2, "{meshes:?}");

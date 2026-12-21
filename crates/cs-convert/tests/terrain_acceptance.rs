@@ -71,6 +71,80 @@ fn t_conv_02_arch_121_terrain_records_and_refusals() {
     assert!(water::read_ponds(&ints([0, 0, -1])).unwrap().bodies.is_empty());
 }
 
+/// CONV-061: the 1.097 client's terrain is 51c §2.6's version 1 body with no version and no name: it reads with an
+/// empty name as version 1, the current reader refuses it, and a short or overlong file fails.
+#[test]
+fn conv_061_headerless_old_terrain() {
+    let body = headerless_fixture();
+    let terrain = gtd::read_headerless(&body).unwrap();
+    assert!(terrain.name.is_empty());
+    assert_eq!(terrain.version, 1);
+    let data = terrain.data.unwrap();
+    assert_eq!(data.samples_per_side, 9);
+    assert!(data.rivers.bodies.is_empty() && data.ponds.bodies.is_empty());
+    assert!(gtd::read(&body).is_err());
+    for prefix in 0..body.len() {
+        assert!(gtd::read_headerless(&body[..prefix]).is_err(), "prefix {prefix}");
+    }
+    let mut trailing = body;
+    trailing.push(0);
+    assert!(gtd::read_headerless(&trailing).is_err());
+    // A file with the §2.6 header is not headerless.
+    let mut headed = ints([1, 1]);
+    headed.push(b'x');
+    headed.extend(headerless_fixture());
+    assert!(gtd::read_headerless(&headed).is_err());
+}
+
+/// Q-2117, Q-2118 (51c §2.6): a headerless file's ponds take the form's fixed raises. A pond whose third field is a
+/// name length (0 to 49) is stored as usual; any other value starts the scale form, two `f32` and no texture, which
+/// reads only when its triangle count fits its grid.
+#[test]
+fn conv_061_headerless_ponds_and_the_scale_form() {
+    let pond = |texture: Option<&[u8]>, triangles: i32| {
+        let mut body = headerless_fixture();
+        let count = body.len() - 4;
+        body[count..].copy_from_slice(&1_i32.to_le_bytes());
+        body.extend(ints([9, 3]));
+        match texture {
+            Some(name) => {
+                body.extend(ints([name.len() as i32]));
+                body.extend(name);
+            }
+            None => body.extend([1.0_f32, 1.0].into_iter().flat_map(f32::to_le_bytes)),
+        }
+        body.extend(water_vertices(3, 9));
+        body.extend(ints([triangles]));
+        body
+    };
+    let read = |bytes: &[u8]| {
+        let mut data = gtd::read_headerless(bytes).unwrap().data.unwrap();
+        data.ponds.bodies.remove(0).unwrap()
+    };
+    let stored = read(&pond(Some(b"wave.dxt\0"), 8));
+    assert_eq!(stored.texture_name, "wave.dxt");
+    assert!(stored.fixed_raises);
+    let scale = read(&pond(None, 8));
+    assert!(scale.texture_name.is_empty());
+    assert!(scale.fixed_raises);
+    assert_eq!(scale.vertices.len(), 9);
+    assert!(gtd::read_headerless(&pond(None, 7)).is_err());
+    // The version 1 layout with its header keeps the stored form, with no raises of its own.
+    let mut headed = ints([1, 1]);
+    headed.push(b'x');
+    headed.extend(pond(Some(b"wave.dxt\0"), 8));
+    let headed = gtd::read_old(&headed).unwrap().data.unwrap();
+    assert!(!headed.ponds.bodies[0].as_ref().unwrap().fixed_raises);
+}
+
+/// A 9 × 9 terrain body with no tiles, light maps, rivers or ponds.
+fn headerless_fixture() -> Vec<u8> {
+    let mut body = ints([9]);
+    body.resize(body.len() + 9 * 9 * 8 + 8 + 9 * 9 + 260, 0);
+    body.extend(ints([0, 0, 0, 0]));
+    body
+}
+
 #[test]
 fn t_conv_02_arch_121_map_grids_offsets_and_quarters() {
     let colour = texture(25, 0xffff);

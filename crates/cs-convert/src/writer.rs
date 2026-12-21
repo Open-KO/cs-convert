@@ -40,6 +40,16 @@ impl Package {
         asset
     }
 
+    /// The asset at `id`, if any, without recording a miss (a lookup that is not a reference).
+    pub(crate) fn peek(&self, id: &str) -> Option<&Asset> {
+        self.assets.get(id).map(ValidatedAsset::asset)
+    }
+
+    /// Takes the asset at `id` out of the package.
+    pub(crate) fn remove(&mut self, id: &str) -> Option<ValidatedAsset> {
+        self.assets.remove(id)
+    }
+
     pub(crate) fn ids(&self) -> impl Iterator<Item = &AssetId> {
         self.assets.values().map(|asset| &asset.asset().id)
     }

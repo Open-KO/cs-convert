@@ -121,7 +121,11 @@ pub(crate) fn reversed_columns(count: usize, width: usize) -> impl Iterator<Item
     (0..count / width).flat_map(move |row| (row * width..(row + 1) * width).rev())
 }
 
-pub(super) fn convert(stock: &TerrainData, context: &ConversionContext<'_>) -> FormatResult<Vec<WaterBody>> {
+pub(super) fn convert(
+    stock: &TerrainData,
+    context: &ConversionContext<'_>,
+    notes: &mut Vec<crate::plugin::DeviationNote>,
+) -> FormatResult<Vec<WaterBody>> {
     let mut bodies = Vec::new();
     for river in &stock.rivers.bodies {
         let vertices = &river.vertices;
@@ -159,15 +163,21 @@ pub(super) fn convert(stock: &TerrainData, context: &ConversionContext<'_>) -> F
         }
         bodies.push(body);
     }
-    for pond in stock.ponds.bodies.iter().flatten() {
+    for (index, pond) in stock.ponds.bodies.iter().enumerate() {
+        let Some(pond) = pond else {
+            continue;
+        };
+        // Q-2118: the stock client draws no pond without a wave texture; such a pond is not written.
+        if pond.texture_name.is_empty() {
+            notes.push(crate::plugin::DeviationNote {
+                requirement: "MAP-117".into(),
+                reason: format!("pond {index} has no wave texture and is not written (Q-2118)"),
+            });
+            continue;
+        }
         let vertices = &pond.vertices;
         let width = pond.row_width;
-        let reference = reference::Pond::new(
-            width,
-            vertices.iter().map(|v| v.position).collect(),
-            pond.wave_height,
-        )
-        .ok_or("invalid pond geometry")?;
+        let reference = reference_pond(pond).ok_or("invalid pond geometry")?;
         let mut body = body(
             context,
             WaterKind::Pond,
@@ -186,6 +196,16 @@ pub(super) fn convert(stock: &TerrainData, context: &ConversionContext<'_>) -> F
         bodies.push(body);
     }
     Ok(bodies)
+}
+
+/// MAP-117: a pond's load-time set-up, with the headerless form's fixed raises (Q-2117) or the wave-height raises.
+pub(crate) fn reference_pond(pond: &ko_formats::terrain::water::Pond) -> Option<reference::Pond> {
+    let positions = pond.vertices.iter().map(|v| v.position).collect();
+    if pond.fixed_raises {
+        reference::Pond::with_fixed_raises(pond.row_width, positions)
+    } else {
+        reference::Pond::new(pond.row_width, positions, pond.wave_height)
+    }
 }
 
 fn is_front_facing(body: &WaterBody) -> bool {

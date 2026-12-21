@@ -110,14 +110,26 @@ impl ObjectPlacement {
             Err(current) if legacy_name(bytes, 4) && bytes.starts_with(&1_i32.to_le_bytes()) => {
                 Self::read_layout(bytes, Layout::Legacy).map_err(|legacy| layout_error(current, legacy))
             }
-            Err(error) => Err(error),
+            // The 1.097 client's placements are headerless: read whole that way, or the current layout's error.
+            Err(current) => Self::read_headerless(bytes).map_err(|_| current),
         }
     }
 
     pub fn read_layout(bytes: &[u8], layout: Layout) -> io::Result<Self> {
+        Self::read(bytes, layout, true)
+    }
+
+    /// One headerless placement: 51d §3.4's legacy layout without its marker and map name, which the 1.097 client
+    /// ships. It reads as a legacy placement with an empty map name.
+    pub fn read_headerless(bytes: &[u8]) -> io::Result<Self> {
+        Self::read(bytes, Layout::Legacy, false)
+    }
+
+    fn read(bytes: &[u8], layout: Layout, headed: bool) -> io::Result<Self> {
         let mut r = reader(bytes)?;
         let (first, version) = match layout {
             Layout::Current => (check_name(&mut r, 0)?, r.i32()?),
+            Layout::Legacy if !headed => (String::new(), 0),
             Layout::Legacy => {
                 if r.i32()? != 1 {
                     return Err(invalid("invalid legacy placement marker"));

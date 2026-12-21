@@ -49,6 +49,7 @@ pub mod collision;
 pub mod shape;
 
 mod formats;
+mod look;
 mod pipeline;
 mod profile;
 mod program_text;

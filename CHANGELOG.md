@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+- **Engine pinned at main `b35bcbf00`** (HLP-064, Q-2137): the helper profile gives the world map's page list its
+  row spacing at each of the map's sizes, `hlp.world_map.list_spacing = [3, 4, 8]`.
+- **A first look at 1.268, 1.453 and 1.506** (`docs/versions/14xx-15xx.md`): what a plain `convert --all` of each
+  does today, the tables with fewer columns than 1534's, and what reading each in full would take.
+- **Every stock text a profile names is written** (MAP-499A): once all profile files are written, a `ko.text.<id>`
+  any of them names that the client's text table lacks is written as the empty string and reported once. Each writer
+  did this for its own texts; keys outside those lists (101 for the 1.097 client) failed the release check.
+- **A rename of an item the package lacks stops** (MAP-552, Q-2067): a `name_change` naming an item the package does
+  not hold converts to `stop`, as `take_item` and `give_item` do. The 1.097 client lacks the name-change item that
+  the id-change offer event (MAP-899) names; its condition already never holds.
+- **Spawns outside the converted terrain are left out** (MAP-255, Q-2139): a spawn whose area is not wholly inside its
+  zone's converted terrain (TER-033), or whose walk path leaves it, as when one era's server data meets an older
+  client's zone, is reported among the skipped spawns with its zone and its area or point, and the rest of the zone
+  converts.
+- **1.264 and 1.097 convert with no errors** (MAP-198A, GST-104A, GST-052A, GST-030): with the engine pinned at main
+  `a4bcd1360`, their older select window selects or creates, the older login's world list is its list control, and a
+  client without a splash window gets no splash.
+- **The later window tables, aligned** (Q-2135): `docs/versions/later-uis-columns.tsv` gives, column by column, the
+  layout stems of the 1705, 1861, 2145, 2613 and US Steam `UIs` tables beside 1534's. `steam-era.md` summarises which
+  columns keep 1534's window. This is catalogue data; nothing reads it.
+- **Later clients are named** (CONV-065, Q-2135): a 1705, 1861, 2145, 2613 or US Steam client matches its own
+  fingerprint and its report names it (`ko1705`, `ko1861`, `ko2145`, `ko2613`, `usko-steam`), with a warning that it
+  converts as ko1534 until its layouts are settled. A table in the later container is read whole to check its header.
+- **A table whose column types differ no longer stops a run** (KOP-010): an item or creation table with 1534's
+  column count but other column types is that table's read error, as a wrong count is, and the run goes on. A 1861
+  client converts with its errors listed instead of stopping before any report.
+- **Older clients' character creation** (MAP-195, Q-2133): a 1.097 or 1.264 creation row keyed by its race alone stands
+  for each class 1534's rows give that race, so both clients get 1534's 15 creation rows, with a report line for
+  each.
+  Before, every row was dropped as an unknown race and no character could be created.
+- **1.264's HUD** (CONV-062, Q-2131): a 1.264 client's HUD takes 1.298's older-HUD rules, with its own differences
+  listed: no weight text in its shop and storage, no anvil menu, no sale button at the inn. An NPC menu drawn in a
+  window left out is now left out with the NPC rows and choices that open it, and a menu choice whose control the
+  client's menu window lacks is left out; each is reported.
+- **Older front ends** (MAP-198A, Q-2129, Q-2131): a front-end window with no layout the client ships takes its
+  older window (1.097 and 1.264: login, character creation and selection, nation selection), its controls bound by
+  meaning and the rest turned off and reported. The older select window has no start button, so 1.097 and 1.264 each
+  have one error, naming it, until the engine reads a selection region (GST-104A).
+- **Doubled separators in a path resolve** (CONV-010, Q-2128): a table's reference with a repeated separator inside
+  it, such as 1.097's `ui\\<name>.uif`, names the same file, as Windows file functions read it. A path that starts
+  with a separator is still never the client's.
+- **A placed object in no cell of its grid is left out** (CONV-060, Q-2127), with one warning per placement file;
+  the stock client never draws it. A 1.097 client goes from 2 errors to 1, its front end, and 12 of its 13 zones convert.
+- **Server text ends at its first NUL** (SVD-102, Q-2130): a fixed-width field holding a NUL-terminated string loses the
+  terminator and whatever follows it, as it loses its trailing spaces. A 1.264 client with the 1.298 server data
+  converts with no errors.
+- **A 1.298 look over a 1534 client** (CONV-072 to CONV-075): `--front-end-client` and `--hud-client`, or a
+  recipe's `front_end` and `hud` layers, take a 1.298 client whose windows the package draws. Its layouts and
+  images replace the 1534 client's, under `ko1298/` where they differ. Its version decides what those windows show,
+  and the cursors follow the HUD. The report's `versions.look` and `look` section say which windows came from where.
+- **1.097: its terrain, ponds and colour maps convert, and it has no texts** (Q-2117 to Q-2120). Its headerless
+  terrain's ponds take that form's fixed raises; a pond with no wave texture is left out with a report line; a
+  DXT1 colour map converts as stored; and with no stock text table, every bound text is empty, with one report
+  line. A 1.097 client goes from 4 errors to 2: one placement and its front end.
+- **A client without the front end's intro or splash sound converts** (Q-2121): the sound is left out with a
+  warning, and the front end is silent there. A 1.264 client now converts with no errors.
+- **1.097: its zones are read.** Its zone table is keyed by the zone number, which becomes the zone's ID ten times
+  over (Q-2114). Its placements are read as the legacy layout without their header, and a zone without a check
+  name takes its terrain file's name. 6 of its 13 zones convert.
+- **Another region's layout files are not converted** (Q-2115): a layout whose name carries another of the
+  client's tails is listed in the report's `client_tail.layouts_unread` with its tail. A 1.097 client goes from 9
+  errors to 4.
+- **A client without select scenes gets no select characters either** (Q-2113): the report warns once and lists the
+  rigs left out. A 1.264 client's remaining error is its missing intro sound.
+- **1.097: its two damaged effect files are known defects** (CONV-063), and a known defect is now a warning when
+  its file fails at conversion as well as when it fails to read. A 1.097 client goes from 11 errors to 9.
+- **1.097: its terrain is read.** Its `.gtd` files are the old layout without their header, and six of the seven
+  now convert; a 1.097 client goes from 16 errors to 11.
+- **A client without the select scenes' zone rows gets no select scenes** (Q-2111): the front end clears to its
+  backdrop, and the report warns once and lists the scenes left out. A 1.264 client's remaining error is now its
+  select characters.
+- **1.097: its tables are read.** Its items, item extensions, skills, character values, looks, UI table, effects
+  and quest talk are rewritten into the 1534 layouts, which takes a 1.097 client from 55 errors to 16. Its zone
+  table, terrain, two effect files, region layout files and front-end texts are still to come.
+- **1.264: its tables and zones are read.** Its nine tables with other layouts are rewritten into the 1534 layouts,
+  four of them as 1.298's, and its zones are read in the old terrain and placement layouts, as 1.298's are. A
+  1.264 client now converts with one error, its character-selection scene, which needs zone rows it lacks.
+- **The 1.264 and 1.097 clients are recognised** as `ko1264` and `ko1097`, from their own file sets and table
+  layouts, instead of being read as an assumed 1534. Their tables are still read in the 1534 layouts, so those with
+  other layouts are reported as errors until they are adapted.
 - **1.298: the profile names the battle zones the server hosts.** The siege-machine and sight zone lists, the helper's
   zone lists, the party board, the world map pages and the quest headings named the battle zones by the 1534 numbers
   610 to 640. Where a battle zone became the client's ten-times zone instead (1010, 1020, 1030 or 1110), they now

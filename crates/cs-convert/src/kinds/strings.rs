@@ -22,7 +22,7 @@ use crate::{
 };
 
 pub struct StringsFormat;
-const STOCK: &str = "data/texts_us.tbl";
+pub(crate) const STOCK: &str = "data/texts_us.tbl";
 pub(crate) const LANGUAGE: &str = "en";
 const DATE_TEMPLATE: u32 = 10804; // 51g §2.3 uses a date formatter for this row.
 const NAMESPACE: &str = "ko";
@@ -1198,6 +1198,73 @@ fn zone_names(entries: &mut BTreeMap<String, String>, report: &mut Report) {
     }
 }
 
+/// MAP-499A: once every profile file is written, each `ko.text.<id>` a profile key or binding names that
+/// `strings/en/ko.toml` lacks (a client whose text table is smaller than 1534's) is written there as the empty string
+/// and reported once, as each writer does for its own texts. Without any, the strings file is left as it is. A client
+/// with no stock text table (`has_table` false) gets Q-2120's one line naming the missing table instead of one per text.
+pub(crate) fn absent_profile_texts(
+    package: &mut Package,
+    has_table: bool,
+    report: &mut Report,
+) -> FormatResult<()> {
+    const KO: &str = "strings/en/ko.toml";
+    let Some(strings) = package.peek(KO) else {
+        return Ok(());
+    };
+    let (kind, role) = (strings.kind, strings.role);
+    let held: toml::Table = toml::from_slice(&strings.bytes)?;
+    let mut named = std::collections::BTreeSet::new();
+    for id in package.ids() {
+        let id = id.as_str();
+        if !(id.starts_with("profile/") && id.ends_with(".toml")) {
+            continue;
+        }
+        let asset = package.peek(id).ok_or("a listed asset is missing")?;
+        let document: toml::Table = toml::from_slice(&asset.bytes)?;
+        texts_named(&toml::Value::Table(document), &mut named);
+    }
+    let absent: Vec<u32> = named
+        .into_iter()
+        .filter(|id| !held.contains_key(&format!("ko.text.{id}")))
+        .collect();
+    if absent.is_empty() {
+        return Ok(());
+    }
+    let mut text = String::from_utf8(strings.bytes.clone())?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !has_table {
+        report.warnings.insert(Warning {
+            file: STOCK.to_owned(),
+            class: WarningClass::Absent,
+            reason: crate::profile::front::NO_TEXT_TABLE.to_owned(),
+        });
+    }
+    let mut entries = BTreeMap::new();
+    for id in absent {
+        if has_table {
+            write_absent_text(id, STOCK, &mut entries, report);
+        }
+        writeln!(text, "\"ko.text.{id}\" = \"\"")?;
+    }
+    package.replace(ValidatedAsset::source(KO, kind, role, text)?)
+}
+
+/// Each `ko.text.<id>` string value in `value`, at any depth.
+fn texts_named(value: &toml::Value, named: &mut std::collections::BTreeSet<u32>) {
+    match value {
+        toml::Value::String(text) => {
+            if let Some(id) = text.strip_prefix("ko.text.").and_then(|id| id.parse().ok()) {
+                named.insert(id);
+            }
+        }
+        toml::Value::Array(items) => items.iter().for_each(|item| texts_named(item, named)),
+        toml::Value::Table(table) => table.values().for_each(|item| texts_named(item, named)),
+        _ => {}
+    }
+}
+
 fn write_absent_text(id: u32, file: &str, entries: &mut BTreeMap<String, String>, report: &mut Report) {
     let key = format!("ko.text.{id}");
     if entries.contains_key(&key) {
@@ -2147,6 +2214,72 @@ mod tests {
             &mut named,
         );
         assert_eq!(named.into_iter().collect::<Vec<_>>(), RENTAL_TEXTS_BOUND);
+    }
+
+    /// MAP-499A: once the profiles are written, a `ko.text.<id>` a profile file names (at any depth) that the strings
+    /// lack is written empty and reported once; a package that lacks none keeps its strings file as it was.
+    #[test]
+    fn map_499a_texts_the_profiles_name_and_the_client_lacks_are_written_empty() {
+        let package_with = |strings: &str| {
+            let profile: toml::Table = toml::from_str(
+                "[controls]\nattack = { text = \"ko.text.3002\" }\nlist = [\"ko.text.5\", \"ko.text.3002\", \"other\"]\n",
+            )
+            .unwrap();
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::toml(
+                        "profile/controls/messages.toml",
+                        AssetKind::Profile,
+                        Role::Client,
+                        &profile,
+                    )
+                    .unwrap(),
+                    ValidatedAsset::source(
+                        "strings/en/ko.toml",
+                        AssetKind::Strings,
+                        Role::Client,
+                        strings.into(),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let mut package = package_with("\"ko.text.5\" = \"Five\"\n");
+        absent_profile_texts(&mut package, true, &mut report).unwrap();
+        let written: toml::Table =
+            toml::from_slice(&package.peek("strings/en/ko.toml").unwrap().bytes).unwrap();
+        assert_eq!(written["ko.text.5"].as_str(), Some("Five"));
+        assert_eq!(written["ko.text.3002"].as_str(), Some(""));
+        let reasons: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(reasons, ["text 3002 is absent; written empty (MAP-499A)"]);
+
+        let full = "\"ko.text.5\" = \"Five\"\n\"ko.text.3002\" = \"Two\"\n";
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let mut package = package_with(full);
+        absent_profile_texts(&mut package, true, &mut report).unwrap();
+        assert_eq!(package.peek("strings/en/ko.toml").unwrap().bytes, full.as_bytes());
+        assert!(report.warnings.is_empty());
+
+        // Q-2120: with no stock text table, the absent text is written empty under the one line naming the table.
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        let mut package = package_with("\"ko.text.5\" = \"\"\n");
+        absent_profile_texts(&mut package, false, &mut report).unwrap();
+        let written: toml::Table =
+            toml::from_slice(&package.peek("strings/en/ko.toml").unwrap().bytes).unwrap();
+        assert_eq!(written["ko.text.3002"].as_str(), Some(""));
+        let reasons: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(reasons, [crate::profile::front::NO_TEXT_TABLE]);
     }
 
     // MAP-423 (Q-1412, Q-1413, Q-1422): with the item UI profile in the package, the written `items` strings bind

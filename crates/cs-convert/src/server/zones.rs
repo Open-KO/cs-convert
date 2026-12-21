@@ -882,6 +882,7 @@ pub(crate) fn convert(
         still_templates,
         &template_by_type,
         id_index_declared.then_some(&id_indexes),
+        &grounds,
         &mut report,
     );
 
@@ -1806,6 +1807,7 @@ fn convert_spawns(
     still_templates: &BTreeSet<u32>,
     template_by_type: &BTreeMap<u32, u8>,
     id_indexes: Option<&BTreeMap<usize, u32>>,
+    grounds: &BTreeMap<u16, ZoneGround>,
     report: &mut ZonesReport,
 ) -> BTreeMap<u16, Vec<SpawnDoc>> {
     report.spawns_input_rows = npcpos.input_rows;
@@ -1931,6 +1933,29 @@ fn convert_spawns(
         let x2 = normalize_zero(right_x as f32);
         let z2 = normalize_zero(-(bottom_z as f32));
         let area_rect = [x1, z1, x2, z2];
+        // MAP-255 (Q-2139): a spawn whose area lies wholly or partly outside the converted terrain (TER-033), as when
+        // one era's server data meets an older client's zone, is left out; the rest of the zone converts.
+        if grounds
+            .get(&cs_zone)
+            .is_some_and(|ground| !ground.area_inside(area_rect))
+        {
+            skip(format!(
+                "MAP-255 (Q-2139): zone {cs_zone}'s spawn area {area_rect:?} is not wholly inside the converted \
+                 terrain (TER-033)"
+            ));
+            continue;
+        }
+        // MAP-255 (Q-2139), read for the path too: a spawn whose walk path leaves the converted terrain is left out the
+        // same way, as cs-pack refuses the point (TER-033).
+        if let Some(ground) = grounds.get(&cs_zone)
+            && let Some(point) = path.iter().find(|&&[x, z]| !ground.area_inside([x, z, x, z]))
+        {
+            skip(format!(
+                "MAP-255 (Q-2139): zone {cs_zone}'s spawn path point {point:?} is not inside the converted terrain \
+                 (TER-033)"
+            ));
+            continue;
+        }
 
         // MAP-255: placement = random for byType == 0, first for all others (51k §3.9).
         let placement = if template_by_type.get(&template) == Some(&0) {
@@ -2328,6 +2353,7 @@ mod tests {
                 &BTreeSet::new(),
                 &BTreeMap::new(),
                 indexes,
+                &BTreeMap::new(),
                 &mut ZonesReport::default(),
             )
         };

@@ -130,6 +130,20 @@ pub fn read_old(bytes: &[u8]) -> Result<Terrain, Error> {
     })
 }
 
+/// Read one headerless old-layout GTD: 51c §2.6's version 1 file without its version and name, as the 1.097 client
+/// ships its terrain (`samples_per_side` first). It reads with an empty name as version 1.
+pub fn read_headerless(bytes: &[u8]) -> Result<Terrain, Error> {
+    let mut fields = Fields::new(bytes)?;
+    let version = 1;
+    let data = read_body(&mut fields, Water::Headerless)?;
+    fields.finish("headerless terrain")?;
+    Ok(Terrain {
+        name: String::new(),
+        version,
+        data: Some(data),
+    })
+}
+
 /// How a terrain's water sections are stored.
 #[derive(Clone, Copy)]
 enum Water {
@@ -138,6 +152,8 @@ enum Water {
     Old {
         version: i32,
     },
+    /// 51c §2.6's headerless form (1.097): the version 1 sections, its ponds also in the scale form (Q-2118).
+    Headerless,
 }
 
 fn grid_size(side: usize) -> Option<usize> {
@@ -227,6 +243,7 @@ fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error
             water::old_rivers(fields)?,
             water::old_ponds(fields, version >= 2)?,
         ),
+        Water::Headerless => (water::old_rivers(fields)?, water::headerless_ponds(fields)?),
     };
     Ok(TerrainData {
         samples_per_side,

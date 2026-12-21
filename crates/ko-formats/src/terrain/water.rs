@@ -40,6 +40,9 @@ pub struct Pond {
     pub vertices: Vec<Vertex>,
     pub wave_height: f32,
     pub triangle_count: usize,
+    /// Q-2117 (51c §2.6): a pond of the headerless form, which takes that form's fixed raises in place of the
+    /// wave-height raises of 51c §9.5.
+    pub fixed_raises: bool,
 }
 
 impl Pond {
@@ -141,13 +144,32 @@ pub(super) fn ponds(fields: &mut Fields<'_>) -> Result<PondSection, Error> {
     } else {
         fields.i32("pond count")?.max(0) as usize
     };
-    pond_bodies(fields, name, version, count, true)
+    pond_bodies(fields, name, version, count, Form::Waved)
 }
 
 /// 51c §2.6: an old-layout pond section, `i32` count and the ponds; without `wave_height` the ponds have none (0).
 pub(super) fn old_ponds(fields: &mut Fields<'_>, wave_height: bool) -> Result<PondSection, Error> {
     let count = fields.i32("pond count")?.max(0) as usize;
-    pond_bodies(fields, String::new(), 0, count, wave_height)
+    let form = if wave_height { Form::Waved } else { Form::Plain };
+    pond_bodies(fields, String::new(), 0, count, form)
+}
+
+/// 51c §2.6's headerless form (1.097, Q-2117, Q-2118): the version 1 pond section, each pond with the form's fixed
+/// raises, and a pond whose third field is not a texture name length in the scale form.
+pub(super) fn headerless_ponds(fields: &mut Fields<'_>) -> Result<PondSection, Error> {
+    let count = fields.i32("pond count")?.max(0) as usize;
+    pond_bodies(fields, String::new(), 0, count, Form::Headerless)
+}
+
+/// How a pond record is stored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// With a wave height after the vertices.
+    Waved,
+    /// Without a wave height (51c §2.6's version 1).
+    Plain,
+    /// Without a wave height, in the stored or the scale form (51c §2.6's headerless form).
+    Headerless,
 }
 
 fn pond_bodies(
@@ -155,8 +177,9 @@ fn pond_bodies(
     name: String,
     version: i32,
     count: usize,
-    has_wave_height: bool,
+    form: Form,
 ) -> Result<PondSection, Error> {
+    let has_wave_height = form == Form::Waved;
     check_bodies(fields, count, 4, "pond count")?;
     let mut bodies = Vec::with_capacity(count);
     for _ in 0..count {
@@ -170,7 +193,14 @@ fn pond_bodies(
         if row_width == 0 || !count.is_multiple_of(row_width) {
             return Err(fields.invalid("pond row width", "expected complete rows"));
         }
-        let texture_name = texture_name(fields)?;
+        // Q-2118: the scale form's two unused `f32` take the texture name's place; it has no texture.
+        let texture_name =
+            if form == Form::Headerless && !fields.peek_i32().is_some_and(|size| (0..50).contains(&size)) {
+                fields.floats::<2>("pond scale")?;
+                String::new()
+            } else {
+                texture_name(fields)?
+            };
         let vertices = vertices(fields, count, if has_wave_height { 8 } else { 4 })?;
         let wave_height = if has_wave_height {
             fields.floats::<1>("pond wave height")?[0]
@@ -187,6 +217,7 @@ fn pond_bodies(
             vertices,
             wave_height,
             triangle_count,
+            fixed_raises: form == Form::Headerless,
         }));
     }
     Ok(PondSection {

@@ -68,8 +68,15 @@ pub(super) fn window_registry(
         // CONV-062 (Q-1836): a window whose own column the client version lacks takes the version's column for it
         // (the 1.298 HP bar and task bar, `docs/versions/ko1298.md`).
         let source = crate::version::window_column(context.index.version(), &name).unwrap_or(column);
+        let mut layout = column_layout(table, source, context)?;
+        // MAP-198A (Q-2129, Q-2131): a front-end window with no layout the client ships takes its older window.
+        if layout.is_none()
+            && let Some(older) = crate::version::older_front_column(&name)
+        {
+            layout = column_layout(table, older, context)?;
+        }
         let mut window = Window {
-            layout: column_layout(table, source, context)?,
+            layout,
             place,
             styles,
             slide,
@@ -1685,6 +1692,8 @@ mod tests {
         let count = match version {
             crate::version::ClientVersion::Ko1534 => COLUMN_COUNT,
             crate::version::ClientVersion::Ko1298 => 145,
+            crate::version::ClientVersion::Ko1264 => 131,
+            crate::version::ClientVersion::Ko1097 => 58,
         };
         let paths: Vec<_> = paths.iter().map(|&(column, path)| (column, [path; 2])).collect();
         std::fs::write(root.join(UI_TABLE), ui_table_of(count, &paths)).unwrap();

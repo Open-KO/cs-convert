@@ -153,6 +153,16 @@ fn stock_text(row: &[Cell], col: usize, key: String, strings: &mut Strings) -> V
 fn ensure_text(texts: Option<&TextTable>, strings: &mut Strings, report: &mut Report, id: u32) {
     if !texts.is_some_and(|texts| texts.rows.iter().any(|row| row.id == id)) {
         strings.insert(format!("ko.text.{id}"), String::new());
+        // Q-2120: with no text table at all, one line names it (the front end's, the same line).
+        if texts.is_none() {
+            issue(
+                report,
+                "data/texts_us.tbl",
+                WarningClass::Absent,
+                crate::profile::front::NO_TEXT_TABLE,
+            );
+            return;
+        }
         issue(
             report,
             "data/texts_us.tbl",

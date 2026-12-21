@@ -1002,7 +1002,7 @@ mod tests {
                 report
                     .warnings
                     .iter()
-                    .any(|warning| { warning.reason == format!("MAP-499A: text {id} is absent") })
+                    .any(|warning| warning.reason == crate::profile::front::NO_TEXT_TABLE)
             );
         }
         assert_eq!(row(9407)["action"], row(8803)["action"]);

@@ -210,6 +210,8 @@ fn run_until(
         .filter(|(key, _)| !front.omitted.contains(*key) && !report.helper_omitted.contains(*key))
         // MAP-819 and MAP-445: not converted even with `--all`; the report lists them as unused (CONV-012).
         .filter(|(key, _)| !layout::unconverted_file(key))
+        // Q-2115 (CONV-060): a layout of another of the client's tails is not converted; the tail report lists it.
+        .filter(|(key, _)| index.other_tail(key).is_none())
         .collect();
     report.front_omitted.clone_from(&front.omitted);
     let raw_tables = if report.full_client {
@@ -623,6 +625,9 @@ fn run_until(
         // MAP-144 (Q-2102): every war zone named by its 610–640 row names the row it resolved to, once every
         // profile file and table is written.
         profile::war_zones::apply(&mut package)?;
+        // MAP-499A: every stock text a profile file names that the client's text table lacks, once all are written.
+        let has_table = index.lookup(crate::strings::STOCK).is_some();
+        crate::strings::absent_profile_texts(&mut package, has_table, &mut report)?;
         if report.full_client {
             references::check(&package, &lookups, &mut report);
         }
@@ -779,13 +784,8 @@ fn discover<'a>(
                     }
                     Err(error) => {
                         discovery.failed.insert(key.to_owned());
-                        // CONV-063: a file damaged in the client's version as shipped is a warning.
-                        if let Some(reason) = index.version().known_defect(key) {
-                            report.warnings.insert(Warning {
-                                file: key.to_owned(),
-                                class: WarningClass::KnownDefect,
-                                reason: format!("{reason}: {error}"),
-                            });
+                        if let Some(warning) = known_defect(index.version(), key, &error) {
+                            report.warnings.insert(warning);
                             continue;
                         }
                         report.fail(kind, key, ErrorStage::Read, error.to_string());
@@ -799,6 +799,20 @@ fn discover<'a>(
         }
     }
     discovery
+}
+
+/// CONV-063: a file damaged in the client's version as shipped fails as a known-defect warning naming the error, at
+/// whichever stage it fails, not as an error.
+fn known_defect(
+    version: crate::version::ClientVersion,
+    key: &str,
+    error: &dyn std::fmt::Display,
+) -> Option<Warning> {
+    version.known_defect(key).map(|reason| Warning {
+        file: key.to_owned(),
+        class: WarningClass::KnownDefect,
+        reason: format!("{reason}: {error}"),
+    })
 }
 
 fn reachable_assets<'a>(
@@ -1059,6 +1073,10 @@ fn convert(
                 }
                 Ok(false) => {}
                 Err((stage, error)) => {
+                    if let Some(warning) = known_defect(index.version(), key, &error) {
+                        report.warnings.insert(warning);
+                        continue;
+                    }
                     report.fail(kind, key, stage, error.to_string());
                     if report.options.strict {
                         report.stopped_early = true;
@@ -1107,6 +1125,29 @@ fn convert(
 
 #[cfg(test)]
 mod tests {
+    /// CONV-063: a file damaged in the client's version as shipped gives a known-defect warning naming the error, at
+    /// the read or the convert stage; another version's copy of the file fails as usual.
+    #[test]
+    fn conv_063_a_known_defect_is_a_warning() {
+        use crate::{report::WarningClass, version::ClientVersion};
+        let warning = super::known_defect(
+            ClientVersion::Ko1097,
+            "fx/man_death.fxb",
+            &"part 0: mesh part shape is unavailable",
+        )
+        .unwrap();
+        assert_eq!(warning.file, "fx/man_death.fxb");
+        assert_eq!(warning.class, WarningClass::KnownDefect);
+        assert!(warning.reason.starts_with("CONV-063: "), "{}", warning.reason);
+        assert!(
+            warning
+                .reason
+                .ends_with(": part 0: mesh part shape is unavailable")
+        );
+        assert!(super::known_defect(ClientVersion::Ko1534, "fx/man_death.fxb", &"error").is_none());
+        assert!(super::known_defect(ClientVersion::Ko1264, "fx/man_death.fxb", &"error").is_none());
+    }
+
     use std::fs;
 
     use super::*;

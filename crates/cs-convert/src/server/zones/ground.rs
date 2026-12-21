@@ -66,6 +66,20 @@ impl ZoneGround {
             .then_some(point)
     }
 
+    /// MAP-255 (Q-2139): whether every corner of a spawn area `[x1, z1, x2, z2]` (CS world, any order; a point is
+    /// `[x, z, x, z]`) is inside the usable terrain as `cs-pack` checks it (TER-033: the edge margin, one cell as the
+    /// profile sets none, inclusive).
+    pub(crate) fn area_inside(&self, [x1, z1, x2, z2]: [f32; 4]) -> bool {
+        let header = &self.terrain.asset().header;
+        let cell = f64::from(header.cell_size);
+        let side = f64::from(header.samples_per_side - 1) * cell;
+        let [x, z] = header.origin.map(f64::from);
+        let inside =
+            |value: f32, origin: f64| (origin + cell..=origin + side - cell).contains(&f64::from(value));
+        [x1, x2].into_iter().all(|value| inside(value, x))
+            && [z1, z2].into_iter().all(|value| inside(value, z))
+    }
+
     /// Query the ZON-044 ground height at CS world `(x, z)` using the terrain height as reference.
     pub(crate) fn ground_height(&self, cs_x: f32, cs_z: f32) -> Option<f32> {
         let xz = Vec2::new(cs_x, cs_z);

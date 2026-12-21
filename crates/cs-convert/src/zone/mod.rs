@@ -126,7 +126,20 @@ impl Sources {
         if row.full_zone_id > u32::from(u16::MAX) {
             return Err("zone ID is outside the engine table range".into());
         }
-        let check = row.zone_check_name.to_lowercase();
+        let mut check = row.zone_check_name.to_lowercase();
+        // Q-2114: a 1.097 row has no check name (its table has no such column); its zone takes its terrain file's.
+        if check.is_empty() && crate::terrain::reads_old_layout(index.version()) {
+            check = row
+                .terrain_file
+                .rsplit(['/', '\\'])
+                .next()
+                .and_then(|file| file.rsplit_once('.'))
+                .map(|(stem, _)| stem.trim_end_matches(' ').to_lowercase())
+                .unwrap_or_default();
+        }
+        if check.is_empty() {
+            return Err("zone row has no check name".into());
+        }
         if !cs_formats::table::ids::is_valid_asset_id(&format!("zones/{check}.cszone"))
             || check.contains(['/', '\\'])
         {
@@ -195,12 +208,20 @@ impl Sources {
         let bytes = self.read(index, &files.terrain, terrain::MAX_FILE_BYTES, report)?;
         let mut parsed = gtd::read(&bytes);
         // CONV-061: the old layout (51c §2.6) for a version whose client reads it; its water sections have no names.
-        let old_terrain = matches!(parsed, Err(terrain::Error::OldLayout { .. }));
+        let mut old_terrain = matches!(parsed, Err(terrain::Error::OldLayout { .. }));
+        // The old layout's body without its header (1.097), read as the old layout is; it has no name to check.
+        let mut headerless = false;
         if old_terrain {
             if !old_layouts {
                 return Err("legacy terrain layout".into());
             }
             parsed = gtd::read_old(&bytes);
+        } else if old_layouts
+            && parsed.is_err()
+            && let Ok(terrain) = gtd::read_headerless(&bytes)
+        {
+            parsed = Ok(terrain);
+            (old_terrain, headerless) = (true, true);
         }
         let terrain = self.parsed(&files.terrain, parsed, report)?;
         let data = terrain.data.ok_or("terrain has no outdoor world data")?;
@@ -209,7 +230,7 @@ impl Sources {
             ("river", &data.rivers.name),
             ("pond", &data.ponds.name),
         ] {
-            if old_terrain && section != "terrain" {
+            if old_terrain && (headerless || section != "terrain") {
                 continue;
             }
             if name.to_lowercase() != check {
@@ -544,6 +565,16 @@ impl Sources {
                     ),
                 );
             }
+            if objects.homeless > 0 {
+                warn(
+                    report,
+                    &files.placement,
+                    format!(
+                        "CONV-060 (Q-2127): {} placed objects are in no cell of the grid and are left out",
+                        objects.homeless
+                    ),
+                );
+            }
             shape_cache.insert(shape_key, objects);
         }
         if let Some(counts) = report.source_formats.get_mut("opd") {
@@ -779,6 +810,87 @@ mod tests {
     }
 
     const WAV: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/wav_read/pcm16-stereo.wav");
+
+    /// CONV-061 (Q-2114): a 1.097 zone row, keyed by its number and with no check name, converts from a headerless
+    /// terrain and placement, under its full ID. CONV-060 (Q-2127): the placement's second object is in no cell of
+    /// the grid, so it is left out, with one warning for the file.
+    #[test]
+    fn conv_061_a_ko1097_zone_row_reads_its_headerless_terrain_and_placement() {
+        // Q-2114: the 1.097 table, keyed by the zone number, its columns 1534's less 2, 6 and 17-24.
+        let mut stock = ko_formats::tbl::Table::from_slice(&zone_table(&[(10, "sample", "")])).unwrap();
+        let kept: Vec<usize> = [0, 1, 3, 4, 5].into_iter().chain(7..17).collect();
+        let columns: Vec<_> = kept.iter().map(|&column| ZONE_COLUMNS[column]).collect();
+        let mut row: Vec<Cell> = stock
+            .rows
+            .remove(&10)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .filter(|(column, _)| kept.contains(column))
+            .map(|(_, cell)| cell)
+            .collect();
+        row[0] = Cell::U32(1);
+        // 1.097's terrain and placement: the old layouts' bodies without their headers.
+        let terrain = zone_fixture::headerless_terrain();
+        let client = Client::new();
+        for (file, bytes) in [
+            ("data/Zones.tbl", tbl(&columns, &[row])),
+            ("fixture/sample.gtd", terrain),
+            (
+                "fixture/sample.opd",
+                zone_fixture::placement_listing(Layout::Legacy, 1, &[0])[14..].to_vec(),
+            ),
+            ("fixture/sample.n3sky", zone_fixture::sky()),
+            ("fixture/conversion.flag", zone_fixture::conversion_flags()),
+        ] {
+            client.file(file, bytes);
+        }
+        let mut index = client.index();
+        index.set_version(crate::version::ClientVersion::Ko1097);
+        let (package, report) = crate::pipeline::run(
+            &index,
+            &crate::test_support::registry(),
+            None,
+            Default::default(),
+            None,
+        )
+        .unwrap();
+        let omitted: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("zone row"))
+            .map(|warning| &warning.reason)
+            .collect();
+        assert!(omitted.is_empty(), "{omitted:?} {:?}", report.errors);
+        let homeless: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.contains("Q-2127"))
+            .map(|warning| (warning.file.as_str(), warning.reason.as_str()))
+            .collect();
+        assert_eq!(
+            homeless,
+            [(
+                "fixture/sample.opd",
+                "CONV-060 (Q-2127): 1 placed objects are in no cell of the grid and are left out"
+            )]
+        );
+        let table: toml::Table = toml::from_slice(
+            &package
+                .asset(&"tables/zones.toml".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let ids: Vec<_> = table["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_integer().unwrap())
+            .collect();
+        assert_eq!(ids, [10]);
+        assert_eq!(table["row"][0]["zone"].as_str(), Some("zones/sample.cszone"));
+    }
 
     /// MAP-191: the select-scene zone rows 10001 and 10000 convert although their light-object and map-image files
     /// are absent (51d §1.4): the zones have no light objects and the rows no minimap, and the run reports the

@@ -356,9 +356,17 @@ const KO1298_STAT_LABELS: &[(&str, &str)] = &[
     ("img_map", "Title_MagicAttack"),
 ];
 
+/// 1.264's controls besides 1.298's (Q-2131): its shop and storage windows have no weight text.
+const KO1264_CONTROLS: &[Control] = &[
+    ("shop", Ids::Items, "text_weight", ""),
+    ("storage", Ids::Items, "text_weight", ""),
+];
+
 /// The HUD changes of one version.
 pub(crate) struct VersionHud {
     controls: &'static [Control],
+    /// The version's own controls besides those it shares with another version's `controls`.
+    own_controls: &'static [Control],
     held: &'static [Control],
     features_off: &'static [&'static str],
     clan_tab: Option<ClanTab>,
@@ -375,9 +383,14 @@ pub(crate) struct VersionHud {
 impl VersionHud {
     pub(crate) fn of(version: ClientVersion) -> Option<Self> {
         match version {
-            ClientVersion::Ko1534 => None,
-            ClientVersion::Ko1298 => Some(Self {
+            ClientVersion::Ko1534 | ClientVersion::Ko1097 => None,
+            ClientVersion::Ko1298 | ClientVersion::Ko1264 => Some(Self {
                 controls: KO1298_CONTROLS,
+                own_controls: if version == ClientVersion::Ko1264 {
+                    KO1264_CONTROLS
+                } else {
+                    &[]
+                },
                 held: KO1298_HELD,
                 features_off: KO1298_FEATURES_OFF,
                 clan_tab: Some(KO1298_CLAN_TAB),
@@ -466,16 +479,62 @@ fn apply_with(
     let Some(version) = report.versions.as_ref().map(|versions| versions.client) else {
         return Ok(());
     };
+    let changes = apply_version(package, report, version, None, declared, accepts)?;
+    if let (Some(changes), Some(versions)) = (changes, report.versions.as_mut()) {
+        versions.hud = Some(changes);
+    }
+    Ok(())
+}
+
+/// CONV-073 (Q-2104, Q-2106): a look's HUD changes over a base package whose registry already holds the look's
+/// windows: `version`'s changes, made to the windows in `ours` only. A window of the base's keeps its entry, and
+/// counts as present wherever a look window needs it (a task-bar button's target, a status tab's page).
+pub(crate) fn apply_look(
+    package: &mut Package,
+    report: &mut Report,
+    version: ClientVersion,
+    ours: &BTreeSet<String>,
+) -> FormatResult<HudReport> {
+    Ok(apply_version(
+        package,
+        report,
+        version,
+        Some(ours),
+        hud_role_declared,
+        engine_accepts,
+    )?
+    .unwrap_or_default())
+}
+
+/// The window a version value of [`VersionHud::values`] belongs to: `nqp.windows.<window>.…`; for a look, also the
+/// NPC dialogue's shared `nqp.dialogue.…` (CONV-071), which a version's own HUD writes whatever its windows.
+fn value_window(key: &str, look: bool) -> Option<&str> {
+    key.strip_prefix("nqp.windows.")
+        .and_then(|rest| rest.split('.').next())
+        .or_else(|| (look && key.starts_with("nqp.dialogue.")).then_some("npc_dialogue"))
+}
+
+/// `version`'s HUD changes; with `ours`, to those windows only. `None` when the version has none.
+fn apply_version(
+    package: &mut Package,
+    report: &mut Report,
+    version: ClientVersion,
+    ours: Option<&BTreeSet<String>>,
+    declared: impl Fn(&str, &str) -> FormatResult<bool>,
+    accepts: impl Fn(&str, Value) -> FormatResult<bool>,
+) -> FormatResult<Option<HudReport>> {
     let Some(hud) = VersionHud::of(version) else {
-        return Ok(());
+        return Ok(None);
     };
+    let look = ours.is_some();
+    let mine = |window: &str| ours.is_none_or(|ours| ours.contains(window));
     let mut files = Files::default();
     let Some(registry) = files.get(package, cs_formats::layout::registry::ASSET_ID)? else {
-        return Ok(());
+        return Ok(None);
     };
     let mut changes = HudReport::default();
     for &(window, parent, group) in hud.groups {
-        if split_group(package, registry, window, parent, group)? {
+        if mine(parent) && split_group(package, registry, window, parent, group)? {
             changes
                 .windows_from_groups
                 .insert(window.to_owned(), format!("{parent}/{group}"));
@@ -489,12 +548,15 @@ fn apply_with(
             .find(|(value_key, _)| *value_key == key)
             .map(|(_, literal)| *literal)
             .ok_or("a window need without its value")?;
-        if registry.contains_key(window) && !accepts(key, parse_value(literal)?)? {
+        if registry.contains_key(window) && mine(window) && !accepts(key, parse_value(literal)?)? {
             waiting.insert(window.to_owned(), key.to_owned());
         }
     }
     let mut absent = BTreeSet::new();
     registry.retain(|name, window| {
+        if !mine(name) {
+            return true;
+        }
         if waiting.contains_key(name) {
             absent.insert(name.to_owned());
             return false;
@@ -510,17 +572,19 @@ fn apply_with(
         }
         drawn && !off
     });
+    // Every window the package keeps; `ours` those of them this call changes.
     let present: BTreeSet<String> = registry.keys().cloned().collect();
+    let ours: BTreeSet<String> = present.iter().filter(|window| mine(window)).cloned().collect();
     changes.windows_mapped = crate::version::window_columns(version)
         .iter()
-        .filter(|(window, _)| present.contains(*window))
+        .filter(|(window, _)| ours.contains(*window))
         .map(|(window, column)| ((*window).to_owned(), *column))
         .collect();
     changes.windows_absent.clone_from(&absent);
     changes.windows_waiting = waiting;
     turn_off(package, &mut files, &absent, &mut changes.features_off)?;
-    for &(window, ids, control, to) in hud.controls {
-        if !present.contains(window) {
+    for &(window, ids, control, to) in hud.controls.iter().chain(hud.own_controls) {
+        if !ours.contains(window) {
             continue;
         }
         let (file, path) = ids.location(window);
@@ -542,9 +606,42 @@ fn apply_with(
                 .insert(control.to_owned(), to.to_owned());
         }
     }
+    // CONV-062: an NPC menu choice whose control the version's menu window lacks is left out.
+    let registry = files
+        .get(package, cs_formats::layout::registry::ASSET_ID)?
+        .cloned()
+        .unwrap_or_default();
+    let mut roots = BTreeMap::new();
+    for window in &ours {
+        roots.insert(window.clone(), window_roots(package, &registry, window)?);
+    }
+    if let Some(doc) = files.get(package, "tables/npc_menus.toml")? {
+        for row in rows_mut(doc, &["row"]) {
+            let window = row
+                .get("window")
+                .and_then(Value::as_str)
+                .unwrap_or("npc_menu")
+                .to_owned();
+            let Some(roots) = roots.get(&window).filter(|roots| !roots.is_empty()) else {
+                continue;
+            };
+            retain_rows(row, &["choices"], |choice| {
+                let Some(control) = choice.get("control").and_then(Value::as_str) else {
+                    return true;
+                };
+                let present = roots.iter().any(|root| has_control(root, control));
+                if !present {
+                    changes
+                        .features_off
+                        .insert(format!("tables/npc_menus.toml row.choices: {window}/{control}"));
+                }
+                present
+            });
+        }
+    }
     // HUD-032 (Q-1961): a role the pinned engine does not bind in the window is not written; it waits.
     for &(window, ids, control, to) in hud.held {
-        if !present.contains(window) {
+        if !ours.contains(window) {
             continue;
         }
         if !declared(window, control)? {
@@ -581,7 +678,7 @@ fn apply_with(
     }
     // CSC-020: the status window's clan tabs, while a clan page is kept. `clans.tab` is in the server's social values.
     if let Some(tab) = &hud.clan_tab
-        && present.contains("status")
+        && ours.contains("status")
         && (present.contains("clan") || present.contains("clan_alt"))
         && let Some(doc) = files.get(package, "profile/social.toml")?
     {
@@ -604,10 +701,10 @@ fn apply_with(
             }
         }
     }
-    settings_off(package, &mut files, &present, &mut changes.settings_off)?;
+    settings_off(package, &mut files, &ours, &mut changes.settings_off)?;
     // The version's own buttons bound by their stock meaning (HUD-033, MAP-797). A row the pinned engine does not
     // accept yet waits: its interim row is bound, or the button stays inert, until an engine that accepts it.
-    if present.contains("task_bar")
+    if ours.contains("task_bar")
         && let Some(doc) = files.get(package, "profile/hud.toml")?
     {
         let mut written = Vec::new();
@@ -657,7 +754,7 @@ fn apply_with(
         }
     }
     // MAP-797: the character frame's tabs, and MAP-408 (Q-2056, Q-2057): the status page's own lines and labels.
-    if present.contains("status")
+    if ours.contains("status")
         && let Some(doc) = files.get(package, "profile/iwn.toml")?
     {
         if !hud.tabs.is_empty() {
@@ -681,7 +778,7 @@ fn apply_with(
             }
             table_at(doc, &["status"]).insert("tabs".to_owned(), Value::Array(tabs));
         }
-        if present.contains("status_page") {
+        if ours.contains("status_page") {
             let lines = table_at(doc, &["status"])
                 .entry("lines")
                 .or_insert_with(|| Value::Array(Vec::new()));
@@ -711,11 +808,9 @@ fn apply_with(
         }
     }
     for &(key, literal) in hud.values {
-        let window = key
-            .strip_prefix("nqp.windows.")
-            .and_then(|rest| rest.split('.').next());
+        let window = value_window(key, look);
         let window_waits = window.is_some_and(|window| changes.windows_waiting.contains_key(window));
-        if window.is_some_and(|window| !present.contains(window)) && !window_waits {
+        if window.is_some_and(|window| !ours.contains(window)) && !window_waits {
             continue;
         }
         let value = parse_value(literal)?;
@@ -824,10 +919,7 @@ fn apply_with(
             format!("{entry} is turned off"),
         );
     }
-    if let Some(versions) = report.versions.as_mut() {
-        versions.hud = Some(changes);
-    }
-    Ok(())
+    Ok(Some(changes))
 }
 
 /// A task-bar row (HUD-033) for `control`.
@@ -1375,6 +1467,53 @@ fn turn_off(
             });
         }
     }
+    // NPC menus drawn in a window left out (CONV-062), with the choices and NPC rows that open them.
+    let mut menus = BTreeMap::new();
+    if let Some(doc) = files.get(package, "tables/npc_menus.toml")? {
+        retain_rows(doc, &["row"], |row| {
+            let window = row.get("window").and_then(Value::as_str).unwrap_or_default();
+            if absent.contains(window) {
+                if let Some(id) = row.get("id").and_then(Value::as_integer) {
+                    menus.insert(id, window.to_owned());
+                }
+                off.insert(format!("tables/npc_menus.toml row: {window}"));
+                return false;
+            }
+            true
+        });
+        if !menus.is_empty() {
+            for row in rows_mut(doc, &["row"]) {
+                retain_rows(row, &["choices"], |choice| {
+                    let opens = choice.get("action").and_then(Value::as_str) == Some("menu");
+                    match choice
+                        .get("arg")
+                        .and_then(Value::as_integer)
+                        .and_then(|id| menus.get(&id))
+                    {
+                        Some(window) if opens => {
+                            off.insert(format!("tables/npc_menus.toml row.choices: {window}"));
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+            }
+        }
+    }
+    if !menus.is_empty()
+        && let Some(doc) = files.get(package, "tables/npc_combat.toml")?
+    {
+        for row in rows_mut(doc, &["row"]) {
+            if let Some(window) = row
+                .get("menu")
+                .and_then(Value::as_integer)
+                .and_then(|id| menus.get(&id))
+            {
+                off.insert(format!("tables/npc_combat.toml row.menu: {window}"));
+                row.remove("menu");
+            }
+        }
+    }
     // Item services shown in a window left out, with what offers them (IWN-090), each by its window.
     let mut services = BTreeMap::new();
     if let Some(doc) = files.get(package, "tables/item_services.toml")? {
@@ -1678,6 +1817,9 @@ control = "fixture_two"
             screen_roles_waiting: BTreeMap::new(),
             screen_roles_off: BTreeMap::new(),
             splash_groups_off: BTreeSet::new(),
+            select_scenes_absent: BTreeSet::new(),
+            look: None,
+            select_rigs_absent: BTreeSet::new(),
             effects_dropped: BTreeSet::new(),
             formats: BTreeMap::new(),
             later: None,
@@ -1755,6 +1897,91 @@ control = "fixture_two"
         }));
     }
 
+    /// CONV-062 (Q-2131): an NPC menu drawn in a window the ko1264 client lacks is left out, with the choice and the NPC
+    /// row that open it; in a menu window it has, a choice whose control its layout lacks is left out. Each is listed.
+    #[test]
+    fn conv_062_npc_menus_follow_the_version_menu_windows() {
+        let mut package = package();
+        let table = |id: &str, kind, text: &str| {
+            ValidatedAsset::toml(id, kind, Role::Both, &toml::from_str::<Table>(text).unwrap()).unwrap()
+        };
+        let menu = cs_formats::layout::read(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 200, 100]\n\
+             [[root.children]]\nid = \"btn_kept\"\nkind = \"button\"\nrect = [0, 0, 50, 20]\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        for asset in [
+            table(
+                cs_formats::layout::registry::ASSET_ID,
+                AssetKind::Profile,
+                &format!("{REGISTRY}[npc_menu]\nlayout = \"ui_us/fixture_menu.cslayout\"\n"),
+            ),
+            table(
+                "tables/npc_menus.toml",
+                AssetKind::Table,
+                "[[row]]\nid = 1\nwindow = \"npc_menu\"\n\
+                 [[row.choices]]\ncontrol = \"btn_kept\"\naction = \"menu\"\narg = 2\n\
+                 [[row.choices]]\ncontrol = \"btn_gone\"\naction = \"mall\"\n\
+                 [[row]]\nid = 2\nwindow = \"mail\"\n",
+            ),
+        ] {
+            package.replace(asset).unwrap();
+        }
+        package
+            .add(vec![
+                table(
+                    "tables/npc_combat.toml",
+                    AssetKind::Table,
+                    "[[row]]\nid = 10\nmenu = 1\n[[row]]\nid = 11\nmenu = 2\n",
+                ),
+                ValidatedAsset::new(Asset {
+                    id: "ui_us/fixture_menu.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&menu).unwrap().into_bytes(),
+                })
+                .unwrap(),
+            ])
+            .unwrap();
+        let mut report = report(Some(ClientVersion::Ko1264));
+        apply(&mut package, &mut report).unwrap();
+
+        let menus = doc(&package, "tables/npc_menus.toml");
+        let rows = menus["row"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0]["choices"].as_array().unwrap().is_empty());
+        let combat = doc(&package, "tables/npc_combat.toml");
+        assert_eq!(combat["row"][0]["menu"].as_integer(), Some(1));
+        assert!(combat["row"][1].get("menu").is_none());
+        let off = &report
+            .versions
+            .as_ref()
+            .unwrap()
+            .hud
+            .as_ref()
+            .unwrap()
+            .features_off;
+        for line in [
+            "tables/npc_menus.toml row: mail",
+            "tables/npc_menus.toml row.choices: mail",
+            "tables/npc_combat.toml row.menu: mail",
+            "tables/npc_menus.toml row.choices: npc_menu/btn_gone",
+        ] {
+            assert!(off.contains(line), "{line}: {off:?}");
+        }
+        // The ko1264 shop and storage windows have no weight text (HUD-007 rule 1).
+        let own = VersionHud::of(ClientVersion::Ko1264).unwrap().own_controls;
+        assert!(own.contains(&("shop", Ids::Items, "text_weight", "")));
+        assert!(own.contains(&("storage", Ids::Items, "text_weight", "")));
+        assert!(
+            VersionHud::of(ClientVersion::Ko1298)
+                .unwrap()
+                .own_controls
+                .is_empty()
+        );
+    }
+
     /// CONV-062 (Q-1836): in a window the ko1298 client has, a control with a counterpart is mapped onto it and one
     /// without is turned off, both through the window's `ids` (HUD-008, HUD-007 rule 1), and listed in the report.
     #[test]
@@ -1784,6 +2011,52 @@ control = "fixture_two"
             warning.reason.contains("chat window has no control btn_option")
                 && warning.reason.ends_with("(CONV-062)")
         }));
+    }
+
+    /// CONV-073 (Q-2104, Q-2106): over a base package, the look's version changes only the look's windows. A look
+    /// window's controls are mapped or turned off as CONV-062 does; a base window keeps its entry and its bindings
+    /// even where the look's client lacks it, and a task-bar button opening a base window stays bound.
+    #[test]
+    fn conv_073_the_look_changes_only_its_own_windows() {
+        let mut package = package();
+        let mut report = report(None);
+        let ours = BTreeSet::from(["task_bar".to_owned()]);
+        let changes = apply_look(&mut package, &mut report, ClientVersion::Ko1298, &ours).unwrap();
+
+        let registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        let names: Vec<_> = registry.keys().map(String::as_str).collect();
+        assert_eq!(names, ["chat", "inventory", "mail", "party_board", "task_bar"]);
+        let hud = doc(&package, "profile/hud.toml");
+        assert_eq!(
+            hud["windows"]["task_bar"]["ids"]["btn_04"].as_str(),
+            Some("btn_skill")
+        );
+        assert!(hud["windows"].get("chat").is_none());
+        let opened: Vec<_> = hud["taskbar"]["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["action"].as_str() == Some("window"))
+            .filter_map(|row| row["arg"].as_str())
+            .collect();
+        assert!(opened.contains(&"mail"), "{opened:?}");
+        let bindings = doc(&package, "profile/controls/bindings.toml");
+        assert_eq!(bindings["bind"].as_array().unwrap().len(), 2);
+
+        assert!(changes.windows_absent.is_empty());
+        assert!(changes.features_off.is_empty());
+        assert_eq!(changes.controls_mapped["task_bar"]["btn_04"], "btn_skill");
+        assert!(!changes.controls_off.contains_key("chat"));
+        // Buttons whose target no registry holds (this fixture has no minimap) stay inert; none for the base's mail.
+        assert!(
+            changes
+                .controls_inert
+                .values()
+                .flat_map(BTreeMap::values)
+                .all(|reason| !reason.contains("mail"))
+        );
+        // The base's version is not changed: the report records the look apart (CONV-075).
+        assert!(report.versions.is_none());
     }
 
     /// CONV-062 (Q-1830): a ko1534 client, or a package converted with no version recorded, is left as it is.
