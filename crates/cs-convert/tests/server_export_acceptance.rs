@@ -147,7 +147,6 @@ const C5_EXPORT: &[Csv] = &[
 
 const C5_UNREAD: &[&str] = &[
     "MAKE_ITEM",
-    "MAKE_ITEM_GROUP",
     "ITEM_GROUP",
     "K_NPC_ITEM",
     "MAGIC_TYPE6",

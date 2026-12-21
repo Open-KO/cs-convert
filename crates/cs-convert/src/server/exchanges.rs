@@ -99,16 +99,24 @@ pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
         ));
         actions.push(op("take_item", [("item", item.into()), ("count", count.into())]));
     }
-    // 51r §3.4: one empty place when the output counts sum to at least 9,001, otherwise a place for each output (a
-    // stackable output needs none when the bag holds its stack, which a conversion cannot know).
+    // 51r §3.4 (Q-2079): the outputs fit the bag together, its existing stacks counted, and one place is empty when the
+    // output counts sum to at least 9,001.
     let listed: Vec<_> = row.outputs.iter().filter(|&&(item, _)| item > 0).collect();
+    if !listed.is_empty() {
+        let items: Vec<Value> = listed
+            .iter()
+            .map(|&&(item, count)| {
+                Value::Table(Fields::from_iter([
+                    ("item".to_owned(), item.into()),
+                    ("count".to_owned(), count.max(1).into()),
+                ]))
+            })
+            .collect();
+        conditions.push(op("fits", [("items", items.into())]));
+    }
     let sum: i64 = listed.iter().map(|&&(_, count)| i64::from(count)).sum();
-    let places = if sum >= 9001 { 1 } else { listed.len() };
-    if places > 0 {
-        conditions.push(op(
-            "free_places",
-            [("min", i64::try_from(places).expect("five").into())],
-        ));
+    if sum >= 9001 {
+        conditions.push(op("free_places", [("min", 1.into())]));
     }
     let give = |item: i32, count: i32| {
         op(
@@ -320,8 +328,8 @@ mod tests {
         assert_eq!(draw_counts(100).0[0], 1000 + 999 + 1000);
     }
 
-    /// Q-2074: a flag-0 row checks and takes its inputs (count at least 1) and gives every output; it needs a place
-    /// per output.
+    /// Q-2074, Q-2079: a flag-0 row checks and takes its inputs (count at least 1) and gives every output; the
+    /// outputs must fit the bag together.
     #[test]
     fn q_2074_a_flag_0_exchange_gives_every_output() {
         let (events, reasons) = events(
@@ -352,7 +360,13 @@ mod tests {
                         ("areas", "bag".into())
                     ]
                 ),
-                op("free_places", [("min", 2.into())]),
+                op(
+                    "fits",
+                    [(
+                        "items",
+                        vec![fits_item(389_001_000, 2), fits_item(389_002_000, 1)].into()
+                    )]
+                ),
             ]
         );
         let ops: Vec<_> = event
@@ -396,10 +410,23 @@ mod tests {
             set.events[0].actions.last().unwrap()["event"].as_integer(),
             Some(i64::from(x + 1))
         );
-        // Three outputs listed, sum under 9,001: three places.
+        // Three outputs listed, sum under 9,001: they fit together, with no empty place required; a weight of 0
+        // counts as 1.
+        assert_eq!(set.events[0].conditions.len(), 3);
         assert_eq!(
             set.events[0].conditions[2],
-            op("free_places", [("min", 3.into())])
+            op(
+                "fits",
+                [(
+                    "items",
+                    vec![
+                        fits_item(389_001_000, 6000),
+                        fits_item(389_002_000, 1),
+                        fits_item(389_003_000, 3000)
+                    ]
+                    .into()
+                )]
+            )
         );
         let first = &set.events[1];
         assert_eq!(
@@ -446,7 +473,8 @@ mod tests {
             ["exchange 1: weights total 11000, over 10,000: the inputs are taken and nothing is given"]
         );
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].conditions[2], op("free_places", [("min", 1.into())]));
+        assert_eq!(events[0].conditions[2]["op"].as_str(), Some("fits"));
+        assert_eq!(events[0].conditions[3], op("free_places", [("min", 1.into())]));
         assert!(
             events[0]
                 .actions
@@ -456,6 +484,13 @@ mod tests {
         let (events, reasons) = events_for(2, 102);
         assert_eq!(reasons, ["exchange 2: flag 102 gives no reward"]);
         assert_eq!(events.len(), 1);
+    }
+
+    fn fits_item(item: i32, count: i32) -> Value {
+        Value::Table(Fields::from_iter([
+            ("item".to_owned(), item.into()),
+            ("count".to_owned(), count.into()),
+        ]))
     }
 
     fn events_for(n: i32, flag: i32) -> (Vec<Event>, Vec<String>) {

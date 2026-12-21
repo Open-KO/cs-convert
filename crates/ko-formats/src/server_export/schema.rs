@@ -342,6 +342,40 @@ const MAKE_DEFENSIVE: &[Column] = columns![
     sClass_6: Int16,
     sClass_7: Int16,
 ];
+// Q-2091: the 1.298-era drop groups (51p §4.3), 30 item numbers each.
+const MAKE_ITEM_GROUP: &[Column] = columns![
+    iItemGroupNum: Int32,
+    iItem_1: Int32,
+    iItem_2: Int32,
+    iItem_3: Int32,
+    iItem_4: Int32,
+    iItem_5: Int32,
+    iItem_6: Int32,
+    iItem_7: Int32,
+    iItem_8: Int32,
+    iItem_9: Int32,
+    iItem_10: Int32,
+    iItem_11: Int32,
+    iItem_12: Int32,
+    iItem_13: Int32,
+    iItem_14: Int32,
+    iItem_15: Int32,
+    iItem_16: Int32,
+    iItem_17: Int32,
+    iItem_18: Int32,
+    iItem_19: Int32,
+    iItem_20: Int32,
+    iItem_21: Int32,
+    iItem_22: Int32,
+    iItem_23: Int32,
+    iItem_24: Int32,
+    iItem_25: Int32,
+    iItem_26: Int32,
+    iItem_27: Int32,
+    iItem_28: Int32,
+    iItem_29: Int32,
+    iItem_30: Int32,
+];
 const MAKE_ITEM_LARECODE: &[Column] = columns![
     byLevelGrade: Uint8,
     // SVD-103 leaves sUpgradeItem unread.
@@ -631,6 +665,12 @@ pub(super) static TABLES: &[Schema] = &[
         required: false,
         key: &["byLevelGrade"],
         columns: MAKE_ITEM_LARECODE,
+    },
+    Schema {
+        name: "MAKE_ITEM_GROUP",
+        required: false,
+        key: &["iItemGroupNum"],
+        columns: MAKE_ITEM_GROUP,
     },
     Schema {
         name: "MAGIC",

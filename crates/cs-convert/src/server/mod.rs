@@ -467,6 +467,8 @@ pub(crate) fn convert(
     let output = convert_zones(data, &numbering, &zone_table, package, &dialogue)?;
     object_npc_looks(&output.object_npc_templates, report, package)?;
     let clan_creation_available = output.zone_servers.keys().any(|&zone| zone < 100);
+    // MAP-144 (Q-2099): stock 101's zone, before parts of `output` move out.
+    let national_zone = output.war_zone(101);
     items::write_recipes(data, report, package, item_table, recipes, raw)?;
     items::write_companion_tables(&engine, clan_creation_available, package, report)?;
     strings.extend(dialogue.strings.clone());
@@ -551,13 +553,7 @@ pub(crate) fn convert(
     for (set, reason) in events::drop_names_the_package_lacks(package)? {
         report.find(Severity::Warning, std::path::Path::new(&set), 0, None, reason);
     }
-    c7::write(
-        &numbering,
-        output.zone_servers.contains_key(&610).then_some(610),
-        &data.preview_npcs,
-        report,
-        package,
-    )?;
+    c7::write(&numbering, national_zone, &data.preview_npcs, report, package)?;
     c7::bind_fortune_npcs(data, package, report)?;
     if output.report.id_index_waiting {
         report.tables_waiting.insert("spawn.id_index", "MAP-255 (Q-2014)");

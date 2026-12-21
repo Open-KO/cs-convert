@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **1.298: the profile names the battle zones the server hosts.** The siege-machine and sight zone lists, the helper's
+  zone lists, the party board, the world map pages and the quest headings named the battle zones by the 1534 numbers
+  610 to 640. Where a battle zone became the client's ten-times zone instead (1010, 1020, 1030 or 1110), they now
+  name that zone. A 1534 package is unchanged.
+- **1.298: the battle zones are hosted.** A 1.298 client numbers its battle zones as the server does, so the server's
+  zones 101, 102, 103 and 111 now become the client's zones 1010, 1020, 1030 and 1110, with their spawns. Before,
+  they looked for the 1534 numbers 610 to 640, found none, and were left out.
+- **Town guards leave the other nation's townsfolk alone.** In the neutral town and in zones 50–59, guards now only
+  attack nation-less NPCs such as monsters, and the town's guards don't attack players, as on the stock server.
+  Before, a guard attacked any NPC of the other nation nearby, so 1.298's town guards fought the town's NPCs.
+- **1.298: monsters drop from their item groups.** When the server data has `MAKE_ITEM_GROUP`, a monster's group
+  drop codes now give one item of the named group, each group a drop table of its own. Before, those codes gave
+  nothing, with a warning.
+- **1.298: shops have their wares.** Each shop now lists its selling group's items in the item table's own order,
+  24 to a page. Before, every 1.298 shop but the eight category shops converted empty, because the 1.298 item table
+  has no fixed shop slots.
+- **1.298: the character frame's pages sit where the stock client draws them.** In the second nation's frame, the
+  pages no longer leave a see-through strip under the tabs, and the status page is no longer 3 px to the right. The
+  Quest page now sits in the frame below the tabs, as the other pages do, instead of at the screen's top-left
+  corner.
 - **Skills keep their weapon requirement.** A skill that needs a weapon family, such as daggers or bows, now lists
   that family's item kinds, as the 1.534 client's skill table gives them. Before, every such skill converted with an
   empty weapon list.

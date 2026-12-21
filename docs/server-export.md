@@ -484,6 +484,10 @@ its combat values.
 NPC templates, with the same columns as `K_MONSTER`. Spawns refer to them with `ActType` 100 and up. By default
 (`--npc-hostility peaceful`) NPCs can't be attacked and ignore players; `literal` keeps the table's own behaviour.
 
+Guards (types 11–13) look for targets as the stock server's towns allow. In zone 21 and in zones 50–59, a guard
+only goes after NPCs of nation 0, and in zone 21 it leaves players alone. Elsewhere it goes after NPCs and players
+of the other nation (MAP-311).
+
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
@@ -572,7 +576,7 @@ Zones: each zone's number, map and entry point.
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `ServerNo` | i32 | `0` | Not used. |
-| `ZoneNo` | i32 | required | Zone number, 1–65535. Only zones that the client conversion also produced are converted; the others are skipped with a warning. |
+| `ZoneNo` | i32 | required | Zone number, 1–65535. Only zones that the client conversion also produced are converted; the others are skipped with a warning. A zone becomes the client's zone of ten times its number, except the battle zones 101, 102, 103 and 111, which become 610, 620, 630 and 640 when the client has those, else their own ten-times zone (as in a 1.298 client); the profile rules and tables that name those zones then name the ten-times zone too. |
 | `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is an error and the row is skipped. |
 | `InitX` | i32 | required | Entry point X, in centimetres. |
 | `InitZ` | i32 | required | Entry point Z, in centimetres. |
@@ -763,9 +767,9 @@ Drop tables: what a monster drops, and how likely. Templates refer to a row with
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `sIndex` | i16 | required | Drop row number, referred to by `sItem` of the templates. A row no template uses gives a warning; a negative number is skipped with a warning. |
-| `iItem01` | i32 | required | First drop: an item production code (0–65535) for the production tables; 0 for none. |
+| `iItem01` | i32 | required | First drop: an item production code (0–65535) for the production tables; 0 for none. While `MAKE_ITEM_GROUP` is in the folder, 100 or more is a group number there instead; a number with no group gives nothing, with a warning. |
 | `sPersent01` | i16 | required | Its chance, in hundredths of a percent (10000 is certain). |
-| `iItem02` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
+| `iItem02` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. While `MAKE_ITEM_GROUP` is in the folder, a group number there instead; a number with no group gives nothing, with a warning. |
 | `sPersent02` | i16 | required | Its chance, in hundredths of a percent. |
 | `iItem03` | i32 | required | Drop: an item number; 0 for none. A number that is not an item is skipped with a warning. |
 | `sPersent03` | i16 | required | Its chance, in hundredths of a percent. |
@@ -867,6 +871,50 @@ Item production table, copied into the package as stored. Its `sUpgradeItem` col
 | `sLareItem` | i16 | required | Rare item value, copied as stored. |
 | `sMagicItem` | i16 | required | Magic item value, copied as stored. |
 | `sGereralItem` | i16 | required | General item value, copied as stored. |
+
+### `MAKE_ITEM_GROUP`
+
+**Optional.** Source table: `MAKE_ITEM_GROUP`. Key: `iItemGroupNum`.
+
+Drop groups: thirty items, one of which a drop of the group gives. While this table is in the folder, the drop codes
+of `K_MONSTER_ITEM` (a first drop of 100 or more, and every second drop) name a group here. Each group a kept drop row
+names becomes a drop table of its own, numbered 1,000,000 + the group number, that gives one of its thirty slots at
+nearly even odds (slots 1–10 a little more likely). An empty slot gives nothing, and so does an item number that is
+not an item, with a warning.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `iItemGroupNum` | i32 | required | Group number, referred to by the drop codes of `K_MONSTER_ITEM`. |
+| `iItem_1` | i32 | required | Slot 1: an item number; 0 for nothing. |
+| `iItem_2` | i32 | required | Slot 2: an item number; 0 for nothing. |
+| `iItem_3` | i32 | required | Slot 3: an item number; 0 for nothing. |
+| `iItem_4` | i32 | required | Slot 4: an item number; 0 for nothing. |
+| `iItem_5` | i32 | required | Slot 5: an item number; 0 for nothing. |
+| `iItem_6` | i32 | required | Slot 6: an item number; 0 for nothing. |
+| `iItem_7` | i32 | required | Slot 7: an item number; 0 for nothing. |
+| `iItem_8` | i32 | required | Slot 8: an item number; 0 for nothing. |
+| `iItem_9` | i32 | required | Slot 9: an item number; 0 for nothing. |
+| `iItem_10` | i32 | required | Slot 10: an item number; 0 for nothing. |
+| `iItem_11` | i32 | required | Slot 11: an item number; 0 for nothing. |
+| `iItem_12` | i32 | required | Slot 12: an item number; 0 for nothing. |
+| `iItem_13` | i32 | required | Slot 13: an item number; 0 for nothing. |
+| `iItem_14` | i32 | required | Slot 14: an item number; 0 for nothing. |
+| `iItem_15` | i32 | required | Slot 15: an item number; 0 for nothing. |
+| `iItem_16` | i32 | required | Slot 16: an item number; 0 for nothing. |
+| `iItem_17` | i32 | required | Slot 17: an item number; 0 for nothing. |
+| `iItem_18` | i32 | required | Slot 18: an item number; 0 for nothing. |
+| `iItem_19` | i32 | required | Slot 19: an item number; 0 for nothing. |
+| `iItem_20` | i32 | required | Slot 20: an item number; 0 for nothing. |
+| `iItem_21` | i32 | required | Slot 21: an item number; 0 for nothing. |
+| `iItem_22` | i32 | required | Slot 22: an item number; 0 for nothing. |
+| `iItem_23` | i32 | required | Slot 23: an item number; 0 for nothing. |
+| `iItem_24` | i32 | required | Slot 24: an item number; 0 for nothing. |
+| `iItem_25` | i32 | required | Slot 25: an item number; 0 for nothing. |
+| `iItem_26` | i32 | required | Slot 26: an item number; 0 for nothing. |
+| `iItem_27` | i32 | required | Slot 27: an item number; 0 for nothing. |
+| `iItem_28` | i32 | required | Slot 28: an item number; 0 for nothing. |
+| `iItem_29` | i32 | required | Slot 29: an item number; 0 for nothing. |
+| `iItem_30` | i32 | required | Slot 30: an item number; 0 for nothing. |
 
 ### `MAGIC`
 
@@ -1067,12 +1115,13 @@ not read.
 | `nExchangeItemCount5` | i16 | required | How many of output 5 are given, or with flag 101 its weight. |
 
 Each exchange a converted script runs becomes an event in `events/global.csevt`. It needs every input in the bag and
-a free bag place for each output (one place when the output counts add up to 9,001 or more), takes the inputs in
-order and gives the outputs as the flag says. A drawn exchange is a chain of events that draw a number each, in the
-stock server's proportions: draws that select no output give nothing. With flag 101 the selected place, 1–5, is
-also kept as the session variable `session.ko.itemchange`, which `CHECK_ITEMCHANGE_NUM` reads. Weights that don't
-total 10,000 give a warning: under, the rest of the draws give nothing; over, the inputs are taken and nothing is
-given. A script that runs an exchange this table lacks has that action left out, with a warning.
+room for all the outputs together, counting stacks the bag already holds, plus an empty bag place when the output
+counts add up to 9,001 or more. It takes the inputs in order and gives the outputs as the flag says. A drawn exchange
+is a chain of events that draw a number each, in the stock server's proportions: draws that select no output give
+nothing. With flag 101 the selected place, 1–5, is also kept as the session variable `session.ko.itemchange`, which
+`CHECK_ITEMCHANGE_NUM` reads. Weights that don't total 10,000 give a warning: under, the rest of the draws give
+nothing; over, the inputs are taken and nothing is given. A script that runs an exchange this table lacks has that
+action left out, with a warning.
 
 ### `MONSTER_CHALLENGE`
 
@@ -1114,7 +1163,6 @@ These tables may be in the folder. The converter never opens them, and the repor
 - `K_OBJECTEVENT`
 - `ITEMUP_PROBABILITY`
 - `MAKE_ITEM`
-- `MAKE_ITEM_GROUP`
 - `ITEM_GROUP`
 - `K_NPC_ITEM`
 - `KNIGHTS_CAPE`

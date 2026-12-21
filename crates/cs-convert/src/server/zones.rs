@@ -80,17 +80,25 @@ impl ZoneNumbering {
     ) -> Self {
         let mut numbering = Self::new(converted_client_zones);
         let table = &export.tables["ZONE_INFO"];
-        for row in &table.rows {
-            let stock_zone = int_cell(table, row, "ZoneNo");
-            if let Ok(stock_zone) = u16::try_from(stock_zone)
-                && Self::is_war_zone_remap(stock_zone)
-                && let Some(id) = numbering.resolve_converted(stock_zone)
+        numbering.shadow_war_zones(
+            table
+                .rows
+                .iter()
+                .filter_map(|row| u16::try_from(int_cell(table, row, "ZoneNo")).ok()),
+        );
+        numbering
+    }
+
+    /// An explicit war zone takes precedence over the ordinary mapping of the zone whose row it uses.
+    fn shadow_war_zones(&mut self, stock_zones: impl IntoIterator<Item = u16>) {
+        for stock_zone in stock_zones {
+            if Self::is_war_zone_remap(stock_zone)
+                && let Some(id) = self.resolve_converted(stock_zone)
+                && Some(id) == Self::map_stock_zone(stock_zone)
             {
-                // An explicit war zone takes precedence over the ordinary mapping.
-                numbering.shadowed.insert(id / 10);
+                self.shadowed.insert(id / 10);
             }
         }
-        numbering
     }
 
     /// Map a stock server zone number to its CS full zone ID (MAP-144).
@@ -114,9 +122,20 @@ impl ZoneNumbering {
     }
 
     /// Map `stock_zone` to its CS full zone ID if and only if that client zone row was converted.
+    ///
+    /// A war zone whose 610–640 row was not converted uses its own × 10 row when that was (the 1.298 client; Q-2099).
     pub fn resolve_converted(&self, stock_zone: u16) -> Option<u16> {
+        if self.shadowed.contains(&stock_zone) {
+            return None;
+        }
         let cs_zone = Self::map_stock_zone(stock_zone)?;
-        (self.converted.contains(&cs_zone) && !self.shadowed.contains(&stock_zone)).then_some(cs_zone)
+        if self.converted.contains(&cs_zone) {
+            return Some(cs_zone);
+        }
+        Self::is_war_zone_remap(stock_zone)
+            .then(|| stock_zone.checked_mul(10))
+            .flatten()
+            .filter(|own| self.converted.contains(own))
     }
 
     /// Resolve the frontier role against the server zones that will actually be emitted.
@@ -147,6 +166,18 @@ impl ZoneNumbering {
 pub struct ClientZoneData<'a> {
     pub zone: &'a ZoneAsset,
     pub terrain: &'a TerrainAsset,
+}
+
+impl ZonesOutput {
+    /// The CS zone a converted war zone (stock 101, 102, 103 or 111) became (MAP-144, Q-2099).
+    pub fn war_zone(&self, stock_zone: u16) -> Option<u16> {
+        self.report
+            .war_zone_mappings
+            .iter()
+            .find(|mapping| mapping.stock_zone == stock_zone)
+            .map(|mapping| mapping.cs_zone)
+            .filter(|cs_zone| self.zone_servers.contains_key(cs_zone))
+    }
 }
 
 /// Output of server zone, spawn and walk-grid conversion.
@@ -1063,7 +1094,7 @@ pub(crate) fn convert(
             .filter(|spawn| spawn.id_index.is_some())
             .count();
         spawns.extend(object_npcs);
-        if cs_zone == 610 {
+        if zone_row.stock_zone == 101 {
             for spawn in &mut spawns {
                 if let Some(&special @ 90..=100) = spawn.marks.get("special") {
                     spawn.war = Some(1);
@@ -2159,6 +2190,31 @@ mod tests {
     use cs_pack_core::{AssetKind, Role};
 
     use super::*;
+
+    /// MAP-144 (Q-2099): a war zone uses its 610–640 row when that converts, else its own × 10 row (the 1.298
+    /// client); only a war zone on a 610–640 row shadows the ordinary zone of that row.
+    #[test]
+    fn map_144_war_zones_fall_back_to_their_own_rows_q_2099() {
+        let war = [101, 102, 103, 111];
+        // 1.298: only the × 10 rows convert.
+        let mut numbering = ZoneNumbering::new([10, 610, 620, 1010, 1020, 1030, 1110]);
+        numbering.shadow_war_zones(war.into_iter().chain([1, 61]));
+        assert_eq!(numbering.resolve_converted(101), Some(610));
+        assert_eq!(numbering.resolve_converted(102), Some(620));
+        assert_eq!(numbering.resolve_converted(103), Some(1030));
+        assert_eq!(numbering.resolve_converted(111), Some(1110));
+        assert_eq!(numbering.resolve_converted(61), None, "shadowed by 101");
+        assert_eq!(numbering.resolve_converted(1), Some(10));
+        // 1534: the 610–640 rows convert, as before.
+        let mut numbering = ZoneNumbering::new([610, 620, 630, 640]);
+        numbering.shadow_war_zones(war);
+        assert_eq!(
+            war.map(|zone| numbering.resolve_converted(zone)),
+            [610, 620, 630, 640].map(Some)
+        );
+        // Neither row: not converted.
+        assert_eq!(ZoneNumbering::new([10]).resolve_converted(101), None);
+    }
     use crate::{asset::ValidatedAsset, writer::Package};
 
     fn table(rows: &str) -> toml::Table {

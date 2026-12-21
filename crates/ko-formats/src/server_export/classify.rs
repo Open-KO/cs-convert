@@ -9,7 +9,6 @@ const ACCEPTED: &[&str] = &[
     "K_OBJECTEVENT",
     "ITEMUP_PROBABILITY",
     "MAKE_ITEM",
-    "MAKE_ITEM_GROUP",
     "ITEM_GROUP",
     "K_NPC_ITEM",
     "KNIGHTS_CAPE",

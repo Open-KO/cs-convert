@@ -31,6 +31,7 @@ pub(crate) mod settings;
 pub(crate) mod skill_tables;
 pub(crate) mod skills;
 mod stats;
+pub(crate) mod war_zones;
 
 /// Q-2025: whether the pinned engine's `repair_price` is signed, which it is from the change whose `items` declare
 /// `server_durability` (Q-2024).

@@ -4,6 +4,7 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use super::*;
+use crate::asset::ValidatedAsset;
 use crate::server::{clans, war};
 
 #[derive(Clone, Default, Serialize)]
@@ -37,6 +38,7 @@ pub(super) fn window_registry(
     context: &ConversionContext<'_>,
 ) -> FormatResult<(Vec<u8>, bool)> {
     let mut windows = BTreeMap::new();
+    let mut names = BTreeMap::new();
     let mut substituted_report_check = false;
     let reserved: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
     for column in (2..=COLUMN_COUNT).filter(|&column| !unregistered(column)) {
@@ -105,6 +107,7 @@ pub(super) fn window_registry(
                 )])));
             }
         }
+        names.insert(column, name.clone());
         windows.insert(name, window);
     }
     version_anchor_spans(&mut windows, context)?;
@@ -115,6 +118,11 @@ pub(super) fn window_registry(
     // top lands at the frame's top plus the origin (MAP-402, Q-1562). The x is the page root's left x less the frame's,
     // and the frame's own anchor keeps the frame's x (MAP-126), so each page already keeps its layout's own x; these
     // anchors are written after `keep_layout_x` and take nothing more.
+    // MAP-402 (Q-2082): MAP-797's 1.298 quest page (column 10, `btn_quest`'s page) is placed as the other tabs are.
+    let quest_page = (context.index.version() == crate::version::ClientVersion::Ko1298)
+        .then(|| names.get(&KO1298_QUEST_PAGE).cloned())
+        .flatten()
+        .unwrap_or_default();
     for (page, column) in [
         ("status_page", 8),
         ("friends", 11),
@@ -122,6 +130,7 @@ pub(super) fn window_registry(
         ("clan_alt", 73),
         ("alliance_leader", 74),
         ("alliance_member", 75),
+        (quest_page.as_str(), KO1298_QUEST_PAGE),
     ] {
         if let Some(window) = windows.get_mut(page)
             && let Some(offset) = page_offset(table, column, context)?
@@ -138,6 +147,9 @@ pub(super) fn window_registry(
     }
     Ok((toml::to_string(&windows)?.into_bytes(), substituted_report_check))
 }
+
+/// The UI table column of MAP-797's 1.298 quest page (`ka_page_quest`, 51g §2.4).
+const KO1298_QUEST_PAGE: usize = 10;
 
 /// UI resource table columns that get no window.
 fn unregistered(column: usize) -> bool {
@@ -754,6 +766,101 @@ fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
     (Some(place), styles, slide)
 }
 
+/// MAP-402 (Q-2082): moves the root of each status tab page's nation layout whose frame or page differs from nation
+/// 1's, so the shared anchor (`page_offset`, from nation 1's rows) puts the page's children at their stock frame
+/// positions. The engine places a page's root at the anchor and draws each child at the placed root plus the child's
+/// offset from the root's origin (LAY-041), so a nation n page whose root origin is the nation's frame origin plus
+/// (ox₁, oy₁ + H_n − H₁) draws each child at the frame plus its file position, as the frame's own children are drawn.
+/// The root keeps its size; its hit rectangle moves by the shift, reported as a deviation.
+pub(crate) fn align_status_pages(package: &mut Package, report: &mut Report) -> FormatResult<()> {
+    use layout::registry::{AnchorEdge, Placement, WindowLayout};
+    let read = |package: &Package, id: &str| -> FormatResult<Option<Layout>> {
+        package
+            .asset(&id.parse()?)
+            .map(|asset| layout::read(&asset.bytes))
+            .transpose()
+            .map_err(Into::into)
+    };
+    let Some(asset) = package.asset(&layout::registry::ASSET_ID.parse()?) else {
+        return Ok(());
+    };
+    let registry = layout::registry::read(&asset.bytes)?;
+    let Some(WindowLayout::ByNation(frames)) = registry.get("status").and_then(|frame| frame.layout.as_ref())
+    else {
+        return Ok(());
+    };
+    let Some(first_frame) = frames.get("1").map(|id| read(package, id)).transpose()?.flatten() else {
+        return Ok(());
+    };
+    let [first_x, first_y, _, first_bottom] = first_frame.root.rect;
+    let mut moved = BTreeMap::new();
+    for window in registry.values() {
+        let Placement::Anchor(anchor) = &window.place else {
+            continue;
+        };
+        let Some(WindowLayout::ByNation(pages)) = &window.layout else {
+            continue;
+        };
+        if anchor.edge != AnchorEdge::BottomLeft || anchor.after.as_deref() != Some("status") {
+            continue;
+        }
+        let Some(first_id) = pages.get("1") else {
+            continue;
+        };
+        let Some(first_page) = read(package, first_id)? else {
+            continue;
+        };
+        let [page_x, page_y, _, _] = first_page.root.rect;
+        let [ox, oy] = [page_x - first_x, page_y - first_y];
+        for (nation, id) in pages {
+            if id == first_id || moved.contains_key(id) {
+                continue;
+            }
+            let Some(frame) = frames
+                .get(nation)
+                .map(|frame| read(package, frame))
+                .transpose()?
+                .flatten()
+            else {
+                continue;
+            };
+            let Some(asset) = package.asset(&id.parse()?) else {
+                continue;
+            };
+            let (kind, role) = (asset.kind, asset.role);
+            let mut page = layout::read(&asset.bytes)?;
+            let [frame_x, frame_y, _, frame_bottom] = frame.root.rect;
+            let [x, y] = [
+                frame_x + ox,
+                frame_y + oy + (frame_bottom - frame_y) - (first_bottom - first_y),
+            ];
+            let [left, top, right, bottom] = page.root.rect;
+            if [x, y] == [left, top] {
+                continue;
+            }
+            page.root.rect = [x, y, x + right - left, y + bottom - top];
+            package.replace(ValidatedAsset::new(Asset {
+                id: id.parse()?,
+                kind,
+                role,
+                bytes: layout::write(&page)?.into_bytes(),
+            })?)?;
+            moved.insert(id.clone(), [x - left, y - top]);
+        }
+    }
+    for (id, [dx, dy]) in moved {
+        report.deviations.push(crate::report::Deviation {
+            requirement: "MAP-402".into(),
+            reason: format!(
+                "the status tab page's root (its hit rectangle) moved by [{dx}, {dy}], so its children draw at their \
+                 stock frame positions (Q-2082)"
+            ),
+            files: BTreeSet::from([id]),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,6 +1175,297 @@ mod tests {
             BottomLeft | Bottom | BottomRight => bottom,
         };
         [x + dx, y + dy]
+    }
+
+    /// A converted layout: a window root at `root` with an image child at each of `images` (id, rect).
+    fn layout_text(root: Rect, images: &[(&str, Rect)]) -> String {
+        let node = |kind: &str, id: &str, rect: Rect| {
+            format!(
+                "kind = \"{kind}\"\nid = \"{id}\"\nrect = {rect:?}\nrole = 0\nresident = \"on_open\"\nhidden = false\n"
+            )
+        };
+        let mut text = format!(
+            "format = 1\ndesign_size = [1024, 768]\n\n[root]\nstyles = []\n{}\n[root.sounds]\n",
+            node("window", "base", root)
+        );
+        for &(id, rect) in images {
+            text += &format!(
+                "\n[[root.children]]\ntexture = \"ui_us/fixture.ktx2\"\nuv = [0.0, 0.0, 1.0, 1.0]\nanimated = false\n\
+                 fps = 30.0\n{}\n[root.children.sounds]\n",
+                node("image", id, rect)
+            );
+        }
+        text
+    }
+
+    /// The 1.298 character frame's shape (MAP-797, Q-2082), from the converted stock layouts' rects: the nation 1 frame
+    /// is 459 tall with its tab row ending at y 81, the nation 2 frame 468 tall with its tab row ending at y 84; the
+    /// nation 2 state page's root starts at x −3. Each page's base image starts where its nation's tab row ends
+    /// (nation 1) or one pixel above it (nation 2, as stock draws it).
+    const FRAMES: [(&str, Rect, Rect); 2] = [
+        ("ui_us/ka_frame.cslayout", [0, 0, 289, 459], [1, 40, 287, 81]),
+        ("ui_us/el_frame.cslayout", [0, 0, 294, 468], [1, 6, 286, 84]),
+    ];
+    /// A page's layout per nation: (asset ID, root rect, base image rect).
+    type NationPage = (&'static str, Rect, Rect);
+    const PAGES: [(&str, [NationPage; 2]); 3] = [
+        (
+            "status_page",
+            [
+                ("ui_us/ka_state.cslayout", [0, 0, 294, 463], [2, 81, 287, 459]),
+                ("ui_us/el_state.cslayout", [-3, 0, 294, 468], [4, 83, 289, 462]),
+            ],
+        ),
+        (
+            "ka_page_quest",
+            [
+                ("ui_us/ka_quest.cslayout", [0, 0, 292, 461], [2, 81, 288, 460]),
+                ("ui_us/el_quest.cslayout", [0, 0, 287, 465], [0, 83, 286, 462]),
+            ],
+        ),
+        (
+            "friends",
+            [
+                ("ui_us/ka_friends.cslayout", [0, 0, 291, 460], [2, 81, 287, 459]),
+                ("ui_us/el_friends.cslayout", [0, 0, 287, 462], [1, 83, 286, 462]),
+            ],
+        ),
+    ];
+
+    fn status_package() -> Package {
+        let mut package = Package::default();
+        let mut registry = String::from(
+            "[status]\nplace = { anchor = { edge = \"top-left\", offset = [0, 90] } }\n\
+             layout = { 1 = \"ui_us/ka_frame.cslayout\", 2 = \"ui_us/el_frame.cslayout\" }\n",
+        );
+        let mut assets = Vec::new();
+        for (id, rect, tabs) in FRAMES {
+            assets.push((id, layout_text(rect, &[("tabs", tabs)])));
+        }
+        for (name, nations) in PAGES {
+            registry += &format!(
+                "[{name}]\nplace = {{ anchor = {{ edge = \"bottom-left\", offset = [0, -459], after = \"status\" }} }}\n\
+                 layout = {{ 1 = \"{}\", 2 = \"{}\" }}\n",
+                nations[0].0, nations[1].0
+            );
+            for (id, root, base) in nations {
+                assets.push((id, layout_text(root, &[("base", base)])));
+            }
+        }
+        // Not a status tab: its nation layouts keep their roots.
+        registry +=
+            "[other]\nlayout = { 1 = \"ui_us/ka_state.cslayout\", 2 = \"ui_us/el_other.cslayout\" }\n";
+        assets.push(("ui_us/el_other.cslayout", layout_text([-3, 0, 294, 468], &[])));
+        package
+            .add(
+                assets
+                    .into_iter()
+                    .map(|(id, text)| {
+                        ValidatedAsset::new(Asset {
+                            id: id.parse().unwrap(),
+                            kind: AssetKind::Layout,
+                            role: Role::Client,
+                            bytes: layout::write(&layout::read(text.as_bytes()).unwrap())
+                                .unwrap()
+                                .into_bytes(),
+                        })
+                        .unwrap()
+                    })
+                    .chain([ValidatedAsset::new(Asset {
+                        id: layout::registry::ASSET_ID.parse().unwrap(),
+                        kind: AssetKind::Profile,
+                        role: Role::Client,
+                        bytes: registry.into_bytes(),
+                    })
+                    .unwrap()])
+                    .collect(),
+            )
+            .unwrap();
+        package
+    }
+
+    fn converted(package: &Package, id: &str) -> Layout {
+        layout::read(&package.asset(&id.parse().unwrap()).unwrap().bytes).unwrap()
+    }
+
+    // MAP-402 (Q-2082): a nation whose frame or page root differs from nation 1's gets its page layout root moved, so
+    // the shared anchor puts every child where its stock client draws it: at the frame plus its file position. Placed
+    // by the engine's rule (the root at the anchor, each child at the root plus its offset from the root's origin),
+    // the nation 2 pages no longer leave an 8 px strip under the tab row, and the state page is not 3 px to the
+    // right. nation 1's layouts, a page whose root already fits and a window that is not a status tab are unchanged;
+    // each moved root is a deviation with its shift. MAP-402's check (Q-2083): each child lands at the frame's origin
+    // plus its stock file position (nation 2's base images overlap the header's last row by one pixel, as in stock).
+    #[test]
+    fn map_402_nation_pages_land_at_their_stock_frame_positions_q_2082() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge};
+        let mut package = status_package();
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        align_status_pages(&mut package, &mut report).unwrap();
+        let anchor = Anchor {
+            edge: AnchorEdge::BottomLeft,
+            offset: [0, -459],
+            after: Some("status".into()),
+        };
+        for (nation, (frame_id, [_, _, frame_right, frame_bottom], _)) in FRAMES.into_iter().enumerate() {
+            assert_eq!(converted(&package, frame_id).root.rect, FRAMES[nation].1);
+            // The frame at rest and part-way through its slide in from the left.
+            for [frame_x, frame_y] in [[0, 90], [-200, 90]] {
+                let frame = [frame_x, frame_y, frame_x + frame_right, frame_y + frame_bottom];
+                for (name, nations) in PAGES {
+                    let (id, _, base) = nations[nation];
+                    let page = converted(&package, id);
+                    let [left, top, right, bottom] = page.root.rect;
+                    let [x, y] = anchored_after(&anchor, [right - left, bottom - top], frame);
+                    let child = &page.root.children[0];
+                    assert_eq!(child.rect, base, "{name} {nation}");
+                    let drawn = [x + base[0] - left, y + base[1] - top];
+                    assert_eq!(
+                        drawn,
+                        [frame_x + base[0], frame_y + base[1]],
+                        "{name} nation {}",
+                        nation + 1
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            converted(&package, "ui_us/ka_state.cslayout").root.rect,
+            [0, 0, 294, 463]
+        );
+        assert_eq!(
+            converted(&package, "ui_us/el_state.cslayout").root.rect,
+            [0, 9, 297, 477]
+        );
+        assert_eq!(
+            converted(&package, "ui_us/el_quest.cslayout").root.rect,
+            [0, 9, 287, 474]
+        );
+        assert_eq!(
+            converted(&package, "ui_us/el_other.cslayout").root.rect,
+            [-3, 0, 294, 468]
+        );
+        let deviations: Vec<_> = report
+            .deviations
+            .iter()
+            .map(|deviation| {
+                (
+                    deviation.requirement.as_str(),
+                    deviation.files.clone(),
+                    deviation.reason.clone(),
+                )
+            })
+            .collect();
+        let shifted = |id: &str, shift: &str| {
+            (
+                "MAP-402",
+                BTreeSet::from([id.to_owned()]),
+                format!(
+                    "the status tab page's root (its hit rectangle) moved by {shift}, so its children draw at their \
+                     stock frame positions (Q-2082)"
+                ),
+            )
+        };
+        assert_eq!(
+            deviations,
+            [
+                shifted("ui_us/el_friends.cslayout", "[0, 9]"),
+                shifted("ui_us/el_quest.cslayout", "[0, 9]"),
+                shifted("ui_us/el_state.cslayout", "[3, 9]"),
+            ]
+        );
+        // A second pass changes nothing.
+        let before = report.deviations.len();
+        align_status_pages(&mut package, &mut report).unwrap();
+        assert_eq!(report.deviations.len(), before);
+        assert_eq!(
+            converted(&package, "ui_us/el_state.cslayout").root.rect,
+            [0, 9, 297, 477]
+        );
+    }
+
+    // MAP-402 (Q-2082), through a run: the 1.298 quest page (column 10, MAP-797's `btn_quest`) is anchored after
+    // `status` like the other status tabs, from nation 1's rows, and the nation 2 page layouts written for the run
+    // have their roots moved so their children land at their stock frame positions. (In a 1534 table, column 10 is
+    // no tab: `map_126_every_edge_anchor_keeps_its_layout_x_q_1907` keeps its placement.)
+    #[test]
+    fn map_402_the_quest_page_is_a_status_tab_and_nation_pages_are_aligned_in_a_run_q_2082() {
+        use cs_formats::layout::registry::{Anchor, AnchorEdge, Placement};
+        let mut formats = Registry::default();
+        register(&mut formats).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join("ui_us")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let files = [
+            (
+                7,
+                ["ka_various_frame", "el_various_frame"],
+                [[0, 0, 289, 459], [0, 0, 294, 468]],
+            ),
+            (
+                8,
+                ["ka_page_state", "el_page_state"],
+                [[0, 0, 294, 463], [-3, 0, 294, 468]],
+            ),
+            (
+                10,
+                ["ka_page_quest", "el_page_quest"],
+                [[0, 0, 292, 461], [0, 0, 287, 465]],
+            ),
+        ];
+        for (_, stems, regions) in files {
+            for (stem, region) in stems.into_iter().zip(regions) {
+                std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(region)).unwrap();
+            }
+        }
+        let paths: Vec<_> = files
+            .iter()
+            .map(|(column, stems, _)| (*column, stems.map(|stem| format!("UI_us\\{stem}_us.uif"))))
+            .collect();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, [ka, el])| (*column, [ka.as_str(), el.as_str()]))
+            .collect();
+        std::fs::write(root.join(UI_TABLE), ui_table_of(145, &paths)).unwrap();
+        let mut index = ClientIndex::build(root).unwrap();
+        index.set_version(crate::version::ClientVersion::Ko1298);
+        let options = crate::report::RunOptions {
+            only: BTreeSet::from([LayoutFormat::KIND.to_owned(), UiTableFormat::KIND.to_owned()]),
+            ..Default::default()
+        };
+        let (package, report) = crate::pipeline::run(&index, &formats, None, options, None).unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let windows = layout::registry::read(
+            &package
+                .asset(&layout::registry::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let anchor = Placement::Anchor(Anchor {
+            edge: AnchorEdge::BottomLeft,
+            offset: [0, -459],
+            after: Some("status".into()),
+        });
+        assert_eq!(windows["status_page"].place, anchor);
+        assert_eq!(windows["ka_page_quest"].place, anchor);
+        for (id, rect) in [
+            ("ui_us/ka_page_state_us.cslayout", [0, 0, 294, 463]),
+            ("ui_us/el_page_state_us.cslayout", [0, 9, 297, 477]),
+            ("ui_us/ka_page_quest_us.cslayout", [0, 0, 292, 461]),
+            ("ui_us/el_page_quest_us.cslayout", [0, 9, 287, 474]),
+            ("ui_us/el_various_frame_us.cslayout", [0, 0, 294, 468]),
+        ] {
+            assert_eq!(converted(&package, id).root.rect, rect, "{id}");
+        }
+        assert_eq!(
+            report
+                .deviations
+                .iter()
+                .filter(|deviation| deviation.requirement == "MAP-402")
+                .count(),
+            2
+        );
     }
 
     // MAP-402 (Q-1561, Q-1562) and MAP-580: the pages shown as tabs of `status`, the alliance pages included, are anchored bottom-left after `status`, the

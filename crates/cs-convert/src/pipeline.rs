@@ -574,6 +574,10 @@ fn run_until(
             .kinds
             .get(UiTableFormat::KIND)
             .is_some_and(|kind| kind.converted > 0);
+        // MAP-402 (Q-2082): each nation's status tab pages, aligned to the frame the registry anchors them to.
+        if emit_windows {
+            layout::align_status_pages(&mut package, &mut report)?;
+        }
         // CONV-056 (Q-1853): a run asked for the UI table that wrote no window registry says why.
         if report.options.only.contains(UiTableFormat::KIND) && !emit_windows {
             layout::report_no_registry(index, &mut report);
@@ -616,6 +620,9 @@ fn run_until(
                 report.count_references("audio.bird_sound", usize::from(bird), usize::from(!bird));
             }
         }
+        // MAP-144 (Q-2102): every war zone named by its 610–640 row names the row it resolved to, once every
+        // profile file and table is written.
+        profile::war_zones::apply(&mut package)?;
         if report.full_client {
             references::check(&package, &lookups, &mut report);
         }

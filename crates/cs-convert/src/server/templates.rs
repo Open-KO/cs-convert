@@ -1089,6 +1089,21 @@ mod map_tests {
         name_tables: [bool; 2],
         edit: impl FnOnce(&Path, &Client),
     ) -> (Package, Report) {
+        run_as(
+            crate::version::ClientVersion::Ko1534,
+            hostility,
+            name_tables,
+            edit,
+        )
+    }
+
+    /// `run_with_name_tables`, the client read as `version` (CONV-061).
+    fn run_as(
+        version: crate::version::ClientVersion,
+        hostility: NpcHostility,
+        name_tables: [bool; 2],
+        edit: impl FnOnce(&Path, &Client),
+    ) -> (Package, Report) {
         let server = tempfile::tempdir().unwrap();
         export(server.path());
         let client = Client::new();
@@ -1128,8 +1143,12 @@ mod map_tests {
                 ],
             ),
         );
+        let mut index = client.index();
+        if version != crate::version::ClientVersion::Ko1534 {
+            index.set_version(version);
+        }
         crate::pipeline::run(
-            &client.index(),
+            &index,
             &registry(),
             std::num::NonZeroUsize::new(1),
             RunOptions::default(),
@@ -1498,6 +1517,153 @@ mod map_tests {
         assert!(!reasons.iter().any(|reason| reason.contains("no server name")));
         assert!(reasons.contains(&"template 100012 has no client name; output name is null".to_owned()));
         assert!(reasons.contains(&"template 100013 has no client name; output name is null".to_owned()));
+    }
+
+    /// MAP-419 (Q-2091): with `MAKE_ITEM_GROUP`, a pair 1 value of 100 or more and every pair 2 value name a group:
+    /// an entry of kind `table` to the group's own `one_of` table (id 1,000,000 + group; 30 slots in order, weights
+    /// 33,400 for slots 1–10 and 33,300 after, 0 for nothing, 20 arrows); a group with no row gives no entry and one
+    /// warning; a slot item that is not an item gives nothing, with a warning. Synthetic files through the stock
+    /// readers and a run in process.
+    #[test]
+    fn map_419_drop_codes_name_make_item_group_tables_q_2091() {
+        use crate::test_support::{ITEM_BASE, ITEM_EXTENSION, sparse_tbl};
+
+        let (package, report) = run_with(NpcHostility::Peaceful, |server, client| {
+            let base = |id: i64| vec![(1, id), (11, 1), (13, 25), (20, 100), (21, 500)];
+            let rows = [base(100_101_000), base(391_010_000)];
+            let rows: Vec<&[(usize, i64)]> = rows.iter().map(Vec::as_slice).collect();
+            client.file("data/item_org_us.tbl", sparse_tbl(&ITEM_BASE, &rows));
+            client.file(
+                "data/item_ext_0_us.tbl",
+                sparse_tbl(&ITEM_EXTENSION, &[&[(10, 100), (14, 2)]]),
+            );
+            csv(
+                server,
+                "K_MONSTER_ITEM",
+                "sIndex,iItem01,iItem02,iItem03,iItem04,iItem05,sPersent01,sPersent02,sPersent03,sPersent04,\
+                 sPersent05",
+                &["4,150,7,100101000,0,0,1000,1500,200,0,0"],
+            );
+            let header: Vec<String> = std::iter::once("iItemGroupNum".to_owned())
+                .chain((1..=30).map(|slot| format!("iItem_{slot}")))
+                .collect();
+            let mut slots = vec!["0"; 30];
+            slots[0] = "100101000";
+            slots[2] = "391010000";
+            slots[11] = "999999000";
+            let group = format!("150,{}", slots.join(","));
+            csv(server, "MAKE_ITEM_GROUP", &header.join(","), &[group.as_str()]);
+        });
+
+        let tables = rows(&package, "drop_tables");
+        let modes: Vec<_> = tables
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_integer().unwrap(),
+                    row["mode"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(modes, [(4, "each".to_owned()), (1_000_150, "one_of".to_owned())]);
+        let entries = rows(&package, "drop_entries");
+        let of = |table: i64| -> Vec<(String, [i64; 4])> {
+            entries
+                .iter()
+                .filter(|row| row["table"].as_integer() == Some(table))
+                .map(|row| {
+                    (
+                        row["kind"].as_str().unwrap().to_owned(),
+                        ["index", "value", "chance", "count_min"].map(|key| row[key].as_integer().unwrap()),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            of(4),
+            [
+                ("table".to_owned(), [0, 1_000_150, 100_000, 1]),
+                ("item".to_owned(), [1, 100_101_000, 20_000, 1]),
+            ]
+        );
+        let group = of(1_000_150);
+        assert_eq!(group.len(), 30);
+        assert!(group.iter().all(|(kind, _)| kind == "item"));
+        assert_eq!(group[0].1, [0, 100_101_000, 33_400, 1]);
+        assert_eq!(group[2].1, [2, 391_010_000, 33_400, 20]);
+        assert_eq!(group[9].1, [9, 0, 33_400, 1]);
+        assert_eq!(group[10].1, [10, 0, 33_300, 1]);
+        assert_eq!(group[11].1, [11, 0, 33_300, 1]);
+        assert_eq!(
+            group.iter().map(|(_, [_, _, weight, _])| weight).sum::<i64>(),
+            1_000_000
+        );
+        let reasons = reasons(&report);
+        let warned = |text: &str| reasons.iter().filter(|reason| reason.contains(text)).count();
+        assert_eq!(warned("group 7: no usable MAKE_ITEM_GROUP row"), 1, "{reasons:?}");
+        assert_eq!(warned("group 150 slot 12: 999999000"), 1, "{reasons:?}");
+    }
+
+    /// MAP-413 (Q-2090): an `Item_Org` without column 39 (1.298) lists each selling group's base rows in the table's
+    /// row order, whatever their shop filter, 24 per page from (0, 0), at most 12 pages; later rows are dropped. A
+    /// 1.298-layout table (no columns 38 and 39) through the stock reader and a run in process.
+    #[test]
+    fn map_413_a_table_without_slot_codes_fills_shops_in_row_order_q_2090() {
+        use crate::test_support::{ITEM_BASE, ITEM_EXTENSION, sparse_tbl};
+
+        // 290 rows of group 101: two out of key order (the first with shop filter 1), then 288 in key order.
+        let mut numbers = vec![(100_300_000, 1), (100_200_000, 0)];
+        numbers.extend((0..288).map(|k| (110_000_000 + k * 1000, 0)));
+        let (package, report) = run_as(
+            crate::version::ClientVersion::Ko1298,
+            NpcHostility::Peaceful,
+            [false, false],
+            |server, client| {
+                // Base rows (51g §2.6): 1 number, 2 set, 6 shop filter, 11 kind, 13 wear, 20 durability, 21 price,
+                // 36 shop group.
+                let rows: Vec<Vec<(usize, i64)>> = numbers
+                    .iter()
+                    .map(|&(id, filter)| {
+                        vec![
+                            (1, id),
+                            (6, filter),
+                            (11, 1),
+                            (13, 25),
+                            (20, 100),
+                            (21, 500),
+                            (36, 101),
+                        ]
+                    })
+                    .collect();
+                let rows: Vec<&[(usize, i64)]> = rows.iter().map(Vec::as_slice).collect();
+                client.file("data/item_org_us.tbl", sparse_tbl(&ITEM_BASE[..37], &rows));
+                client.file(
+                    "data/item_ext_0_us.tbl",
+                    sparse_tbl(&ITEM_EXTENSION, &[&[(10, 100), (14, 2)]]),
+                );
+                // NPC 7 sells group 101000.
+                let npcs = fs::read_to_string(server.join("K_NPC.csv")).unwrap();
+                fs::write(
+                    server.join("K_NPC.csv"),
+                    npcs.replace(",0,0,0,0,0,8,0,0\n", ",0,0,0,0,0,101000,0,0\n"),
+                )
+                .unwrap();
+            },
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+        let placed: Vec<[i64; 3]> = rows(&package, "shop_items")
+            .iter()
+            .filter(|row| row["shop"].as_integer() == Some(101000))
+            .map(|row| ["page", "place", "item"].map(|key| row[key].as_integer().unwrap()))
+            .collect();
+        assert_eq!(placed.len(), 288);
+        assert_eq!(
+            placed[..3],
+            [[0, 0, 100_300_000], [0, 1, 100_200_000], [0, 2, 110_000_000]]
+        );
+        assert_eq!(placed[287], [11, 23, 110_285_000]);
+        assert!(!placed.iter().any(|[_, _, item]| *item >= 110_286_000));
     }
 
     /// MAP-413, MAP-794 and MAP-828: shops from the client item tables and the templates' selling groups (the

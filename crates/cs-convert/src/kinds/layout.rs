@@ -935,8 +935,8 @@ fn no_registry(index: &ClientIndex) -> (crate::report::FileError, bool) {
     (line, other_layout)
 }
 
-pub(crate) use windows::unconverted_file;
 use windows::window_registry;
+pub(crate) use windows::{align_status_pages, unconverted_file};
 
 pub(crate) fn report_textures(context: &ConversionContext<'_>, package: &Package, report: &mut Report) {
     // LAY-051 derives the sampler from layout use, even when another asset uses the same texture.

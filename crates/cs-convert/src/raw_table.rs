@@ -206,6 +206,13 @@ impl Sources {
         Some(&self.tables.get(name)?.first()?.1)
     }
 
+    /// CONV-061: whether the client's version has no counterpart of the table's 1534 column (from 0).
+    pub(crate) fn lacks(&self, name: &str, column: usize) -> bool {
+        self.absent
+            .get(name)
+            .is_some_and(|absent| absent.contains(&column))
+    }
+
     /// CONV-070 (51b §5.6): the base table's hand items that load a skeletal plug, then their variants that override
     /// the model (Q-1873); empty but for a later client.
     pub(crate) fn skeletal(&self) -> &[SkeletalPlug] {

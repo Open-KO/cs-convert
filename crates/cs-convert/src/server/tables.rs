@@ -256,6 +256,14 @@ pub(super) fn client_keys(package: &Package, name: &str) -> FormatResult<BTreeSe
     Ok(rows.row.into_iter().map(|row| row.id).collect())
 }
 
+/// Q-2091: a drop group's table id.
+const GROUP_TABLE: i64 = 1_000_000;
+const GROUP_SLOTS: i32 = 30;
+
+fn group_id(number: i32) -> Option<u32> {
+    u32::try_from(GROUP_TABLE + i64::from(number)).ok()
+}
+
 /// MAP-419: make one drop table per monster-item row once the pin supports both schemas.
 pub(super) fn write_drops(
     data: &ServerData,
@@ -271,7 +279,27 @@ pub(super) fn write_drops(
     let mut ids = BTreeSet::new();
     let mut tables = Vec::new();
     let mut entries = Vec::new();
+    // Q-2091: with `MAKE_ITEM_GROUP` (the 1.298-era data), pair 1 values of 100 or more and every pair 2 value are
+    // group numbers, each group a `one_of` table of its own.
+    let group_source = data.export.tables.get("MAKE_ITEM_GROUP");
+    let groups: Option<BTreeMap<i32, &Row>> = group_source.map(|source| {
+        source
+            .rows
+            .iter()
+            .map(|row| (integer(source, row, "iItemGroupNum"), row))
+            .collect()
+    });
+    let mut referenced = BTreeSet::new();
+    let mut missing = BTreeSet::new();
     if let Some(table) = data.export.tables.get("K_MONSTER_ITEM") {
+        ids.extend(
+            table
+                .rows
+                .iter()
+                .map(|row| integer(table, row, "sIndex"))
+                .filter(|id| *id >= 0),
+        );
+        let mut seen = BTreeSet::new();
         for row in &table.rows {
             let id = integer(table, row, "sIndex");
             if id < 0 {
@@ -283,7 +311,7 @@ pub(super) fn write_drops(
                 );
                 continue;
             }
-            if !ids.insert(id) {
+            if !seen.insert(id) {
                 continue;
             }
             tables.push(SourceRow::from_iter([
@@ -295,6 +323,39 @@ pub(super) fn write_drops(
             for (pair, (_, item_column, _)) in MONSTER_ITEM[1..6].iter().enumerate() {
                 let number = integer(table, row, item_column);
                 if number == 0 {
+                    continue;
+                }
+                let chance = integer(table, row, MONSTER_ITEM[6 + pair].1).clamp(0, 10_000) * 100;
+                if let Some(groups) = &groups
+                    && (pair == 1 || (pair == 0 && number >= 100))
+                {
+                    let group = group_id(number).filter(|group| {
+                        groups.contains_key(&number) && !ids.contains(&i32::try_from(*group).unwrap_or(-1))
+                    });
+                    let Some(group) = group else {
+                        if missing.insert(number) {
+                            report.row_warning(
+                                table,
+                                row,
+                                item_column,
+                                format!(
+                                    "MAP-419 key {id}: group {number}: no usable MAKE_ITEM_GROUP row (Q-2091)"
+                                ),
+                            );
+                        }
+                        continue;
+                    };
+                    referenced.insert(number);
+                    entries.push(SourceRow::from_iter([
+                        ("table".into(), id.into()),
+                        ("index".into(), index.into()),
+                        ("kind".into(), "table".into()),
+                        ("value".into(), group.into()),
+                        ("chance".into(), chance.into()),
+                        ("count_min".into(), 1.into()),
+                        ("count_max".into(), 1.into()),
+                    ]));
+                    index += 1;
                     continue;
                 }
                 let refused = if pair == 0 && u16::try_from(number).is_err() {
@@ -315,7 +376,6 @@ pub(super) fn write_drops(
                     );
                     continue;
                 }
-                let chance = integer(table, row, MONSTER_ITEM[6 + pair].1).clamp(0, 10_000) * 100;
                 let count = if pair != 0 && (391_010_000..=392_009_999).contains(&number) {
                     20
                 } else {
@@ -331,6 +391,52 @@ pub(super) fn write_drops(
                     ("count_max".into(), count.into()),
                 ]));
                 index += 1;
+            }
+        }
+    }
+    // Q-2091: each referenced group, slot k of 30 at weight 33,400 (slots 1–10) or 33,300 (stock's u mod 30 over
+    // 0–9999); an empty slot, or a number that is not an item, gives nothing.
+    if let (Some(source), Some(groups)) = (group_source, &groups) {
+        for number in referenced {
+            let (Some(id), Some(row)) = (group_id(number), groups.get(&number)) else {
+                continue;
+            };
+            tables.push(SourceRow::from_iter([
+                ("id".into(), id.into()),
+                ("mode".into(), "one_of".into()),
+                ("rolls".into(), 1.into()),
+            ]));
+            for slot in 1..=GROUP_SLOTS {
+                let column = format!("iItem_{slot}");
+                let mut item = integer(source, row, &column);
+                if item != 0
+                    && !u32::try_from(item).is_ok_and(|key| super::items::resolves_item_number(items, key))
+                {
+                    report.row_warning(
+                        source,
+                        row,
+                        &column,
+                        format!(
+                            "MAP-419 group {number} slot {slot}: {item}: item number does not resolve under the \
+                             item profile; the slot gives nothing"
+                        ),
+                    );
+                    item = 0;
+                }
+                let count = if (391_010_000..=392_009_999).contains(&item) {
+                    20
+                } else {
+                    1
+                };
+                entries.push(SourceRow::from_iter([
+                    ("table".into(), id.into()),
+                    ("index".into(), (slot - 1).into()),
+                    ("kind".into(), "item".into()),
+                    ("value".into(), item.into()),
+                    ("chance".into(), if slot <= 10 { 33_400 } else { 33_300 }.into()),
+                    ("count_min".into(), count.into()),
+                    ("count_max".into(), count.into()),
+                ]));
             }
         }
     }

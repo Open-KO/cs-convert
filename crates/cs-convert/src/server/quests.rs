@@ -1059,10 +1059,14 @@ pub(super) fn bind_npcs(
         .collect::<FormatResult<_>>()?;
     let mut npc_events: BTreeMap<i64, BTreeSet<u32>> = BTreeMap::new();
     let mut councillors = BTreeSet::new();
+    let war_zones: BTreeSet<u16> = [101, 102, 103]
+        .into_iter()
+        .filter_map(|stock| zones.war_zone(stock))
+        .collect();
     for (&zone_id, zone) in &zones.zone_servers {
         if let Some(ids) = zone.events.as_deref().and_then(|id| event_ids.get(id)) {
             for spawn in &zone.spawns {
-                if data.councillor_entry && matches!(zone_id, 610 | 620 | 630) && ids.contains(&1100) {
+                if data.councillor_entry && war_zones.contains(&zone_id) && ids.contains(&1100) {
                     councillors.insert(i64::from(spawn.template));
                 }
                 npc_events

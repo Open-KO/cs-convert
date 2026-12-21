@@ -84,7 +84,8 @@ fn write_values(
 fn forbidden_zones(numbering: &ZoneNumbering, national: Option<u16>) -> Value {
     (40..=45)
         .filter_map(|stock| numbering.resolve_converted(stock))
-        .chain([480, 640])
+        // Q-2099: stock 111's zone is 640, or 1110 on a client without the 610–640 rows.
+        .chain([480, numbering.resolve_converted(111).unwrap_or(640)])
         .chain(national)
         .collect::<BTreeSet<_>>()
         .into_iter()

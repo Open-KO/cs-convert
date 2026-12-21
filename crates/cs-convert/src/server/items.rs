@@ -29,6 +29,8 @@ const PAGE_SIZE: u32 = 24;
 const PAGES: u32 = 12;
 /// MAP-413: (shop, item) the stock shop leaves out.
 const UNLISTED: (u32, u32) = (232_000, 700_013_000);
+/// 51g §2.6: the base table's fixed shop slot, column 39 (from 0).
+const SLOT_COLUMN: usize = 38;
 
 pub(crate) fn item_table(package: &Package, name: &str) -> FormatResult<Option<CompiledTable>> {
     let Some(asset) = package.asset(&compiled_table_id(name)?) else {
@@ -239,8 +241,10 @@ pub(super) fn write_shops(
         .collect();
 
     let mut entries = BTreeMap::new();
-    if let Some(base) = raw.table(raw_table::BASE) {
-        let base = ItemBaseTable::from_table(base)?;
+    if let Some(source) = raw.table(raw_table::BASE) {
+        let base = ItemBaseTable::from_table(source)?;
+        // Q-2090: without slot codes (1.298) the shops are filled in the table's row order instead.
+        let row_order = raw.lacks(raw_table::BASE, SLOT_COLUMN);
         let extensions = raw
             .extensions()
             .iter()
@@ -255,7 +259,10 @@ pub(super) fn write_shops(
                 continue;
             };
             let prefix = u32::from(item.shop_group) * VARIANT_DIVISOR;
-            for &shop in groups.range(prefix..prefix + VARIANT_DIVISOR) {
+            for &shop in groups
+                .range(prefix..prefix + VARIANT_DIVISOR)
+                .filter(|_| !row_order)
+            {
                 let suffix = shop % VARIANT_DIVISOR;
                 let Some(ext) = extension
                     .rows
@@ -288,6 +295,59 @@ pub(super) fn write_shops(
                     );
                     *count += 1;
                 }
+            }
+        }
+        if row_order {
+            let order: Vec<u32> = if source.row_order.is_empty() {
+                source.rows.keys().copied().collect()
+            } else {
+                source.row_order.clone()
+            };
+            let mut filled = BTreeMap::<u32, u32>::new();
+            let mut dropped = BTreeMap::<u32, u32>::new();
+            for key in order {
+                let Ok(index) = base.rows.binary_search_by_key(&key, |row| row.item_id) else {
+                    continue;
+                };
+                let item = &base.rows[index];
+                let Some(extension) = extensions
+                    .get(&item.extension_table)
+                    .filter(|_| item.has_reachable_key())
+                else {
+                    continue;
+                };
+                let prefix = u32::from(item.shop_group) * VARIANT_DIVISOR;
+                for &shop in groups.range(prefix..prefix + VARIANT_DIVISOR) {
+                    let suffix = shop % VARIANT_DIVISOR;
+                    let Ok(ext) = extension
+                        .rows
+                        .binary_search_by_key(&suffix, |row| row.extension_id)
+                        .map(|index| &extension.rows[index])
+                    else {
+                        continue;
+                    };
+                    let count = filled.entry(shop).or_default();
+                    if *count >= PAGES * PAGE_SIZE {
+                        *dropped.entry(shop).or_default() += 1;
+                        continue;
+                    }
+                    let price = (shop == POINT_SHOP)
+                        .then(|| i64::from(ext.price_multiplier) * i64::from(item.national_point_price));
+                    entries.insert(
+                        (shop, *count / PAGE_SIZE, *count % PAGE_SIZE),
+                        (item.item_id + suffix, price),
+                    );
+                    *count += 1;
+                }
+            }
+            for (shop, count) in dropped {
+                report.find(
+                    Severity::Warning,
+                    Path::new("data/item_org_us.tbl"),
+                    0,
+                    None,
+                    format!("MAP-413 shop {shop}: {count} row(s) past its 12 pages are not listed (Q-2090)"),
+                );
             }
         }
     }

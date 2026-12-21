@@ -120,6 +120,16 @@ pub(super) fn zone_columns(zone: &mut ClientZoneRow, neutral_town: bool) {
         ("tax_castle", i32::from(town || castle).into()),
         ("tax_town", i32::from(castle).into()),
     ]));
+    // MAP-311 (Q-2087): 51k §3.5's town exception for guards, on KO zone 21 (converted 210) and every KO zone
+    // whose id ÷ 10 is 5 (converted 500 to 590): a guard's NPC candidates are only NPCs of nation 0, and in zone 21
+    // guards take no players (ZON-010). With 1534's group-3 NPC data this changes nothing.
+    if town || (500..600).contains(&zone.id) {
+        zone.columns
+            .insert("guard_npc_targets".into(), "nation_zero".into());
+    }
+    if town {
+        zone.columns.insert("guard_players".into(), false.into());
+    }
 }
 
 pub(super) fn home_rectangle(x: f32, z: f32, width: f32, depth: f32) -> [f32; 4] {
@@ -2362,6 +2372,36 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let strip = &profile["wkc"]["strip"];
         assert_eq!(strip["clock"].as_str(), Some("ko.war.clock"));
         assert!(strip.get("clock_title").is_none());
+    }
+
+    // MAP-311 (Q-2087): 51k §3.5's town exception for guards. The rows of KO zone 21 (converted 210) and of every KO
+    // zone whose id ÷ 10 is 5 (converted 500 to 590) limit their guards' NPC candidates to NPCs of nation 0, and zone
+    // 21's guards take no players. Every other zone keeps the defaults (no column).
+    #[test]
+    fn map_311_town_guards_take_only_nation_0_npcs_q_2087() {
+        let columns = |id: u32| {
+            let mut zone = ClientZoneRow {
+                id,
+                zone: "zones/example.cszone".parse().unwrap(),
+                server: None,
+                columns: Table::new(),
+            };
+            zone_columns(&mut zone, false);
+            (
+                zone.columns
+                    .get("guard_npc_targets")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                zone.columns.get("guard_players").and_then(Value::as_bool),
+            )
+        };
+        assert_eq!(columns(210), (Some("nation_zero".into()), Some(false)));
+        for id in [500, 510, 550, 590] {
+            assert_eq!(columns(id), (Some("nation_zero".into()), None), "{id}");
+        }
+        for id in [10, 20, 30, 200, 220, 300, 490, 600, 610, 640, 710, 5] {
+            assert_eq!(columns(id), (None, None), "{id}");
+        }
     }
 
     #[test]
