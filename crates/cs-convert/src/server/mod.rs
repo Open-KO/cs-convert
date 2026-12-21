@@ -7,6 +7,7 @@ mod c7;
 pub(crate) mod clans;
 pub(crate) mod companions;
 pub(crate) mod events;
+mod exchanges;
 mod helper;
 pub(crate) mod id_change;
 mod items;
@@ -543,6 +544,10 @@ pub(crate) fn convert(
             .collect::<Result<_, _>>()?,
     )?;
     quests::add_events(package, quest_events)?;
+    // MAP-552 (Q-2074): the exchange events the scripts run, before the names they hold are checked.
+    for (set, reason) in exchanges::write(data.export.tables.get("ITEM_EXCHANGE"), package)? {
+        report.find(Severity::Warning, std::path::Path::new(&set), 0, None, reason);
+    }
     for (set, reason) in events::drop_names_the_package_lacks(package)? {
         report.find(Severity::Warning, std::path::Path::new(&set), 0, None, reason);
     }
@@ -566,6 +571,7 @@ pub(crate) fn convert(
     )?;
     package.add(vec![world_weather()?])?;
     events::write_coupons(data, package, report)?;
+    events::write_script_rules(package)?;
     report.findings.sort_by(|a, b| {
         (&a.file, a.line, &a.column, a.severity, &a.reason)
             .cmp(&(&b.file, b.line, &b.column, b.severity, &b.reason))

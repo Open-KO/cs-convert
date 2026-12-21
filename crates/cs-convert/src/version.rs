@@ -537,7 +537,13 @@ pub(crate) const KO1298_HOTKEY_UNMAPPED: [&str; 10] = [
 /// CONV-062 (Q-1836): HUD windows whose 1534 UI-table column the 1.298 table lacks (it ends at column 145), drawn
 /// from the 1.298 window of the same role: the HP bar from the state bar (column 6, `ka_`/`el_statebar`) and the
 /// task bar from the command bar (column 3, `ka_`/`el_cmd`). The evidence is in `docs/versions/ko1298.md`.
-const KO1298_WINDOW_COLUMNS: [(&str, usize); 2] = [("hp_bar", 6), ("task_bar", 3)];
+const KO1298_WINDOW_COLUMNS: [(&str, usize); 4] = [
+    ("hp_bar", 6),
+    ("task_bar", 3),
+    // CONV-071 (Q-2070): the 1.298 NPC dialogue windows, `co_QuestMenu` and `co_QuestTalk`.
+    ("npc_dialogue_menu", 50),
+    ("npc_dialogue", 51),
+];
 
 /// The registry windows a version draws from another UI-table column than the window's 1534 column, each with it.
 pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str, usize)] {

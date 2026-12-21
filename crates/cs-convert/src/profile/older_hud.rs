@@ -64,6 +64,20 @@ impl Ids {
 type Control = (&'static str, Ids, &'static str, &'static str);
 
 const KO1298_CONTROLS: &[Control] = &[
+    // CONV-071 (Q-2070): the menu's name plate is its title, its `Text_Title` its body.
+    ("npc_dialogue_menu", Ids::Party, "txt_title", "Text_Npcname"),
+    ("npc_dialogue_menu", Ids::Party, "txt_talk", "Text_Title"),
+    ("npc_dialogue_menu", Ids::Party, "img_bottom", "img_Bottom"),
+    // CONV-071 (Q-2072): the menu has no portrait.
+    ("npc_dialogue_menu", Ids::Party, "img_npc", ""),
+    // CONV-071 (Q-2070, Q-2072): the talk's body is `Text_Talk`; it has no title, portrait, bottom or choice groups.
+    ("npc_dialogue", Ids::Party, "txt_talk", "Text_Talk"),
+    ("npc_dialogue", Ids::Party, "scroll_bar", "scroll"),
+    ("npc_dialogue", Ids::Party, "txt_title", ""),
+    ("npc_dialogue", Ids::Party, "img_npc", ""),
+    ("npc_dialogue", Ids::Party, "img_bottom", ""),
+    ("npc_dialogue", Ids::Party, "group_0", ""),
+    ("npc_dialogue", Ids::Party, "group_1", ""),
     // The HP bar is the 1.298 state bar (`version::window_column`): its bars and texts keep their IDs.
     ("hp_bar", Ids::Hud, "text_level", ""),
     ("hp_bar", Ids::Hud, "text_id", ""),
@@ -199,6 +213,35 @@ const KO1298_HELD: &[Control] = &[
 /// out: the party board (the 1.298 board has neither the row buttons nor the filter lists).
 const KO1298_FEATURES_OFF: &[&str] = &["party_board"];
 
+/// CONV-071 (Q-2070): the 1.298 NPC dialogue windows' values in `profile/ui/quests_party.toml`, each a key and its
+/// TOML value. One whose window is left out is not written; one the pinned engine does not accept waits.
+const KO1298_VALUES: &[(&str, &str)] = &[
+    ("nqp.dialogue.line_gap", "3"),
+    (
+        "nqp.windows.npc_dialogue_menu.rows",
+        "{ templates = ['img_button_menu', 'btn_menu', 'Text_Menu'], button = 'btn_menu', label = 'Text_Menu', \
+         pitch_from = 'img_menu', grow = ['img_menu'], follow = ['img_Bottom'], max = 10 }",
+    ),
+    ("nqp.windows.npc_dialogue_menu.wrap_margin", "14"),
+    ("nqp.windows.npc_dialogue_menu.text_colour", "0xffffffff"),
+    ("nqp.windows.npc_dialogue.text_colour", "0xffffffff"),
+    (
+        "nqp.windows.npc_dialogue.pager",
+        "{ previous = 'btn_Pre', next = 'btn_Next', single = ['btn_Ok_center'], first = ['', 'btn_UpperEvent'], \
+         middle = ['', 'btn_UpperEvent'], last = ['btn_Ok_right', 'btn_UpperEvent'], enter = ['btn_Ok_right', \
+         'btn_Ok_center'] }",
+    ),
+];
+/// The profile file of [`KO1298_VALUES`].
+const VALUES_FILE: &str = "profile/ui/quests_party.toml";
+/// CONV-071 (Q-2070): the windows that work on the 1.298 layouts only through a value of [`KO1298_VALUES`]: the menu
+/// through its template rows (NQP-028), the talk through its pager (NQP-029). Under an engine that does not accept
+/// the value, the window stays left out, as before, and waits.
+const KO1298_WINDOW_NEEDS: &[(&str, &str)] = &[
+    ("npc_dialogue_menu", "nqp.windows.npc_dialogue_menu.rows"),
+    ("npc_dialogue", "nqp.windows.npc_dialogue.pager"),
+];
+
 /// The status window's clan tabs (CSC-020, `clans.tab`): the tab controls and their pressed-tab images. The 1.298
 /// status frame has one button per clan tab and no pressed-tab image, so both active names are empty, which binds no
 /// active image (Q-1839). Written whole, as the profile requires every field once the key is written.
@@ -325,6 +368,8 @@ pub(crate) struct VersionHud {
     tabs: &'static [(&'static str, &'static str)],
     status_lines: &'static [(&'static str, &'static [(&'static str, &'static str)])],
     stat_labels: &'static [(&'static str, &'static str)],
+    values: &'static [(&'static str, &'static str)],
+    window_needs: &'static [(&'static str, &'static str)],
 }
 
 impl VersionHud {
@@ -342,6 +387,8 @@ impl VersionHud {
                 tabs: KO1298_TABS,
                 status_lines: KO1298_STATUS_LINES,
                 stat_labels: KO1298_STAT_LABELS,
+                values: KO1298_VALUES,
+                window_needs: KO1298_WINDOW_NEEDS,
             }),
         }
     }
@@ -377,6 +424,17 @@ pub(crate) struct HudReport {
     /// Q-2057).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) rows_waiting: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each window the version draws only through a profile value the pinned engine does not accept yet, with that
+    /// value's key; the window is left out until then (CONV-071, Q-2070).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) windows_waiting: BTreeMap<String, String>,
+    /// Each profile value the version writes (CONV-071), with its value.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) values_written: BTreeMap<String, String>,
+    /// Each profile value the version would write that the pinned engine does not accept yet, with its value
+    /// (CONV-071, Q-2070).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) values_waiting: BTreeMap<String, String>,
     /// Per window, each of the version's controls left inert, with why.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) controls_inert: BTreeMap<String, BTreeMap<String, String>>,
@@ -423,8 +481,24 @@ fn apply_with(
                 .insert(window.to_owned(), format!("{parent}/{group}"));
         }
     }
+    let mut waiting = BTreeMap::new();
+    for &(window, key) in hud.window_needs {
+        let literal = hud
+            .values
+            .iter()
+            .find(|(value_key, _)| *value_key == key)
+            .map(|(_, literal)| *literal)
+            .ok_or("a window need without its value")?;
+        if registry.contains_key(window) && !accepts(key, parse_value(literal)?)? {
+            waiting.insert(window.to_owned(), key.to_owned());
+        }
+    }
     let mut absent = BTreeSet::new();
     registry.retain(|name, window| {
+        if waiting.contains_key(name) {
+            absent.insert(name.to_owned());
+            return false;
+        }
         let drawn = window.get("layout").is_some()
             || window
                 .get("place")
@@ -443,6 +517,7 @@ fn apply_with(
         .map(|(window, column)| ((*window).to_owned(), *column))
         .collect();
     changes.windows_absent.clone_from(&absent);
+    changes.windows_waiting = waiting;
     turn_off(package, &mut files, &absent, &mut changes.features_off)?;
     for &(window, ids, control, to) in hud.controls {
         if !present.contains(window) {
@@ -635,7 +710,35 @@ fn apply_with(
             stat_labels(doc, hud.stat_labels, &accepts, &mut changes)?;
         }
     }
+    for &(key, literal) in hud.values {
+        let window = key
+            .strip_prefix("nqp.windows.")
+            .and_then(|rest| rest.split('.').next());
+        let window_waits = window.is_some_and(|window| changes.windows_waiting.contains_key(window));
+        if window.is_some_and(|window| !present.contains(window)) && !window_waits {
+            continue;
+        }
+        let value = parse_value(literal)?;
+        if window_waits || !accepts(key, value.clone())? {
+            changes.values_waiting.insert(key.to_owned(), literal.to_owned());
+            continue;
+        }
+        let Some(doc) = files.get(package, VALUES_FILE)? else {
+            continue;
+        };
+        let path: Vec<&str> = key.split('.').collect();
+        let (last, parents) = path.split_last().ok_or("version value key")?;
+        table_at(doc, parents).insert((*last).to_owned(), value);
+        changes.values_written.insert(key.to_owned(), literal.to_owned());
+    }
     files.write(package)?;
+    for (key, value) in &changes.values_waiting {
+        warn(
+            report,
+            VALUES_FILE,
+            format!("the {version} value {key} waits for an engine that accepts it ({value})"),
+        );
+    }
     for (window, from) in &changes.windows_from_groups {
         warn(
             report,
@@ -666,7 +769,12 @@ fn apply_with(
         }
     }
     for window in &changes.windows_absent {
-        let reason = if hud.features_off.contains(&window.as_str()) {
+        let reason = if let Some(key) = changes.windows_waiting.get(window) {
+            format!(
+                "the {version} {window} window waits for an engine that accepts {key}; it is left out with its \
+                 features until then"
+            )
+        } else if hud.features_off.contains(&window.as_str()) {
             format!(
                 "the {version} {window} window lacks the controls its feature requires; it is left out with its features"
             )
@@ -801,23 +909,34 @@ fn stat_labels(
 /// Whether the engine the converter is built against accepts `value` for the profile key `key`: a profile holding
 /// just that key loads under its schema and checks (MAP-797, Q-2057).
 ///
-/// The key is written as the package writes it: in its group's own file (`profile/<group>.toml`), under its path in
-/// the group. The schema files the item window's keys under `profile/ui/items.toml` by their whole names, so a
-/// placement by schema file alone loads a profile that misses the group's file and never accepts them.
+/// The key is written as the package writes it. A key under its group's name (`hud.…`, `iwn.…`) goes in the group's
+/// own file (`profile/<group>.toml`), under its path in the group: the schema files the item window's keys under
+/// `profile/ui/items.toml` by their whole names, so a placement by schema file alone loads a profile that misses the
+/// group's file and never accepts them. A key whose group has another name (`nqp.…` in `quests_party_ui`) goes in
+/// the schema's file under its whole name, as the package writes `profile/ui/quests_party.toml` (Q-2070).
+///
+/// A key under a schema entry of its own is checked by that entry; one inside an entry's table (`nqp.windows.<w>.rows`
+/// under `nqp.windows`, Q-2070) by the closest entry above it, whose load refuses a sub-key it does not know.
 fn engine_accepts(key: &str, value: Value) -> FormatResult<bool> {
     let schema = cs_profile::engine::profile_schema()?;
-    let Some(entry) = schema.entry(key) else {
+    let parts: Vec<&str> = key.split('.').collect();
+    let Some(entry) = (1..=parts.len())
+        .rev()
+        .find_map(|n| schema.entry(&parts[..n].join(".")))
+    else {
         return Ok(false);
     };
     let group = entry.group();
+    let in_group = key
+        .strip_prefix(group)
+        .and_then(|suffix| suffix.strip_prefix('.'));
+    let path = match in_group {
+        Some(_) => format!("profile/{group}.toml"),
+        None => entry.file().to_owned(),
+    };
     let mut file = Table::new();
     let mut table = &mut file;
-    let mut parts = key
-        .strip_prefix(group)
-        .and_then(|suffix| suffix.strip_prefix('.'))
-        .unwrap_or(key)
-        .split('.')
-        .peekable();
+    let mut parts = in_group.unwrap_or(key).split('.').peekable();
     while let Some(part) = parts.next() {
         if parts.peek().is_some() {
             table = table
@@ -829,7 +948,7 @@ fn engine_accepts(key: &str, value: Value) -> FormatResult<bool> {
             table.insert(part.to_owned(), value.clone());
         }
     }
-    let files = BTreeMap::from([(format!("profile/{group}.toml"), file)]);
+    let files = BTreeMap::from([(path, file)]);
     let manifest = format!(
         "name = 'row_check'\nversion = '1.0.0'\nprofile_api = '{}'\n[parts]\nvalues = ['{group}']",
         cs_profile::PROFILE_API
@@ -1369,6 +1488,13 @@ impl Files {
         }
         Ok(())
     }
+}
+
+/// A TOML value written as `literal`.
+fn parse_value(literal: &str) -> FormatResult<Value> {
+    Ok(toml::from_str::<Table>(&format!("value = {literal}"))?
+        .remove("value")
+        .ok_or("version value")?)
 }
 
 /// The table at `path` (empty segments skipped), created where missing.
@@ -2545,5 +2671,188 @@ titles = [
             let node = path.iter().fold(&root, |node, &index| &node.children[index]);
             assert_eq!(node.id, control, "{role}");
         }
+    }
+
+    /// A ko1298 package with the two NPC dialogue windows registered and the NPC profile file written.
+    fn package_with_dialogue() -> Package {
+        let mut package = package_with_state_bar();
+        let mut registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        registry.extend(
+            toml::from_str::<Table>(
+                "[npc_dialogue_menu.layout]\n1 = \"ui_us/fixture_state.cslayout\"\n\
+                 [npc_dialogue.layout]\n1 = \"ui_us/fixture_state.cslayout\"\n",
+            )
+            .unwrap(),
+        );
+        let quests_party: Table = toml::from_str("[nqp.dialogue]\nline_gap = 5\nfit = true\n").unwrap();
+        package
+            .replace(
+                ValidatedAsset::toml(
+                    cs_formats::layout::registry::ASSET_ID,
+                    AssetKind::Profile,
+                    Role::Both,
+                    &registry,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml(VALUES_FILE, AssetKind::Profile, Role::Client, &quests_party).unwrap(),
+            ])
+            .unwrap();
+        package
+    }
+
+    /// CONV-071 (Q-2070): under an engine without NQP-023, NQP-028 and NQP-029 (before Q-2070), only `line_gap` (3)
+    /// is written; the template rows, pager, wrap margin and text colours wait, and so do the two windows, left out
+    /// with no ID maps, each listed and warned.
+    #[test]
+    fn conv_071_the_1298_dialogue_windows_wait_for_an_engine_without_them_q_2070() {
+        let mut package = package_with_dialogue();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        let older = |key: &str, value: Value| {
+            let new = [".rows", ".pager", ".wrap_margin", ".text_colour"];
+            if new.iter().any(|suffix| key.ends_with(suffix)) {
+                Ok(false)
+            } else {
+                engine_accepts(key, value)
+            }
+        };
+        apply_with(&mut package, &mut report, hud_role_declared, older).unwrap();
+
+        let nqp = doc(&package, VALUES_FILE)["nqp"].clone();
+        assert_eq!(nqp["dialogue"]["line_gap"].as_integer(), Some(3));
+        assert_eq!(nqp["dialogue"]["fit"].as_bool(), Some(true));
+        // The windows need NQP-028's rows and NQP-029's pager, so they stay left out, with no ID maps or values.
+        assert!(nqp.get("windows").is_none(), "{nqp:?}");
+        let registry = doc(&package, cs_formats::layout::registry::ASSET_ID);
+        assert!(!registry.contains_key("npc_dialogue_menu") && !registry.contains_key("npc_dialogue"));
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert_eq!(
+            hud_report.windows_waiting,
+            BTreeMap::from([
+                (
+                    "npc_dialogue".to_owned(),
+                    "nqp.windows.npc_dialogue.pager".to_owned()
+                ),
+                (
+                    "npc_dialogue_menu".to_owned(),
+                    "nqp.windows.npc_dialogue_menu.rows".to_owned()
+                ),
+            ])
+        );
+        assert!(hud_report.windows_absent.contains("npc_dialogue"));
+        assert!(
+            hud_report.windows_mapped.is_empty() || !hud_report.windows_mapped.contains_key("npc_dialogue")
+        );
+        assert_eq!(
+            hud_report.values_written.keys().collect::<Vec<_>>(),
+            ["nqp.dialogue.line_gap"]
+        );
+        assert_eq!(hud_report.values_waiting.len(), KO1298_VALUES.len() - 1);
+        assert!(report.warnings.iter().any(|warning| warning.reason.contains(
+            "the ko1298 npc_dialogue_menu window waits for an engine that accepts nqp.windows.npc_dialogue_menu.rows"
+        )));
+    }
+
+    /// CONV-071 (Q-2070, Q-2072): the pinned engine takes the rows and pager, so the 1.298 NPC dialogue windows are
+    /// drawn from columns 50 and 51 with their ID maps, and every value is written.
+    #[test]
+    fn conv_071_the_1298_dialogue_windows_and_id_maps_q_2070() {
+        let mut package = package_with_dialogue();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let nqp = doc(&package, VALUES_FILE)["nqp"].clone();
+        let ids = |window: &str| nqp["windows"][window]["ids"].as_table().unwrap().clone();
+        assert_eq!(
+            ids("npc_dialogue_menu")["txt_title"].as_str(),
+            Some("Text_Npcname")
+        );
+        assert_eq!(ids("npc_dialogue_menu")["txt_talk"].as_str(), Some("Text_Title"));
+        assert_eq!(
+            ids("npc_dialogue_menu")["img_bottom"].as_str(),
+            Some("img_Bottom")
+        );
+        assert_eq!(ids("npc_dialogue_menu")["img_npc"].as_str(), Some(""));
+        assert_eq!(ids("npc_dialogue")["txt_talk"].as_str(), Some("Text_Talk"));
+        assert_eq!(ids("npc_dialogue")["scroll_bar"].as_str(), Some("scroll"));
+        for off in ["txt_title", "img_npc", "img_bottom", "group_0", "group_1"] {
+            assert_eq!(ids("npc_dialogue")[off].as_str(), Some(""), "{off}");
+        }
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.windows_waiting.is_empty());
+        assert!(
+            hud_report.values_waiting.is_empty(),
+            "{:?}",
+            hud_report.values_waiting
+        );
+        assert_eq!(hud_report.values_written.len(), KO1298_VALUES.len());
+        assert_eq!(hud_report.windows_mapped["npc_dialogue_menu"], 50);
+        assert_eq!(hud_report.windows_mapped["npc_dialogue"], 51);
+        assert!(!hud_report.windows_absent.contains("npc_dialogue"));
+    }
+
+    /// CONV-071 (Q-2070): under an engine that takes NQP-023, NQP-028 and NQP-029, every value is written as the
+    /// spec gives it and none waits.
+    #[test]
+    fn conv_071_the_1298_dialogue_values_under_an_engine_that_takes_them_q_2070() {
+        let mut package = package_with_dialogue();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply_with(&mut package, &mut report, hud_role_declared, |_, _| Ok(true)).unwrap();
+
+        let nqp = doc(&package, VALUES_FILE)["nqp"].clone();
+        let expected: Table = toml::from_str(
+            "[menu]\nwrap_margin = 14\ntext_colour = 0xffffffff\n\
+             [menu.rows]\ntemplates = ['img_button_menu', 'btn_menu', 'Text_Menu']\nbutton = 'btn_menu'\n\
+             label = 'Text_Menu'\npitch_from = 'img_menu'\ngrow = ['img_menu']\nfollow = ['img_Bottom']\nmax = 10\n\
+             [talk]\ntext_colour = 0xffffffff\n\
+             [talk.pager]\nprevious = 'btn_Pre'\nnext = 'btn_Next'\nsingle = ['btn_Ok_center']\n\
+             first = ['', 'btn_UpperEvent']\nmiddle = ['', 'btn_UpperEvent']\n\
+             last = ['btn_Ok_right', 'btn_UpperEvent']\nenter = ['btn_Ok_right', 'btn_Ok_center']\n",
+        )
+        .unwrap();
+        let without_ids = |window: &str| {
+            let mut table = nqp["windows"][window].as_table().unwrap().clone();
+            table.remove("ids");
+            Value::Table(table)
+        };
+        assert_eq!(without_ids("npc_dialogue_menu"), expected["menu"]);
+        assert_eq!(without_ids("npc_dialogue"), expected["talk"]);
+        assert_eq!(nqp["dialogue"]["line_gap"].as_integer(), Some(3));
+        let hud_report = report.versions.as_ref().unwrap().hud.as_ref().unwrap();
+        assert!(hud_report.values_waiting.is_empty());
+        assert_eq!(hud_report.values_written.len(), KO1298_VALUES.len());
+    }
+
+    /// Q-2070: `engine_accepts` places an `nqp` key (group `quests_party_ui`) as the package writes it and checks a
+    /// key inside `nqp.windows` by that entry, so the pinned engine's keys are accepted, a wrong type is not, and a
+    /// key it lacks is not; every 1.298 dialogue value is accepted.
+    #[test]
+    fn engine_accepts_nqp_keys_where_the_package_writes_them_q_2070() {
+        assert!(engine_accepts("nqp.dialogue.line_gap", 3.into()).unwrap());
+        assert!(!engine_accepts("nqp.dialogue.line_gap", "wide".into()).unwrap());
+        assert!(engine_accepts("iwn.status.titles", Value::Array(Vec::new())).unwrap());
+        // Keys inside `nqp.windows` (Q-2070): known ones of the right type are accepted, others are not.
+        assert!(engine_accepts("nqp.windows.npc_dialogue.wrap_margin", 14.into()).unwrap());
+        assert!(!engine_accepts("nqp.windows.npc_dialogue.wrap_margin", "wide".into()).unwrap());
+        assert!(!engine_accepts("nqp.windows.npc_dialogue.no_such_key", 14.into()).unwrap());
+        for (key, literal) in KO1298_VALUES {
+            assert!(
+                engine_accepts(key, parse_value(literal).unwrap()).unwrap(),
+                "{key}"
+            );
+        }
+    }
+
+    /// CONV-071: a ko1534 package keeps its dialogue values.
+    #[test]
+    fn conv_071_a_1534_package_keeps_its_dialogue_values() {
+        let mut package = package_with_dialogue();
+        let before = bytes(&package);
+        let mut report = report(Some(ClientVersion::Ko1534));
+        apply_with(&mut package, &mut report, hud_role_declared, |_, _| Ok(true)).unwrap();
+        assert_eq!(bytes(&package), before);
     }
 }

@@ -37,6 +37,24 @@
 - **Scripts naming missing items or quests still pack.** When a server's scripts name items or quests its tables
   don't have, as the 1.298 OpenKO scripts do, the converter now writes those conditions as never holding and those
   item gifts and takes as ending the run, each reported. Before, such a package was refused when packed.
+- **1.298 NPC dialogue.** On a 1.298 client, the NPC dialogue windows are the client's own quest menu and talk
+  windows, with their rows built from the menu's templates and the talk's text in pages, and scripts' `SAY` texts
+  show in the talk window with OK and Back. Under an engine without those row and page settings, the windows are left
+  out and listed as waiting, and a `SAY` of several pages is left out too.
+- **More script verbs convert.** Event scripts' level, money and item-count checks, quest-state saves and checks,
+  money takes, experience gifts, zone changes, renaming, free bag places, free skill and stat resets, the dice and
+  exchange-pick checks and the stat and skill reset menu now convert; before, those checks never held and those
+  actions were left out. A quest-state check of 0 now also matches a quest never started, as on the stock server.
+  Quests the package lacks keep their states in character variables. After a condition that makes the stock server
+  accept an event at once, the later conditions are dropped, with a warning.
+- **Stat and skill totals, clan chiefs, dice and novice promotion convert.** Scripts' checks of a character's stat
+  and skill totals and of clan leadership, dice rolls and promotion to the first class now call server rules in
+  `profile/rules/ko_script.luau`. Before, those checks never held and those actions were left out.
+- **Scripted item exchanges convert.** A script's item exchange (`RUN_EXCHANGE`) now takes its inputs and gives its
+  outputs from the server's `ITEM_EXCHANGE` table, drawing as the stock server draws. Before, it was left out.
+- **Coupon prompts have their rule.** A script that asks for a coupon code now gets the server rule that checks the
+  answer against the realm's coupon list (`profile/rules/ko_coupon.luau`). Before, the rule was missing, so the
+  server warned and the check never passed.
 
 ## 0.1.14
 

@@ -1354,6 +1354,8 @@ fn map_266_numeric_equivalence_and_pinned_package_build_and_release() {
             (6202, [24.0, -25.0, 30.0, -32.0]),
         ],
     );
+    // MAP-552 "The coupon rule" (Q-2068): no set calls it, so none is written.
+    assert!(!out.join("ko1534.base/profile/rules/ko_coupon.luau").exists());
 
     build_and_release(root.path(), &out);
 }
@@ -1452,7 +1454,8 @@ fn missing_strings(output: &Output) -> Vec<String> {
 /// string of `WRITTEN_NAMESPACES` missing: the strings the pinned `cs-pack` requires (STR-004's catalogue IDs,
 /// GST-013's message roles and OPS-030A's server notices) are those of that version, so a key a later pin adds there
 /// fails here.
-fn build_and_release(root: &Path, out: &Path) {
+/// Builds and releases the package with the pinned packer; returns the build's output, both streams.
+fn build_and_release(root: &Path, out: &Path) -> String {
     let pack = env::var_os("CS_C1_PACK_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -1472,6 +1475,11 @@ fn build_and_release(root: &Path, out: &Path) {
         .output()
         .unwrap();
     let mut missing = missing_strings(&packed);
+    let build_output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&packed.stdout),
+        String::from_utf8_lossy(&packed.stderr)
+    );
     check(packed, 0);
     let released = Command::new(pack)
         .args([
@@ -1501,6 +1509,7 @@ fn build_and_release(root: &Path, out: &Path) {
         Vec::<String>::new(),
         "strings the pinned cs-pack reports missing"
     );
+    build_output
 }
 
 fn assert_respawn_rows(out: &Path, expected: [(i64, [f64; 4]); 8]) {
@@ -2926,7 +2935,12 @@ fn t_map_552_nqs_020_kop_184_events_and_coupon_pack() {
         .map(|row| row["serial"].as_str().unwrap())
         .collect();
     assert_eq!(serials, ["Example", "example"]);
-    build_and_release(root.path(), &out);
+    // MAP-552 "The coupon rule" (Q-2068): the set calls it, so the package holds it, with the list's serials.
+    let rule = String::from_utf8(load("profile/rules/ko_coupon.luau")).unwrap();
+    assert!(rule.contains("[\"Example\"] = true") && rule.contains("[\"example\"] = true"));
+    assert!(rule.contains("ko_coupon_unlisted = function"));
+    let built = build_and_release(root.path(), &out);
+    assert!(!built.contains("undefined rule"), "{built}");
 }
 
 /// ISV-082: every recipe branch names one of its service's outcomes (never 0), sets only a defined state, consumes

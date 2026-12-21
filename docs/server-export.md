@@ -221,10 +221,56 @@ no rule for, by verb, under `server.zones.unmapped_verbs`, keyed by the script's
 
 A condition counted there never holds; an action counted there is left out. Each one is also a warning with its line.
 
+On a 1.298 client, `SAY` shows its texts in the talk window, the first and then the rest as pages, with OK and Back
+choices to the events it names; a `SAY` with no text is left out. Under an engine whose event format has no pages,
+one with more than one page is also left out. The first field of `SELECT_MSG` is ignored there: the 1.298 server never sends it, and
+the scripts hold NPC numbers in it.
+
 A script may name an item or a quest that the converted package doesn't hold, when the server's tables are smaller
 than its scripts. Such a condition (holding an item, having room for it, or a quest's state) never holds, and giving or
 taking such an item ends the event's run there, as a failed action does on the stock server. Each one is a warning on
 its event set, with the event and the missing id; nothing else in the event changes.
+
+Quest states are the exception. A quest the package doesn't hold keeps its state in a character variable,
+`ko.quest.<quest>`: a check of its state (`CHECK_EXIST_EVENT`, `CHECK_NOEXIST_EVENT`) reads the variable, and
+`SAVE_EVENT` sets it. Each such change is also a warning.
+
+Some verbs convert as follows:
+
+- **Level, money and item counts.** `CHECK_LV`, `CHECK_NOAH` and `HOWMUCH_ITEM` check a range, and one whose upper
+  bound is below its lower bound never holds. `HOWMUCH_ITEM` counts the bag. The stock server reads only the first bag
+  place that holds the item, so the two differ for a stack split over places. A count of 2 or more of an item that
+  doesn't stack never holds on the stock server, and each is a warning.
+- **Quest states.** State 0 of `CHECK_EXIST_EVENT` also matches a quest the character has never started, as on the
+  stock server. `CHECK_NOEXIST_EVENT` holds when the state differs, and always for a quest number outside 0–100.
+  `SAVE_EVENT` sets the state.
+- **Money, experience and renaming.** `ROB_NOAH` takes money and goes on when the character is short, taking nothing,
+  as the stock server does. `EXP_CHANGE` gives experience, and one of 0 or less is left out. `CHANGE_NAME` renames
+  the character with the stock rename scroll.
+- **`ZONE_CHANGE`** moves the character to the zone and position it names, landing as the `EVENT` table's tile
+  events do: at the converted zone for that number, on the ground there. Outside the zone's terrain the height is 0,
+  with a warning. One to a zone that wasn't converted is left out, with a warning, and counted.
+- **The reset menu.** `SKILL_POINT_DISTRIBUTE` and `STAT_POINT_DISTRIBUTE` open the skill and stat reset menu, as the
+  reset NPC does.
+- **`STATE_CHANGE 8`** is left out with a warning: quest 50's state already carries it. Other `STATE_CHANGE` kinds
+  are left out and counted.
+- **Free bag places.** `CHECK_EMPTY_SLOT n` holds with at most n empty bag places.
+- **Resets.** `SKILL_POINT_FREE` and `STAT_POINT_FREE` reset the character's skill or stat points, free of charge.
+- **Per-session marks.** The dice result (`CHECK_DICE`), the exchange pick (`CHECK_ITEMCHANGE_NUM`) and the COM mark
+  (`EXIST_COM_EVENT`, `NOEXIST_COM_EVENT`, `SAVE_COM_EVENT`) are session variables, `session.ko.dice`,
+  `session.ko.itemchange` and `session.ko.com_event`, kept only until the character next enters the world, as the
+  stock server keeps them.
+- **Script rules.** `CHECK_STAT_TOTAL` and `CHECK_SKILL_TOTAL` (the five creation stats plus free stat points, or
+  the points on skill pages 5–8 plus free skill points, within a range), `CHECK_CHIEF` and `CHECK_NO_CHIEF` (whether
+  the character leads its clan), `ROLL_DICE` (a number from 1 to n, kept for `CHECK_DICE`) and `PROMOTE_USER_NOVICE`
+  (a beginner class to its first class; other classes are left as they are) call server rules. The package gets
+  `profile/rules/ko_script.luau` with just the rules its scripts call; without any, the file isn't written.
+- **`CHECK_PPCARD_SERIAL`** checks the answer against the coupon list, as `CHECK_EDITBOX` does.
+- **Early success.** The stock server accepts an event as soon as one of these conditions holds: `CHECK_CLAN`,
+  `CHECK_NO_CLAN`, `CHECK_MANNER`, `CHECK_MONSTER_CHALLENGE_TIME`, `CHECK_MONSTER_CHALLENGE_USERCOUNT`,
+  `CHECK_CASTLE`, `CHECK_NO_CASTLE`, `CHECK_SKILL_TOTAL`, `CHECK_STAT_TOTAL`, `CHECK_EMPTY_SLOT`,
+  `CHECK_LOYALTY_RANK`, `CHECK_LOYALTY_RANK_MONTHLY`, `CHECK_MIDDLE_STATUE_CAPTURE` or `CHECK_MIDDLE_STATUE_NOCAPTURE`.
+  The conversion drops the conditions after the first of them, with a warning.
 
 ### Maps from another server source (`--server-maps`)
 
@@ -983,6 +1029,50 @@ Coupon codes the realm accepts. Rows have no key.
 | Column | Type | Default | What the converter does with it |
 | --- | --- | --- | --- |
 | `strSerialNum` | text | required | A coupon code, 1–20 bytes in CP949. Another length gives a warning and the code is left out. |
+
+When a converted script asks for a coupon code (`CHECK_EDITBOX`), the package also gets the server rule
+`profile/rules/ko_coupon.luau`, which holds the distinct codes. An answer is accepted when its first 20 bytes are
+exactly one of them. Without this table no code is accepted. When no script asks for a code, the file isn't written.
+
+### `ITEM_EXCHANGE`
+
+**Optional.** Source table: `ITEM_EXCHANGE`. Key: `nIndex`.
+
+The scripted item exchanges a script runs with `RUN_EXCHANGE`. The columns `nNpcNum`, `strNpcName` and `strNote` are
+not read.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `nIndex` | i32 | required | Exchange number, the n of a script's `RUN_EXCHANGE n`. |
+| `bRandomFlag` | u8 | required | How the outputs are given: 0 all of them; 1–100 one place by the stock draw; 101 one unit of one place, drawn by the counts as weights out of 10,000. Above 101 nothing is given, with a warning. |
+| `nOriginItemNum1` | i32 | required | Input item of place 1; 0 or less is no input. |
+| `nOriginItemCount1` | i16 | required | How many of input 1 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemNum2` | i32 | required | Input item of place 2; 0 or less is no input. |
+| `nOriginItemCount2` | i16 | required | How many of input 2 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemNum3` | i32 | required | Input item of place 3; 0 or less is no input. |
+| `nOriginItemCount3` | i16 | required | How many of input 3 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemNum4` | i32 | required | Input item of place 4; 0 or less is no input. |
+| `nOriginItemCount4` | i16 | required | How many of input 4 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemNum5` | i32 | required | Input item of place 5; 0 or less is no input. |
+| `nOriginItemCount5` | i16 | required | How many of input 5 the bag must hold and the exchange takes; at least 1. |
+| `nExchangeItemNum1` | i32 | required | Output item of place 1; 0 or less is no output. |
+| `nExchangeItemCount1` | i16 | required | How many of output 1 are given, or with flag 101 its weight. |
+| `nExchangeItemNum2` | i32 | required | Output item of place 2; 0 or less is no output. |
+| `nExchangeItemCount2` | i16 | required | How many of output 2 are given, or with flag 101 its weight. |
+| `nExchangeItemNum3` | i32 | required | Output item of place 3; 0 or less is no output. |
+| `nExchangeItemCount3` | i16 | required | How many of output 3 are given, or with flag 101 its weight. |
+| `nExchangeItemNum4` | i32 | required | Output item of place 4; 0 or less is no output. |
+| `nExchangeItemCount4` | i16 | required | How many of output 4 are given, or with flag 101 its weight. |
+| `nExchangeItemNum5` | i32 | required | Output item of place 5; 0 or less is no output. |
+| `nExchangeItemCount5` | i16 | required | How many of output 5 are given, or with flag 101 its weight. |
+
+Each exchange a converted script runs becomes an event in `events/global.csevt`. It needs every input in the bag and
+a free bag place for each output (one place when the output counts add up to 9,001 or more), takes the inputs in
+order and gives the outputs as the flag says. A drawn exchange is a chain of events that draw a number each, in the
+stock server's proportions: draws that select no output give nothing. With flag 101 the selected place, 1–5, is
+also kept as the session variable `session.ko.itemchange`, which `CHECK_ITEMCHANGE_NUM` reads. Weights that don't
+total 10,000 give a warning: under, the rest of the draws give nothing; over, the inputs are taken and nothing is
+given. A script that runs an exchange this table lacks has that action left out, with a warning.
 
 ### `MONSTER_CHALLENGE`
 

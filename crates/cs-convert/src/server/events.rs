@@ -35,6 +35,28 @@ pub(crate) struct Dialogue {
     pub(super) strings: BTreeMap<String, String>,
     portraits: BTreeMap<i32, i32>,
     sounds: BTreeMap<i64, i64>,
+    /// MAP-552 (Q-2070): the client is 1.298's, whose talk window shows `SAY` and whose server ignores
+    /// `SELECT_MSG`'s first field.
+    older_talk: bool,
+    /// Whether the pinned event format takes `pages` on `menu` (NQS, Q-2070); a paged `SAY` waits until it does.
+    pages: bool,
+}
+
+/// MAP-552 (Q-2070): the converter's own labels of a 1.298 talk's two choices (MAP-457 literals).
+const SAY_OK: (&str, &str) = ("ko.say.ok", "OK");
+const SAY_UPPER: (&str, &str) = ("ko.say.upper", "Back");
+
+/// Whether the event format the converter is built against takes a `menu`'s `pages` (Q-2070).
+fn format_takes_pages() -> bool {
+    cs_formats::events::validate(talk_probe("pages = ['b'], ").as_bytes()).is_ok()
+}
+
+/// A one-event set holding a talk `menu` with `extra` fields, for [`format_takes_pages`].
+fn talk_probe(extra: &str) -> String {
+    format!(
+        "format = {FORMAT_VERSION}\n[[event]]\nid = 1\ndo = [{{op = 'menu', style = 'talk', text = 'a', {extra}choices = \
+         [{{label = 'c'}}]}}]\n"
+    )
 }
 
 impl Dialogue {
@@ -53,7 +75,11 @@ impl Dialogue {
     }
 
     pub(super) fn load(index: &crate::index::ClientIndex) -> FormatResult<Self> {
-        let mut dialogue = Self::default();
+        let mut dialogue = Self {
+            older_talk: index.version() == crate::version::ClientVersion::Ko1298,
+            pages: format_takes_pages(),
+            ..Self::default()
+        };
         for (name, prefix) in [("Quest_Talk", "talk"), ("Quest_Menu", "menu")] {
             let file = format!("data/{name}_us.tbl");
             let input = match index.open(&file) {
@@ -129,7 +155,61 @@ fn condition(statement: &EvtStatement) -> Option<Fields> {
             "fits",
             [("item", value(0)), ("count", value(1)), ("not", true.into())],
         ),
-        "CHECK_EDITBOX" => op(
+        "CHECK_LV" if arg(0) <= 65535 && arg(1) >= arg(0).max(0) => op(
+            "level",
+            [("min", arg(0).max(0).into()), ("max", arg(1).min(65535).into())],
+        ),
+        "CHECK_NOAH" if arg(1) >= arg(0).max(0) => {
+            op("money", [("min", arg(0).max(0).into()), ("max", value(1))])
+        }
+        // The stock server reads the first bag place holding the item; a sum differs only for a split stack (Q-2074).
+        "HOWMUCH_ITEM" if arg(0) > 0 && arg(2) >= arg(1).max(0) => op(
+            "item",
+            [
+                ("item", value(0)),
+                ("min", arg(1).max(0).into()),
+                ("max", value(2)),
+                ("areas", "bag".into()),
+            ],
+        ),
+        // At most n empty bag places (51r §3.3, Q-2074).
+        "CHECK_EMPTY_SLOT" if arg(0) >= 0 => op("free_places", [("max", arg(0).min(65535).into())]),
+        // MAP-552 (Q-2074): the stock server keeps the dice, the exchange pick and the COM mark per session.
+        "CHECK_DICE" => session_var("dice", arg(0)),
+        "CHECK_ITEMCHANGE_NUM" => session_var("itemchange", arg(0)),
+        "EXIST_COM_EVENT" => session_var("com_event", arg(0)),
+        "NOEXIST_COM_EVENT" => {
+            let mut mark = session_var("com_event", arg(0));
+            mark.insert("not".into(), true.into());
+            mark
+        }
+        // MAP-552 (Q-2074): the script rules of `ko_script.luau`.
+        "CHECK_SKILL_TOTAL" | "CHECK_STAT_TOTAL" => op(
+            "rule",
+            [
+                (
+                    "name",
+                    if statement.verb == "CHECK_SKILL_TOTAL" {
+                        SKILL_TOTAL_RULE
+                    } else {
+                        STAT_TOTAL_RULE
+                    }
+                    .into(),
+                ),
+                ("args", vec![arg(0), arg(1)].into()),
+            ],
+        ),
+        "CHECK_CHIEF" | "CHECK_NO_CHIEF" => {
+            let mut chief = op(
+                "rule",
+                [("name", CLAN_CHIEF_RULE.into()), ("args", Value::Array(vec![]))],
+            );
+            if statement.verb == "CHECK_NO_CHIEF" {
+                chief.insert("not".into(), true.into());
+            }
+            chief
+        }
+        "CHECK_EDITBOX" | "CHECK_PPCARD_SERIAL" => op(
             "rule",
             [
                 ("name", "ko_coupon_unlisted".into()),
@@ -141,25 +221,149 @@ fn condition(statement: &EvtStatement) -> Option<Fields> {
             [("from", 0.into()), ("to", 1000.into()), ("lt", value(0))],
         ),
         "CHECK_NATION" if in_range(0, 255) => op("nation", [("in", vec![arg(0)].into())]),
-        "CHECK_EXIST_EVENT" if in_range(0, 100) && in_range(1, 4) => op(
-            "quest",
-            [
-                ("quest", value(0)),
-                (
-                    "status",
-                    vec![
-                        ["available", "active", "done", "ready", "none"]
-                            [usize::try_from(arg(1)).expect("state checked")],
-                    ]
-                    .into(),
-                ),
-            ],
-        ),
+        "CHECK_EXIST_EVENT" | "CHECK_NOEXIST_EVENT" if in_range(0, 100) && in_range(1, 4) => {
+            let state = usize::try_from(arg(1)).expect("state checked");
+            let mut quest = op(
+                "quest",
+                [
+                    ("quest", value(0)),
+                    ("status", QUEST_STATES[state].to_vec().into()),
+                ],
+            );
+            if statement.verb == "CHECK_NOEXIST_EVENT" {
+                quest.insert("not".into(), true.into());
+            }
+            quest
+        }
+        // No quest holds a state outside 0 – 4 or a number outside 0 – 100 (51r §3.3).
+        "CHECK_NOEXIST_EVENT" => op("always", []),
         "CHECK_UNDER_WEIGHT" | "CHECK_OVER_WEIGHT" | "CHECK_SKILL_POINT" | "CHECK_EXIST_ITEM"
-        | "CHECK_WEIGHT" | "RAND" | "CHECK_NATION" | "CHECK_EXIST_EVENT" => op("never", []),
+        | "CHECK_WEIGHT" | "RAND" | "CHECK_NATION" | "CHECK_EXIST_EVENT" | "CHECK_LV" | "CHECK_NOAH"
+        | "HOWMUCH_ITEM" | "CHECK_EMPTY_SLOT" => op("never", []),
         _ => return None,
     })
 }
+
+/// MAP-552 (MAP-561, Q-2074): a client quest state as the statuses `CHECK_EXIST_EVENT` matches. State 0 also
+/// matches a quest without a record, as the stock server does.
+const QUEST_STATES: [&[&str]; 5] = [
+    &["none", "available"],
+    &["active"],
+    &["done"],
+    &["ready"],
+    &["none"],
+];
+
+/// MAP-552 (Q-2074): a check that the session variable `session.ko.<name>` holds `value`.
+fn session_var(name: &str, value: i32) -> Fields {
+    op(
+        "var",
+        [
+            ("name", format!("session.ko.{name}").into()),
+            ("min", value.into()),
+            ("max", value.into()),
+        ],
+    )
+}
+
+/// MAP-552 (Q-2074): a client quest state as the status `SAVE_EVENT` sets.
+const QUEST_SET_STATES: [&str; 5] = ["available", "active", "done", "ready", "none"];
+
+/// MAP-552 (Q-2074): the conditions after which the stock server accepts an event without testing the rest (51r §3.3).
+const EARLY_SUCCESS: [&str; 14] = [
+    "CHECK_CLAN",
+    "CHECK_NO_CLAN",
+    "CHECK_MANNER",
+    "CHECK_MONSTER_CHALLENGE_TIME",
+    "CHECK_MONSTER_CHALLENGE_USERCOUNT",
+    "CHECK_CASTLE",
+    "CHECK_NO_CASTLE",
+    "CHECK_SKILL_TOTAL",
+    "CHECK_STAT_TOTAL",
+    "CHECK_EMPTY_SLOT",
+    "CHECK_LOYALTY_RANK",
+    "CHECK_LOYALTY_RANK_MONTHLY",
+    "CHECK_MIDDLE_STATUE_CAPTURE",
+    "CHECK_MIDDLE_STATUE_NOCAPTURE",
+];
+
+/// The operation [`action`] writes for `ZONE_CHANGE` until [`place_zone_changes`] places it: no format has it, so a set
+/// that still holds one is refused when written.
+const ZONE_CHANGE: &str = "ko_zone_change";
+
+/// Where a `ZONE_CHANGE` lands, from its stock zone and position.
+pub(super) enum Landing {
+    /// The converted zone, and the ground height at the position (none: outside the zone's terrain).
+    Zone(u16, Option<f32>),
+    /// The stock zone was not converted.
+    Unconverted,
+}
+
+/// MAP-552 (MAP-144, Q-2074): each `ZONE_CHANGE z x y` becomes `teleport { zone, position = [x, ground, −y] }` with
+/// MAP-144's destination for z and the height as MAP-144's tile events take it (0 outside the terrain, warned). One
+/// whose zone was not converted is dropped, warned and counted. Returns the warnings, each with its event.
+pub(super) fn place_zone_changes(
+    events: &mut [Event],
+    land: impl Fn(u16, f32, f32) -> Landing,
+    verbs: &mut VerbCounts,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for event in events {
+        event.actions.retain_mut(|action| {
+            if action.get("op").and_then(Value::as_str) != Some(ZONE_CHANGE) {
+                return true;
+            }
+            let field = |name: &str| action.get(name).and_then(Value::as_integer).unwrap_or_default();
+            let stock = u16::try_from(field("zone")).expect("zone checked");
+            #[allow(clippy::cast_precision_loss)]
+            let (x, z) = (
+                super::zones::ground::normalize_zero(field("x") as f32),
+                super::zones::ground::normalize_zero(-(field("y") as f32)),
+            );
+            match land(stock, x, z) {
+                Landing::Zone(zone, height) => {
+                    let y = height.unwrap_or_else(|| {
+                        warnings.push(format!(
+                            "event {}: ZONE_CHANGE destination ({x}, {z}) in zone {zone} outside client \
+                             terrain/zone; height defaulted to 0",
+                            event.id
+                        ));
+                        0.0
+                    });
+                    *action = op(
+                        "teleport",
+                        [
+                            ("zone", i64::from(zone).into()),
+                            (
+                                "position",
+                                [x, super::zones::ground::normalize_zero(y), z]
+                                    .map(|value| Value::Float(value.to_string().parse().expect("a float")))
+                                    .to_vec()
+                                    .into(),
+                            ),
+                        ],
+                    );
+                    true
+                }
+                Landing::Unconverted => {
+                    warnings.push(format!(
+                        "event {}: ZONE_CHANGE to zone {stock}, which was not converted; the action is dropped",
+                        event.id
+                    ));
+                    *verbs.dropped_actions.entry("ZONE_CHANGE".into()).or_default() += 1;
+                    false
+                }
+            }
+        });
+    }
+    warnings
+}
+
+/// MAP-552 (MAP-551, Q-594): the `npc_menus` row of the reset menu, `ko_change`.
+const KO_CHANGE_MENU: i64 = 5;
+
+/// MAP-552 (Q-2074): the stock server's character rename scroll.
+const RENAME_SCROLL: i64 = 800032000;
 
 fn class_codes(code: i32) -> Vec<i32> {
     match code {
@@ -183,8 +387,9 @@ fn action(
     let value = |i| Value::from(arg(i));
     let talk = |i| Value::from(format!("ko.quest_talk.{}", arg(i)));
     Some(match statement.verb.as_str() {
+        // MAP-552 (Q-2070): the 1.298 server never sends the first field, and its files hold NPC numbers there.
         "SELECT_MSG" if arg(1) >= 0 => {
-            if !matches!(arg(0), 2 | 3) {
+            if !dialogue.older_talk && !matches!(arg(0), 2 | 3) {
                 warn(format!("SELECT_MSG style {} mapped to menu", arg(0)));
             }
             let choices: Vec<_> = (0..10)
@@ -205,7 +410,11 @@ fn action(
             let mut operation = if choices.is_empty() {
                 op("say", [("style", "talk".into()), ("text", talk(1))])
             } else {
-                let style = if arg(0) == 2 { "talk" } else { "menu" };
+                let style = if arg(0) == 2 && !dialogue.older_talk {
+                    "talk"
+                } else {
+                    "menu"
+                };
                 op(
                     "menu",
                     [
@@ -217,6 +426,44 @@ fn action(
             };
             if let Some(&portrait) = dialogue.portraits.get(&arg(1)).filter(|&&id| id > 0) {
                 operation.insert("portrait".into(), portrait.into());
+            }
+            operation
+        }
+        // MAP-552 (Q-2070): `SAY u o t1 … t8` on 1.298 is a talk of pages t1, … with OK (to o) and Back (to u).
+        "SAY" if dialogue.older_talk => {
+            let mut texts = (2..10).map(arg).filter(|&text| text != -1);
+            let Some(first) = texts.next() else {
+                warn("SAY without text dropped".into());
+                return None;
+            };
+            let pages: Vec<Value> = texts.map(|text| format!("ko.quest_talk.{text}").into()).collect();
+            if !pages.is_empty() && !dialogue.pages {
+                warn(format!(
+                    "SAY of {} pages waits for an event format with menu pages (Q-2070); dropped",
+                    pages.len() + 1
+                ));
+                return None;
+            }
+            let choice = |(label, _): (&str, &str), target: i32| {
+                let mut choice = Fields::from_iter([("label".into(), label.into())]);
+                if ids.contains(&target) {
+                    choice.insert("event".into(), target.into());
+                }
+                Value::Table(choice)
+            };
+            let mut operation = op(
+                "menu",
+                [
+                    ("style", "talk".into()),
+                    ("text", format!("ko.quest_talk.{first}").into()),
+                    (
+                        "choices",
+                        vec![choice(SAY_OK, arg(1)), choice(SAY_UPPER, arg(0))].into(),
+                    ),
+                ],
+            );
+            if !pages.is_empty() {
+                operation.insert("pages".into(), pages.into());
             }
             operation
         }
@@ -239,15 +486,68 @@ fn action(
             ],
         ),
         "GIVE_NOAH" if arg(0) >= 0 => op("give_money", [("amount", value(0))]),
+        // The stock server takes nothing when the character is short, and goes on (Q-2074).
+        "ROB_NOAH" if arg(0) >= 0 => op(
+            "take_money",
+            [("amount", value(0)), ("on_fail", "continue".into())],
+        ),
+        "EXP_CHANGE" if arg(0) > 0 => op("give_experience", [("amount", value(0))]),
+        "SAVE_EVENT" if (0..=100).contains(&arg(0)) && (0..=4).contains(&arg(1)) => op(
+            "quest_set",
+            [
+                ("quest", value(0)),
+                (
+                    "status",
+                    QUEST_SET_STATES[usize::try_from(arg(1)).expect("state checked")].into(),
+                ),
+                ("step", 1.into()),
+            ],
+        ),
+        "CHANGE_NAME" => op(
+            "name_change",
+            [("kind", "character".into()), ("item", RENAME_SCROLL.into())],
+        ),
+        // Placed by `place_zone_changes` once the zones and their grounds are known (Q-2074).
+        "ZONE_CHANGE" if (0..=i32::from(u16::MAX)).contains(&arg(0)) => op(
+            ZONE_CHANGE,
+            [("zone", value(0)), ("x", value(1)), ("y", value(2))],
+        ),
+        "ROLL_DICE" if arg(0) >= 1 => op(
+            "rule",
+            [("name", ROLL_DICE_RULE.into()), ("args", vec![arg(0)].into())],
+        ),
+        "PROMOTE_USER_NOVICE" => op(
+            "rule",
+            [
+                ("name", PROMOTE_NOVICE_RULE.into()),
+                ("args", Value::Array(vec![])),
+            ],
+        ),
+        "SKILL_POINT_FREE" => op("reset", [("kind", "skills".into())]),
+        "STAT_POINT_FREE" => op("reset", [("kind", "stats".into())]),
+        // The stock server keeps, in effect, the last mark (51r §3.4, Q-2074).
+        "SAVE_COM_EVENT" => op(
+            "set_var",
+            [("name", "session.ko.com_event".into()), ("value", value(0))],
+        ),
+        // The reset menu, as NPC type 34 opens it (Q-2074).
+        "SKILL_POINT_DISTRIBUTE" | "STAT_POINT_DISTRIBUTE" => op(
+            "open",
+            [("window", "menu".into()), ("arg", KO_CHANGE_MENU.into())],
+        ),
         "LOG_COUPON_ITEM" => op(
             "log",
             [("tag", "coupon".into()), ("values", vec![arg(0), arg(1)].into())],
         ),
         "RETURN" => op("stop", []),
-        "RUN_EXCHANGE" => {
-            warn(format!("unsupported RUN_EXCHANGE {}", arg(0)));
-            return None;
-        }
+        // MAP-552 (Q-2074): row n's exchange event, added to `events/global.csevt` by `exchanges::write`.
+        "RUN_EXCHANGE" if super::exchanges::exchange_event(arg(0)).is_some() => op(
+            "run",
+            [(
+                "event",
+                super::exchanges::exchange_event(arg(0)).expect("checked").into(),
+            )],
+        ),
         _ => {
             warn(format!("dropped action {}", statement.verb));
             return None;
@@ -310,8 +610,24 @@ pub(super) fn convert(
             warning(event.line, "negative event id dropped".into());
             continue;
         };
-        let conditions = event
+        // MAP-552 (Q-2074): the stock server accepts the event once an early-success condition holds.
+        let tested = event
             .conditions
+            .iter()
+            .position(|statement| EARLY_SUCCESS.contains(&statement.verb.as_str()))
+            .map_or(event.conditions.len(), |first| first + 1);
+        if let Some(next) = event.conditions.get(tested) {
+            warning(
+                next.line,
+                format!(
+                    "MAP-552 (Q-2074): {} condition(s) after {} dropped; the stock server accepts the event once it \
+                     holds",
+                    event.conditions.len() - tested,
+                    event.conditions[tested - 1].verb
+                ),
+            );
+        }
+        let conditions = event.conditions[..tested]
             .iter()
             .map(|statement| {
                 // SVD-146 (Q-2065): an unreadable line never holds; it is reported below.
@@ -332,6 +648,14 @@ pub(super) fn convert(
             .actions
             .iter()
             .filter_map(|statement| {
+                // MAP-552 (Q-2074): the profile's quest-50 state bit carries the beginner byte.
+                if statement.verb == "STATE_CHANGE" && statement.arg_i32(0) == 8 {
+                    warning(
+                        statement.line,
+                        "MAP-552 (Q-2074): STATE_CHANGE 8 is covered by quest 50's state; nothing is converted".into(),
+                    );
+                    return None;
+                }
                 let converted = action(statement, &ids, dialogue, &mut |reason| {
                     warning(statement.line, reason)
                 });
@@ -343,13 +667,23 @@ pub(super) fn convert(
             .collect();
         for operation in &actions {
             let text = operation.get("text").and_then(Value::as_str);
+            let pages = operation
+                .get("pages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
             let labels = operation
                 .get("choices")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(|choice| choice.get("label").and_then(Value::as_str));
-            for key in text.into_iter().chain(labels) {
+            for key in text.into_iter().chain(pages).chain(labels) {
+                if let Some(&(_, literal)) = [SAY_OK, SAY_UPPER].iter().find(|(id, _)| *id == key) {
+                    strings.insert(key.into(), literal.into());
+                    continue;
+                }
                 if !dialogue.strings.contains_key(key) && !strings.contains_key(key) {
                     warning(event.line, format!("MAP-499A missing text {key}"));
                     strings.insert(key.into(), String::new());
@@ -379,6 +713,16 @@ pub(super) fn drop_names_the_package_lacks(
         .filter_map(|row| row.get("id")?.as_integer())
         .collect();
     let holds_item = |id: i64| u32::try_from(id).is_ok_and(|id| super::items::has_item(items.as_ref(), id));
+    let single = |id: i64| {
+        u32::try_from(id).is_ok_and(|id| {
+            items.as_ref().and_then(|items| items.get(id)).is_some_and(|row| {
+                matches!(
+                    row.get("stack_max"),
+                    Some(cs_formats::table::Value::UInt(1) | cs_formats::table::Value::Int(1))
+                )
+            })
+        })
+    };
     let holds_quest = |id: i64| quests.contains(&id);
     let sets: Vec<_> = package
         .ids()
@@ -393,6 +737,11 @@ pub(super) fn drop_names_the_package_lacks(
         };
         let mut set = EventSet::from_slice(&source.bytes)?;
         let reasons = rewrite_names_lacking(&mut set.events, &holds_item, &holds_quest);
+        changes.extend(
+            counts_of_items_that_do_not_stack(&set.events, &single)
+                .into_iter()
+                .map(|reason| (id.to_string(), reason)),
+        );
         if !reasons.is_empty() {
             changes.extend(reasons.into_iter().map(|reason| (id.to_string(), reason)));
             rewritten.push(crate::asset::ValidatedAsset::new(asset(
@@ -410,6 +759,9 @@ pub(super) fn drop_names_the_package_lacks(
 /// MAP-552 "Names the package lacks" (Q-2067): a condition (`quest`, `item`, `fits`, and `not` of these) naming an
 /// item or quest the package does not hold converts to `never`; a `take_item` or `give_item` of such an item converts
 /// to `stop`; nothing else in the event changes. Returns one reason per change.
+///
+/// Quest states aside (Q-2074): a `quest` condition on one client state ([`QUEST_STATES`]) of a quest the package
+/// lacks reads the variable `ko.quest.<q>` at that state instead, and a `quest_set` of one sets it.
 fn rewrite_names_lacking(
     events: &mut [Event],
     holds_item: &dyn Fn(i64) -> bool,
@@ -424,7 +776,31 @@ fn rewrite_names_lacking(
     let mut reasons = Vec::new();
     for event in events {
         for condition in &mut event.conditions {
-            let missing = match condition.get("op").and_then(Value::as_str) {
+            let op_name = condition.get("op").and_then(Value::as_str);
+            if op_name == Some("quest")
+                && let Some(quest) = lacks(condition, "quest", holds_quest)
+                && let Some(state) = client_state(condition)
+            {
+                let mut variable = op(
+                    "var",
+                    [
+                        ("name", format!("ko.quest.{quest}").into()),
+                        ("min", state.into()),
+                        ("max", state.into()),
+                    ],
+                );
+                if let Some(not) = condition.get("not") {
+                    variable.insert("not".into(), not.clone());
+                }
+                reasons.push(format!(
+                    "MAP-552 (Q-2074): event {}: quest {quest} is not in the package; its state is the variable \
+                     ko.quest.{quest}",
+                    event.id
+                ));
+                *condition = variable;
+                continue;
+            }
+            let missing = match op_name {
                 Some("quest") => lacks(condition, "quest", holds_quest).map(|id| ("quest", id)),
                 Some("item" | "fits") => lacks(condition, "item", holds_item).map(|id| ("item", id)),
                 _ => None,
@@ -443,6 +819,27 @@ fn rewrite_names_lacking(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            if name == "quest_set"
+                && let Some(quest) = lacks(action, "quest", holds_quest)
+                && let Some(state) = action
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .and_then(|status| QUEST_SET_STATES.iter().position(|&s| s == status))
+            {
+                reasons.push(format!(
+                    "MAP-552 (Q-2074): event {}: quest {quest} is not in the package; SAVE_EVENT sets the variable \
+                     ko.quest.{quest}",
+                    event.id
+                ));
+                *action = op(
+                    "set_var",
+                    [
+                        ("name", format!("ko.quest.{quest}").into()),
+                        ("value", i64::try_from(state).expect("five states").into()),
+                    ],
+                );
+                continue;
+            }
             if matches!(name.as_str(), "give_item" | "take_item")
                 && let Some(missing) = lacks(action, "item", holds_item)
             {
@@ -456,6 +853,47 @@ fn rewrite_names_lacking(
         }
     }
     reasons
+}
+
+/// MAP-552 (Q-2074): each `HOWMUCH_ITEM` (an `item` condition on the bag) of at least 2 of an item that does not
+/// stack, reported: the stock server reads one bag place, which holds one, so it never holds there.
+fn counts_of_items_that_do_not_stack(events: &[Event], single: &dyn Fn(i64) -> bool) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for event in events {
+        for condition in &event.conditions {
+            if condition.get("op").and_then(Value::as_str) == Some("item")
+                && condition.get("areas").and_then(Value::as_str) == Some("bag")
+                && let Some(item) = condition.get("item").and_then(Value::as_integer)
+                && let Some(min) = condition.get("min").and_then(Value::as_integer)
+                && min >= 2
+                && single(item)
+            {
+                reasons.push(format!(
+                    "MAP-552 (Q-2074): event {}: HOWMUCH_ITEM of at least {min} of item {item}, which does not \
+                     stack: the stock server reads one bag place and never holds; here the bag's places are summed",
+                    event.id
+                ));
+            }
+        }
+    }
+    reasons
+}
+
+/// The client state (0 – 4) a `quest` condition tests, when it tests one of [`QUEST_STATES`] and no step.
+fn client_state(condition: &Fields) -> Option<i64> {
+    if condition.contains_key("step_min") || condition.contains_key("step_max") {
+        return None;
+    }
+    let status: Vec<&str> = condition
+        .get("status")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    let state = QUEST_STATES
+        .iter()
+        .position(|&states| states == status.as_slice())?;
+    i64::try_from(state).ok()
 }
 
 pub(super) fn write_coupons(
@@ -488,6 +926,9 @@ pub(super) fn write_coupons(
             }
         }
     }
+    if uses_rule(package, COUPON_RULE)? {
+        package.add(vec![crate::asset::ValidatedAsset::new(coupon_rule(&codes)?)?])?;
+    }
     super::tables::write_schema(name, &schema, package)?;
     super::tables::write_source(
         name,
@@ -499,6 +940,162 @@ pub(super) fn write_coupons(
         package,
         report,
     )
+}
+
+/// MAP-552 "The script rules" (Q-2074): the rules of `profile/rules/ko_script.luau`.
+const ROLL_DICE_RULE: &str = "ko_roll_dice";
+const STAT_TOTAL_RULE: &str = "ko_stat_total";
+const SKILL_TOTAL_RULE: &str = "ko_skill_total";
+const PROMOTE_NOVICE_RULE: &str = "ko_promote_novice";
+const CLAN_CHIEF_RULE: &str = "ko_clan_chief";
+
+/// The duty number of a clan's chief, as the converted profile's `clans.chief_duty` gives it.
+const CHIEF_DUTY: u8 = 1;
+
+/// 51q §5.4: each base class and its novice class, the first of its two next classes.
+const NOVICE_CLASSES: [(u16, u16); 8] = [
+    (101, 105),
+    (102, 107),
+    (103, 109),
+    (104, 111),
+    (201, 205),
+    (202, 207),
+    (203, 209),
+    (204, 211),
+];
+
+/// MAP-552 "The script rules" (Q-2074): `profile/rules/ko_script.luau`, with only the rules a written event set
+/// names, or none when it names none.
+pub(super) fn write_script_rules(package: &mut crate::writer::Package) -> FormatResult<()> {
+    let mut used = Vec::new();
+    for name in [
+        ROLL_DICE_RULE,
+        STAT_TOTAL_RULE,
+        SKILL_TOTAL_RULE,
+        PROMOTE_NOVICE_RULE,
+        CLAN_CHIEF_RULE,
+    ] {
+        if uses_rule(package, name)? {
+            used.push(name);
+        }
+    }
+    if let Some(asset) = script_rules(&used)? {
+        package.add(vec![crate::asset::ValidatedAsset::new(asset)?])?;
+    }
+    Ok(())
+}
+
+/// The chunk of [`write_script_rules`], holding the rules `names`; none for no names.
+fn script_rules(names: &[&str]) -> FormatResult<Option<Asset>> {
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let signature = "function(character, npc, args, answer, rng)";
+    let mut script = String::new();
+    if names.contains(&PROMOTE_NOVICE_RULE) {
+        script.push_str("local novice = {");
+        for (from, to) in NOVICE_CLASSES {
+            script.push_str(&format!(" [{from}] = {to},"));
+        }
+        script.push_str(" }\n\n");
+    }
+    script.push_str("return {\n");
+    for &name in names {
+        let body = match name {
+            // Actions: `session.ko.dice` from 1 to n (Q-2075's `rng:rand`, inclusive).
+            ROLL_DICE_RULE => "    return { { op = \"set_var\", name = \"session.ko.dice\", value = rng:rand(1, args[1]) } }".to_owned(),
+            // The five creation stats plus the free stat points, within [lo, hi].
+            STAT_TOTAL_RULE => "    local s = character.base_stats\n    \
+                 local total = s.str + s.sta + s.dex + s.int + s.cha + s.free_stat_points\n    \
+                 return total >= args[1] and total <= args[2]"
+                .to_owned(),
+            // The points spent on skill pages 5 – 8 plus the free skill points, within [lo, hi].
+            SKILL_TOTAL_RULE => "    local pages = character.skill_pages or {}\n    \
+                 local total = character.base_stats.free_skill_points\n    \
+                 for page = 5, 8 do\n        total += pages[tostring(page)] or 0\n    end\n    \
+                 return total >= args[1] and total <= args[2]"
+                .to_owned(),
+            // Actions: a base class to its novice class; nothing for other classes.
+            PROMOTE_NOVICE_RULE => "    local to = novice[character.class]\n    \
+                 if to == nil then\n        return {}\n    end\n    \
+                 return { { op = \"class_change\", to = to } }"
+                .to_owned(),
+            CLAN_CHIEF_RULE => format!(
+                "    return character.clan ~= nil and character.clan.duty == {CHIEF_DUTY}"
+            ),
+            _ => unreachable!("a script rule"),
+        };
+        script.push_str(&format!("    {name} = {signature}\n{body}\n    end,\n"));
+    }
+    script.push_str("}\n");
+    Ok(Some(Asset {
+        id: "profile/rules/ko_script.luau".parse()?,
+        kind: AssetKind::Script,
+        role: Role::Server,
+        bytes: script.into_bytes(),
+    }))
+}
+
+/// The condition rule MAP-552's `CHECK_EDITBOX` names.
+const COUPON_RULE: &str = "ko_coupon_unlisted";
+
+/// Whether any written event set calls the rule `name`, in a condition or an action at any depth.
+fn uses_rule(package: &crate::writer::Package, name: &str) -> FormatResult<bool> {
+    fn calls(value: &Value, name: &str) -> bool {
+        match value {
+            Value::Table(table) => {
+                (table.get("op").and_then(Value::as_str) == Some("rule")
+                    && table.get("name").and_then(Value::as_str) == Some(name))
+                    || table.values().any(|value| calls(value, name))
+            }
+            Value::Array(values) => values.iter().any(|value| calls(value, name)),
+            _ => false,
+        }
+    }
+    for id in package.ids().filter(|id| id.as_str().starts_with("events/")) {
+        let Some(asset) = package.asset(id) else {
+            continue;
+        };
+        let set: Fields = toml::from_str(&String::from_utf8_lossy(&asset.bytes))?;
+        if calls(&Value::Table(set), name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// MAP-552 "The coupon rule" (Q-2068): `profile/rules/ko_coupon.luau`, server only, returning
+/// `{ ko_coupon_unlisted = f }`, an NQS-025 condition rule: the last text answer, cut to its first 20 bytes, is
+/// unlisted when it is not exactly one of the coupon list's distinct serials, held here as a constant set (empty
+/// without a list, so every answer is unlisted).
+fn coupon_rule(serials: &BTreeSet<String>) -> FormatResult<Asset> {
+    // Every byte that is not a letter or a digit is a decimal escape, so a serial is always one literal.
+    let literal = |serial: &str| -> String {
+        serial
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() {
+                    char::from(byte).to_string()
+                } else {
+                    format!("\\{byte:03}")
+                }
+            })
+            .collect()
+    };
+    let mut script = String::from("local serials = {\n");
+    for serial in serials {
+        script.push_str(&format!("    [\"{}\"] = true,\n", literal(serial)));
+    }
+    script.push_str(
+        "}\n\nreturn {ko_coupon_unlisted = function(character, npc, args, answer, rng)\n    \
+         return not serials[string.sub(answer, 1, 20)]\nend}\n",
+    );
+    Ok(Asset {
+        id: "profile/rules/ko_coupon.luau".parse()?,
+        kind: AssetKind::Script,
+        role: Role::Server,
+        bytes: script.into_bytes(),
+    })
 }
 
 #[cfg(test)]
@@ -549,10 +1146,7 @@ E RUN_EXCHANGE 23";
             verbs.never_conditions,
             BTreeMap::from([("UNKNOWN".to_owned(), 1)])
         );
-        assert_eq!(
-            verbs.dropped_actions,
-            BTreeMap::from([("RUN_EXCHANGE".to_owned(), 1)])
-        );
+        assert!(verbs.dropped_actions.is_empty());
         let asset = asset("events/1010.csevt", events).unwrap();
         let set = EventSet::from_slice(&asset.bytes).unwrap();
         let root = &set.events[0];
@@ -574,10 +1168,10 @@ E RUN_EXCHANGE 23";
         assert_eq!(set.events[1].actions[0]["count"].as_integer(), Some(2));
         assert_eq!(strings.len(), 3);
         assert!(strings.values().all(String::is_empty));
-        assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("event 1101: unsupported RUN_EXCHANGE 23"))
+        // Q-2074: row 23's exchange event, X(23) = 2^31 + 8 × 23.
+        assert_eq!(
+            set.events[1].actions.last().unwrap(),
+            &op("run", [("event", (2_147_483_648_i64 + 184).into())])
         );
     }
 
@@ -590,7 +1184,15 @@ E RUN_EXCHANGE 23";
             id: 7020,
             conditions: vec![
                 op("quest", [("quest", 1.into()), ("status", vec!["done"].into())]),
-                op("quest", [("quest", 5.into()), ("status", vec!["done"].into())]),
+                // A step is no client state, so this one never holds (Q-2074's variables aside).
+                op(
+                    "quest",
+                    [
+                        ("quest", 5.into()),
+                        ("status", vec!["done"].into()),
+                        ("step_min", 2.into()),
+                    ],
+                ),
                 op("item", [("item", 99.into()), ("min", 1.into())]),
                 op(
                     "fits",
@@ -628,5 +1230,604 @@ E RUN_EXCHANGE 23";
             reasons[3],
             "MAP-552 (Q-2067): event 7020: item 99 of take_item is not in the package; the action stops the run"
         );
+    }
+
+    /// MAP-552 (Q-2074): a quest the package lacks keeps its client state in `ko.quest.<q>`: `CHECK_EXIST_EVENT` and
+    /// `CHECK_NOEXIST_EVENT` read it at that state (0 too, for `none` or `available`), and `SAVE_EVENT` sets it.
+    #[test]
+    fn q_2074_quest_states_of_quests_the_package_lacks_are_variables() {
+        let (events, _, _, verbs) = convert_older(
+            b"EVENT 30\nA CHECK_EXIST_EVENT 64 0\nA CHECK_NOEXIST_EVENT 64 2\nA CHECK_EXIST_EVENT 50 3\n\
+             E SAVE_EVENT 64 1\nE SAVE_EVENT 50 2\nE SAVE_EVENT 64 9\nEND\n",
+            false,
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("SAVE_EVENT".to_owned(), 1)])
+        );
+        let mut events = events;
+        let reasons = rewrite_names_lacking(&mut events, &|_| true, &|id| id == 50);
+        let event = &events[0];
+        let var = |name: &str, state: i64, not: Option<bool>| {
+            let mut variable = op(
+                "var",
+                [
+                    ("name", name.into()),
+                    ("min", state.into()),
+                    ("max", state.into()),
+                ],
+            );
+            if let Some(not) = not {
+                variable.insert("not".into(), not.into());
+            }
+            variable
+        };
+        assert_eq!(
+            event.conditions,
+            [
+                var("ko.quest.64", 0, None),
+                var("ko.quest.64", 2, Some(true)),
+                op("quest", [("quest", 50.into()), ("status", vec!["ready"].into())]),
+            ]
+        );
+        assert_eq!(
+            event.actions,
+            [
+                op("set_var", [("name", "ko.quest.64".into()), ("value", 1.into())]),
+                op(
+                    "quest_set",
+                    [
+                        ("quest", 50.into()),
+                        ("status", "done".into()),
+                        ("step", 1.into())
+                    ],
+                ),
+            ]
+        );
+        assert_eq!(reasons.len(), 3);
+        assert_eq!(
+            reasons[2],
+            "MAP-552 (Q-2074): event 30: quest 64 is not in the package; SAVE_EVENT sets the variable ko.quest.64"
+        );
+    }
+
+    /// MAP-552 (Q-2074): a bag count of at least 2 of an item that does not stack is reported; one of 1, one of a
+    /// stacking item and an `item` condition on other places are not.
+    #[test]
+    fn q_2074_bag_counts_of_items_that_do_not_stack_are_reported() {
+        let (events, _, _, _) = convert_older(
+            b"EVENT 33\nA HOWMUCH_ITEM 5 2 9\nA HOWMUCH_ITEM 5 1 9\nA HOWMUCH_ITEM 6 3 9\nA CHECK_EXIST_ITEM 5 4\nEND\n",
+            false,
+        );
+        let reasons = counts_of_items_that_do_not_stack(&events, &|id| id == 5);
+        assert_eq!(
+            reasons,
+            [
+                "MAP-552 (Q-2074): event 33: HOWMUCH_ITEM of at least 2 of item 5, which does not stack: the stock server \
+              reads one bag place and never holds; here the bag's places are summed"
+            ]
+        );
+    }
+
+    /// MAP-552 (MAP-144, Q-2074): `ZONE_CHANGE z x y` lands at MAP-144's destination for z, at [x, ground, −y]; outside
+    /// the terrain at height 0, warned; to a zone not converted, dropped, warned and counted.
+    #[test]
+    fn q_2074_zone_change_lands_as_tile_events_do() {
+        let (mut events, _, _, mut verbs) = convert_older(
+            b"EVENT 34\nE ZONE_CHANGE 21 812 433\nE ZONE_CHANGE 1 10 20\nE ZONE_CHANGE 99 1 1\nE ZONE_CHANGE -1 1 1\n\
+              E RETURN\nEND\n",
+            false,
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ZONE_CHANGE".to_owned(), 1)])
+        );
+        let land = |stock: u16, x: f32, z: f32| match stock {
+            21 => Landing::Zone(210, Some(x - z + 0.25)),
+            1 => Landing::Zone(10, None),
+            _ => Landing::Unconverted,
+        };
+        let warnings = place_zone_changes(&mut events, land, &mut verbs);
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ZONE_CHANGE".to_owned(), 2)])
+        );
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let teleport = |zone: i64, position: [f64; 3]| {
+            op(
+                "teleport",
+                [("zone", zone.into()), ("position", position.to_vec().into())],
+            )
+        };
+        assert_eq!(
+            set.events[0].actions,
+            [
+                teleport(210, [812.0, 1245.25, -433.0]),
+                teleport(10, [10.0, 0.0, -20.0]),
+                op("stop", []),
+            ]
+        );
+        assert_eq!(
+            warnings,
+            [
+                "event 34: ZONE_CHANGE destination (10, -20) in zone 10 outside client terrain/zone; height defaulted \
+                 to 0",
+                "event 34: ZONE_CHANGE to zone 99, which was not converted; the action is dropped",
+            ]
+        );
+    }
+
+    /// MAP-552 (Q-2074): the rows on NQS-021's and NQS-022's operations (`free_places`, `reset`) and the session
+    /// variables, each written and validated by the pinned format.
+    #[test]
+    fn q_2074_free_places_reset_and_session_variables() {
+        let script = b"EVENT 36\nA CHECK_DICE 3\nA CHECK_ITEMCHANGE_NUM 2\nA EXIST_COM_EVENT 5\nA NOEXIST_COM_EVENT 6\n\
+                       A CHECK_EMPTY_SLOT 70000\nE SKILL_POINT_FREE\nE STAT_POINT_FREE\nE SAVE_COM_EVENT 7\nEND\n\
+                       EVENT 37\nA CHECK_EMPTY_SLOT -1\nEND\n";
+        let (events, _, _, verbs) = convert_older(script, false);
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let var = |name: &str, value: i64| {
+            op(
+                "var",
+                [
+                    ("name", name.into()),
+                    ("min", value.into()),
+                    ("max", value.into()),
+                ],
+            )
+        };
+        let mut not_six = var("session.ko.com_event", 6);
+        not_six.insert("not".into(), true.into());
+        assert_eq!(
+            set.events[0].conditions,
+            [
+                var("session.ko.dice", 3),
+                var("session.ko.itemchange", 2),
+                var("session.ko.com_event", 5),
+                not_six,
+                op("free_places", [("max", 65535.into())]),
+            ]
+        );
+        assert_eq!(
+            set.events[0].actions,
+            [
+                op("reset", [("kind", "skills".into())]),
+                op("reset", [("kind", "stats".into())]),
+                op(
+                    "set_var",
+                    [("name", "session.ko.com_event".into()), ("value", 7.into())]
+                ),
+            ]
+        );
+        assert_eq!(set.events[1].conditions, [op("never", [])]);
+        assert!(verbs.is_empty(), "{verbs:?}");
+    }
+
+    /// MAP-552 (Q-2074): an unplaced `ZONE_CHANGE` is no operation of the format, so its set is refused.
+    #[test]
+    fn q_2074_an_unplaced_zone_change_is_refused() {
+        let (events, _, _, _) = convert_older(b"EVENT 35\nE ZONE_CHANGE 21 1 1\nEND\n", false);
+        assert!(asset("events/21.csevt", events).is_err());
+    }
+
+    /// MAP-552 (Q-2074): the rows on operations the pinned format has, each written and validated, and the conditions
+    /// after an early-success verb dropped and reported.
+    #[test]
+    fn q_2074_verb_rows_and_early_success() {
+        let script = b"EVENT 31\nA CHECK_LV 10 70000\nA CHECK_NOAH -5 900\nA HOWMUCH_ITEM 389010000 2 5\n\
+                      A CHECK_EXIST_EVENT 7 0\nA CHECK_NOEXIST_EVENT 101 1\nA CHECK_LV 30 20\nA CHECK_PPCARD_SERIAL\n\
+                      E ROB_NOAH 500\nE EXP_CHANGE 1000\nE EXP_CHANGE 0\nE CHANGE_NAME\nE SKILL_POINT_DISTRIBUTE\n\
+                      E STATE_CHANGE 8 1\nE STATE_CHANGE 3 1\nEND\n\
+                      EVENT 32\nA CHECK_NOAH 1 2\nA CHECK_EMPTY_SLOT 3\nA CHECK_LV 1 2\nA CHECK_NOAH 3 4\nEND\n";
+        let (events, _, warnings, verbs) = convert_older(script, false);
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let level = op("level", [("min", 10.into()), ("max", 65535.into())]);
+        assert_eq!(
+            set.events[0].conditions,
+            [
+                level,
+                op("money", [("min", 0.into()), ("max", 900.into())]),
+                op(
+                    "item",
+                    [
+                        ("item", 389010000.into()),
+                        ("min", 2.into()),
+                        ("max", 5.into()),
+                        ("areas", "bag".into()),
+                    ],
+                ),
+                op(
+                    "quest",
+                    [("quest", 7.into()), ("status", vec!["none", "available"].into())]
+                ),
+                op("always", []),
+                op("never", []),
+                op(
+                    "rule",
+                    [("name", COUPON_RULE.into()), ("args", Value::Array(vec![]))]
+                ),
+            ]
+        );
+        assert_eq!(
+            set.events[0].actions,
+            [
+                op(
+                    "take_money",
+                    [("amount", 500.into()), ("on_fail", "continue".into())]
+                ),
+                op("give_experience", [("amount", 1000.into())]),
+                op(
+                    "name_change",
+                    [("kind", "character".into()), ("item", RENAME_SCROLL.into())]
+                ),
+                op(
+                    "open",
+                    [("window", "menu".into()), ("arg", KO_CHANGE_MENU.into())]
+                ),
+            ]
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("EXP_CHANGE".to_owned(), 1), ("STATE_CHANGE".to_owned(), 1)])
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("STATE_CHANGE 8 is covered by quest 50's state"))
+        );
+        // Event 32: CHECK_EMPTY_SLOT accepts early, so the two conditions after it are dropped.
+        assert_eq!(set.events[1].conditions.len(), 2);
+        assert!(warnings.iter().any(|w| {
+            w.contains("event 32: MAP-552 (Q-2074): 2 condition(s) after CHECK_EMPTY_SLOT dropped")
+        }));
+        assert_eq!(
+            set.events[1].conditions[1],
+            op("free_places", [("max", 3.into())])
+        );
+        assert!(verbs.never_conditions.is_empty());
+    }
+
+    /// MAP-552 "The script rules" (Q-2074, Q-2075): `ko_script.luau` holds only the rules named, and each runs in the
+    /// script host with the signature the server gives an event rule: the stat and skill totals within [lo, hi], the
+    /// clan chief by duty, a base class's novice promotion, and the dice as `session.ko.dice` from 1 to n.
+    #[test]
+    fn q_2074_the_script_rules_run_in_the_script_host() {
+        use cs_script::{
+            DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
+        };
+        assert!(script_rules(&[]).unwrap().is_none());
+        let only = script_rules(&[CLAN_CHIEF_RULE]).unwrap().unwrap();
+        let only = String::from_utf8(only.bytes).unwrap();
+        assert!(only.contains(CLAN_CHIEF_RULE) && !only.contains(ROLL_DICE_RULE) && !only.contains("novice"));
+
+        let names = [
+            ROLL_DICE_RULE,
+            STAT_TOTAL_RULE,
+            SKILL_TOTAL_RULE,
+            PROMOTE_NOVICE_RULE,
+            CLAN_CHIEF_RULE,
+        ];
+        let asset = script_rules(&names).unwrap().unwrap();
+        assert_eq!(asset.id.as_str(), "profile/rules/ko_script.luau");
+        assert_eq!(asset.role, Role::Server);
+        let source = String::from_utf8(asset.bytes).unwrap();
+        let scalar = T::OneOf(vec![T::Bool, T::int(), T::real(), T::String { max_len: 128 }]);
+        let actions = T::list_max(T::map(scalar, 32), 64);
+        let signatures = names
+            .iter()
+            .map(|&name| {
+                let (output, fallback) = if [ROLL_DICE_RULE, PROMOTE_NOVICE_RULE].contains(&name) {
+                    (actions.clone(), V::List(Vec::new()))
+                } else {
+                    (T::Bool, V::Bool(false))
+                };
+                RuleSignature::new(
+                    name,
+                    &[
+                        ("character", T::OpenView(Vec::new())),
+                        ("npc", T::Optional(Box::new(T::OpenView(Vec::new())))),
+                        ("args", T::list_max(T::int(), 8)),
+                        ("answer", T::String { max_len: 64 }),
+                        ("rng", T::Rng),
+                    ],
+                    output,
+                    DefaultRule::constant(fallback),
+                )
+            })
+            .collect();
+        let mut host = ScriptHost::load(
+            &[("profile/rules/ko_script.luau", source.as_str())],
+            signatures,
+            HostOptions::default(),
+        )
+        .unwrap();
+        let view = |fields: Vec<(&str, V)>| {
+            V::View(View::new(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect::<BTreeMap<_, _>>(),
+            ))
+        };
+        let character = |class: i64, clan: V| {
+            view(vec![
+                ("class", V::Int(class)),
+                (
+                    "base_stats",
+                    view(vec![
+                        ("str", V::Int(60)),
+                        ("sta", V::Int(50)),
+                        ("dex", V::Int(40)),
+                        ("int", V::Int(30)),
+                        ("cha", V::Int(20)),
+                        ("free_stat_points", V::Int(10)),
+                        ("free_skill_points", V::Int(4)),
+                    ]),
+                ),
+                ("skill_pages", V::map([("5", V::Int(3)), ("8", V::Int(2))])),
+                ("clan", clan),
+            ])
+        };
+        let mut call = |name: &str, character: V, args: Vec<i64>| {
+            let result = host
+                .call(
+                    name,
+                    &[
+                        character,
+                        V::Nil,
+                        V::List(args.into_iter().map(V::Int).collect()),
+                        V::str(""),
+                        V::Rng(Rng::seeded(7)),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(host.consecutive_failures(name), 0, "{name}");
+            result
+        };
+        let chief = view(vec![("duty", V::Int(i64::from(CHIEF_DUTY)))]);
+        let member = view(vec![("duty", V::Int(4))]);
+        // 60 + 50 + 40 + 30 + 20 + 10 = 210; 3 + 2 + 4 = 9.
+        assert_eq!(
+            call(STAT_TOTAL_RULE, character(101, V::Nil), vec![210, 210]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(STAT_TOTAL_RULE, character(101, V::Nil), vec![211, 300]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(SKILL_TOTAL_RULE, character(101, V::Nil), vec![0, 9]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(SKILL_TOTAL_RULE, character(101, V::Nil), vec![0, 8]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_CHIEF_RULE, character(101, chief), vec![]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(CLAN_CHIEF_RULE, character(101, member), vec![]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_CHIEF_RULE, character(101, V::Nil), vec![]),
+            V::Bool(false)
+        );
+        let change = |to: i64| V::List(vec![V::map([("op", V::str("class_change")), ("to", V::Int(to))])]);
+        assert_eq!(
+            call(PROMOTE_NOVICE_RULE, character(203, V::Nil), vec![]),
+            change(209)
+        );
+        assert_eq!(
+            call(PROMOTE_NOVICE_RULE, character(105, V::Nil), vec![]),
+            V::List(Vec::new())
+        );
+        let V::List(dice) = call(ROLL_DICE_RULE, character(101, V::Nil), vec![6]) else {
+            panic!("a list")
+        };
+        let V::Map(roll) = &dice[0] else {
+            panic!("an action")
+        };
+        assert_eq!(roll["op"], V::str("set_var"));
+        assert_eq!(roll["name"], V::str("session.ko.dice"));
+        assert!(matches!(roll["value"], V::Int(1..=6)));
+    }
+
+    /// MAP-552 (Q-2074): the rows naming the script rules, written and validated by the pinned format.
+    #[test]
+    fn q_2074_rows_naming_the_script_rules() {
+        let script =
+            b"EVENT 38\nA CHECK_NO_CHIEF\nA CHECK_STAT_TOTAL 100 200\nE ROLL_DICE 6\nE ROLL_DICE 0\n\
+                       E PROMOTE_USER_NOVICE\nEND\nEVENT 39\nA CHECK_CHIEF\nA CHECK_SKILL_TOTAL 1 2\nEND\n";
+        let (events, _, _, verbs) = convert_older(script, false);
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let rule = |name: &str, args: Vec<i32>| op("rule", [("name", name.into()), ("args", args.into())]);
+        let mut no_chief = rule(CLAN_CHIEF_RULE, vec![]);
+        no_chief.insert("not".into(), true.into());
+        assert_eq!(
+            set.events[0].conditions,
+            [no_chief, rule(STAT_TOTAL_RULE, vec![100, 200])]
+        );
+        assert_eq!(
+            set.events[0].actions,
+            [rule(ROLL_DICE_RULE, vec![6]), rule(PROMOTE_NOVICE_RULE, vec![])]
+        );
+        assert_eq!(
+            set.events[1].conditions,
+            [rule(CLAN_CHIEF_RULE, vec![]), rule(SKILL_TOTAL_RULE, vec![1, 2])]
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ROLL_DICE".to_owned(), 1)])
+        );
+        assert!(verbs.never_conditions.is_empty());
+    }
+
+    /// MAP-552 "The coupon rule" (Q-2068): the chunk loads in the script host with the signature the server gives an
+    /// event condition rule, and is true for an answer whose first 20 bytes are not exactly a listed serial.
+    #[test]
+    fn q_2068_the_coupon_rule_lists_serials_and_cuts_answers_to_20_bytes() {
+        use cs_script::{
+            DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T,
+        };
+        let host = |serials: &[&str]| {
+            let asset = coupon_rule(&serials.iter().map(|&serial| serial.to_owned()).collect()).unwrap();
+            assert_eq!(asset.id.as_str(), "profile/rules/ko_coupon.luau");
+            assert_eq!(asset.role, Role::Server);
+            let source = String::from_utf8(asset.bytes).unwrap();
+            let signature = RuleSignature::new(
+                COUPON_RULE,
+                &[
+                    ("character", T::OpenView(Vec::new())),
+                    ("npc", T::Optional(Box::new(T::OpenView(Vec::new())))),
+                    ("args", T::list_max(T::int(), 8)),
+                    ("answer", T::String { max_len: 64 }),
+                    ("rng", T::Rng),
+                ],
+                T::Bool,
+                DefaultRule::constant(V::Bool(false)),
+            );
+            ScriptHost::load(
+                &[("profile/rules/ko_coupon.luau", source.as_str())],
+                vec![signature],
+                HostOptions::default(),
+            )
+            .unwrap()
+        };
+        let unlisted = |host: &mut ScriptHost, answer: &str| {
+            let character = V::View(cs_script::View::new(
+                std::collections::BTreeMap::<String, V>::new(),
+            ));
+            let result = host
+                .call(
+                    COUPON_RULE,
+                    &[
+                        character,
+                        V::Nil,
+                        V::List(Vec::new()),
+                        V::str(answer),
+                        V::Rng(Rng::seeded(1)),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(host.consecutive_failures(COUPON_RULE), 0, "{answer:?}");
+            result == V::Bool(true)
+        };
+
+        let mut listed = host(&["ABCD1234", "Q-7 \"x\"\\", "TWENTYBYTESEXACTLY20"]);
+        assert!(!unlisted(&mut listed, "ABCD1234"));
+        assert!(!unlisted(&mut listed, "Q-7 \"x\"\\"));
+        assert!(unlisted(&mut listed, "abcd1234"));
+        assert!(unlisted(&mut listed, "ABCD123"));
+        assert!(unlisted(&mut listed, ""));
+        // Only the first 20 bytes of the answer count.
+        assert!(!unlisted(&mut listed, "TWENTYBYTESEXACTLY20 and more"));
+        assert!(unlisted(&mut listed, "ABCD1234 and more"));
+
+        let mut empty = host(&[]);
+        assert!(unlisted(&mut empty, "ABCD1234"));
+        assert!(unlisted(&mut empty, ""));
+    }
+
+    /// Converts `input` as a 1.298 script (`older_talk`), under an event format that takes `pages` or not.
+    fn convert_older(
+        input: &[u8],
+        pages: bool,
+    ) -> (Vec<Event>, BTreeMap<String, String>, Vec<String>, VerbCounts) {
+        let script = Evt::from_slice(input).unwrap();
+        let mut dialogue = Dialogue {
+            older_talk: true,
+            pages,
+            ..Dialogue::default()
+        };
+        for id in [10, 11, 12, 7] {
+            dialogue.strings.insert(format!("ko.quest_talk.{id}"), "t".into());
+        }
+        dialogue.strings.insert("ko.quest_menu.8".into(), "m".into());
+        let mut strings = BTreeMap::new();
+        let mut warnings = Vec::new();
+        let mut verbs = VerbCounts::default();
+        let events = convert(
+            &script,
+            Path::new("21.evt"),
+            &dialogue,
+            &mut strings,
+            &mut verbs,
+            |warning| warnings.push(warning),
+        );
+        (events, strings, warnings, verbs)
+    }
+
+    const SAY_SCRIPT: &[u8] = b"EVENT 100
+E SAY 101 102 10 -1 11 -1 -1 -1 -1 12
+END
+EVENT 101
+E SAY -1 102 10 -1 -1 -1 -1 -1 -1 -1
+E SAY -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+E SELECT_MSG 1102 7 8 102 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
+END
+EVENT 102
+";
+
+    /// MAP-552 (Q-2070): a 1.298 `SAY u o t1 … t8` is a talk `menu` of t1 with the later texts as `pages`, OK to o
+    /// and Back to u (a value naming no event of the file only closes), and the converter's labels; one without text
+    /// is dropped. `SELECT_MSG`'s first field is ignored: the style is `menu`, unreported.
+    #[test]
+    fn map_552_the_1298_say_is_a_paged_talk_and_select_msg_ignores_its_first_field_q_2070() {
+        let (events, strings, warnings, verbs) = convert_older(SAY_SCRIPT, true);
+        // The pinned format takes `pages` (Q-2070), so the set is written and validated.
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let expected: Fields = toml::from_str(
+            "op = 'menu'\nstyle = 'talk'\ntext = 'ko.quest_talk.10'\npages = ['ko.quest_talk.11', 'ko.quest_talk.12']\n\
+             choices = [{label = 'ko.say.ok', event = 102}, {label = 'ko.say.upper', event = 101}]\n",
+        )
+        .unwrap();
+        assert_eq!(set.events[0].actions, [expected]);
+        let one_page: Fields = toml::from_str(
+            "op = 'menu'\nstyle = 'talk'\ntext = 'ko.quest_talk.10'\n\
+             choices = [{label = 'ko.say.ok', event = 102}, {label = 'ko.say.upper'}]\n",
+        )
+        .unwrap();
+        assert_eq!(set.events[1].actions[0], one_page);
+        assert_eq!(set.events[1].actions.len(), 2);
+        assert_eq!(set.events[1].actions[1]["op"].as_str(), Some("menu"));
+        assert_eq!(set.events[1].actions[1]["style"].as_str(), Some("menu"));
+        assert_eq!(strings["ko.say.ok"], "OK");
+        assert_eq!(strings["ko.say.upper"], "Back");
+        assert_eq!(strings.len(), 2, "{strings:?}");
+        assert_eq!(verbs.dropped_actions, BTreeMap::from([("SAY".to_owned(), 1)]));
+        assert_eq!(warnings, ["21.evt:6: event 101: SAY without text dropped"]);
+    }
+
+    /// MAP-552 (Q-2070): the pinned event format takes `pages`. Under one without them, a one-page `SAY` converts and
+    /// a paged one is dropped, counted and reported as waiting; a 1534 script's `SAY` stays dropped.
+    #[test]
+    fn map_552_a_paged_say_waits_for_an_event_format_with_pages_q_2070() {
+        assert!(format_takes_pages());
+        assert!(!cs_formats::events::validate(talk_probe("no_such_field = 1, ").as_bytes()).is_ok());
+
+        let (events, _, warnings, verbs) = convert_older(SAY_SCRIPT, false);
+        assert!(events[0].actions.is_empty());
+        assert_eq!(events[1].actions[0]["text"].as_str(), Some("ko.quest_talk.10"));
+        assert_eq!(verbs.dropped_actions, BTreeMap::from([("SAY".to_owned(), 2)]));
+        assert_eq!(
+            warnings[0],
+            "21.evt:2: event 100: SAY of 3 pages waits for an event format with menu pages (Q-2070); dropped"
+        );
+
+        let script = Evt::from_slice(SAY_SCRIPT).unwrap();
+        let mut verbs = VerbCounts::default();
+        let events = convert(
+            &script,
+            Path::new("21.evt"),
+            &Dialogue::default(),
+            &mut BTreeMap::new(),
+            &mut verbs,
+            |_| {},
+        );
+        assert!(events[0].actions.is_empty());
+        assert_eq!(verbs.dropped_actions["SAY"], 3);
     }
 }

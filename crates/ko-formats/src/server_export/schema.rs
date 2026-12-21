@@ -450,6 +450,32 @@ const MAGIC_TYPE8: &[Column] = columns![
 // SVD-103 reads the key and level bounds from the challenge schedule.
 const COUPON_SERIAL_LIST: &[Column] = columns![strSerialNum: Text];
 
+// MAP-552's exchange events (Q-2074).
+const ITEM_EXCHANGE: &[Column] = columns![
+    nIndex: Int32,
+    bRandomFlag: Uint8,
+    nOriginItemNum1: Int32,
+    nOriginItemCount1: Int16,
+    nOriginItemNum2: Int32,
+    nOriginItemCount2: Int16,
+    nOriginItemNum3: Int32,
+    nOriginItemCount3: Int16,
+    nOriginItemNum4: Int32,
+    nOriginItemCount4: Int16,
+    nOriginItemNum5: Int32,
+    nOriginItemCount5: Int16,
+    nExchangeItemNum1: Int32,
+    nExchangeItemCount1: Int16,
+    nExchangeItemNum2: Int32,
+    nExchangeItemCount2: Int16,
+    nExchangeItemNum3: Int32,
+    nExchangeItemCount3: Int16,
+    nExchangeItemNum4: Int32,
+    nExchangeItemCount4: Int16,
+    nExchangeItemNum5: Int32,
+    nExchangeItemCount5: Int16,
+];
+
 const MONSTER_CHALLENGE: &[Column] = columns![
     sIndex: Int16,
     bLevelMin: Uint8,
@@ -653,6 +679,12 @@ pub(super) static TABLES: &[Schema] = &[
         required: false,
         key: &[],
         columns: COUPON_SERIAL_LIST,
+    },
+    Schema {
+        name: "ITEM_EXCHANGE",
+        required: false,
+        key: &["nIndex"],
+        columns: ITEM_EXCHANGE,
     },
     Schema {
         name: "MONSTER_CHALLENGE",

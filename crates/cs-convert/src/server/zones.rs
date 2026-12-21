@@ -3,7 +3,7 @@
 //! Implements MAP-144, MAP-255, MAP-256, MAP-257, MAP-264, MAP-266, MAP-312, MAP-313, MAP-317,
 //! SVD-116, SVD-121, SVD-122, ZON-022, ZON-044, and ZON-100 to ZON-104.
 
-mod ground;
+pub(super) mod ground;
 mod tiles;
 pub(super) mod toml_doc;
 pub mod verify;
@@ -591,6 +591,8 @@ pub(crate) fn convert(
         }
     }
 
+    let mut verbs_by_script = BTreeMap::new();
+    let mut unplaced_sets = Vec::new();
     // SVD-116 and MAP-552: rejected scripts still emit an empty set.
     for (rel_path, path, zone_no, quests) in scripts {
         let converted = match read_bounded(&path, MAX_EVT_BYTES).and_then(|bytes| {
@@ -612,11 +614,7 @@ pub(crate) fn convert(
                             reason,
                         });
                     });
-                if !verbs.is_empty() {
-                    report
-                        .unmapped_verbs
-                        .insert(ko_formats::paths::slash(rel_path), verbs);
-                }
+                verbs_by_script.insert(rel_path, verbs);
                 converted
             }
             Err(reason) => {
@@ -635,7 +633,8 @@ pub(crate) fn convert(
             if converted.iter().any(|event| event.id == 1100) {
                 report.event_roots.insert(zone, vec![1100]);
             }
-            assets_by_id.insert(id.clone(), events::asset(&id, converted)?);
+            // Written once `ZONE_CHANGE` is placed, below (Q-2074).
+            unplaced_sets.push((zone, rel_path, id.clone(), converted));
             zone_event_sets.insert(zone, id);
         }
     }
@@ -747,6 +746,35 @@ pub(crate) fn convert(
             continue;
         }
         grounds.insert(cs_zone, ZoneGround::new(client.zone, client.terrain)?);
+    }
+
+    // MAP-552 (Q-2074): each set's `ZONE_CHANGE` lands as MAP-144's tile events do.
+    for (zone, rel_path, id, mut converted) in unplaced_sets {
+        let verbs = verbs_by_script.entry(rel_path).or_default();
+        let land = |stock, x, z| match zones.resolve_destination(stock, frontier_zone) {
+            Some(to_zone) => events::Landing::Zone(
+                to_zone,
+                grounds
+                    .get(&to_zone)
+                    .and_then(|ground| ground.ground_height(x, z)),
+            ),
+            None => events::Landing::Unconverted,
+        };
+        for reason in events::place_zone_changes(&mut converted, land, verbs) {
+            report.warnings.push(ZoneWarning {
+                cs_zone: zones.resolve_converted(zone),
+                file: ko_formats::paths::slash(rel_path),
+                reason,
+            });
+        }
+        assets_by_id.insert(id.clone(), events::asset(&id, converted)?);
+    }
+    for (rel_path, verbs) in verbs_by_script {
+        if !verbs.is_empty() {
+            report
+                .unmapped_verbs
+                .insert(ko_formats::paths::slash(rel_path), verbs);
+        }
     }
 
     let mut double_point_tiles = Vec::new();
