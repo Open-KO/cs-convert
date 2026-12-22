@@ -147,6 +147,30 @@ pub(super) fn write(
     if info_follow_left_declared()? {
         add_info_follow_left(&mut hud);
     }
+    // MAP-156 (Q-2172): the generated buff bar's icons blink as the v1068 client's, shown and hidden in alternate
+    // half periods (HUD-044), where the pinned engine takes `hud.buffs.blink_shape`.
+    if package
+        .asset(&crate::layout::GENERATED_BUFF_BAR.parse()?)
+        .is_some()
+    {
+        if cs_profile::engine::profile_schema()?
+            .entry("hud.buffs.blink_shape")
+            .is_some()
+        {
+            hud["buffs"]
+                .as_table_mut()
+                .expect("static buffs group")
+                .insert("blink_shape".into(), "square".into());
+        } else {
+            issue(
+                report,
+                crate::layout::GENERATED_BUFF_BAR,
+                WarningClass::Absent,
+                "MAP-156: the pinned engine has no hud.buffs.blink_shape; the buffs blink as 1534's (Q-2172)"
+                    .to_owned(),
+            );
+        }
+    }
     let marker = "misc/co_targetsymbol.shape.glb";
     if let Some(asset) = package.asset(&marker.parse()?) {
         check_marker_ring(&asset.bytes, marker, report)?;
@@ -457,6 +481,19 @@ fn check_marker_ring(shape: &[u8], file: &str, report: &mut Report) -> FormatRes
 pub(super) fn write_hud_strings(texts: Option<&TextTable>, strings: &mut Strings, report: &mut Report) {
     for (key, id, names) in HUD_TEXTS {
         let Some(row) = texts.and_then(|table| table.rows.iter().find(|row| row.id == id)) else {
+            // MAP-156 (Q-2172): without 1534's buff tooltip texts, a buff's tooltip is its skill's name alone.
+            if matches!(key, "hud.buffs.minutes" | "hud.buffs.seconds") {
+                strings.insert(key.into(), "{name}".into());
+                issue(
+                    report,
+                    "data/texts_us.tbl",
+                    WarningClass::Absent,
+                    format!(
+                        "MAP-156: text {id} for {key} is absent; the tooltip is the skill's name (Q-2172)"
+                    ),
+                );
+                continue;
+            }
             strings.insert(key.into(), String::new());
             issue(
                 report,
@@ -901,6 +938,15 @@ mod tests {
         // MAP-499A: an absent row is written empty and reported.
         assert_eq!(strings["hud.death.killed_by"], "");
         assert!(report.warnings.iter().any(|w| w.reason.contains("text 3029")));
+        // MAP-156 (Q-2172): without 1534's buff tooltip texts, the tooltip is the skill's name, reported.
+        for (key, id) in [("hud.buffs.minutes", 4556), ("hud.buffs.seconds", 4590)] {
+            assert_eq!(strings[key], "{name}");
+            assert!(
+                report.warnings.iter().any(
+                    |w| w.reason.contains(&format!("text {id} for {key}")) && w.reason.contains("Q-2172")
+                )
+            );
+        }
         for (key, text) in [
             ("hud.vitals.value", "{cur}/{max}"),
             ("hud.exp.value", "{percent:float:2}%"),

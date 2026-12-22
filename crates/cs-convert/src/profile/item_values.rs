@@ -90,7 +90,10 @@ fn worn_counts_declared() -> FormatResult<bool> {
 /// message-box layout (MAP `ko_seal` row).
 const SEAL_CONFIRM: (&str, i64) = ("window", 2);
 
-/// `services` with the seal service's own confirm box (Q-2021).
+/// IWN-088 (Q-2167): the stock upgrade window's confirm box is centred on the window (MAP `ko_upgrade` row).
+const UPGRADE_CONFIRM: &str = "window";
+
+/// `services` with the seal service's own confirm box (Q-2021) and the upgrade's box on its window (Q-2167).
 fn with_seal_confirm(services: &Value) -> FormatResult<Value> {
     let mut services = services.clone();
     let seal = services
@@ -99,6 +102,11 @@ fn with_seal_confirm(services: &Value) -> FormatResult<Value> {
         .ok_or("iwn.services has no ko_seal")?;
     seal.insert("confirm_at".into(), SEAL_CONFIRM.0.into());
     seal.insert("confirm_layout_nation".into(), SEAL_CONFIRM.1.into());
+    let upgrade = services
+        .get_mut("ko_upgrade")
+        .and_then(Value::as_table_mut)
+        .ok_or("iwn.services has no ko_upgrade")?;
+    upgrade.insert("confirm_at".into(), UPGRADE_CONFIRM.into());
     Ok(services)
 }
 
@@ -1314,8 +1322,14 @@ mod tests {
         seal.remove("confirm_at");
         seal.remove("confirm_layout_nation");
         assert_eq!(Value::Table(seal), services["ko_seal"]);
+        // Q-2167: the upgrade's box is on its window, from the window's own nation.
+        assert_eq!(with["ko_upgrade"]["confirm_at"].as_str(), Some("window"));
+        assert!(with["ko_upgrade"].get("confirm_layout_nation").is_none());
+        let mut upgrade = with["ko_upgrade"].as_table().unwrap().clone();
+        upgrade.remove("confirm_at");
+        assert_eq!(Value::Table(upgrade), services["ko_upgrade"]);
         for (key, service) in with.as_table().unwrap() {
-            if key != "ko_seal" {
+            if key != "ko_seal" && key != "ko_upgrade" {
                 assert_eq!(service, &services[key.as_str()], "{key}");
             }
         }

@@ -4,7 +4,7 @@ mod program;
 mod zone_fixture;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -3998,4 +3998,189 @@ fn t_conv_09_a_studio_recipe_builds_what_convert_writes() {
     check(output, 1);
     assert!(failed.join("ko1534.base").is_dir() && failed.join("report.json").is_file());
     assert!(!failed.join("store").exists());
+}
+
+/// CONV-080 (Q-2166): `import` writes into `convert/` exactly what `convert` writes, and into `store/` what the
+/// engine's packing library (`cs-pack build`, then `cs-pack release --number 1`) makes of that package with the same
+/// realm, channel and release time. A `convert` option may come anywhere on the command line. Without `--created`,
+/// the release time comes from the sources, so a second run on unchanged input writes the same store.
+#[test]
+fn conv_080_import_is_convert_then_pack() {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let csv = root.path().join("server-csv");
+    client(&client_root);
+    export(&csv, true, false, false, false, C5_EXPORT);
+    let separate = root.path().join("separate");
+    check(
+        convert(&client_root, Some(&csv), &separate, &["--ko-neutral-town"]),
+        0,
+    );
+
+    let imported = root.path().join("imported");
+    let created = "2026-01-02T03:04:05Z";
+    let output = Command::new(CONVERT)
+        .args(["import", "--client"])
+        .arg(&client_root)
+        .arg("--ko-neutral-town")
+        .arg("--server")
+        .arg(&csv)
+        .args(["--created", created, "--out"])
+        .arg(&imported)
+        .env_remove("SOURCE_DATE_EPOCH")
+        .output()
+        .unwrap();
+    check(output, 0);
+    let mut expected = output_files(&separate);
+    let mut actual = output_files(&imported.join("convert"));
+    for files in [&mut expected, &mut actual] {
+        files.remove(Path::new("report.json"));
+    }
+    assert_eq!(
+        actual.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &actual {
+        assert!(*bytes == expected[name], "{}", name.display());
+    }
+
+    let reference = root.path().join("reference-store");
+    let built = cs_pack::build_package(&cs_pack::BuildOptions::new(
+        separate.join("ko1534.base"),
+        &reference,
+    ))
+    .unwrap();
+    cs_pack::compose_release(&cs_pack::ReleaseOptions::new(
+        &reference,
+        "ko1534".parse().unwrap(),
+        "live".parse().unwrap(),
+        1.try_into().unwrap(),
+        cs_pack::time::OffsetDateTime::parse(
+            created,
+            &cs_pack::time::format_description::well_known::Rfc3339,
+        )
+        .unwrap(),
+        vec![built.package],
+    ))
+    .unwrap();
+    let store = output_files(&imported.join("store"));
+    let reference = output_files(&reference);
+    assert!(reference.contains_key(Path::new("channels/live.release")));
+    assert_eq!(
+        store.keys().collect::<Vec<_>>(),
+        reference.keys().collect::<Vec<_>>()
+    );
+    for (name, bytes) in &store {
+        assert!(*bytes == reference[name], "store/{}", name.display());
+    }
+    let log = fs::read_to_string(imported.join("import.log")).unwrap();
+    assert!(
+        log.contains("created 2026-01-02T03:04:05Z") && log.lines().last() == Some("exit 0"),
+        "{log}"
+    );
+
+    // CONV-081: the inventory lists both sources, every file with one status, the converted files `converted`.
+    let inventory: Value =
+        serde_json::from_slice(&fs::read(imported.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["format"], 1);
+    let ids: Vec<_> = inventory["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| {
+            (
+                source["id"].as_str().unwrap(),
+                source["role"].as_str().unwrap(),
+                source["form"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [("client-1", "client", None), ("server-1", "server", Some("csv"))]
+    );
+    let files = inventory["files"].as_array().unwrap();
+    let statuses: BTreeSet<_> = files
+        .iter()
+        .map(|file| file["status"].as_str().unwrap())
+        .collect();
+    assert!(
+        statuses.is_subset(&BTreeSet::from(["converted", "unused"])),
+        "{statuses:?}"
+    );
+    for source in ["client-1", "server-1"] {
+        assert!(
+            files
+                .iter()
+                .any(|file| file["source"] == source && file["status"] == "converted"),
+            "{source}"
+        );
+    }
+    let order: Vec<_> = files
+        .iter()
+        .map(|file| (file["source"].as_str().unwrap(), file["path"].as_str().unwrap()))
+        .collect();
+    assert!(order.is_sorted(), "{order:?}");
+
+    // Without --created: two runs on unchanged input write the same store.
+    let stores: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|name| {
+            let out = root.path().join(name);
+            let output = Command::new(CONVERT)
+                .args(["import", "--client"])
+                .arg(&client_root)
+                .arg("--server")
+                .arg(&csv)
+                .arg("--out")
+                .arg(&out)
+                .env_remove("SOURCE_DATE_EPOCH")
+                .output()
+                .unwrap();
+            check(output, 0);
+            (
+                output_files(&out.join("store")),
+                fs::read(out.join("inventory.json")).unwrap(),
+            )
+        })
+        .collect();
+    assert!(stores[0] == stores[1]);
+
+    // A second client is inventoried, not converted; a file of no kind read in it is unknown, so the run exits 1.
+    let second = root.path().join("client-two");
+    client(&second);
+    write(&second.join("notes.xyz"), b"not a client format");
+    let out = root.path().join("two-clients");
+    let output = Command::new(CONVERT)
+        .args(["import", "--client"])
+        .arg(&client_root)
+        .arg("--client")
+        .arg(&second)
+        .args(["--created", created, "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    check(output, 1);
+    let inventory: Value = serde_json::from_slice(&fs::read(out.join("inventory.json")).unwrap()).unwrap();
+    let two: Vec<_> = inventory["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| file["source"] == "client-2")
+        .map(|file| (file["path"].as_str().unwrap(), file["status"].as_str().unwrap()))
+        .collect();
+    assert!(two.contains(&("notes.xyz", "unknown")), "{two:?}");
+    assert!(
+        two.iter()
+            .all(|(path, status)| *path == "notes.xyz" || *status == "unused"),
+        "{two:?}"
+    );
+
+    // Refused as convert refuses: no client.
+    let output = Command::new(CONVERT)
+        .args(["import", "--out"])
+        .arg(root.path().join("refused"))
+        .output()
+        .unwrap();
+    check(output, 2);
 }

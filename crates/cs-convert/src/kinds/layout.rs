@@ -809,20 +809,36 @@ impl Format for UiTableFormat {
         data: &Self::Data,
         context: &ConversionContext<'_>,
     ) -> FormatResult<Converted> {
-        let (bytes, substituted_report_check) = window_registry(data, context)?;
-        Ok(Converted {
-            assets: vec![Asset {
-                id: layout::registry::ASSET_ID.parse()?,
-                kind: AssetKind::Profile,
+        let (bytes, substituted_report_check, generated_buff_bar) = window_registry(data, context)?;
+        let mut assets = vec![Asset {
+            id: layout::registry::ASSET_ID.parse()?,
+            kind: AssetKind::Profile,
+            role: Role::Client,
+            bytes,
+        }];
+        if generated_buff_bar {
+            assets.push(Asset {
+                id: windows::GENERATED_BUFF_BAR.parse()?,
+                kind: AssetKind::Layout,
                 role: Role::Client,
-                bytes,
-            }],
+                bytes: windows::GENERATED_BUFF_BAR_LAYOUT.as_bytes().to_vec(),
+            });
+        }
+        Ok(Converted {
+            assets,
             deviations: substituted_report_check
                 .then(|| DeviationNote {
                     requirement: "MAP-672".into(),
                     reason: "report_check uses ui_us/co_check_us.uif for missing ui_us/co_check.uif".into(),
                 })
                 .into_iter()
+                .chain(generated_buff_bar.then(|| DeviationNote {
+                    requirement: "MAP-156".into(),
+                    reason: format!(
+                        "the client has no co_buffer: buff_bar takes the generated {} (an empty img_bar, Q-2172)",
+                        windows::GENERATED_BUFF_BAR
+                    ),
+                }))
                 .collect(),
         })
     }
@@ -834,6 +850,7 @@ impl Format for UiTableFormat {
 
 #[path = "layout/windows.rs"]
 mod windows;
+pub(crate) use windows::GENERATED_BUFF_BAR;
 
 /// CONV-056: the layouts the UI table names for the HUD's windows (the engine's HUD roles), for a preview of the HUD.
 pub(crate) fn hud_layouts(index: &ClientIndex) -> FormatResult<Vec<String>> {

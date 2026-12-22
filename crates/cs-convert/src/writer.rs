@@ -17,7 +17,7 @@ use crate::{
 
 pub(crate) const PACKAGE_NAME: &str = "ko1534.base";
 const DESCRIPTOR: &str = "package.toml";
-const REPORT: &str = "report.json";
+pub(crate) const REPORT: &str = "report.json";
 
 #[derive(Default)]
 pub(crate) struct Package {

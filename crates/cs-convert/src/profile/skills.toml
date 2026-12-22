@@ -183,7 +183,6 @@ other = { string = "ko.text.4002", colour = 0xffff3b3b }
 state = { string = "ko.text.4002", colour = 0xffff3b3b }
 stunned = { string = "ko.text.4002", colour = 0xffff3b3b }
 silenced = { string = "ko.text.4002", colour = 0xffff3b3b }
-using = { string = "ko.text.4402", colour = 0xffffff00 }
 
 [skills.points]
 none = "ko.text.4102"

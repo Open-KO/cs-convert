@@ -33,13 +33,22 @@ struct Slide {
     speed_out: Option<u32>,
 }
 
+/// MAP-156 (Q-2172): the buff bar's generated layout, for a client without `co_buffer`: an empty, transparent
+/// `img_bar` the size of 1534's.
+pub(crate) const GENERATED_BUFF_BAR: &str = "ui/ko_buff_bar.cslayout";
+pub(super) const GENERATED_BUFF_BAR_LAYOUT: &str = "format = 1\ndesign_size = [1024, 768]\n\n[root]\nkind = \"window\"\n\
+    id = \"buff_bar\"\nrect = [0, 0, 15, 32]\n\n[[root.children]]\nkind = \"image\"\nid = \"img_bar\"\nrect = [0, 0, 15, 32]\n";
+
+/// The window registry's bytes, whether MAP-672's report check substitute was taken and whether the buff bar takes
+/// its generated layout (Q-2172).
 pub(super) fn window_registry(
     table: &UiTable,
     context: &ConversionContext<'_>,
-) -> FormatResult<(Vec<u8>, bool)> {
+) -> FormatResult<(Vec<u8>, bool, bool)> {
     let mut windows = BTreeMap::new();
     let mut names = BTreeMap::new();
     let mut substituted_report_check = false;
+    let mut generated_buff_bar = false;
     let reserved: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
     for column in (2..=COLUMN_COUNT).filter(|&column| !unregistered(column)) {
         let name = window_name(column).map_or_else(
@@ -93,6 +102,21 @@ pub(super) fn window_registry(
                 window.layout = Some(Value::String(fallback.to_string()));
                 substituted_report_check = true;
             }
+        }
+        // MAP-156 (Q-2172): a client without `co_buffer` (1.298 and older) draws its buffs straight onto the screen;
+        // the bar takes a generated layout so the buff list, tooltips, blinking and cancel work as on 1534.
+        if name == "buff_bar"
+            && window.layout.is_none()
+            && matches!(
+                context.index.version(),
+                crate::version::ClientVersion::Ko1298
+                    | crate::version::ClientVersion::Ko1264
+                    | crate::version::ClientVersion::Ko1268
+                    | crate::version::ClientVersion::Ko1097
+            )
+        {
+            window.layout = Some(Value::String(GENERATED_BUFF_BAR.into()));
+            generated_buff_bar = true;
         }
         keep_layout_x(&mut window, context)?;
         if name == "world_map" {
@@ -152,7 +176,11 @@ pub(super) fn window_registry(
     if let Some(confirm) = windows.get("nation_confirm").cloned() {
         windows.insert("confirm_box".into(), confirm);
     }
-    Ok((toml::to_string(&windows)?.into_bytes(), substituted_report_check))
+    Ok((
+        toml::to_string(&windows)?.into_bytes(),
+        substituted_report_check,
+        generated_buff_bar,
+    ))
 }
 
 /// The UI table column of MAP-797's 1.298 quest page (`ka_page_quest`, 51g §2.4).
@@ -730,7 +758,6 @@ fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
             vec![NeverFocus],
             None,
         ),
-        "familiar_service" => (centre(), vec![HidesOthers, HideOnMove], None),
         // MAP-741 (51u §4.1; 51f §1.5 sliding panels; Q-1571): the frame is anchored top-right at y 10 and slides in
         // from the right edge.
         "familiar" => (right(), vec![], slide("right", 5000, None)),
@@ -755,7 +782,8 @@ fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
         "durability" => (anchor("bottom-right", [0, -220], None), vec![], None),
         "inventory" | "skills" => (right(), vec![DockRight], slide("right", 5000, None)),
         "trade" | "storage" | "shop" => (right(), vec![DockRight, HideOnMove], None),
-        "item_upgrade" | "item_compound" | "item_seal" => {
+        // Q-2169: the familiar service is docked right, as the upgrade window and the stock frame.
+        "item_upgrade" | "item_compound" | "item_seal" | "familiar_service" => {
             (right(), vec![DockRight, HidesOthers, HideOnMove], None)
         }
         // 51m §7.6 (Q-1952): the piece exchange window is centred on both axes, at start and on a resolution change,
@@ -977,6 +1005,62 @@ mod tests {
         bytes
     }
 
+    /// MAP-156 (Q-2172): a client without `co_buffer` gives the buff bar the generated layout, an empty, transparent
+    /// `img_bar` the engine's buff list finds; a client with it keeps its own.
+    #[test]
+    fn map_156_q_2172_a_client_without_co_buffer_gets_a_generated_buff_bar() {
+        use cs_formats::layout::NodeKind;
+        let layout = cs_formats::layout::read(GENERATED_BUFF_BAR_LAYOUT.as_bytes()).unwrap();
+        let bar = layout.root.find_path(["img_bar"]).unwrap();
+        assert!(
+            matches!(&bar.kind, NodeKind::Image { texture: None, .. }),
+            "{:?}",
+            bar.kind
+        );
+        assert_eq!(bar.rect, [0, 0, 15, 32]);
+
+        // An older client whose table names no co_buffer, or whose co_buffer did not convert, gets the generated
+        // layout; a 1534 or 1.453 client without it does not (a client whose co_buffer converted keeps it: the 1534
+        // conversion's own check).
+        let directory = tempfile::tempdir().unwrap();
+        let mut index = ClientIndex::build(directory.path()).unwrap();
+        {
+            let empty = crate::writer::Package::default();
+            let context = ConversionContext {
+                index: &index,
+                parsed: &BTreeMap::new(),
+                texture_uses: &BTreeMap::new(),
+                options: &Default::default(),
+                package: Some(&empty),
+                unresolved: None,
+            };
+            let (bytes, _, generated) = window_registry(&ui_table(&[]), &context).unwrap();
+            let windows: Table = toml::from_slice(&bytes).unwrap();
+            assert!(!generated && windows["buff_bar"].get("layout").is_none());
+        }
+        index.set_version(crate::version::ClientVersion::Ko1298);
+        let empty = crate::writer::Package::default();
+        let generated_layout = Value::String(GENERATED_BUFF_BAR.into());
+        for paths in [&[(156, "UI_us\\co_buffer_us.uif")][..], &[][..]] {
+            let context = ConversionContext {
+                index: &index,
+                parsed: &BTreeMap::new(),
+                texture_uses: &BTreeMap::new(),
+                options: &Default::default(),
+                package: Some(&empty),
+                unresolved: None,
+            };
+            let (bytes, _, generated) = window_registry(&ui_table(paths), &context).unwrap();
+            let windows: Table = toml::from_slice(&bytes).unwrap();
+            assert!(generated, "{paths:?}");
+            assert_eq!(
+                windows["buff_bar"].get("layout"),
+                Some(&generated_layout),
+                "{paths:?}"
+            );
+        }
+    }
+
     fn registry(paths: &[(usize, &str)]) -> cs_formats::layout::registry::WindowRegistry {
         let directory = tempfile::tempdir().unwrap();
         let index = ClientIndex::build(directory.path()).unwrap();
@@ -988,7 +1072,7 @@ mod tests {
             package: None,
             unresolved: None,
         };
-        let (bytes, _) = window_registry(&ui_table(paths), &context).unwrap();
+        let (bytes, ..) = window_registry(&ui_table(paths), &context).unwrap();
         cs_formats::layout::registry::read(&bytes).unwrap()
     }
 
@@ -2094,7 +2178,7 @@ mod tests {
             );
             assert_eq!([x, y], origin, "{viewport:?}");
         }
-        for name in ["item_upgrade", "item_compound"] {
+        for name in ["item_upgrade", "item_compound", "familiar_service"] {
             assert_eq!(
                 windows[name].place,
                 Placement::Anchor(Anchor {
@@ -2104,7 +2188,15 @@ mod tests {
                 }),
                 "{name}"
             );
-            assert!(windows[name].styles.contains(&WindowStyle::DockRight), "{name}");
+            assert_eq!(
+                windows[name].styles,
+                [
+                    WindowStyle::DockRight,
+                    WindowStyle::HidesOthers,
+                    WindowStyle::HideOnMove
+                ],
+                "{name}"
+            );
         }
     }
 
@@ -2281,7 +2373,7 @@ mod tests {
             package: None,
             unresolved: None,
         };
-        let (bytes, _) = window_registry(&ui_table(&paths), &context).unwrap();
+        let (bytes, ..) = window_registry(&ui_table(&paths), &context).unwrap();
         cs_formats::layout::registry::read(&bytes).unwrap();
         let windows: Table = toml::from_slice(&bytes).unwrap();
         let value = |source: &str| -> Value {
@@ -2420,7 +2512,7 @@ mod tests {
             (204, "UI_us\\synthetic_204_us.uif"),
         ]
         .into();
-        let (bytes, _) = window_registry(&ui_table(&paths), &context).unwrap();
+        let (bytes, ..) = window_registry(&ui_table(&paths), &context).unwrap();
         cs_formats::layout::registry::read(&bytes).unwrap();
         let more: Table = toml::from_slice(&bytes).unwrap();
         for (name, place, styles) in [
@@ -2482,7 +2574,7 @@ mod tests {
                 package: Some(if with_fallback { &package } else { &empty }),
                 unresolved: None,
             };
-            let (bytes, substituted) = window_registry(&table, &context).unwrap();
+            let (bytes, substituted, _) = window_registry(&table, &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert_eq!(substituted, with_fallback);
             assert_eq!(

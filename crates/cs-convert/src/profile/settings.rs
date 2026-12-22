@@ -183,6 +183,14 @@ fn write_helper(
     helper_settings.insert("hide".into(), Value::try_from(&report.helper_hidden_groups)?);
 
     expose_helper_close(&mut helper.root)?;
+    // CONV-062 (Q-2155): an older client's options layout may lack controls the rows bind.
+    if report
+        .versions
+        .as_ref()
+        .is_some_and(|versions| versions.client != crate::version::ClientVersion::Ko1534)
+    {
+        turn_off_absent(&mut helper_settings, &helper.root, report);
+    }
     let help_menu = position_page_selectors(&mut helper_settings, &helper.root)?;
     journal_helper.insert("help_menu".into(), Value::Table(help_menu));
     report
@@ -523,6 +531,56 @@ fn resize_images(node: &mut LayoutNode, width: i32, height: i32, vertical: bool)
     }
 }
 
+/// CONV-062 (Q-2155): in an older client's options layout, each page, control and command row naming a control the
+/// layout lacks is turned off (left out), with one warning per row, so the engine binds nothing it cannot find.
+fn turn_off_absent(doc: &mut Table, layout: &LayoutNode, report: &mut Report) {
+    let name = doc
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let root = match doc.get("root").and_then(Value::as_str) {
+        Some(path) => match layout.find_path(path.split('/')) {
+            Some(root) => root,
+            None => return,
+        },
+        None => layout,
+    };
+    let lists: [(&str, &[&str]); 3] = [
+        ("pages", &["group"]),
+        ("controls", &["control", "commit", "prev", "next", "label"]),
+        ("commands", &["control"]),
+    ];
+    for (list, fields) in lists {
+        let Some(Value::Array(rows)) = doc.get_mut(list) else {
+            continue;
+        };
+        rows.retain(|row| {
+            let absent: Vec<&str> = fields
+                .iter()
+                .filter_map(|field| row.get(*field).and_then(Value::as_str))
+                .filter(|path| root.find_path(path.split('/')).is_none())
+                .collect();
+            if absent.is_empty() {
+                return true;
+            }
+            let what = ["id", "setting", "command"]
+                .iter()
+                .find_map(|key| row.get(*key).and_then(Value::as_str))
+                .unwrap_or_default();
+            report.warnings.insert(Warning {
+                file: HELPER.into(),
+                class: WarningClass::Absent,
+                reason: format!(
+                    "{name}: the options layout has no {}: the {list} row {what} is turned off (CONV-062)",
+                    absent.join(", ")
+                ),
+            });
+            false
+        });
+    }
+}
+
 pub(crate) fn unresolved_paths(doc: &Table, layout: &LayoutNode) -> BTreeSet<String> {
     let name = doc.get("name").and_then(Value::as_str).unwrap_or_default();
     let mut unresolved = BTreeSet::new();
@@ -679,6 +737,59 @@ mod tests {
 
     /// A synthetic helper layout with the groups and controls 51l §4 and 51t §1 name, as the layout converter
     /// writes them; the sound page also has the `btn_state_talk` that MAP-463 says is absent.
+    /// CONV-062 (Q-2155): an older client's options layout that lacks controls turns off the page, control and
+    /// command rows that bind them, one warning each; what remains resolves. A layout with every control turns off
+    /// nothing.
+    #[test]
+    fn conv_062_an_older_options_layout_turns_off_the_rows_it_lacks() {
+        fn remove(node: &mut LayoutNode, id: &str) {
+            node.children.retain(|child| child.id != id);
+            for child in &mut node.children {
+                remove(child, id);
+            }
+        }
+        let doc: Table = toml::from_str(include_str!("settings/helper.toml")).unwrap();
+        // As `write_helper` does before it turns anything off.
+        let mut full = helper_layout();
+        expose_helper_close(&mut full.root).unwrap();
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        let mut unchanged = doc.clone();
+        turn_off_absent(&mut unchanged, &full.root, &mut report);
+        assert_eq!(unchanged, doc);
+        assert!(report.warnings.is_empty());
+
+        let mut older = full.clone();
+        for id in ["btn_font_clean", "btn_state_movie", "group_option_pet"] {
+            remove(&mut older.root, id);
+        }
+        let mut turned = doc.clone();
+        turn_off_absent(&mut turned, &older.root, &mut report);
+        assert!(
+            unresolved_paths(&turned, &older.root).is_empty(),
+            "{:?}",
+            unresolved_paths(&turned, &older.root)
+        );
+        let column = |list: &str, key: &str| -> Vec<String> {
+            entries(&turned, list)
+                .filter_map(|row| row.get(key).and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(column("pages", "id"), ["game", "graphic", "sound"]);
+        assert_eq!(column("commands", "command"), ["apply", "close"]);
+        let settings = column("controls", "setting");
+        assert!(
+            !settings
+                .iter()
+                .any(|setting| setting == "custom.play_movies" || setting.starts_with("familiar."))
+        );
+        assert_eq!(settings.len(), entries(&doc, "controls").count() - 5);
+        // One warning per row: the pet page, the movie toggle, the four pet controls and the font button.
+        assert_eq!(report.warnings.len(), 7, "{:?}", report.warnings);
+        assert!(report.warnings.iter().any(|warning| warning.reason
+            == "helper: the options layout has no group_option_grapic/btn_font_clean: the commands row clear_glyphs is \
+                turned off (CONV-062)"));
+    }
+
     fn helper_layout() -> Layout {
         let group = |id: &str, rect, children| node("window", id, rect, children);
         let mut game = leaves(

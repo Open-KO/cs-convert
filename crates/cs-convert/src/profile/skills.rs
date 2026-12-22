@@ -161,9 +161,27 @@ fn hotkey_media(package: &Package, hotkeys: &mut Table, report: Option<&mut Repo
 pub(super) fn write_values(
     package: &mut Package,
     report: Option<&mut Report>,
+    level_up: &[u32; 2],
 ) -> FormatResult<Vec<&'static str>> {
     let schema = cs_profile::engine::profile_schema()?;
     let mut source: BTreeMap<String, Table> = toml::from_str(super::rules::SKILL_VALUES_SOURCE)?;
+    // MAP-504 (Q-2170): the class change plays the level-up pair the client has.
+    if let Some(Value::Array(rows)) = source
+        .get_mut("skills")
+        .and_then(|skills| skills.get_mut("class_change_effects"))
+    {
+        for row in rows.iter_mut().filter_map(Value::as_table_mut) {
+            let Some(effect) = row.get("effect").and_then(Value::as_integer) else {
+                continue;
+            };
+            if let Some(index) = super::effects::LEVEL_UP
+                .iter()
+                .position(|id| i64::from(*id) == effect)
+            {
+                row.insert("effect".into(), i64::from(level_up[index]).into());
+            }
+        }
+    }
     if let Some(Value::Table(window)) = source
         .get_mut("skills")
         .and_then(|skills| skills.get_mut("window"))
@@ -246,7 +264,7 @@ mod tests {
     #[test]
     fn map_502_cooldown_pie_is_not_per_group_q_1113() {
         let mut package = crate::writer::Package::default();
-        let groups = super::write_values(&mut package, None).unwrap();
+        let groups = super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
         assert!(groups.contains(&"skills"));
         let file = "profile/skills.toml";
         let bytes = package.asset(&file.parse().unwrap()).unwrap().bytes.clone();
@@ -260,7 +278,7 @@ mod tests {
     #[test]
     fn map_525_interrupt_on_strikes_and_flagged_q_1605() {
         let mut package = crate::writer::Package::default();
-        super::write_values(&mut package, None).unwrap();
+        super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
         let file = "profile/skills.toml";
         let bytes = package.asset(&file.parse().unwrap()).unwrap().bytes.clone();
         let profile = crate::profile::load_written(&["skills"], &[(file.to_owned(), bytes)]);
@@ -275,7 +293,7 @@ mod tests {
     #[test]
     fn map_501_503_504_506_526_skill_profile_values() {
         let mut package = crate::writer::Package::default();
-        super::write_values(&mut package, None).unwrap();
+        super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
         let written: toml::Table = toml::from_slice(
             &package
                 .asset(&"profile/skills.toml".parse().unwrap())

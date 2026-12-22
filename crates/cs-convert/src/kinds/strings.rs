@@ -403,12 +403,14 @@ pub(crate) fn write(
     } else {
         "skills.class.offer".into()
     };
-    package.add(vec![namespace(
-        "skills",
-        Role::Both,
-        &BTreeMap::from([("skills.class.offer".into(), offer)]),
-        report,
-    )?])?;
+    let mut skill_strings = BTreeMap::from([("skills.class.offer".to_owned(), offer)]);
+    // SKC-052: the own skill-use line ("Using %s", text 4402, `{name}`) is the optional string
+    // `skills.messages.using`, not a profile row; without it the client prints nothing (spec 53).
+    if texts.is_some() {
+        write_absent_text(4402, "strings/skills", &mut entries, report);
+        skill_strings.insert("skills.messages.using".into(), entries["ko.text.4402"].clone());
+    }
+    package.add(vec![namespace("skills", Role::Both, &skill_strings, report)?])?;
     if report.server.is_some() {
         for (name, rows) in crate::profile::npc::messages(&mut entries, report) {
             package.add(vec![namespace(name, Role::Client, &rows, report)?])?;
@@ -3155,8 +3157,16 @@ mod tests {
                 (4321, "Synthetic %s"),
                 (4323, "Synthetic %d"),
                 (6086, "Synthetic %d"),
+                (4402, "Synthetic %s"),
             ],
             Package::default(),
+        );
+        // SKC-052: the own skill-use line is the optional string `skills.messages.using`, from text 4402.
+        let skills = package.asset(&"strings/en/skills.toml".parse().unwrap()).unwrap();
+        let skills = strings::parse_source(LANGUAGE, "skills", &skills.bytes).unwrap();
+        assert_eq!(
+            skills.entries[&"skills.messages.using".parse::<StringId>().unwrap()].as_str(),
+            "Synthetic {name}"
         );
         let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
         let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();

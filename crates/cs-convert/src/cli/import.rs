@@ -1,0 +1,343 @@
+//! CONV-080: `cs-convert import`. One run converts the first client with the first server source exactly as `convert`
+//! does, into `<out>/convert/`, and packs that package into a release in `<out>/store/` exactly as `cs-pack build` and
+//! `cs-pack release --number 1` do, with the same realm, channel and release time. Every `convert` option is taken
+//! unchanged. The run's steps are written to `<out>/import.log`.
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    io::Write,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+use clap::{Args, Parser};
+use cs_pack::time::OffsetDateTime;
+
+use super::{Cli, Command, CommandResult, pack::Release};
+use crate::{plugin::Registry, writer::PACKAGE_NAME};
+
+/// The options `import` takes itself, each with a value; every other argument is a `convert` option.
+const OWN: [&str; 8] = [
+    "--client",
+    "--server",
+    "--out",
+    "--realm",
+    "--channel",
+    "--created",
+    "--support-zip",
+    "--support-cap",
+];
+
+/// The folder of the converted package and its report, in the output folder.
+pub(crate) const CONVERT: &str = "convert";
+/// The folder of the release store, in the output folder.
+pub(crate) const STORE: &str = "store";
+/// The run's log, in the output folder.
+pub(crate) const LOG: &str = "import.log";
+const INVENTORY: &str = "inventory.json";
+
+/// Whether to make the support ZIP (CONV-083).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SupportZip {
+    Ask,
+    Yes,
+    No,
+}
+
+#[derive(Args)]
+pub(crate) struct ImportArgs {
+    /// A client folder. Give it once per client: each is inventoried, and the first is converted.
+    #[arg(long = "client", required = true, value_name = "DIR")]
+    clients: Vec<PathBuf>,
+    /// A server source: the CSV export's folder, a folder holding the database backup, or the backup (`.bak`) itself.
+    /// Give it once per source: each is inventoried, and the first is converted.
+    #[arg(long = "server", value_name = "DIR or .bak")]
+    servers: Vec<PathBuf>,
+    /// The output folder: `convert/`, `store/`, `import.log` and the reports go here.
+    #[arg(long)]
+    out: PathBuf,
+    /// The release's realm.
+    #[arg(long, default_value = "ko1534")]
+    realm: String,
+    /// The release's channel.
+    #[arg(long, default_value = "live")]
+    channel: String,
+    /// The release time (RFC 3339). Without it, the newest modification time among the converted sources' files,
+    /// so an unchanged input gives a byte-identical release.
+    #[arg(long, value_name = "RFC 3339")]
+    created: Option<String>,
+    /// Whether to make the support ZIP when anything is unknown or failed (CONV-083).
+    #[arg(long, value_enum)]
+    support_zip: Option<SupportZip>,
+    /// The most the support ZIP's files may take, in MB.
+    #[arg(long, value_name = "MB", default_value_t = 50)]
+    support_cap: u64,
+    /// Every `convert` option, unchanged (`--all`, `--server-programs`, `--server-rates` and the rest). They may also
+    /// be given among the options above.
+    #[arg(last = true, value_name = "CONVERT OPTIONS")]
+    convert: Vec<OsString>,
+}
+
+/// CONV-080: puts `import`'s own options first and every other argument after `--`, so a `convert` option may come
+/// anywhere on the command line. `args` is the whole command line; another command's is returned as it is.
+pub(crate) fn split(args: Vec<OsString>) -> Vec<OsString> {
+    if args.get(1).map(OsString::as_os_str) != Some(OsStr::new("import")) {
+        return args;
+    }
+    let mut args = args.into_iter();
+    let mut own: Vec<OsString> = args.by_ref().take(2).collect();
+    let mut rest = Vec::new();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().unwrap_or_default();
+        if text == "--" {
+            rest.extend(args.by_ref());
+        } else if OWN.contains(&text) {
+            own.push(arg);
+            own.extend(args.next());
+        } else if OWN.iter().any(|name| {
+            text.strip_prefix(name)
+                .is_some_and(|value| value.starts_with('='))
+        }) || matches!(text, "-h" | "--help")
+        {
+            own.push(arg);
+        } else {
+            rest.push(arg);
+        }
+    }
+    own.push("--".into());
+    own.extend(rest);
+    own
+}
+
+/// Runs `import`. Exit codes (CONV-080): 0 a release with everything known; 1 a release with unknown or failed parts;
+/// 2 refused as `convert` refuses; 3 packing or the release failed.
+pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
+    let mut log = Vec::new();
+    let refused = |error: String| (2, error.into());
+    fs::create_dir_all(&args.out).map_err(|error| refused(format!("{}: {error}", args.out.display())))?;
+    let out =
+        fs::canonicalize(&args.out).map_err(|error| refused(format!("{}: {error}", args.out.display())))?;
+    for (role, sources) in [("client", &args.clients), ("server", &args.servers)] {
+        for (number, source) in sources.iter().enumerate() {
+            let source = fs::canonicalize(source)
+                .map_err(|error| refused(format!("{}: {error}", source.display())))?;
+            let folder = ko_formats::server_export::source_folder(&source);
+            crate::writer::check_input_overlap(&out, &folder, role)
+                .map_err(|error| refused(error.to_string()))?;
+            let taken = if number == 0 { "converted" } else { "inventoried" };
+            log.push(format!("{role}-{}: {} ({taken})", number + 1, source.display()));
+        }
+    }
+    let realm = args
+        .realm
+        .parse()
+        .map_err(|reason| refused(format!("--realm {:?}: {reason}", args.realm)))?;
+    let channel = args
+        .channel
+        .parse()
+        .map_err(|reason| refused(format!("--channel {:?}: {reason}", args.channel)))?;
+    let created = match args.created.as_deref() {
+        Some(text) => super::pack::created_time(Some(text)).map_err(refused)?,
+        None => newest(args.clients.first().into_iter().chain(args.servers.first()))
+            .map_err(|error| refused(format!("the release time: {error}")))?,
+    };
+    log.push(format!(
+        "release: realm {}, channel {}, number 1, created {}",
+        args.realm,
+        args.channel,
+        rfc3339(created)
+    ));
+
+    // The conversion: `convert` itself, with the first client and server and every `convert` option.
+    let converted_out = out.join(CONVERT);
+    let mut convert: Vec<OsString> = vec!["cs-convert".into(), "convert".into(), "--client".into()];
+    convert.push(args.clients[0].clone().into());
+    if let Some(server) = args.servers.first() {
+        convert.extend(["--server".into(), server.clone().into()]);
+    }
+    convert.extend(["--out".into(), converted_out.clone().into()]);
+    convert.extend(args.convert.iter().cloned());
+    let Command::Convert(convert_args) = Cli::try_parse_from(convert)
+        .map_err(|error| refused(error.to_string()))?
+        .command
+    else {
+        unreachable!("the arguments name the convert command");
+    };
+    let converted = match super::convert_package(registry, *convert_args) {
+        Ok(converted) => converted,
+        Err(error) => {
+            log.push(format!("convert: refused or stopped: {}", error.1));
+            write_log(&out, &log);
+            return Err(error);
+        }
+    };
+    log.push(format!("convert: exit {} into {CONVERT}/", converted.code));
+
+    // CONV-081: every source inventoried, with the conversion's outcome for the sources it took.
+    let report = fs::read(converted_out.join(crate::writer::REPORT))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let not_known = match super::inventory::build(registry, &args.clients, &args.servers, report.as_ref()) {
+        Ok(inventory) => {
+            let written = fs::write(out.join(INVENTORY), inventory.to_json());
+            log.push(match written {
+                Ok(()) => format!(
+                    "inventory: {} source(s), {} file(s), {} table(s) into {INVENTORY}",
+                    inventory.sources.len(),
+                    inventory.files.len(),
+                    inventory.tables.len()
+                ),
+                Err(error) => format!("inventory: not written: {error}"),
+            });
+            inventory.not_known()
+        }
+        Err(error) => {
+            log.push(format!("inventory: the scan stopped: {error}"));
+            Default::default()
+        }
+    };
+    if !converted.wrote_package {
+        log.push(
+            "pack: not packed, the conversion stopped before writing a package (see convert/report.json)"
+                .into(),
+        );
+        write_log(&out, &log);
+        return Ok(1);
+    }
+
+    // The release: `cs-pack build`, then `cs-pack release --number 1`.
+    let release = Release {
+        realm,
+        channel,
+        number: NonZeroU64::MIN,
+        created,
+    };
+    let mut warnings = Vec::new();
+    let packed = release.pack_folder(
+        &converted_out.join(PACKAGE_NAME),
+        &out.join(STORE),
+        None,
+        &mut warnings,
+    );
+    for warning in String::from_utf8_lossy(&warnings).lines() {
+        log.push(format!("pack: {warning}"));
+    }
+    match packed {
+        Ok(report) => log.push(format!(
+            "pack: release {} into {STORE}/",
+            report
+                .release_file
+                .strip_prefix(&out)
+                .unwrap_or(&report.release_file)
+                .display()
+        )),
+        Err(error) => {
+            log.push(format!("pack: failed: {error}"));
+            write_log(&out, &log);
+            return Err((3, format!("packing: {error}").into()));
+        }
+    }
+    let unknown = unknown_parts(&converted_out);
+    let code = u8::from(converted.code != 0 || unknown > 0 || !not_known.is_empty());
+    log.push(format!("unknown parts: {unknown}"));
+    if !not_known.is_empty() {
+        log.push(format!(
+            "inventory: has {} parts",
+            not_known.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if code != 0 {
+        // CONV-083: the support ZIP comes in a later step.
+        log.push(format!(
+            "support: the support ZIP ({}, up to {} MB of files) is not made yet",
+            match args.support_zip {
+                Some(SupportZip::Yes) => "yes",
+                Some(SupportZip::No) => "no",
+                Some(SupportZip::Ask) | None => "ask",
+            },
+            args.support_cap
+        ));
+    }
+    log.push(format!("exit {code}"));
+    write_log(&out, &log);
+    Ok(code)
+}
+
+/// The files the conversion's report lists as unknown: a later client's refused files (CONV-065) and the server
+/// source's unlisted files (SVD-105).
+fn unknown_parts(converted: &Path) -> usize {
+    let Ok(bytes) = fs::read(converted.join(crate::writer::REPORT)) else {
+        return 0;
+    };
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return 0;
+    };
+    let count = |list: &serde_json::Value| list.as_array().map_or(0, Vec::len);
+    count(&report["unknown_files"]) + count(&report["server"]["unknown_files"])
+}
+
+/// CONV-080: the newest modification time among the regular files of `sources` (a server source named as its backup
+/// file is its folder), in whole seconds; symbolic links are not followed.
+fn newest<'a>(sources: impl Iterator<Item = &'a PathBuf>) -> std::io::Result<OffsetDateTime> {
+    let mut newest = UNIX_EPOCH;
+    let mut pending: Vec<PathBuf> = sources
+        .map(|source| ko_formats::server_export::source_folder(source))
+        .collect();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                newest = newest.max(entry.metadata()?.modified()?);
+            }
+        }
+    }
+    let seconds = newest
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).unwrap_or(i64::MAX))
+        .map_err(std::io::Error::other)
+}
+
+fn rfc3339(time: OffsetDateTime) -> String {
+    time.format(&cs_pack::time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// Writes the run's log, one step per line; a log that cannot be written is not an error of the run.
+fn write_log(out: &Path, log: &[String]) {
+    if let Ok(mut file) = fs::File::create(out.join(LOG)) {
+        for line in log {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CONV-080: `import`'s own options go first and every other argument after `--`, in its order.
+    #[test]
+    fn conv_080_convert_options_may_come_anywhere() {
+        let args = |line: &str| -> Vec<OsString> { line.split(' ').map(Into::into).collect() };
+        assert_eq!(
+            split(args(
+                "cs-convert import --all --client c --server-programs p --server=s --out o --strict"
+            )),
+            args("cs-convert import --client c --server=s --out o -- --all --server-programs p --strict")
+        );
+        assert_eq!(
+            split(args("cs-convert import --client c -- --out x")),
+            args("cs-convert import --client c -- --out x")
+        );
+        assert_eq!(
+            split(args("cs-convert convert --client c")),
+            args("cs-convert convert --client c")
+        );
+    }
+}

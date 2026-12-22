@@ -119,8 +119,19 @@ impl Release {
         jobs: Option<NonZeroUsize>,
         warnings: &mut dyn Write,
     ) -> Result<ReleaseReport, PackError> {
+        self.pack_folder(&out.join(PACKAGE_NAME), &out.join(STORE), jobs, warnings)
+    }
+
+    /// As [`Release::pack`], for the package folder `package` into the release store `store` (CONV-080).
+    pub(crate) fn pack_folder(
+        &self,
+        package: &Path,
+        store: &Path,
+        jobs: Option<NonZeroUsize>,
+        warnings: &mut dyn Write,
+    ) -> Result<ReleaseReport, PackError> {
         let sink = Arc::new(Warnings::default());
-        let result = self.pack_reporting(out, jobs, &sink);
+        let result = self.pack_reporting(package, store, jobs, &sink);
         for warning in sink.take() {
             let _ = writeln!(warnings, "{warning}");
         }
@@ -129,17 +140,17 @@ impl Release {
 
     fn pack_reporting(
         &self,
-        out: &Path,
+        package: &Path,
+        store: &Path,
         jobs: Option<NonZeroUsize>,
         sink: &Arc<Warnings>,
     ) -> Result<ReleaseReport, PackError> {
-        let store = out.join(STORE);
-        let mut build = BuildOptions::new(out.join(PACKAGE_NAME), &store);
+        let mut build = BuildOptions::new(package, store);
         build.jobs = jobs;
         build.progress = Some(Arc::clone(sink) as Arc<dyn ProgressSink>);
         let built = build_package(&build)?;
         let mut release = ReleaseOptions::new(
-            store,
+            store.to_owned(),
             self.realm.clone(),
             self.channel.clone(),
             self.number,
@@ -175,7 +186,7 @@ impl ProgressSink for Warnings {
 
 /// The release time from `--created` (RFC 3339), or else from `SOURCE_DATE_EPOCH` (Unix seconds), in UTC: the
 /// rule of `cs-pack release`.
-fn created_time(explicit: Option<&str>) -> Result<OffsetDateTime, String> {
+pub(crate) fn created_time(explicit: Option<&str>) -> Result<OffsetDateTime, String> {
     match explicit {
         Some(text) => OffsetDateTime::parse(text, &Rfc3339)
             .map_err(|reason| format!("--created {text:?}: {reason}"))?

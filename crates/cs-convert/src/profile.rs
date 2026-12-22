@@ -286,7 +286,26 @@ pub(crate) fn write(
 ) -> FormatResult<()> {
     check_class_coefficients(package)?;
     check_class_changes(package)?;
-    let skill_groups = skills::write_values(package, report.as_deref_mut())?;
+    // MAP-163 (Q-2170): a client without 1534's level-up effects takes the v1068 pair, for level-up and class change.
+    let level_up = effects::level_up(package)?;
+    if *level_up != effects::LEVEL_UP
+        && let Some(report) = report.as_deref_mut()
+    {
+        for binding in ["effects.events.level_up", "skills.class_change_effects"] {
+            report.warnings.insert(crate::report::Warning {
+                file: "profile".into(),
+                class: crate::report::WarningClass::Absent,
+                reason: format!(
+                    "MAP-163: the client has no effect {} or {}: {binding} takes {} and {} (Q-2170)",
+                    effects::LEVEL_UP[0],
+                    effects::LEVEL_UP[1],
+                    level_up[0],
+                    level_up[1]
+                ),
+            });
+        }
+    }
+    let skill_groups = skills::write_values(package, report.as_deref_mut(), level_up)?;
     let report = report.as_deref();
     let mut values = vec![
         "audio", "cull", "effects", "looks", "render", "sky", "textures", "time", "ui", "weather",
@@ -596,7 +615,10 @@ pub(crate) fn write(
         ValidatedAsset::toml("profile/cull.toml", AssetKind::Profile, Role::Client, &cull)?,
         ValidatedAsset::toml("profile/looks.toml", AssetKind::Profile, Role::Client, &looks)?,
         ValidatedAsset::toml("profile/render.toml", AssetKind::Profile, Role::Client, &render)?,
-        effects::values(effects && report.is_some_and(|report| report.server.is_some()))?,
+        effects::values(
+            effects && report.is_some_and(|report| report.server.is_some()),
+            level_up,
+        )?,
         ValidatedAsset::toml("profile/sky.toml", AssetKind::Profile, Role::Client, &sky)?,
         ValidatedAsset::toml(
             "profile/textures.toml",
@@ -926,7 +948,11 @@ mod tests {
             ));
         }
         // KOP-187 (Q-1247): with the quest markers, each sits on the NPC's highest joint.
-        let effects = super::effects::values(true).unwrap().asset().bytes.clone();
+        let effects = super::effects::values(true, &super::effects::LEVEL_UP)
+            .unwrap()
+            .asset()
+            .bytes
+            .clone();
         let profile = super::load_written(&groups, &files(Some(effects)));
         for event in ["quest_available", "quest_ready", "quest_active"] {
             assert_eq!(

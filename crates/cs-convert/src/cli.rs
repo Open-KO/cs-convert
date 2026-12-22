@@ -13,6 +13,8 @@ pub mod audio;
 mod bak;
 mod character;
 pub(crate) mod effects;
+mod import;
+mod inventory;
 pub(crate) mod pack;
 mod server_maps;
 pub(crate) mod settings;
@@ -48,6 +50,9 @@ enum Command {
     Convert(Box<ConvertArgs>),
     /// Convert what a recipe chooses: the same output as `convert` with the recipe's folders and options.
     Build(BuildArgs),
+    /// Convert the first client with the first server source and pack a release of it, in one run (CONV-080):
+    /// `convert/` is exactly what `convert` writes, and `store/` what `cs-pack build` and `cs-pack release` write.
+    Import(import::ImportArgs),
     /// Open the import studio window: add client folders and server sources, scan them, browse the index and the
     /// features, choose a source per layer, preview, and save, load or build a recipe. Nothing is written into a
     /// source.
@@ -329,6 +334,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    // CONV-080: a `convert` option may come anywhere in an `import` command line.
+    let args = import::split(args.into_iter().map(Into::into).collect());
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) if matches!(error.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
@@ -342,6 +349,7 @@ where
     let result = match cli.command {
         Command::Convert(args) => convert(registry, *args),
         Command::Build(args) => build(registry, &args, stderr),
+        Command::Import(args) => import::run(registry, args),
         Command::Studio(args) => studio(args),
         Command::Character(args) => character::run(registry, &args, stdout, stderr),
         Command::Inspect { file } => inspect(registry, &file, stdout)

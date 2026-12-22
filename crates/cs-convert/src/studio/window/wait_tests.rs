@@ -1591,10 +1591,12 @@ fn eng_164_a_preview_package_s_load_warnings_are_in_its_report_not_on_stderr() {
             "{:?}",
             window.character.dress
         );
-        let quest = "Report: warning: tables/quests.cstbl row 50: quest has no step 1";
+        // A load warning the package gives (NQS-040, Q-2150: its hidden quest without a step 1 no longer is one).
+        let event =
+            "Report: warning: events/global.csevt: event 4000000018: unreachable from a declared trigger";
         let used = &window.character.used.items;
         assert_eq!(
-            used.iter().filter(|line| line.as_str() == quest).count(),
+            used.iter().filter(|line| line.as_str() == event).count(),
             1,
             "{used:#?}"
         );
@@ -1603,7 +1605,7 @@ fn eng_164_a_preview_package_s_load_warnings_are_in_its_report_not_on_stderr() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stderr.contains("missing string")
-            && !stderr.contains("quest has no step 1")
+            && !stderr.contains("unreachable from a declared trigger")
             && !stderr.lines().any(|line| line.starts_with("warning")),
         "the studio wrote to standard error:\n{stderr}"
     );

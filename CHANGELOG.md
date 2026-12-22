@@ -1,7 +1,40 @@
 # Changelog
 
-## Unreleased
+## 0.1.15
 
+- **Engine 0.1.15.** `cs-convert` is built against the Crescent Siege engine 0.1.15; pack and serve its packages with
+  engine 0.1.15 or later. The package version is 0.1.15: pack it as `ko1534.base@0.1.15`.
+- **A buff bar for clients without `co_buffer`** (MAP-156, HUD-044, Q-2172): 1.298 and the older clients draw buffs
+  straight onto the screen, so their packages had no `buff_bar` window and showed no buff icons. The bar now takes a
+  generated layout, `ui/ko_buff_bar.cslayout`, holding only an empty, transparent `img_bar`. Without texts 4556 and
+  4590 a buff's tooltip is its skill's name. The icons blink in square halves (`hud.buffs.blink_shape = "square"`)
+  once the pinned engine takes that value. Each fallback is reported once.
+- **Engine pinned at main `f78a1acb5`**: the list-form login (GST-052A), start-less entry by Enter (GST-104A),
+  create by nation (GST-010, Q-2158) and the other nation's race and class roles left unbound (GST-115, Q-2165).
+- **Older clients' level-up effect** (MAP-163, MAP-504, Q-2170): a client whose converted effect table lacks 1534's
+  level-up effects 30401 and 30402, or their effect files (1.298, 1.264, 1.097 and 1.268), binds the level-up event
+  and the class change effects to the v1068 client's pair, 10012 and 10018, each reported once.
+- **The "Using <skill>" line is back** (SKC-052): the own skill-use line is the optional string
+  `skills.messages.using` in the skills strings, bound to text 4402 with its `{name}`. It was written as a profile
+  message row, which the engine doesn't take, so the client printed nothing.
+- **`import` writes `inventory.json`** (CONV-081, Q-2166): every source, file and backup table with one status
+  (`converted`, `unused`, `unknown`, `damaged`, `failed` or `personal`), from the studio's scan and the conversion's
+  report; backup tables carry names, typed columns and catalog row counts only. Sources after the first of each role
+  are inventoried, not converted. Anything unknown, damaged or failed makes the exit code 1.
+- **The familiar service window is docked right** (MAP-741, Q-2169): its row takes `dock_right`, `hides_others` and
+  `hide_on_move`, placed as the upgrade window is.
+- **An older client's options page binds only the controls it has** (CONV-062, Q-2155): in a client older than 1534,
+  each options page, setting and command row naming a control its options layout lacks is left out and reported.
+  1.453's page has no familiar page, buff-line controls, movie toggle or font-cache button; the other versions' pages
+  have every control.
+- **The upgrade window's confirm box is centred on the window** (IWN-088, Q-2167): `ko_upgrade` gets
+  `confirm_at = "window"` where the pinned engine takes it, as the seal service does.
+- **`cs-convert import`, first step** (CONV-080, Q-2166): one run converts the first client with the first server
+  source into `convert/`, exactly as `convert` does, and packs it into a release in `store/`, as `cs-pack build` and
+  `cs-pack release --number 1` do, with `--realm`, `--channel` and `--created`. Without `--created` the release time
+  is the newest modification time among the converted sources' files, so unchanged input gives a byte-identical
+  release. Every `convert` option is taken unchanged, anywhere on the command line. Exit codes: 0, 1 (unknown or
+  failed parts), 2 (refused), 3 (packing failed). The inventory, `report.html`, the support ZIP and resuming follow.
 - **Zones need the server's maps in the studio** (CONV-054, Q-2163): the zones feature is complete only when the
   server source holds the map of every `ZONE_INFO` zone, as the realm hosts no zone without one; until then the
   map need is listed as missing. Before, a source without maps showed zones complete.
@@ -45,7 +78,7 @@
   first of its two specialisations. With it the 1.097 package passes `cs-server check-content`. A chat channel, status
   line or skill window control naming a control its window lacks is now turned off and reported for any older client,
   and an empty splash no longer names a left-out splash window.
-- **Engine pinned at main `b35bcbf00`** (HLP-064, Q-2137): the helper profile gives the world map's page list its
+- **Engine pinned at main `4e363d22f`** (HLP-064, Q-2137): the helper profile gives the world map's page list its
   row spacing at each of the map's sizes, `hlp.world_map.list_spacing = [3, 4, 8]`.
 - **A first look at 1.268, 1.453 and 1.506** (`docs/versions/14xx-15xx.md`): what a plain `convert --all` of each
   does today, the tables with fewer columns than 1534's, and what reading each in full would take.
