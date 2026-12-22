@@ -1788,7 +1788,11 @@ fn t_svd_07_row_errors_and_structural_refusals() {
         );
     }
     // The converter publishes every reader finding with its original coordinates.
-    let export = ko_formats::server_export::ServerExport::open(&server, None).unwrap();
+    // SVD-103 (Q-2192): the fixture client has no `Quest_Helper`, so the conversion asks for `EVENT_TRIGGER`.
+    let options = ko_formats::server_export::OpenOptions { event_trigger: true };
+    let (export, _) =
+        ko_formats::server_export::ServerExport::open_with_options(&server, None, &|_| false, None, options)
+            .unwrap();
     // Missing looks and names, two weapons, seven zones and three NPC spells, including the outer-range cast. Line 8's
     // template is kept although its weapon is absent from ITEM (SVD-113, Q-896), so it adds a look and a
     // client-weapon warning. This client has no name tables, so each template is named from its server row's
@@ -4122,6 +4126,25 @@ fn conv_080_import_is_convert_then_pack() {
         .collect();
     assert!(order.is_sorted(), "{order:?}");
 
+    // CONV-082: one static page with every section, no script and nothing loaded from elsewhere.
+    let html = fs::read_to_string(imported.join("report.html")).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    for section in [
+        "What we found",
+        "What will work",
+        "What won't work, and why",
+        "What you can do",
+        "Coverage by area",
+        "Support",
+    ] {
+        assert!(html.contains(&format!("<h2>{section}</h2>")), "{section}");
+    }
+    for loaded in ["<script", "src=", "href=", "<link", "url(", "@import"] {
+        assert!(!html.contains(loaded), "{loaded}");
+    }
+    assert!(html.contains("support@crescentsiege.com"));
+    assert!(html.contains("client-1 (client)") && html.contains("server-1 (server)"));
+
     // Without --created: two runs on unchanged input write the same store.
     let stores: Vec<_> = ["first", "second"]
         .into_iter()
@@ -4141,12 +4164,14 @@ fn conv_080_import_is_convert_then_pack() {
             (
                 output_files(&out.join("store")),
                 fs::read(out.join("inventory.json")).unwrap(),
+                fs::read(out.join("report.html")).unwrap(),
             )
         })
         .collect();
     assert!(stores[0] == stores[1]);
 
-    // A second client is inventoried, not converted; a file of no kind read in it is unknown, so the run exits 1.
+    // A second client is inventoried, not converted; a file of no kind read in it is unused, as the release does not
+    // need it (Q-2180), so the run exits 0.
     let second = root.path().join("client-two");
     client(&second);
     write(&second.join("notes.xyz"), b"not a client format");
@@ -4160,7 +4185,7 @@ fn conv_080_import_is_convert_then_pack() {
         .arg(&out)
         .output()
         .unwrap();
-    check(output, 1);
+    check(output, 0);
     let inventory: Value = serde_json::from_slice(&fs::read(out.join("inventory.json")).unwrap()).unwrap();
     let two: Vec<_> = inventory["files"]
         .as_array()
@@ -4169,12 +4194,30 @@ fn conv_080_import_is_convert_then_pack() {
         .filter(|file| file["source"] == "client-2")
         .map(|file| (file["path"].as_str().unwrap(), file["status"].as_str().unwrap()))
         .collect();
-    assert!(two.contains(&("notes.xyz", "unknown")), "{two:?}");
+    assert!(two.contains(&("notes.xyz", "unused")), "{two:?}");
+    assert!(two.iter().all(|(_, status)| *status == "unused"), "{two:?}");
+
+    // A file the conversion names as unknown (SVD-105: not a file of the export) stays unknown, so the run exits 1,
+    // and the report names it under its reason, with the one thing to do about it.
+    write(&csv.join("stray.bin"), b"not a file of the export");
+    let out = root.path().join("server-unknown");
+    let output = Command::new(CONVERT)
+        .args(["import", "--client"])
+        .arg(&client_root)
+        .arg("--server")
+        .arg(&csv)
+        .args(["--created", created, "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    check(output, 1);
+    let html = fs::read_to_string(out.join("report.html")).unwrap();
+    assert!(html.contains("<code>server-1/stray.bin</code>"), "{html}");
     assert!(
-        two.iter()
-            .all(|(path, status)| *path == "notes.xyz" || *status == "unused"),
-        "{two:?}"
+        html.contains("Unknown: not a file of the export (SVD-105) (1)"),
+        "{html}"
     );
+    assert!(html.contains("cs-convert support-zip"), "{html}");
 
     // Refused as convert refuses: no client.
     let output = Command::new(CONVERT)
@@ -4183,4 +4226,298 @@ fn conv_080_import_is_convert_then_pack() {
         .output()
         .unwrap();
     check(output, 2);
+}
+
+/// The entries of a ZIP the support ZIP's writer made (no ZIP64, deflated or stored), by name, each checked against
+/// its CRC.
+fn zip_entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let end = bytes.len() - 22;
+    assert_eq!(u32_at(end), 0x0605_4b50, "the end record");
+    let (count, mut at) = (u16_at(end + 10), u32_at(end + 16));
+    let mut entries = BTreeMap::new();
+    for _ in 0..count {
+        assert_eq!(u32_at(at), 0x0201_4b50, "a central record");
+        let (method, crc, packed, size) =
+            (u16_at(at + 10), u32_at(at + 16), u32_at(at + 20), u32_at(at + 24));
+        let (name_len, extra, comment) = (u16_at(at + 28), u16_at(at + 30), u16_at(at + 32));
+        let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        let local = u32_at(at + 42);
+        assert_eq!(u32_at(local), 0x0403_4b50, "{name}: a local record");
+        let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        let stored = &bytes[data_at..data_at + packed];
+        let data = match method {
+            0 => stored.to_vec(),
+            8 => {
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(stored), &mut data)
+                    .unwrap();
+                data
+            }
+            other => panic!("{name}: method {other}"),
+        };
+        assert_eq!(data.len(), size, "{name}");
+        assert_eq!(crc32fast::hash(&data) as usize, crc, "{name}");
+        entries.insert(name, data);
+        at += 46 + name_len + extra + comment;
+    }
+    entries
+}
+
+/// T-CONV CONV-083: the support ZIP holds the reports, the backup's schema and the unknown files, and no entry or
+/// row of it holds the marker text of the personal tables, a client and a server settings file, or a log; every
+/// source folder is written as its id; `support-zip` later makes the same ZIP.
+#[test]
+fn conv_083_the_support_zip_never_carries_personal_or_private_text() {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let csv = root.path().join("server-csv");
+    client(&client_root);
+    export(&csv, true, false, false, false, C5_EXPORT);
+    // Q-2180: a client file of no kind read is unused, so it is never a candidate.
+    write(&client_root.join("notes.xyz"), b"not a client format");
+    write(
+        &client_root.join("Option.ini"),
+        format!("[Login]\nPassword={MARKER}\n"),
+    );
+    write(&client_root.join("crash.log"), format!("{MARKER}\n"));
+    // The second server source: a backup whose personal tables hold the marker, inventoried as schema only.
+    let backup = root.path().join("server-bak");
+    backup_folder(
+        &csv,
+        &backup,
+        &backup_from_export(&csv, mssql_bak::fixture::ContainerOptions::default()),
+    );
+    // The converted server source names its unlisted files as unknown (SVD-105): the ZIP's candidates.
+    let server = &csv;
+    write(&server.join("stray.bin"), b"an unknown server file");
+    // The scan keeps paths in lower case; the ZIP finds the file in its own case.
+    write(&server.join("Mixed.XYZ"), b"another unknown file");
+    write(&server.join("server.ini"), format!("[ODBC]\nPWD={MARKER}\n"));
+    write(&server.join("logs").join("server.log"), format!("{MARKER}\n"));
+    write(&server.join("tools").join("helper.bin"), format!("{MARKER}\n"));
+
+    let out = root.path().join("imported");
+    let output = Command::new(CONVERT)
+        .args(["import", "--client"])
+        .arg(&client_root)
+        .arg("--server")
+        .arg(server)
+        .arg("--server")
+        .arg(&backup)
+        .args([
+            "--created",
+            "2026-01-02T03:04:05Z",
+            "--support-zip",
+            "yes",
+            "--out",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!contains_marker(&output.stdout) && !contains_marker(&output.stderr));
+    check(output, 1);
+    let zips: Vec<PathBuf> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("crescentsiege-support-") && name.ends_with(".zip")
+        })
+        .collect();
+    assert_eq!(zips.len(), 1, "{zips:?}");
+    let bytes = fs::read(&zips[0]).unwrap();
+    assert!(!contains_marker(&bytes));
+    let entries = zip_entries(&bytes);
+    let root_text = root.path().to_string_lossy().into_owned();
+    for (name, data) in &entries {
+        assert!(
+            !contains_marker(name.as_bytes()) && !contains_marker(data),
+            "{name}"
+        );
+        assert!(
+            !String::from_utf8_lossy(data).contains(&root_text),
+            "{name} names a source folder"
+        );
+    }
+    for name in [
+        "README.txt",
+        "inventory.json",
+        "report.html",
+        "versions.json",
+        "import.log",
+        "schema/server-2/game.bak.json",
+        "files-over-cap.json",
+        "files/server-1/stray.bin",
+        "files/server-1/mixed.xyz",
+    ] {
+        assert!(entries.contains_key(name), "{name}: {:?}", entries.keys());
+    }
+    assert!(
+        entries
+            .keys()
+            .all(|name| !name.starts_with("files/") || !name.contains(".ini") && !name.contains(".log")),
+        "{:?}",
+        entries.keys()
+    );
+    // The personal tables are in the schema as names, columns and counts.
+    let schema: Value = serde_json::from_slice(&entries["schema/server-2/game.bak.json"]).unwrap();
+    let personal = schema["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["name"] == "TB_USER")
+        .unwrap();
+    assert_eq!(personal["status"], "personal");
+    // Q-2183: a table the conversion never reads is unused with its why; so is a game table of a backup it didn't
+    // take (this one is the second server source).
+    let table = |name: &str| {
+        schema["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|table| table["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(table("SERVER_NOTES")["status"], "unused");
+    assert!(
+        table("SERVER_NOTES")["why"]
+            .as_str()
+            .unwrap()
+            .contains("not a table the converter reads")
+    );
+    assert_eq!(table("K_MONSTER")["status"], "unused");
+    assert!(personal.get("why").is_none());
+    assert_eq!(entries["files/server-1/mixed.xyz"], b"another unknown file");
+    assert!(!entries.contains_key("files/client-1/notes.xyz"));
+    let inventory: Value = serde_json::from_slice(&entries["inventory.json"]).unwrap();
+    // Every private file that would have been a candidate is listed with its size and hash instead.
+    let left: Value = serde_json::from_slice(&entries["files-over-cap.json"]).unwrap();
+    let left: Vec<(&str, &str)> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (file["path"].as_str().unwrap(), file["why"].as_str().unwrap()))
+        .collect();
+    for path in [
+        "client-1/Option.ini",
+        "client-1/crash.log",
+        "server-1/server.ini",
+        "server-1/logs/server.log",
+        "server-1/tools/helper.bin",
+    ] {
+        let (source, file) = path.split_once('/').unwrap();
+        let status = inventory["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["source"] == source && entry["path"] == file)
+            .map(|entry| entry["status"].as_str().unwrap());
+        // A candidate (unknown, damaged or failed) is listed; anything else was never a candidate.
+        let candidate = matches!(status, Some("unknown" | "damaged" | "failed"));
+        assert_eq!(
+            left.iter().any(|(listed, _)| *listed == path),
+            candidate,
+            "{path} ({status:?}): {left:?}"
+        );
+    }
+    assert_eq!(inventory["sources"][0]["path"], "client-1");
+    // The report on disk names the ZIP.
+    let html = fs::read_to_string(out.join("report.html")).unwrap();
+    assert!(
+        html.contains(&*zips[0].file_name().unwrap().to_string_lossy()),
+        "{html}"
+    );
+
+    // `support-zip` makes the same ZIP from the folder later.
+    fs::remove_file(&zips[0]).unwrap();
+    let output = Command::new(CONVERT)
+        .arg("support-zip")
+        .arg(&out)
+        .arg("--yes")
+        .output()
+        .unwrap();
+    check(output, 0);
+    assert_eq!(fs::read(&zips[0]).unwrap(), bytes);
+}
+
+/// CONV-080: `import-state.json` records each finished stage; a rerun on unchanged input keeps every stage and writes
+/// the same output, a changed source redoes everything from the conversion, and a changed release option redoes
+/// only the release.
+#[test]
+fn conv_080_a_rerun_redoes_from_the_first_changed_stage() {
+    let root = fixture();
+    let client_root = root.path().join("client");
+    let csv = root.path().join("server-csv");
+    client(&client_root);
+    export(&csv, true, false, false, false, C5_EXPORT);
+    let out = root.path().join("imported");
+    let import = |realm: &str| {
+        let output = Command::new(CONVERT)
+            .args(["import", "--client"])
+            .arg(&client_root)
+            .arg("--server")
+            .arg(&csv)
+            .args(["--created", "2026-01-02T03:04:05Z", "--realm", realm, "--out"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        check(output, 0);
+        let log = fs::read_to_string(out.join("import.log")).unwrap();
+        let kept: Vec<&str> = ["convert", "inventory", "pack"]
+            .into_iter()
+            .filter(|stage| log.contains(&format!("{stage}: unchanged since the last run")))
+            .collect();
+        (
+            kept,
+            output_files(&out.join("convert")),
+            output_files(&out.join("store")),
+        )
+    };
+    let first = import("ko1534");
+    assert!(first.0.is_empty(), "{:?}", first.0);
+    let state: Value = serde_json::from_slice(&fs::read(out.join("import-state.json")).unwrap()).unwrap();
+    let stages: Vec<&str> = state["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stage| stage["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(stages, ["convert", "scan", "pack"]);
+    assert!(
+        state["stages"][0]["inputs"][0]["files"].as_u64().unwrap() > 0,
+        "{state}"
+    );
+
+    let again = import("ko1534");
+    assert_eq!(again.0, ["convert", "inventory", "pack"]);
+    assert!(again.1 == first.1 && again.2 == first.2);
+
+    // A source file written again (same bytes, a new time) redoes every stage, with the same output.
+    let mut pending = vec![client_root.clone()];
+    let touched = loop {
+        let dir = pending.pop().unwrap();
+        let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        if let Some(file) = entries.iter().find(|path| path.is_file()) {
+            break file.clone();
+        }
+        pending.extend(entries);
+    };
+    let bytes = fs::read(&touched).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&touched, &bytes).unwrap();
+    let changed = import("ko1534");
+    assert!(changed.0.is_empty(), "{:?}", changed.0);
+    assert!(changed.1 == first.1 && changed.2 == first.2);
+
+    // Another realm redoes only the release.
+    let realm = import("other");
+    assert_eq!(realm.0, ["convert", "inventory"]);
+    assert!(realm.1 == first.1 && realm.2 != first.2);
 }

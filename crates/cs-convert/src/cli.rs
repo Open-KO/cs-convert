@@ -14,14 +14,17 @@ mod bak;
 mod character;
 pub(crate) mod effects;
 mod import;
+mod import_state;
 mod inventory;
 pub(crate) mod pack;
+mod report_html;
 mod server_maps;
 pub(crate) mod settings;
 #[path = "kinds/sound.rs"]
 pub(crate) mod sound;
 #[path = "sound_table.rs"]
 pub(crate) mod sound_table;
+mod support_zip;
 mod zones;
 
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueHint, error::ErrorKind};
@@ -53,6 +56,10 @@ enum Command {
     /// Convert the first client with the first server source and pack a release of it, in one run (CONV-080):
     /// `convert/` is exactly what `convert` writes, and `store/` what `cs-pack build` and `cs-pack release` write.
     Import(import::ImportArgs),
+    /// Make the support ZIP of an earlier `import`'s output folder (CONV-083): its reports, the backup's schema and
+    /// the unknown, damaged and failed files, never a database, settings, log or credentials file. It lists the
+    /// contents and asks, unless given `--yes`.
+    SupportZip(support_zip::SupportZipArgs),
     /// Open the import studio window: add client folders and server sources, scan them, browse the index and the
     /// features, choose a source per layer, preview, and save, load or build a recipe. Nothing is written into a
     /// source.
@@ -350,6 +357,7 @@ where
         Command::Convert(args) => convert(registry, *args),
         Command::Build(args) => build(registry, &args, stderr),
         Command::Import(args) => import::run(registry, args),
+        Command::SupportZip(args) => support_zip::run(&args, stdout),
         Command::Studio(args) => studio(args),
         Command::Character(args) => character::run(registry, &args, stdout, stderr),
         Command::Inspect { file } => inspect(registry, &file, stdout)
@@ -371,6 +379,16 @@ where
 }
 
 type CommandError = (u8, Box<dyn std::error::Error + Send + Sync>);
+
+/// A conversion's error with its exit code: 3 for a front end with no way in (CONV-062, Q-2194), else 1.
+fn conversion_error(error: Box<dyn std::error::Error + Send + Sync>) -> CommandError {
+    let code = if crate::profile::front::no_way_in(&*error) {
+        3
+    } else {
+        1
+    };
+    (code, error)
+}
 type CommandResult = Result<u8, CommandError>;
 
 /// A studio preview's conversion (CONV-056): `convert` with these arguments, within `scope`, sharing the machine as
@@ -519,7 +537,7 @@ fn apply_look(
         ..RunOptions::default()
     };
     let (look, look_report) =
-        pipeline::run(&index, registry, jobs, options, None).map_err(|error| (1, error))?;
+        pipeline::run(&index, registry, jobs, options, None).map_err(conversion_error)?;
     if !look_report.errors.is_empty() {
         return Err((
             1,
@@ -543,7 +561,7 @@ fn apply_look(
             ..Default::default()
         });
     if layers.front_end {
-        crate::profile::front::apply_look(package, report, version).map_err(|error| (1, error))?;
+        crate::profile::front::apply_look(package, report, version).map_err(conversion_error)?;
     }
     // The cursors follow the HUD layer: a look whose cursors stand in for its program's says so (Q-2058).
     if merged.cursors == crate::look::Source::Look {
@@ -656,7 +674,12 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                         .map_err(|error| format!("{}: {error}", named()))?)
                 })
                 .transpose()?;
-            let (export, maps) = ko_formats::server_export::ServerExport::open_with_maps(
+            // SVD-103 (MAP-560, Q-2192): a client without `Quest_Helper` starts talk from the server's
+            // `EVENT_TRIGGER`, so that table is read.
+            let options = ko_formats::server_export::OpenOptions {
+                event_trigger: index.lookup(crate::server::quests::QUEST_HELPER).is_none(),
+            };
+            let (export, maps) = ko_formats::server_export::ServerExport::open_with_options(
                 &root,
                 args.server_choices.as_deref(),
                 &|backup| {
@@ -664,6 +687,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                         == crate::version::ClientVersion::Ko1298
                 },
                 other_maps,
+                options,
             )?;
             // SVD-117: without the option no rates file is read.
             let rates = args
@@ -743,7 +767,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         &out,
     )?;
     let (mut package, mut report) =
-        pipeline::run(&index, registry, args.jobs, options, server).map_err(|error| (1, error))?;
+        pipeline::run(&index, registry, args.jobs, options, server).map_err(conversion_error)?;
     if let Some((root, layers)) = look {
         apply_look(registry, args.jobs, &root, layers, &mut package, &mut report)?;
     }

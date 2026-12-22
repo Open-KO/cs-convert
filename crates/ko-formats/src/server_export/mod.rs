@@ -124,7 +124,7 @@ impl OtherMaps {
     /// Opens an export or backup folder as SVD-105 and SVD-140 allow and reads its `ZONE_INFO` alone: no other table
     /// of it is opened or decoded. Its own findings are not reported; a row whose map its folder lacks gives no map.
     pub fn open(dir: &Path) -> Result<Self, ExportError> {
-        let opened = open_source(dir, None, &|_| false, None, true)?;
+        let opened = open_source(dir, None, &|_| false, None, true, false)?;
         let files = map_index(&opened.export.maps);
         let table = opened
             .export
@@ -898,6 +898,14 @@ fn load_choices(choices: Option<&Path>) -> Result<manifest::Choices, ExportError
     }
 }
 
+/// How a server source is read (SVD-103).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenOptions {
+    /// SVD-103 (MAP-560, Q-2192): read `EVENT_TRIGGER`'s four columns, for a conversion whose client has no
+    /// `Quest_Helper`; otherwise the table is one of SVD-104's accepted tables, left unread.
+    pub event_trigger: bool,
+}
+
 impl ServerExport {
     pub fn open(dir: &Path, choices: Option<&Path>) -> Result<Self, ExportError> {
         Self::open_with(dir, choices, &|_| false)
@@ -923,7 +931,19 @@ impl ServerExport {
         ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
         other: Option<OtherMaps>,
     ) -> Result<(Self, Option<MapSubstitution>), ExportError> {
-        let Opened { mut export, found } = open_source(dir, choices, ko1298, other.as_ref(), false)?;
+        Self::open_with_options(dir, choices, ko1298, other, OpenOptions::default())
+    }
+
+    /// As [`ServerExport::open_with_maps`], with `options` (SVD-103, Q-2192).
+    pub fn open_with_options(
+        dir: &Path,
+        choices: Option<&Path>,
+        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
+        other: Option<OtherMaps>,
+        options: OpenOptions,
+    ) -> Result<(Self, Option<MapSubstitution>), ExportError> {
+        let Opened { mut export, found } =
+            open_source(dir, choices, ko1298, other.as_ref(), false, options.event_trigger)?;
         let Some(other) = other else {
             return Ok((export, None));
         };
@@ -1001,11 +1021,12 @@ fn open_source(
     ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     other: Option<&OtherMaps>,
     only_zone_info: bool,
+    event_trigger: bool,
 ) -> Result<Opened, ExportError> {
     // SVD-140 (Q-2163): a `.bak` file named as the source is read from its folder.
     let (folder, named) = classify::source_folder(dir);
     let dir = folder.as_path();
-    let files = classify::classify(dir, named.as_deref())?;
+    let files = classify::classify(dir, named.as_deref(), event_trigger)?;
     let from_backup = !files.backups.is_empty();
     let manifest = match files.manifest.as_deref() {
         Some(path) => {
@@ -1042,6 +1063,7 @@ fn open_source(
             choices,
             ko1298,
             only_zone_info,
+            event_trigger,
             &mut findings,
         )?;
         (
@@ -1113,6 +1135,7 @@ fn read_csv_tables(
     for schema in TABLES
         .iter()
         .filter(|schema| !only_zone_info || schema.name == "ZONE_INFO")
+        .filter(|schema| !schema::left_out(schema.name, files.event_trigger))
     {
         if let Some(path) = files.tables.get(schema.name) {
             headers.insert(

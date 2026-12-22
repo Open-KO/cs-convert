@@ -1073,6 +1073,15 @@ pub(crate) fn older_front_column(window: &str, rows: &[ko_formats::tables::uis::
     })
 }
 
+/// MAP-198 (Q-2185): whether the version's program loads every window from the player's nation's row of the UI table,
+/// at create and in game (the v1068-era clients), rather than some windows from one fixed row as 1534 does.
+pub(crate) fn loads_windows_by_nation(version: ClientVersion) -> bool {
+    matches!(
+        version,
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 | ClientVersion::Ko1268 | ClientVersion::Ko1097
+    )
+}
+
 /// The registry windows a version draws from another UI-table column than the window's 1534 column, each with it.
 pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str, usize)] {
     match version {

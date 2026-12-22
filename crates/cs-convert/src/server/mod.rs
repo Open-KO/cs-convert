@@ -467,7 +467,9 @@ pub(crate) fn convert(
         .transpose()?
         .unwrap_or_default();
     let numbering = zones::ZoneNumbering::for_export(zone_table.row.iter().map(|row| row.id), &data.export);
-    let dialogue = events::Dialogue::load(index)?;
+    let mut dialogue = events::Dialogue::load(index)?;
+    // MAP-552 (Q-2189): the item table is written before the zones' scripts convert.
+    dialogue.read_stacks(package)?;
     let output = convert_zones(data, &numbering, &zone_table, package, &dialogue)?;
     object_npc_looks(&output.object_npc_templates, report, package)?;
     let clan_creation_available = output.zone_servers.keys().any(|&zone| zone < 100);

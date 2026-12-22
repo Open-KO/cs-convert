@@ -31,6 +31,8 @@ pub(super) struct Files {
     pub backups: Vec<PathBuf>,
     /// SVD-105(2) (Q-2163): the files on none of the lists (symbolic links among them), sorted; never opened.
     pub unknown: Vec<PathBuf>,
+    /// SVD-103 (Q-2192): whether `EVENT_TRIGGER` is read as a table rather than left unread.
+    pub event_trigger: bool,
 }
 
 /// SVD-140 (Q-2163): the folder a server source's files are read from, and the backup it names when the source is a
@@ -62,7 +64,7 @@ pub(super) fn accepted_name(name: &str) -> Option<&'static str> {
 /// Classifies every file of the folder `root` (SVD-105). With `named`, the source is that backup file of the folder
 /// (SVD-140, Q-2163): only it, `maps/` (with `quests/`, SVD-146) and `export.toml` are taken, and the folder's other
 /// files are unread and unlisted.
-pub(super) fn classify(root: &Path, named: Option<&Path>) -> Result<Files, ExportError> {
+pub(super) fn classify(root: &Path, named: Option<&Path>, event_trigger: bool) -> Result<Files, ExportError> {
     let mut pending = vec![PathBuf::new()];
     let mut entries = Vec::new();
     // Symbolic links are never followed (as the client index skips them): each is listed as unknown.
@@ -88,7 +90,10 @@ pub(super) fn classify(root: &Path, named: Option<&Path>) -> Result<Files, Expor
         }
     }
     entries.sort_unstable();
-    let mut files = Files::default();
+    let mut files = Files {
+        event_trigger,
+        ..Files::default()
+    };
     let mut unknown = Vec::new();
     let mut collisions = Vec::new();
     let mut seen = BTreeMap::new();
@@ -122,7 +127,10 @@ pub(super) fn classify(root: &Path, named: Option<&Path>) -> Result<Files, Expor
         {
             files.quests.push(path);
         } else if let Some(table) = name.strip_suffix(".CSV") {
-            if let Some(schema) = TABLES.iter().find(|schema| schema.name == table) {
+            if let Some(schema) = TABLES
+                .iter()
+                .find(|schema| schema.name == table && !super::schema::left_out(schema.name, event_trigger))
+            {
                 files.tables.insert(schema.name, path);
             } else if let Some(&table) = ACCEPTED.iter().find(|&&accepted| accepted == table) {
                 files.unread.insert(table, path);

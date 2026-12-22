@@ -79,6 +79,8 @@ pub(super) fn window_registry(
         let source = crate::version::window_column(context.index.version(), &name).unwrap_or(column);
         let mut layout = column_layout(table, source, context)?;
         // MAP-198A (Q-2129, Q-2131): a front-end window with no layout the client ships takes its older window.
+        // 1.298's per-nation create and select windows stay on the shared ones for now: their own layouts lack controls
+        // the front end's roles need (MAP-200), so the roles would be turned off (Q-2185).
         if layout.is_none()
             && let Some(older) = crate::version::older_front_column(&name, &table.rows)
         {
@@ -424,6 +426,12 @@ fn column_layout(
         26 | 27 | 28 | 54 | 55 | 120 | 122 | 130 | 179 | 195 | 216 => Some(2),
         _ => None,
     };
+    // MAP-198 (Q-2185): a client whose program loads every window from the player's nation's row registers a window
+    // whose two nation rows name different files per nation, whatever row 1534 fixes it to.
+    let fixed_nation = fixed_nation.filter(|_| {
+        !(crate::version::loads_windows_by_nation(context.index.version())
+            && nation_rows_differ(table, column))
+    });
     if let Some(nation) = fixed_nation {
         return Ok(layout_id(
             table.rows.iter().find(|row| row.nation == nation),
@@ -443,6 +451,20 @@ fn column_layout(
         }
     }
     Ok((!layouts.is_empty()).then_some(Value::Table(layouts)))
+}
+
+/// Whether the UI table's nation rows 1 and 2 both name a file in `column`, and different ones (case ignored).
+fn nation_rows_differ(table: &UiTable, column: usize) -> bool {
+    let path = |nation| {
+        table
+            .rows
+            .iter()
+            .find(|row| row.nation == nation)
+            .and_then(|row| row.path(column))
+            .filter(|path| !path.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
+    matches!((path(1), path(2)), (Some(one), Some(two)) if one != two)
 }
 
 pub(super) fn window_name(column: usize) -> Option<&'static str> {
@@ -1753,25 +1775,38 @@ mod tests {
         cs_formats::layout::registry::WindowRegistry,
         BTreeMap<String, Rect>,
     ) {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(column, stem, region)| (*column, [stem.clone(), stem.clone()], *region))
+            .collect();
+        converted_registry_by_nation(version, &files)
+    }
+
+    /// `converted_registry_of` with each column's layout stem for nation rows 1 and 2.
+    fn converted_registry_by_nation(
+        version: crate::version::ClientVersion,
+        files: &[(usize, [String; 2], Option<Rect>)],
+    ) -> (
+        cs_formats::layout::registry::WindowRegistry,
+        BTreeMap<String, Rect>,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         std::fs::create_dir_all(root.join("ui_us")).unwrap();
         std::fs::create_dir_all(root.join("data")).unwrap();
         let mut regions = BTreeMap::new();
-        for (_, stem, region) in files {
+        for (_, stems, region) in files {
             if let Some(region) = region {
-                std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(*region)).unwrap();
-                let id = Target::Layout.asset_id(&format!("ui_us/{stem}_us.uif")).unwrap();
-                regions.insert(id.to_string(), *region);
+                for stem in stems {
+                    std::fs::write(root.join(format!("ui_us/{stem}_us.uif")), window_uif(*region)).unwrap();
+                    let id = Target::Layout.asset_id(&format!("ui_us/{stem}_us.uif")).unwrap();
+                    regions.insert(id.to_string(), *region);
+                }
             }
         }
         let paths: Vec<_> = files
             .iter()
-            .map(|(column, stem, _)| (*column, format!("UI_us\\{stem}_us.uif")))
-            .collect();
-        let paths: Vec<_> = paths
-            .iter()
-            .map(|(column, path)| (*column, path.as_str()))
+            .map(|(column, stems, _)| (*column, stems.clone().map(|stem| format!("UI_us\\{stem}_us.uif"))))
             .collect();
         let count = match version {
             crate::version::ClientVersion::Ko1534 => COLUMN_COUNT,
@@ -1781,7 +1816,10 @@ mod tests {
             crate::version::ClientVersion::Ko1453 => 198,
             crate::version::ClientVersion::Ko1097 => 58,
         };
-        let paths: Vec<_> = paths.iter().map(|&(column, path)| (column, [path; 2])).collect();
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|(column, [one, two])| (*column, [one.as_str(), two.as_str()]))
+            .collect();
         std::fs::write(root.join(UI_TABLE), ui_table_of(count, &paths)).unwrap();
         let mut index = ClientIndex::build(root).unwrap();
         index.set_version(version);
@@ -1982,6 +2020,59 @@ mod tests {
     // offset 0, so the pinned engine's LAY-041 rule keeps its fixed 1024-wide root centred at the bottom at any width.
     // The 1534 task bar (column 157) stays anchored bottom-left. Converted in process through the stock layout reader
     // and read back by the pinned registry reader.
+    /// MAP-198 (Q-2185): the 1.298 program loads every window from the player's nation's row, so the message box,
+    /// which 1534 fixes to nation 2's row, is registered per nation. The create and select windows keep the shared
+    /// `co_` layouts for now: the older per-nation ones lack the controls the front end's roles need. A 1534 client
+    /// keeps the fixed row.
+    #[test]
+    fn map_198_q_2185_older_clients_register_per_nation_windows() {
+        use crate::version::ClientVersion;
+        let region = Some([0, 0, 200, 100]);
+        let pair = |one: &str, two: &str| [one.to_owned(), two.to_owned()];
+        let files = [
+            (24, pair("ka_charactercreate", "el_charactercreate"), region),
+            (25, pair("ka_characterselect", "el_characterselect"), region),
+            (27, pair("ka_messagebox", "el_messagebox"), region),
+            (121, pair("co_characterselect", "co_characterselect"), region),
+            (122, pair("co_charactercreate", "co_charactercreate"), region),
+        ];
+        let layout = |stem: &str| {
+            Target::Layout
+                .asset_id(&format!("ui_us/{stem}_us.uif"))
+                .unwrap()
+                .to_string()
+        };
+        let by_nation = |one: &str, two: &str| {
+            Some(cs_formats::layout::registry::WindowLayout::ByNation(
+                BTreeMap::from([("1".to_owned(), layout(one)), ("2".to_owned(), layout(two))]),
+            ))
+        };
+        let (windows, _) = converted_registry_by_nation(ClientVersion::Ko1298, &files);
+        assert_eq!(
+            windows["character_create"].layout,
+            Some(cs_formats::layout::registry::WindowLayout::Shared(layout(
+                "co_charactercreate"
+            )))
+        );
+        assert_eq!(
+            windows["message_box"].layout,
+            by_nation("ka_messagebox", "el_messagebox")
+        );
+        let (windows, _) = converted_registry_by_nation(ClientVersion::Ko1534, &files);
+        assert_eq!(
+            windows["message_box"].layout,
+            Some(cs_formats::layout::registry::WindowLayout::Shared(layout(
+                "el_messagebox"
+            )))
+        );
+        assert_eq!(
+            windows["character_create"].layout,
+            Some(cs_formats::layout::registry::WindowLayout::Shared(layout(
+                "co_charactercreate"
+            )))
+        );
+    }
+
     #[test]
     fn map_126_the_1298_task_bar_is_centred_at_the_bottom_q_1950() {
         use crate::version::ClientVersion;

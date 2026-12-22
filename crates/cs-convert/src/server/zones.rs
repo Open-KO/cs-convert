@@ -197,6 +197,9 @@ pub struct ZonesOutput {
     pub double_point_tiles: Vec<[u32; 3]>,
     /// MAP-553 (Q-1610): templates spawned as object NPCs, whose `look` MAP-251 leaves null.
     pub object_npc_templates: BTreeSet<u32>,
+    /// MAP-560 (Q-2192): with `EVENT_TRIGGER` read, each NPC template's entry event, the first its placements'
+    /// trigger rows give in spawn order; `None` when the table was not read.
+    pub talk_triggers: Option<BTreeMap<u32, u32>>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -238,6 +241,8 @@ pub struct ZonesReport {
     pub spawns_dropped_by_export: usize,
     /// `[[spawn]]` entries written from `K_NPCPOS` rows across all `.cszsrv` files (MAP-255).
     pub spawns_emitted: usize,
+    /// MAP-560 (Q-2192): spawns given their own `talk_arg` from `EVENT_TRIGGER`.
+    pub talk_trigger_spawns: usize,
     /// `[[spawn]]` entries written for MAP-553's object NPCs (Q-1610), after the `K_NPCPOS` ones.
     pub object_npc_spawns: usize,
     /// MAP-255 (Q-2014, Q-2015): the first `id_index` of the `K_NPCPOS` rows, the number of NPCs the stock monster
@@ -779,6 +784,12 @@ pub(crate) fn convert(
         grounds.insert(cs_zone, ZoneGround::new(client.zone, client.terrain)?);
     }
 
+    // MAP-560 (Q-2192): each stock zone's event ids, which a placement's talk trigger must name.
+    let zone_event_ids: BTreeMap<u16, BTreeSet<u32>> = unplaced_sets
+        .iter()
+        .map(|(zone, _, _, converted)| (*zone, converted.iter().map(|event| event.id).collect()))
+        .collect();
+
     // MAP-552 (Q-2074): each set's `ZONE_CHANGE` lands as MAP-144's tile events do.
     for (zone, rel_path, id, mut converted) in unplaced_sets {
         let verbs = verbs_by_script.entry(rel_path).or_default();
@@ -885,6 +896,17 @@ pub(crate) fn convert(
         &grounds,
         &mut report,
     );
+    // MAP-560 (Q-2192): a source whose `EVENT_TRIGGER` was read starts talk from it.
+    let talk_triggers = export.tables.get("EVENT_TRIGGER").map(|table| {
+        talk_triggers(
+            table,
+            npcpos_table,
+            &template_by_type,
+            &zone_event_ids,
+            &mut spawns_by_zone,
+            &mut report,
+        )
+    });
 
     // Group EVENT rows by stock zone, sorted by EventNum for T-SVD-08 determinism.
     let mut events_by_zone: BTreeMap<u16, Vec<EventRow>> = BTreeMap::new();
@@ -1146,6 +1168,7 @@ pub(crate) fn convert(
         keeper_objectives: keeper_objectives.into_values().collect(),
         double_point_tiles,
         object_npc_templates,
+        talk_triggers,
         report,
     })
 }
@@ -1306,6 +1329,90 @@ fn collect_template_by_type(export: &ServerExport) -> BTreeMap<u32, u8> {
     by_type
 }
 
+/// MAP-560 (Q-2192): the entry event of each `K_NPCPOS` NPC placement from `EVENT_TRIGGER`: the row whose `bNpcType`
+/// is the placement's template's NPC type and whose `sNpcID` is its `TrapNumber`, when the placement's zone's events
+/// hold the row's `nTriggerNum`. A template takes the first such event in spawn order; each of its converted spawns
+/// whose event differs (none: 0) gets its own `talk_arg`. Returns the templates' entry events.
+fn talk_triggers(
+    triggers: &Table,
+    npcpos: &Table,
+    template_by_type: &BTreeMap<u32, u8>,
+    zone_event_ids: &BTreeMap<u16, BTreeSet<u32>>,
+    spawns_by_zone: &mut BTreeMap<u16, Vec<SpawnDoc>>,
+    report: &mut ZonesReport,
+) -> BTreeMap<u32, u32> {
+    let mut rows: BTreeMap<(i32, i32), u32> = BTreeMap::new();
+    for row in &triggers.rows {
+        let key = (
+            int_cell(triggers, row, "bNpcType"),
+            int_cell(triggers, row, "sNpcID"),
+        );
+        if let Ok(event) = u32::try_from(int_cell(triggers, row, "nTriggerNum")) {
+            rows.entry(key).or_insert(event);
+        }
+    }
+    let types: BTreeSet<i32> = rows.keys().map(|&(kind, _)| kind).collect();
+    // Each converted NPC placement of a type the table names, in `K_NPCPOS` order: its converted zone, its index
+    // there, its template and its entry event.
+    let mut placements = Vec::new();
+    let converted: BTreeMap<usize, (u16, usize)> = spawns_by_zone
+        .iter()
+        .flat_map(|(&zone, spawns)| {
+            spawns
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, spawn)| Some((spawn.line?, (zone, index))))
+        })
+        .collect();
+    for row in &npcpos.rows {
+        let Some(&(zone, index)) = converted.get(&row.line) else {
+            continue;
+        };
+        let template = spawns_by_zone[&zone][index].template;
+        let Some(kind) = template_by_type
+            .get(&template)
+            .map(|&kind| i32::from(kind))
+            .filter(|kind| template >= NPC_TEMPLATE_OFFSET && types.contains(kind))
+        else {
+            continue;
+        };
+        let trap = int_cell(npcpos, row, "TrapNumber");
+        let stock_zone = u16::try_from(int_cell(npcpos, row, "ZoneID")).unwrap_or_default();
+        let event = rows.get(&(kind, trap)).copied();
+        let held = event.filter(|event| {
+            zone_event_ids
+                .get(&stock_zone)
+                .is_some_and(|ids| ids.contains(event))
+        });
+        if let Some(event) = event.filter(|_| held.is_none()) {
+            report.warnings.push(ZoneWarning {
+                cs_zone: Some(zone),
+                file: format!("K_NPCPOS.csv line {}", row.line),
+                reason: format!(
+                    "MAP-560 (Q-2192): the placement's talk trigger event {event} is not in its zone's events; its \
+                     talk runs nothing"
+                ),
+            });
+        }
+        placements.push((zone, index, template, held));
+    }
+    let mut entries = BTreeMap::new();
+    for &(_, _, template, held) in &placements {
+        if let Some(event) = held {
+            entries.entry(template).or_insert(event);
+        }
+    }
+    for (zone, index, template, held) in placements {
+        if let Some(&entry) = entries.get(&template)
+            && held != Some(entry)
+        {
+            spawns_by_zone.get_mut(&zone).expect("placed zone")[index].talk_arg = Some(held.unwrap_or(0));
+            report.talk_trigger_spawns += 1;
+        }
+    }
+    entries
+}
+
 /// MAP-553, MAP-256 (Q-1610, Q-1611): each `K_NPC` `sSid` with its looks number (`sPid`).
 fn collect_npc_looks(export: &ServerExport) -> BTreeMap<u32, i32> {
     export
@@ -1428,6 +1535,8 @@ fn object_npc_spawns(
             marks: BTreeMap::new(),
             war: None,
             objective: None,
+            talk_arg: None,
+            line: None,
         });
     }
     spawns
@@ -2020,6 +2129,8 @@ fn convert_spawns(
             marks,
             war: None,
             objective: None,
+            talk_arg: None,
+            line: Some(row.line),
         });
     }
 
@@ -2249,6 +2360,109 @@ mod tests {
     /// MAP-255 (Q-2014): a synthetic export read by the export reader, whose `K_NPCPOS` rows are `(ZoneID, NpcID,
     /// ActType, NumNPC)` stand or wander spawns, or `None` for a row with too few cells. Zones 21 to 23 exist,
     /// and monster templates 8 and 9.
+    /// MAP-560 (Q-2192): a placement takes the `EVENT_TRIGGER` row of its template's NPC type and its `TrapNumber`
+    /// as its entry event when its zone's events hold it. The template takes the first such event in spawn order;
+    /// each other placement gets its own `talk_arg`, 0 where it has no row or its zone lacks the row's event. A
+    /// template of a type the table does not name keeps its talk.
+    #[test]
+    fn map_560_q_2192_talk_starts_from_each_placements_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        super::super::templates::menu_tests::export(dir.path(), &[], &[]);
+        let write =
+            |name: &str, text: &str| std::fs::write(dir.path().join(format!("{name}.csv")), text).unwrap();
+        write(
+            "K_MONSTER",
+            "sSid,sPid,sSize,byGroup,byActType,byType,byFamily,sLevel,iExp,iHpPoint,sAc,sHitRate,sEvadeRate,\
+             sDamage,sAttackDelay,bySpeed1,bySpeed2,sStandtime,sFireR,sColdR,sLightningR,sPoisonR,sBulk,\
+             byAttackRange,bySearchRange,byTracingRange,byDirectAttack\n\
+             9,9,100,0,0,0,0,1,0,100,0,0,0,0,1000,0,0,1000,0,0,0,0,100,1,1,1,0\n",
+        );
+        let placement = |trap: i32| format!("21,9,0,0,0,0,{trap},8,8,12,12,0,0,0,0,1,30,0,\n");
+        write(
+            "K_NPCPOS",
+            &format!(
+                "ZoneID,NpcID,ActType,RegenType,DungeonFamily,SpecialType,TrapNumber,LeftX,TopZ,RightX,BottomZ,\
+                 LimitMinZ,LimitMinX,LimitMaxX,LimitMaxZ,NumNPC,RegTime,DotCnt,path\n{}",
+                [1, 2, 3, 9, 1].map(placement).concat()
+            ),
+        );
+        write("ZONE_INFO", "ZoneNo,strZoneName,InitX,InitZ\n21,a.smd,0,0\n");
+        write(
+            "EVENT_TRIGGER",
+            "nIndex,bNpcType,sNpcID,nTriggerNum\n1,28,1,40001\n2,28,2,40002\n3,28,3,49999\n4,28,2,40009\n",
+        );
+        std::fs::create_dir_all(dir.path().join("maps")).unwrap();
+        std::fs::write(dir.path().join("maps/a.smd"), []).unwrap();
+        let options = ko_formats::server_export::OpenOptions { event_trigger: true };
+        let (export, _) =
+            ServerExport::open_with_options(dir.path(), None, &|_| false, None, options).unwrap();
+        let npcpos = &export.tables["K_NPCPOS"];
+        let trigger_npc = NPC_TEMPLATE_OFFSET + 7001;
+        let other_npc = NPC_TEMPLATE_OFFSET + 7002;
+        let template_by_type = BTreeMap::from([(trigger_npc, 28), (other_npc, 5)]);
+        let spawn = |template, line| SpawnDoc {
+            template,
+            id_index: None,
+            position: None,
+            count: 1,
+            heading: HeadingDoc::Word("random"),
+            respawn: None,
+            movement: "stand",
+            path: Vec::new(),
+            respawn_mode: "always",
+            placement: None,
+            confine: None,
+            zone_object: None,
+            room: 0,
+            area: None,
+            marks: BTreeMap::new(),
+            war: None,
+            objective: None,
+            talk_arg: None,
+            line: Some(line),
+        };
+        // Lines 2 to 5 are the trigger NPC's placements; line 6 is another NPC's, with trap 1 too.
+        let mut spawns = BTreeMap::from([(
+            210,
+            vec![
+                spawn(trigger_npc, 2),
+                spawn(trigger_npc, 3),
+                spawn(trigger_npc, 4),
+                spawn(trigger_npc, 5),
+                spawn(other_npc, 6),
+            ],
+        )]);
+        let zone_events = BTreeMap::from([(21, BTreeSet::from([40001, 40002]))]);
+        let mut report = ZonesReport::default();
+        let entries = talk_triggers(
+            &export.tables["EVENT_TRIGGER"],
+            npcpos,
+            &template_by_type,
+            &zone_events,
+            &mut spawns,
+            &mut report,
+        );
+        assert_eq!(entries, BTreeMap::from([(trigger_npc, 40001)]));
+        let talk: Vec<_> = spawns[&210].iter().map(|spawn| spawn.talk_arg).collect();
+        assert_eq!(talk, [None, Some(40002), Some(0), Some(0), None]);
+        assert_eq!(report.talk_trigger_spawns, 3);
+        let reasons: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "MAP-560 (Q-2192): the placement's talk trigger event 49999 is not in its zone's events; its talk runs \
+              nothing"
+            ]
+        );
+        let doc = toml::to_string(&spawns[&210][1]).unwrap();
+        assert!(doc.contains("talk_arg = 40002"), "{doc}");
+        assert!(!doc.contains("line"), "{doc}");
+    }
+
     fn npcpos_export(dir: &Path, rows: &[Option<(i32, i32, i32, i32)>]) -> ServerExport {
         super::super::templates::menu_tests::export(dir, &[], &[]);
         let write = |name: &str, header: &str, rows: Vec<String>| {

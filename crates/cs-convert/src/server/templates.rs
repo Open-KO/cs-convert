@@ -2233,6 +2233,7 @@ mod map_tests {
             keeper_objectives: Vec::new(),
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
+            talk_triggers: None,
             report: Default::default(),
         };
         let mut report = data.report();

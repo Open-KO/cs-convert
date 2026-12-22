@@ -2562,6 +2562,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             keeper_objectives: Vec::new(),
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
+            talk_triggers: None,
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -2769,6 +2770,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             keeper_objectives: Vec::new(),
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
+            talk_triggers: None,
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();

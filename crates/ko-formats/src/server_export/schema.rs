@@ -148,6 +148,23 @@ const ZONE_INFO: &[Column] = columns![
     bz: Text = "",
 ];
 // Gate columns are accepted as unread CSV columns (SVD-103).
+/// SVD-103 (MAP-560, Q-2192): the NPC talk trigger rows, read only when the conversion asks for them.
+const EVENT_TRIGGER: &[Column] = columns![
+    nIndex: Int32,
+    bNpcType: Uint8,
+    sNpcID: Int16,
+    nTriggerNum: Int32,
+];
+
+/// SVD-103 (Q-2192): `EVENT_TRIGGER` is read only from a source without `Quest_Helper` (MAP-560); otherwise it is one
+/// of SVD-104's accepted tables, left unread.
+pub(super) const EVENT_TRIGGER_TABLE: &str = "EVENT_TRIGGER";
+
+/// Whether the schema table `name` is left out of this read: `EVENT_TRIGGER` unless `event_trigger` (Q-2192).
+pub(super) fn left_out(name: &str, event_trigger: bool) -> bool {
+    name == EVENT_TRIGGER_TABLE && !event_trigger
+}
+
 const START_POSITION: &[Column] = columns![
     ZoneID: Uint8,
     sKarusX: Int16,
@@ -593,6 +610,12 @@ pub(super) static TABLES: &[Schema] = &[
         required: true,
         key: &["ZoneNo"],
         columns: ZONE_INFO,
+    },
+    Schema {
+        name: EVENT_TRIGGER_TABLE,
+        required: false,
+        key: &["nIndex"],
+        columns: EVENT_TRIGGER,
     },
     Schema {
         name: "START_POSITION",

@@ -157,6 +157,12 @@ pub(crate) struct SpawnDoc {
     pub war: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub objective: Option<u32>,
+    /// MAP-560 (Q-2192): the spawn's own entry event where it differs from its template's (0: none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub talk_arg: Option<u32>,
+    /// The `K_NPCPOS` line the spawn comes from; not written.
+    #[serde(skip)]
+    pub line: Option<usize>,
 }
 
 /// MAP-255 (Q-1574): a spawn's heading, in radians or `"random"`.

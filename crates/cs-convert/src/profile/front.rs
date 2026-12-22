@@ -83,7 +83,7 @@ impl Sources {
         if enabled {
             // The normal registry pass reports errors in the UI resource table.
             if let Ok(table) = read_source(index, UI_TABLE, UiTable::read) {
-                for row in table.rows {
+                for row in &table.rows {
                     // MAP-198A (Q-2131): when the client ships no 1534 create or select layout (MAP-198's 122 and
                     // 121), its separate older ones (24 and 25) are the windows it draws, and are kept.
                     let ships = |column| row.path(column).and_then(|path| index.lookup(path)).is_some();
@@ -317,6 +317,9 @@ pub(crate) fn write(
         older_roles_mapped(&mut screens, &older, package, report)?;
         screen_roles_off(&mut screens, package, report, context.index.version())?;
         older_required(&screens, &older)?;
+        way_in(&screens, &older)?;
+    } else {
+        way_in(&screens, &BTreeSet::new())?;
     }
     check_controls(&screens, &splash, package, report)?;
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
@@ -499,6 +502,7 @@ pub(crate) fn apply_look(
     older_roles_mapped(&mut screens, &older, package, report)?;
     screen_roles_off(&mut screens, package, report, version)?;
     older_required(&screens, &older)?;
+    way_in(&screens, &older)?;
     check_controls(&screens, &splash, package, report)?;
     package.replace(profile_asset(SCREENS_FILE, &screens)?)?;
     Ok(())
@@ -698,6 +702,61 @@ fn older_required(screens: &Table, older: &BTreeSet<&'static str>) -> FormatResu
         }
     }
     Ok(())
+}
+
+/// TST-041 (Q-2194): the roles a player needs to select or create a character and start (GST-104A), in the 1534-style
+/// windows; an older window's are MAP-198A's (`older_required`).
+pub(crate) const WAY_IN: [(&str, &str); 7] = [
+    ("character_select", "start"),
+    ("character_select", "create"),
+    ("character_select", "class"),
+    ("character_select", "level"),
+    ("character_create", "class_group"),
+    ("character_create", "race_group"),
+    ("character_create", "name_group"),
+];
+
+/// CONV-062 (Q-2194): a front end that leaves any of the way in's roles unresolved fails the conversion with exit 3,
+/// rather than having them turned off.
+#[derive(Debug)]
+pub(crate) struct NoWayIn(Vec<String>);
+
+impl std::fmt::Display for NoWayIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "TST-041 (Q-2194): the front end leaves no way in: {} unresolved",
+            self.0.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for NoWayIn {}
+
+/// Whether `error` is a front end with no way in (exit 3, CONV-062).
+pub(crate) fn no_way_in(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<NoWayIn>().is_some()
+}
+
+/// TST-041's way in (Q-2194): every role of `WAY_IN` in a window that is not older resolves to a control.
+fn way_in(screens: &Table, older: &BTreeSet<&'static str>) -> FormatResult<()> {
+    let missing: Vec<String> = WAY_IN
+        .iter()
+        .filter(|(window, _)| !older.contains(window))
+        .filter(|(window, role)| {
+            !screens
+                .get(*window)
+                .and_then(|controls| controls.get(*role))
+                .and_then(Value::as_str)
+                .is_some_and(|path| !path.is_empty())
+        })
+        .map(|(window, role)| format!("{window}.{role}"))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Box::new(NoWayIn(missing)))
+    }
 }
 
 /// Whether the pinned engine declares the screen role `role` of `window` (GST-012): a screens file mapping it to
@@ -1165,6 +1224,55 @@ fn report_deviations(report: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TST-041 (Q-2194): a front end whose select window leaves `start` unresolved, as 1.298's per-nation select
+    /// window did, has no way in and fails the conversion (exit 3); an older window answers to MAP-198A instead.
+    #[test]
+    fn tst_041_q_2194_a_front_end_without_a_way_in_fails() {
+        let bound = |roles: &[(&str, &str)]| {
+            Table::from_iter(
+                roles
+                    .iter()
+                    .map(|(role, path)| ((*role).to_owned(), Value::from(*path))),
+            )
+        };
+        let mut screens = Table::from_iter([
+            (
+                "character_select".to_owned(),
+                Value::Table(bound(&[
+                    ("start", "btn_start"),
+                    ("create", "btn_create"),
+                    ("class", "str_job"),
+                    ("level", "str_lev"),
+                ])),
+            ),
+            (
+                "character_create".to_owned(),
+                Value::Table(bound(&[
+                    ("class_group", "Group_class"),
+                    ("race_group", "Group_race"),
+                    ("name_group", "Group_name"),
+                ])),
+            ),
+        ]);
+        way_in(&screens, &BTreeSet::new()).unwrap();
+        screens["character_select"]
+            .as_table_mut()
+            .unwrap()
+            .insert("start".into(), Value::from(""));
+        let error = way_in(&screens, &BTreeSet::new()).unwrap_err();
+        assert!(no_way_in(&*error));
+        assert_eq!(
+            error.to_string(),
+            "TST-041 (Q-2194): the front end leaves no way in: character_select.start unresolved"
+        );
+        way_in(&screens, &BTreeSet::from(["character_select"])).unwrap();
+        screens.remove("character_create");
+        let error = way_in(&screens, &BTreeSet::from(["character_select"])).unwrap_err();
+        assert!(error.to_string().ends_with(
+            "character_create.class_group, character_create.race_group, character_create.name_group unresolved"
+        ));
+    }
 
     /// MAP-199: the splash layout's root must have the five splash groups of KOP-075 as direct children; a missing
     /// one is reported. MAP-200: every screen control path is checked against the converted layouts of its window

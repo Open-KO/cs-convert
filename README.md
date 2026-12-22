@@ -565,9 +565,17 @@ cs-convert import --client ~/ko-client --server ~/ko-server --out ~/my-realm-imp
   - `convert/` holds exactly what `convert` writes: the package folder and `report.json`.
   - `store/` holds the release that `cs-pack build` and then `cs-pack release --number 1` would make of that
     package.
+  - `report.html` is the same for people to read (below).
   - `inventory.json` lists every source, every file of each and every table of a database backup, each with one
     status (below).
   - `import.log` lists the run's steps.
+  - `crescentsiege-support-<date>.zip`, when asked for (below).
+  - `import-state.json` records each finished stage (convert, scan, and pack with release) with the sizes, times
+    and a hash of the files it read.
+- **Running it again:** into the same `--out`, `import` keeps each stage whose inputs are unchanged and whose output
+  is still there, and redoes everything from the first stage whose inputs changed. A changed source file redoes the
+  conversion and everything after it; a changed `--realm`, `--channel` or `--created` redoes only the release. A
+  stage that is redone starts from an empty `convert/` or `store/`.
 - **Sources:** `--client` and `--server` can each be given more than once; the first of each is converted, and the
   others are only inventoried.
   `--server` takes the export's folder, a folder holding the database backup, or the backup (`.bak`) itself.
@@ -582,24 +590,50 @@ cs-convert import --client ~/ko-client --server ~/ko-server --out ~/my-realm-imp
   - `sources`: each source's id (`client-1`, `server-1`, ...), role, form (`backup` or `csv`, for a server), path as
     given, version, the build the client says it is and the detection's fingerprint.
   - `files`: each file's source, path, size, SHA-256 (not for files a scan never opens), format, variant and status.
-  - `tables`: each backup table's source, backup file, name, status, catalog row count and columns with their types.
+  - `tables`: each backup table's source, backup file, name, status (with why when unused or unknown), catalog row
+    count and columns with their types. A table the conversion never reads is `unused`; one it knows but refused is
+    `unknown`.
     No row of any table is in it.
   - **Statuses:**
-    - `converted`;
-    - `unused`, with why (a program, a log, settings, a file nothing refers to, or a source that is only
-      inventoried);
-    - `unknown`: a file of no kind the converter reads, a later client's file its reader refused, or a file in the
-      server folder that isn't part of the export;
-    - `damaged`: its reader refused it;
+    - `converted`. A file nothing refers to that `--all` writes anyway is `converted`, with why "carried by --all";
+    - `unused`, with why (a program, a log, settings, a file nothing refers to, a source that is only inventoried,
+      or a file of no kind the converter reads, or that its reader refuses, when the release doesn't need it);
+    - `unknown`: a later client's file its reader refused, or a file in the server folder that isn't part of the
+      export;
+    - `damaged`: a file the conversion needed that its reader refused;
     - `failed`: read, but its conversion stopped;
     - `personal`, for backup tables of accounts, characters, clans, mail and logs.
+  - Only a file the conversion needed and couldn't read or convert is `unknown`, `damaged` or `failed`, so an
+    untouched stock client imports with exit 0.
   - It is sorted by source and path and holds no clock time, so the same input gives the same file.
 - **Exit codes:**
   - 0: a release, everything known.
   - 1: a release in which something is unknown, damaged or failed, in any source.
   - 2: refused, as `convert` refuses.
   - 3: packing or the release failed.
-- **Coming:** the report for people (`report.html`) and the support ZIP.
+- **The report** (`report.html`): one page to open in a browser, with no script and nothing loaded from elsewhere.
+  - **What we found:** each source's version, form, size, and file and table counts.
+  - **What will work:** the game's features the release carries.
+  - **What won't work, and why:** the unknown, damaged and failed files and the missing features, grouped by reason.
+  - **What you can do:** one thing to do per reason.
+  - **Coverage by area:** converted, unused, unknown, damaged and failed counts for the world, characters, items,
+    skills, the interface, quests and server data.
+  - **Support:** where to write, and the support ZIP.
+- **The support ZIP** (`crescentsiege-support-<date>.zip`): made when something is unknown, damaged or failed, for
+  sending to the address the report names.
+  - **When:** `--support-zip yes` makes it and `no` doesn't. `ask`, the default on a terminal, lists what it would
+    hold and asks; elsewhere the default is `no`. `cs-convert support-zip <out> [--yes]` makes it later from the
+    folder an `import` wrote, the same ZIP for the same folder.
+  - **What it holds:** a `README.txt`; `inventory.json`, `report.html`, `versions.json` (the converter's and each
+    source's version) and `import.log`; `schema/<source>/<backup>.json` with each backup table's name, columns,
+    types and row count; and under `files/<source>/` the unknown, damaged and failed files, up to `--support-cap`
+    (50 MB by default).
+  - **What it never holds:** a database file (`.bak`, `.mdf`, `.ldf` and the like); a file named or shaped like
+    settings, a log, credentials or a data export (`.ini`, `.log`, `.txt`, `.cfg`, `.csv` and the like); from a
+    server source, a file outside its top folder, `maps/` and `quests/`; and any row of any table. Each such file,
+    and each one over the cap, is listed in `files-over-cap.json` with its size, SHA-256 and why.
+  - **Paths:** every source folder is written as its id (`client-1`, `server-1`, ...), and the output folder as
+    `<out>`.
 
 ## Import studio
 

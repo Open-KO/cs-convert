@@ -40,6 +40,31 @@ pub(crate) struct Dialogue {
     older_talk: bool,
     /// Whether the pinned event format takes `pages` on `menu` (NQS, Q-2070); a paged `SAY` waits until it does.
     pages: bool,
+    /// MAP-552 (Q-2189): the items of the compiled item table that stack (`stack_max` above 1), for the one-argument
+    /// `GIVE_ITEM` and `ROB_ITEM`.
+    stackable: BTreeSet<i64>,
+}
+
+impl Dialogue {
+    /// MAP-552 (Q-2189): reads which items stack from the package's compiled item table, once it is written.
+    pub(super) fn read_stacks(&mut self, package: &crate::writer::Package) -> FormatResult<()> {
+        let Some(items) = super::items::item_table(package, "items")? else {
+            return Ok(());
+        };
+        self.stackable = items
+            .rows()
+            .filter(|row| match row.get("stack_max") {
+                Some(cs_formats::table::Value::UInt(max)) => max > 1,
+                Some(cs_formats::table::Value::Int(max)) => max > 1,
+                _ => false,
+            })
+            .filter_map(|row| match row.key() {
+                cs_formats::table::KeyRef::U32(id) => Some(i64::from(id)),
+                _ => None,
+            })
+            .collect();
+        Ok(())
+    }
 }
 
 /// MAP-552 (Q-2070): the converter's own labels of a 1.298 talk's two choices (MAP-457 literals).
@@ -151,6 +176,48 @@ fn condition(statement: &EvtStatement) -> Option<Fields> {
                 op("class", [("in", classes.into_iter().collect::<Vec<_>>().into())])
             }
         }
+        // MAP-552 (Q-2189): the codes read as `CHECK_CLASS`'s; none (all −1 or 0) always holds.
+        "CHECK_NOCLASS" => {
+            let classes: BTreeSet<_> = (0..6).flat_map(|i| class_codes(arg(i))).collect();
+            if classes.is_empty() {
+                op("always", [])
+            } else {
+                op(
+                    "class",
+                    [
+                        ("in", classes.into_iter().collect::<Vec<_>>().into()),
+                        ("not", true.into()),
+                    ],
+                )
+            }
+        }
+        // MAP-552 (Q-2189): an item the item table lacks always holds (`rewrite_names_lacking`).
+        "CHECK_NOEXIST_ITEM" if arg(0) == 0 && arg(1) == 0 => op("never", []),
+        "CHECK_NOEXIST_ITEM" if arg(0) > 0 => op(
+            "item",
+            [
+                ("item", value(0)),
+                ("min", arg(1).max(1).into()),
+                ("areas", "bag".into()),
+                ("not", true.into()),
+            ],
+        ),
+        // MAP-552 (Q-2189): the script rules of `ko_script.luau`, within [lo, hi] inclusive.
+        "CHECK_LOYALTY" | "CHECK_CLAN_GRADE" => op(
+            "rule",
+            [
+                (
+                    "name",
+                    if statement.verb == "CHECK_LOYALTY" {
+                        LOYALTY_RULE
+                    } else {
+                        CLAN_GRADE_RULE
+                    }
+                    .into(),
+                ),
+                ("args", vec![arg(0), arg(1)].into()),
+            ],
+        ),
         "CHECK_WEIGHT" if arg(0) > 0 && arg(1) > 0 => op(
             "fits",
             [("item", value(0)), ("count", value(1)), ("not", true.into())],
@@ -468,6 +535,34 @@ fn action(
             operation
         }
         "RUN_EVENT" if ids.contains(&arg(0)) => op("run", [("event", value(0))]),
+        // MAP-552 (Q-2189): the stock server looks the event up in the player's zone, finds nothing and goes on.
+        "RUN_EVENT" => {
+            warn(format!(
+                "MAP-552 (Q-2189): RUN_EVENT {}: the zone's set has no event {}; dropped",
+                arg(0),
+                arg(0)
+            ));
+            return None;
+        }
+        // MAP-552 (Q-2189): with no count the stock server reads 0: a non-stackable item as with count 1; a stackable
+        // one changes no count, so the action is dropped.
+        "GIVE_ITEM" | "ROB_ITEM" if arg(0) > 0 && statement.args.len() == 1 => {
+            if dialogue.stackable.contains(&i64::from(arg(0))) {
+                warn(format!(
+                    "MAP-552 (Q-2189): {} {} has no count and the item stacks; the stock server changes no count, \
+                     so it is dropped",
+                    statement.verb,
+                    arg(0)
+                ));
+                return None;
+            }
+            let name = if statement.verb == "GIVE_ITEM" {
+                "give_item"
+            } else {
+                "take_item"
+            };
+            op(name, [("item", value(0)), ("count", 1.into())])
+        }
         "GIVE_ITEM" | "ROB_ITEM" if arg(0) > 0 && arg(1) > 0 => {
             let name = if statement.verb == "GIVE_ITEM" {
                 "give_item"
@@ -800,6 +895,18 @@ fn rewrite_names_lacking(
                 *condition = variable;
                 continue;
             }
+            // MAP-552 (Q-2189): `CHECK_NOEXIST_ITEM` of an item the item table lacks always holds.
+            if op_name == Some("item")
+                && condition.get("not").and_then(Value::as_bool) == Some(true)
+                && let Some(missing) = lacks(condition, "item", holds_item)
+            {
+                reasons.push(format!(
+                    "MAP-552 (Q-2189): event {}: item {missing} is not in the package; CHECK_NOEXIST_ITEM always holds",
+                    event.id
+                ));
+                *condition = op("always", []);
+                continue;
+            }
             let missing = match op_name {
                 Some("quest") => lacks(condition, "quest", holds_quest).map(|id| ("quest", id)),
                 Some("item" | "fits") => lacks(condition, "item", holds_item).map(|id| ("item", id)),
@@ -950,6 +1057,8 @@ const STAT_TOTAL_RULE: &str = "ko_stat_total";
 const SKILL_TOTAL_RULE: &str = "ko_skill_total";
 const PROMOTE_NOVICE_RULE: &str = "ko_promote_novice";
 const CLAN_CHIEF_RULE: &str = "ko_clan_chief";
+const LOYALTY_RULE: &str = "ko_loyalty";
+const CLAN_GRADE_RULE: &str = "ko_clan_grade";
 
 /// The duty number of a clan's chief, as the converted profile's `clans.chief_duty` gives it.
 const CHIEF_DUTY: u8 = 1;
@@ -976,6 +1085,8 @@ pub(super) fn write_script_rules(package: &mut crate::writer::Package) -> Format
         SKILL_TOTAL_RULE,
         PROMOTE_NOVICE_RULE,
         CLAN_CHIEF_RULE,
+        LOYALTY_RULE,
+        CLAN_GRADE_RULE,
     ] {
         if uses_rule(package, name)? {
             used.push(name);
@@ -1025,6 +1136,12 @@ fn script_rules(names: &[&str]) -> FormatResult<Option<Asset>> {
             CLAN_CHIEF_RULE => format!(
                 "    return character.clan ~= nil and character.clan.duty == {CHIEF_DUTY}"
             ),
+            // MAP-552 (Q-2189): the character's national points, the total, within [lo, hi].
+            LOYALTY_RULE => "    return character.points >= args[1] and character.points <= args[2]".to_owned(),
+            // MAP-552 (Q-2189): in a clan whose grade is within [lo, hi].
+            CLAN_GRADE_RULE => "    return character.clan ~= nil and character.clan.grade >= args[1] and \
+                 character.clan.grade <= args[2]"
+                .to_owned(),
             _ => unreachable!("a script rule"),
         };
         script.push_str(&format!("    {name} = {signature}\n{body}\n    end,\n"));
@@ -1642,6 +1759,172 @@ E RUN_EXCHANGE 23";
         assert!(matches!(roll["value"], V::Int(1..=6)));
     }
 
+    /// MAP-552 (Q-2189): the ~1298-era verbs with the stock server's meanings: `CHECK_NOCLASS` (none: always),
+    /// `CHECK_NOEXIST_ITEM` (both 0: never), the loyalty and clan-grade rules, the one-argument `GIVE_ITEM` and
+    /// `ROB_ITEM` (a non-stackable item as with count 1, a stackable one dropped) and an absent `RUN_EVENT` (dropped,
+    /// reported); written and validated by the pinned format.
+    #[test]
+    fn q_2189_older_verb_rows() {
+        let script = b"EVENT 41\nA CHECK_NOCLASS 1 -1 -1 -1 -1 -1\nA CHECK_NOEXIST_ITEM 389010000 0\n\
+                       A CHECK_LOYALTY 100 200\nA CHECK_CLAN_GRADE 1 3\nE GIVE_ITEM 910001000\nE ROB_ITEM 389010000\n\
+                       E ROB_ITEM 910001000\nE RUN_EVENT 99999\nE RUN_EVENT 42\nEND\n\
+                       EVENT 42\nA CHECK_NOCLASS 0 -1 -1 -1 -1 -1\nA CHECK_NOEXIST_ITEM 0 0\nEND\n";
+        let (events, _, warnings, verbs) = convert_older_with(script, false, BTreeSet::from([389010000]));
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let rule = |name: &str, args: Vec<i32>| op("rule", [("name", name.into()), ("args", args.into())]);
+        assert_eq!(
+            set.events[0].conditions,
+            [
+                op(
+                    "class",
+                    [
+                        ("in", vec![101, 105, 106, 201, 205, 206].into()),
+                        ("not", true.into()),
+                    ],
+                ),
+                op(
+                    "item",
+                    [
+                        ("item", 389010000.into()),
+                        ("min", 1.into()),
+                        ("areas", "bag".into()),
+                        ("not", true.into()),
+                    ],
+                ),
+                rule(LOYALTY_RULE, vec![100, 200]),
+                rule(CLAN_GRADE_RULE, vec![1, 3]),
+            ]
+        );
+        assert_eq!(
+            set.events[0].actions,
+            [
+                op("give_item", [("item", 910001000.into()), ("count", 1.into())]),
+                op("take_item", [("item", 910001000.into()), ("count", 1.into())]),
+                op("run", [("event", 42.into())]),
+            ]
+        );
+        assert_eq!(set.events[1].conditions, [op("always", []), op("never", [])]);
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ROB_ITEM".to_owned(), 1), ("RUN_EVENT".to_owned(), 1)])
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("ROB_ITEM 389010000 has no count and the item stacks"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("RUN_EVENT 99999: the zone's set has no event 99999"))
+        );
+        assert!(verbs.never_conditions.is_empty());
+
+        // An item the package lacks: `CHECK_NOEXIST_ITEM` always holds; `CHECK_EXIST_ITEM` still never does.
+        let mut events = set.events;
+        events[1].conditions = vec![
+            op(
+                "item",
+                [
+                    ("item", 389010000.into()),
+                    ("min", 1.into()),
+                    ("not", true.into()),
+                ],
+            ),
+            op("item", [("item", 389010000.into()), ("min", 1.into())]),
+        ];
+        let reasons = rewrite_names_lacking(&mut events[1..], &|_| false, &|_| true);
+        assert_eq!(events[1].conditions, [op("always", []), op("never", [])]);
+        assert!(
+            reasons[0].contains("CHECK_NOEXIST_ITEM always holds"),
+            "{reasons:?}"
+        );
+    }
+
+    /// MAP-552 (Q-2189): `ko_loyalty` and `ko_clan_grade` run in the script host with an event rule's signature:
+    /// the national points (the total) and the clan's grade within [lo, hi], inclusive; no clan never holds.
+    #[test]
+    fn q_2189_loyalty_and_clan_grade_rules_run_in_the_script_host() {
+        use cs_script::{
+            DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
+        };
+        let names = [LOYALTY_RULE, CLAN_GRADE_RULE];
+        let source = String::from_utf8(script_rules(&names).unwrap().unwrap().bytes).unwrap();
+        let signatures = names
+            .iter()
+            .map(|&name| {
+                RuleSignature::new(
+                    name,
+                    &[
+                        ("character", T::OpenView(Vec::new())),
+                        ("npc", T::Optional(Box::new(T::OpenView(Vec::new())))),
+                        ("args", T::list_max(T::int(), 8)),
+                        ("answer", T::String { max_len: 64 }),
+                        ("rng", T::Rng),
+                    ],
+                    T::Bool,
+                    DefaultRule::constant(V::Bool(false)),
+                )
+            })
+            .collect();
+        let mut host = ScriptHost::load(
+            &[("profile/rules/ko_script.luau", source.as_str())],
+            signatures,
+            HostOptions::default(),
+        )
+        .unwrap();
+        let view = |fields: Vec<(&str, V)>| {
+            V::View(View::new(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect::<BTreeMap<_, _>>(),
+            ))
+        };
+        let character = |points: i64, clan: V| view(vec![("points", V::Int(points)), ("clan", clan)]);
+        let mut call = |name: &str, character: V, args: [i64; 2]| {
+            let result = host
+                .call(
+                    name,
+                    &[
+                        character,
+                        V::Nil,
+                        V::List(args.into_iter().map(V::Int).collect()),
+                        V::str(""),
+                        V::Rng(Rng::seeded(7)),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(host.consecutive_failures(name), 0, "{name}");
+            result
+        };
+        let grade = |grade: i64| view(vec![("grade", V::Int(grade))]);
+        assert_eq!(
+            call(LOYALTY_RULE, character(100, V::Nil), [100, 200]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(LOYALTY_RULE, character(200, V::Nil), [100, 200]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(LOYALTY_RULE, character(201, V::Nil), [100, 200]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_GRADE_RULE, character(0, grade(3)), [1, 3]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(CLAN_GRADE_RULE, character(0, grade(4)), [1, 3]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_GRADE_RULE, character(0, V::Nil), [1, 3]),
+            V::Bool(false)
+        );
+    }
+
     /// MAP-552 (Q-2074): the rows naming the script rules, written and validated by the pinned format.
     #[test]
     fn q_2074_rows_naming_the_script_rules() {
@@ -1743,10 +2026,20 @@ E RUN_EXCHANGE 23";
         input: &[u8],
         pages: bool,
     ) -> (Vec<Event>, BTreeMap<String, String>, Vec<String>, VerbCounts) {
+        convert_older_with(input, pages, BTreeSet::new())
+    }
+
+    /// [`convert_older`] with the items of `stackable` stacking (MAP-552, Q-2189).
+    fn convert_older_with(
+        input: &[u8],
+        pages: bool,
+        stackable: BTreeSet<i64>,
+    ) -> (Vec<Event>, BTreeMap<String, String>, Vec<String>, VerbCounts) {
         let script = Evt::from_slice(input).unwrap();
         let mut dialogue = Dialogue {
             older_talk: true,
             pages,
+            stackable,
             ..Dialogue::default()
         };
         for id in [10, 11, 12, 7] {

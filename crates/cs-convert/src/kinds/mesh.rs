@@ -58,7 +58,11 @@ impl Format for Plain {
     }
 
     fn convert(&self, source: &str, data: &Self::Data, _: &ConversionContext<'_>) -> FormatResult<Converted> {
-        converted(source, write_plain(data, &Material::default())?)
+        // MAP-067 (Q-2186): the older cloak grid is stored with its top row first; CHR-040 takes it bottom first.
+        match crate::plug::older_cloak_bottom_first(data) {
+            Some(grid) => converted(source, write_plain(&grid, &Material::default())?),
+            None => converted(source, write_plain(data, &Material::default())?),
+        }
     }
 
     fn inspect(&self, data: &Self::Data) -> FormatResult<Value> {

@@ -470,6 +470,10 @@ fn run_until(
         let emit_zones = zones.write(&context, sound_ids.as_ref(), &mut report, &mut package)?;
         let mut emit_front = front.enabled;
         if emit_front && let Err(error) = profile::front::write(&context, &mut report, &mut package) {
+            // CONV-062 (Q-2194): a front end with no way in fails the conversion.
+            if profile::front::no_way_in(&*error) {
+                return Err(error);
+            }
             report.errors.insert(FileError {
                 file: cs_profile::engine::front::FRONT_FILE.into(),
                 stage: ErrorStage::Output,

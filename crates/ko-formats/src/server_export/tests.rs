@@ -1565,3 +1565,35 @@ fn svd_145_the_other_source_is_checked_as_a_source() {
     fs::remove_file(other.0.join("accounts.csv")).unwrap();
     assert_eq!(OtherMaps::open(&other.0).unwrap().zone_map(1), Some("a.smd"));
 }
+
+/// SVD-103 (MAP-560, Q-2192): `EVENT_TRIGGER` is read, with its four columns, only when the open asks for it;
+/// otherwise it stays an accepted table left unread.
+#[test]
+fn svd_103_q_2192_event_trigger_is_read_only_when_asked() {
+    let fixture = Fixture::minimal();
+    fixture.table(
+        "EVENT_TRIGGER",
+        &[&[
+            ("nIndex", "1"),
+            ("bNpcType", "28"),
+            ("sNpcID", "3"),
+            ("nTriggerNum", "40001"),
+        ]],
+    );
+    let unread = fixture.open().unwrap();
+    assert!(!unread.tables.contains_key("EVENT_TRIGGER"));
+    assert!(unread.accepted_not_read.contains_key("EVENT_TRIGGER"));
+    let options = OpenOptions { event_trigger: true };
+    let (read, _) = ServerExport::open_with_options(&fixture.0, None, &|_| false, None, options).unwrap();
+    assert!(!read.accepted_not_read.contains_key("EVENT_TRIGGER"));
+    let table = &read.tables["EVENT_TRIGGER"];
+    let row = &table.rows[0];
+    for (column, value) in [
+        ("nIndex", 1),
+        ("bNpcType", 28),
+        ("sNpcID", 3),
+        ("nTriggerNum", 40001),
+    ] {
+        assert_eq!(table.cell(row, column), Some(&Cell::Integer(value)), "{column}");
+    }
+}

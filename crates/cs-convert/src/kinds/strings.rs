@@ -469,6 +469,10 @@ pub(crate) fn write(
         .fallback
         .extend(fallbacks.into_keys());
     if report.items.is_some() {
+        // MAP-499A (Q-2188): an absent text the older client draws from its own text for the same element takes it.
+        for (id, older, suffix) in OLDER_TEXTS {
+            older_text(id, older, suffix, &mut entries, report);
+        }
         // MAP-404 (Q-1556): the written `iwn.weight_text` names this text; absent, it is empty (MAP-499A).
         write_absent_text(2603, STOCK, &mut entries, report);
         status_formats(&mut entries, report);
@@ -1267,6 +1271,40 @@ fn texts_named(value: &toml::Value, named: &mut std::collections::BTreeSet<u32>)
     }
 }
 
+/// MAP-499A (Q-2188): the absent texts the v1068 client draws from its own text for the same element, each with that
+/// text and what follows it: the inventory weight line (2603), which it builds from 6605 and the two values, and the
+/// tooltip's unique grade line (4585), the same grade text in its grade rows 4560 – 4564.
+const OLDER_TEXTS: [(u32, u32, &str); 2] = [
+    (2603, 6605, "{weight:float:1}/{capacity:float:1}"),
+    (4585, 4561, ""),
+];
+
+/// MAP-499A (Q-2188): text `id`, when the client's table lacks it and holds `older`, as `older` followed by `suffix`,
+/// reported.
+fn older_text(
+    id: u32,
+    older: u32,
+    suffix: &str,
+    entries: &mut BTreeMap<String, String>,
+    report: &mut Report,
+) {
+    let key = format!("ko.text.{id}");
+    if entries.contains_key(&key) {
+        return;
+    }
+    let Some(text) = entries.get(&format!("ko.text.{older}")) else {
+        return;
+    };
+    entries.insert(key, format!("{text}{suffix}"));
+    report.warnings.insert(crate::report::Warning {
+        file: STOCK.into(),
+        class: crate::report::WarningClass::Absent,
+        reason: format!(
+            "text {id} is absent; it takes text {older}, the client's own text for it (MAP-499A, Q-2188)"
+        ),
+    });
+}
+
 fn write_absent_text(id: u32, file: &str, entries: &mut BTreeMap<String, String>, report: &mut Report) {
     let key = format!("ko.text.{id}");
     if entries.contains_key(&key) {
@@ -1659,6 +1697,18 @@ mod tests {
         layouts: &[(&str, Vec<u8>)],
         server: bool,
         settings: settings::Written,
+        package: Package,
+    ) -> (Package, Report) {
+        convert_texts_as(rows, layouts, server, settings, false, package)
+    }
+
+    /// As [`convert_texts_with`]; with `items`, as a run that converted the item table.
+    fn convert_texts_as(
+        rows: &[(u32, &str)],
+        layouts: &[(&str, Vec<u8>)],
+        server: bool,
+        settings: settings::Written,
+        items: bool,
         mut package: Package,
     ) -> (Package, Report) {
         use crate::{layout::LayoutFormat, plugin::RegisteredFormat};
@@ -1718,6 +1768,9 @@ mod tests {
             package.add(assets.collect()).unwrap();
         }
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        if items {
+            report.items = Some(Default::default());
+        }
         if server {
             use crate::server::{NpcHostility, ServerData};
             use ko_formats::server_export::ServerExport;
@@ -2077,6 +2130,62 @@ mod tests {
             let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
             assert_eq!(table.get("ko.text.2603"), Some(expected), "{stock}");
         }
+    }
+
+    /// MAP-499A (Q-2188): a client without texts 2603 and 4585 (1.298) takes its own texts for the same elements: the
+    /// weight line is 6605 followed by the weight and capacity, the unique grade line 4561, each reported. A client
+    /// with them keeps them, and one without 6605 or 4561 writes them empty as before.
+    #[test]
+    fn map_499a_q_2188_older_clients_take_their_own_weight_and_grade_texts() {
+        let text = |package: &Package, id: u32| {
+            let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+            let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+            table.entries[&format!("ko.text.{id}").parse::<StringId>().unwrap()].clone()
+        };
+        let reasons = |report: &Report| {
+            report
+                .warnings
+                .iter()
+                .filter(|warning| warning.reason.contains("Q-2188"))
+                .count()
+        };
+        let older = [(6605, "Synthetic : "), (4561, "Synthetic grade")];
+        let (package, report) =
+            convert_texts_as(&older, &[], false, Default::default(), true, Package::default());
+        assert_eq!(
+            text(&package, 2603),
+            "Synthetic : {weight:float:1}/{capacity:float:1}"
+        );
+        assert_eq!(text(&package, 4585), "Synthetic grade");
+        assert_eq!(text(&package, 4561), "Synthetic grade");
+        assert_eq!(reasons(&report), 2);
+
+        let stock = [
+            (6605, "Synthetic : "),
+            (4561, "Synthetic grade"),
+            (2603, "Synthetic %.1f/%.1f"),
+            (4585, "Synthetic unique"),
+        ];
+        let (package, report) =
+            convert_texts_as(&stock, &[], false, Default::default(), true, Package::default());
+        assert_eq!(
+            text(&package, 2603),
+            "Synthetic {weight:float:1}/{capacity:float:1}"
+        );
+        assert_eq!(text(&package, 4585), "Synthetic unique");
+        assert_eq!(reasons(&report), 0);
+
+        let (package, report) = convert_texts_as(
+            &[(1, "Synthetic")],
+            &[],
+            false,
+            Default::default(),
+            true,
+            Package::default(),
+        );
+        assert_eq!(text(&package, 2603), "");
+        assert_eq!(text(&package, 4585), "");
+        assert_eq!(reasons(&report), 0);
     }
 
     /// MAP-882 (Q-1549): the cloak price texts name their arguments. WKC-110 fills `{money}` with the price already

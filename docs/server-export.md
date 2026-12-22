@@ -589,6 +589,21 @@ Zones: each zone's number, map and entry point.
 | `RoomEvent` | u8 | `0` | Not used. |
 | `bz` | text | empty | Not used. |
 
+### `EVENT_TRIGGER`
+
+**Optional.** Source table: `EVENT_TRIGGER`. Key: `nIndex`.
+
+Read only when the client has no `Quest_Helper` table; otherwise it is accepted and not read (see below). A row
+names the event an NPC placement's talk runs: the placement whose template's `byType` is the row's `bNpcType` and
+whose `TrapNumber` is its `sNpcID`.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `nIndex` | i32 | required | Row key. |
+| `bNpcType` | u8 | required | The placement's NPC type (`byType`). |
+| `sNpcID` | i16 | required | The placement's `TrapNumber`. |
+| `nTriggerNum` | i32 | required | The event the NPC's talk runs. |
+
 ### `START_POSITION`
 
 **Optional.** Source table: `START_POSITION`. Key: `ZoneID`.
@@ -1170,7 +1185,7 @@ These tables may be in the folder. The converter never opens them, and the repor
 - `ITEM_GROUP`
 - `K_NPC_ITEM`
 - `KNIGHTS_CAPE`
-- `EVENT_TRIGGER`
+- `EVENT_TRIGGER`, when the client has a `Quest_Helper` table
 - `SERVER_RESOURCE`
 - `MAGIC_TYPE6`
 - `MAGIC_TYPE7`

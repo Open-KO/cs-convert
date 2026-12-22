@@ -261,6 +261,7 @@ pub(super) fn read(
     choices: Option<&Path>,
     ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     only_zone_info: bool,
+    event_trigger: bool,
     findings: &mut Vec<Finding>,
 ) -> Result<Read, ExportError> {
     let opened = backups
@@ -328,6 +329,7 @@ pub(super) fn read(
     for schema in TABLES
         .iter()
         .filter(|schema| !only_zone_info || schema.name == "ZONE_INFO")
+        .filter(|schema| !schema::left_out(schema.name, event_trigger))
     {
         let path = table_path(file, schema.name);
         let Ok(table) = database.table(schema.name) else {
@@ -466,6 +468,10 @@ pub(super) fn read(
         let Some(name) = classify::accepted_name(&table.name) else {
             continue;
         };
+        // SVD-103 (Q-2192): read above as a table.
+        if event_trigger && name == schema::EVENT_TRIGGER_TABLE {
+            continue;
+        }
         let path = table_path(file, name);
         if table.compression == Compression::None {
             match database.scan_columns(table, |_| false, |_| Ok(()), |_| Ok(())) {
@@ -825,7 +831,7 @@ mod tests {
         fs::write(dir.path().join("game.bak"), game_backup()).unwrap();
         fs::create_dir(dir.path().join("Map")).unwrap();
         fs::write(dir.path().join("Map/A.smd"), [0xff]).unwrap();
-        let opened = super::super::open_source(dir.path(), None, &|_| false, None, true).unwrap();
+        let opened = super::super::open_source(dir.path(), None, &|_| false, None, true, false).unwrap();
         assert_eq!(
             opened.export.tables.keys().copied().collect::<Vec<_>>(),
             ["ZONE_INFO"]

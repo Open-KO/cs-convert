@@ -1,5 +1,69 @@
 # Changelog
 
+## Unreleased
+
+- **Engine pinned at main `d50daa88d`.** A zone's spawn row may carry its own `talk_arg` (NQS-002, Q-2192).
+- **NPC talk starts from `EVENT_TRIGGER`** (MAP-560, Q-2192). With that table read, an NPC placement's entry event
+  is the row for its template's NPC type and its `TrapNumber`, when its zone's events hold it. The template talks
+  `event` with the first such event, and each placement whose event differs gets its own `talk_arg` (0 for none).
+  A row whose event the zone lacks is reported.
+- **A front end with no way in fails the conversion** (TST-041, CONV-062, Q-2194). When the select window's
+  `start`, `create`, `class` or `level`, or the create window's class, race or name group, would be unresolved, the
+  conversion stops with exit 3 and names them, rather than turning them off. Older windows keep their own required
+  roles (MAP-198A).
+- **`EVENT_TRIGGER` is read for clients without `Quest_Helper`** (SVD-103, Q-2192). Its four columns (`nIndex`,
+  `bNpcType`, `sNpcID`, `nTriggerNum`) are read from a server source when the client has no quest helper table (the
+  ~1298-era clients); otherwise the table is still accepted and left unread.
+- **More of the ~1298-era script verbs** (MAP-552, Q-2189), with the stock server's meanings: `CHECK_NOCLASS`
+  (no class: always), `CHECK_NOEXIST_ITEM` (an item the package lacks: always), `CHECK_LOYALTY` and
+  `CHECK_CLAN_GRADE` as the rules `ko_loyalty` and `ko_clan_grade`, and `GIVE_ITEM`/`ROB_ITEM` with no count (a
+  non-stackable item as with count 1; a stackable one is dropped and reported). A `RUN_EVENT` of an event the zone's
+  set lacks is dropped and reported. The promotion, party, clan-move and loyalty-change verbs stay dropped for now.
+- **Older clients' own weight and grade texts** (MAP-499A, Q-2188). A client without texts 2603 and 4585 (1.298)
+  takes its own text for each: the inventory weight line is text 6605 followed by the weight and capacity, and the
+  tooltip's unique grade line is 4561. Each is reported. Other absent texts are still written empty.
+- **Per-nation windows on older clients** (MAP-198, Q-2185). A v1068-era client (1.298, 1.264, 1.268, 1.097)
+  loads every window from the player's nation's UI-table row, so a window whose two nation rows name different files
+  is registered per nation: the message box no longer takes one fixed row. The create and select windows keep the
+  shared layouts for now, since the older per-nation ones lack controls the front end's roles need.
+- **Older cloaks draw** (MAP-067, Q-2186). A cloak mesh of the older shape (1.298's 7 × 7 grid, stored top row
+  first) converts with its rows reversed into the engine's bottom-first order, two fixed rows and its whole mesh at
+  every character LOD. Any other shape is still skipped with its warning.
+- **A client without effect 10048 takes one blood effect** (MAP-163, Q-2185): `effects.events.hit` is [10002], the
+  older clients' single blood effect, and the run warns. Every client converted so far has 10048, so their output
+  is unchanged.
+- **Engine pinned at main `ee027ed4e`** (engine 0.1.15 and later work). It registers `clans.symbol.cost_line`
+  (CSC-084), so a conversion with server data now writes the symbol's cost line, the money-lost text (Q-2176).
+- **A file `--all` carries is `converted`** (CONV-081, Q-2185). In `inventory.json`, a file nothing refers to that a
+  run with `--all` writes into the release is `converted`, with why "carried by --all", no longer `unused`.
+- **Backup tables follow the same rule** (CONV-081, Q-2183). A table the conversion never reads is `unused` in
+  `inventory.json`, with its reason; only a table the conversion knows but refused is `unknown`, with the refusal's
+  reason. So a stock server backup imports with exit 0 too.
+- **An untouched stock client imports with exit 0** (CONV-081, Q-2180). A file the conversion lists as unused or never
+  opens is `unused` in `inventory.json`, with what the scan found as its reason: of no kind the converter reads, or
+  refused by its reader. Only a file the conversion needed and couldn't read or convert is `unknown`, `damaged` or
+  `failed`, so exit 1 and the support ZIP mean something is really missing from the release.
+- **Older clients' buff icons blink their own way** (HUD-044, Q-2172). Built against an engine that takes
+  `hud.buffs.blink_shape`, the generated buff bar's icons blink square, as the older clients draw them: hidden for the
+  first half of each period, shown for the second.
+- **The support ZIP finds files in their own case.** The scan keeps paths in lower case, so on a case-sensitive
+  file system the ZIP missed every unknown or damaged file whose folder or name had capitals, and listed it as gone.
+  It now matches each path to the source folder in any case.
+- **`import` writes `report.html`** (CONV-082, Q-2166): one static page, with no script, nothing loaded from
+  elsewhere and no table rows. It has what was found, what will work (the features the release carries), what won't
+  and why (grouped by reason), one thing to do per reason, coverage by area, and support.
+- **`import` picks up where it left off** (CONV-080): `import-state.json` records each finished stage with its
+  inputs' sizes, times and hashes. A rerun into the same folder keeps each unchanged stage and redoes everything from
+  the first stage whose inputs changed.
+- **The support ZIP** (CONV-083): `import --support-zip yes|no|ask` and `cs-convert support-zip <out> [--yes]`
+  make `crescentsiege-support-<date>.zip`. It holds the reports, the backup's schema with row counts, and the
+  unknown, damaged and failed files up to `--support-cap` (50 MB). It never holds a database file, a settings, log,
+  credentials or data-export file, a server file outside its data folders, or any table row: those are listed with
+  their size and hash. Source folders are written as their ids, and the same folder gives the same ZIP.
+- **The clan symbol's cost line** (CSC-084, Q-2176): when an engine takes `clans.symbol.cost_line`, the KO profile
+  sets it to the money-lost text, as for clan creation, so changing the symbol prints what it cost. An engine without
+  the line prints none, as before.
+
 ## 0.1.15
 
 - **Engine 0.1.15.** `cs-convert` is built against the Crescent Siege engine 0.1.15; pack and serve its packages with

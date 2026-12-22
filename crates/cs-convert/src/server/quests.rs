@@ -23,6 +23,9 @@ pub(crate) const HEADINGS: &[i64] = &[
     1, 2, 3, 4, 11, 12, 21, 30, 31, 32, 33, 34, 48, 51, 52, 53, 54, 55, 61, 62, 63, 64, 71, 72, 85, 86,
 ];
 
+/// The client's quest helper table (MAP-560: without it, talk starts from the server's `EVENT_TRIGGER`).
+pub(crate) const QUEST_HELPER: &str = "data/Quest_Helper_us.tbl";
+
 pub(crate) fn read(index: &ClientIndex, name: &str) -> FormatResult<BTreeMap<u32, Vec<Cell>>> {
     let path = format!("data/{name}_us.tbl");
     match index.open(&path) {
@@ -126,7 +129,7 @@ pub(super) fn write(
         item_sources: read(index, "Quest_Item_Desc")?,
     };
     let mut grouped: BTreeMap<u32, Vec<&[Cell]>> = BTreeMap::new();
-    let path = std::path::Path::new("data/Quest_Helper_us.tbl");
+    let path = std::path::Path::new(QUEST_HELPER);
     for row in helper.values() {
         if let Some(id) = key(number(row, 10)).filter(|_| matches!(number(row, 11), 0..=4 | 255)) {
             grouped.entry(id).or_default().push(row);
@@ -1095,8 +1098,11 @@ pub(super) fn bind_npcs(
         let Some(&kind) = types.get(&id) else { continue };
         let entry = (kind == 37 && councillors.contains(&id))
             .then_some(1100)
-            .or_else(|| {
-                entry_event(kind).filter(|entry| npc_events.get(&id).is_some_and(|ids| ids.contains(entry)))
+            .or_else(|| match &zones.talk_triggers {
+                // MAP-560 (Q-2192): a source with `EVENT_TRIGGER` starts talk from that table instead.
+                Some(triggers) => u32::try_from(id).ok().and_then(|id| triggers.get(&id).copied()),
+                None => entry_event(kind)
+                    .filter(|entry| npc_events.get(&id).is_some_and(|ids| ids.contains(entry))),
             });
         let guide = match id - 100_000 {
             16085 => Some(4131),
@@ -1412,6 +1418,7 @@ mod tests {
             keeper_objectives: Vec::new(),
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
+            talk_triggers: None,
             report: Default::default(),
         };
         let table = |name: &str, rows: Vec<Fields>| {

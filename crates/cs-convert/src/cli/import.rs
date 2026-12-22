@@ -4,9 +4,10 @@
 //! unchanged. The run's steps are written to `<out>/import.log`.
 
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     fs,
-    io::Write,
+    io::{IsTerminal, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -15,7 +16,11 @@ use std::{
 use clap::{Args, Parser};
 use cs_pack::time::OffsetDateTime;
 
-use super::{Cli, Command, CommandResult, pack::Release};
+use super::{
+    Cli, Command, CommandResult,
+    import_state::{self, Stage, State},
+    pack::Release,
+};
 use crate::{plugin::Registry, writer::PACKAGE_NAME};
 
 /// The options `import` takes itself, each with a value; every other argument is a `convert` option.
@@ -37,6 +42,7 @@ pub(crate) const STORE: &str = "store";
 /// The run's log, in the output folder.
 pub(crate) const LOG: &str = "import.log";
 const INVENTORY: &str = "inventory.json";
+const REPORT_HTML: &str = "report.html";
 
 /// Whether to make the support ZIP (CONV-083).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -150,8 +156,208 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         rfc3339(created)
     ));
 
+    // CONV-080: the stages finished by an earlier run into this folder, kept while their inputs are unchanged.
+    let mut state = State::load(&out);
+    let folder_listing = |source: &PathBuf| {
+        fs::canonicalize(source)
+            .and_then(|source| import_state::listing(&ko_formats::server_export::source_folder(&source)))
+            .map_err(|error| refused(format!("{}: {error}", source.display())))
+    };
+    let mut convert_inputs = vec![folder_listing(&args.clients[0])?];
+    if let Some(server) = args.servers.first() {
+        convert_inputs.push(folder_listing(server)?);
+    }
+    convert_inputs.extend(
+        import_state::option_listings(&args.convert)
+            .map_err(|error| refused(format!("a convert option's folder: {error}")))?,
+    );
+    let convert_text: Vec<String> = args
+        .convert
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let convert_key = import_state::key("convert", "", &convert_text, &convert_inputs);
+
     // The conversion: `convert` itself, with the first client and server and every `convert` option.
     let converted_out = out.join(CONVERT);
+    let kept = state
+        .kept("convert", &convert_key)
+        .filter(|_| converted_out.join(crate::writer::REPORT).is_file())
+        .cloned();
+    let converted = match kept {
+        Some(stage) => {
+            log.push(format!("convert: unchanged since the last run, kept {CONVERT}/"));
+            (stage.code, stage.wrote_package)
+        }
+        None => {
+            state.redo(&out, "convert");
+            let converted = convert_stage(registry, &args, &converted_out, &mut log, &out)?;
+            state.finish(
+                &out,
+                Stage {
+                    stage: "convert".into(),
+                    key: convert_key.clone(),
+                    inputs: convert_inputs,
+                    code: converted.0,
+                    wrote_package: converted.1,
+                },
+            );
+            converted
+        }
+    };
+    let (convert_code, wrote_package) = converted;
+
+    // CONV-081: every source inventoried, with the conversion's outcome for the sources it took.
+    let mut scan_inputs = Vec::new();
+    for source in args.clients.iter().chain(&args.servers) {
+        scan_inputs.push(folder_listing(source)?);
+    }
+    let report_bytes = fs::read(converted_out.join(crate::writer::REPORT)).unwrap_or_default();
+    let scan_key = import_state::key(
+        "scan",
+        &convert_key,
+        &[import_state::listing_hash(&report_bytes)],
+        &scan_inputs,
+    );
+    let not_known = if state.kept("scan", &scan_key).is_some()
+        && out.join(INVENTORY).is_file()
+        && out.join(REPORT_HTML).is_file()
+    {
+        log.push(format!(
+            "inventory: unchanged since the last run, kept {INVENTORY} and {REPORT_HTML}"
+        ));
+        not_known_of(&out.join(INVENTORY))
+    } else {
+        state.redo(&out, "scan");
+        let not_known = scan_stage(registry, &args, &report_bytes, &out, &mut log);
+        state.finish(
+            &out,
+            Stage {
+                stage: "scan".into(),
+                key: scan_key.clone(),
+                inputs: scan_inputs,
+                code: 0,
+                wrote_package: false,
+            },
+        );
+        not_known
+    };
+    if !wrote_package {
+        log.push(
+            "pack: not packed, the conversion stopped before writing a package (see convert/report.json)"
+                .into(),
+        );
+        write_log(&out, &log);
+        return Ok(1);
+    }
+
+    // The release: `cs-pack build`, then `cs-pack release --number 1`, into an empty store.
+    let pack_key = import_state::key(
+        "pack",
+        &convert_key,
+        &[args.realm.clone(), args.channel.clone(), rfc3339(created)],
+        &[],
+    );
+    let store_kept = state.kept("pack", &pack_key).is_some()
+        && fs::read_dir(out.join(STORE)).is_ok_and(|mut entries| entries.next().is_some());
+    if store_kept {
+        log.push(format!("pack: unchanged since the last run, kept {STORE}/"));
+    } else {
+        state.redo(&out, "pack");
+        let _ = fs::remove_dir_all(out.join(STORE));
+    }
+    let release = Release {
+        realm,
+        channel,
+        number: NonZeroU64::MIN,
+        created,
+    };
+    let mut warnings = Vec::new();
+    let packed = if store_kept {
+        None
+    } else {
+        Some(release.pack_folder(
+            &converted_out.join(PACKAGE_NAME),
+            &out.join(STORE),
+            None,
+            &mut warnings,
+        ))
+    };
+    for warning in String::from_utf8_lossy(&warnings).lines() {
+        log.push(format!("pack: {warning}"));
+    }
+    match packed {
+        None => {}
+        Some(Ok(report)) => {
+            log.push(format!(
+                "pack: release {} into {STORE}/",
+                report
+                    .release_file
+                    .strip_prefix(&out)
+                    .unwrap_or(&report.release_file)
+                    .display()
+            ));
+            state.finish(
+                &out,
+                Stage {
+                    stage: "pack".into(),
+                    key: pack_key,
+                    inputs: Vec::new(),
+                    code: 0,
+                    wrote_package: false,
+                },
+            );
+        }
+        Some(Err(error)) => {
+            log.push(format!("pack: failed: {error}"));
+            write_log(&out, &log);
+            return Err((3, format!("packing: {error}").into()));
+        }
+    }
+    let unknown = unknown_parts(&converted_out);
+    let code = u8::from(convert_code != 0 || unknown > 0 || !not_known.is_empty());
+    log.push(format!("unknown parts: {unknown}"));
+    if !not_known.is_empty() {
+        log.push(format!(
+            "inventory: has {} parts",
+            not_known.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    log.push(format!("exit {code}"));
+    if code != 0 {
+        // CONV-083: the support ZIP, offered when anything is unknown or failed: asked on a terminal by default.
+        let choice = args.support_zip.unwrap_or(if std::io::stdin().is_terminal() {
+            SupportZip::Ask
+        } else {
+            SupportZip::No
+        });
+        if choice == SupportZip::No {
+            log.push("support: not made (`cs-convert support-zip <out> --yes` makes it)".into());
+        } else {
+            // The ZIP carries the log as it stands, without its support lines.
+            write_log(&out, &log);
+            match super::support_zip::make(&out, args.support_cap, choice == SupportZip::Yes) {
+                Ok((lines, _)) => log.extend(lines),
+                Err(error) => log.push(format!("support: not made: {error}")),
+            }
+        }
+    }
+    write_log(&out, &log);
+    Ok(code)
+}
+
+/// The conversion stage: `convert` into an emptied `converted_out`. Returns its exit code and whether it wrote a
+/// package.
+fn convert_stage(
+    registry: &Registry,
+    args: &ImportArgs,
+    converted_out: &Path,
+    log: &mut Vec<String>,
+    out: &Path,
+) -> Result<(u8, bool), super::CommandError> {
+    let refused = |error: String| (2, error.into());
+    let _ = fs::remove_dir_all(converted_out);
+    let converted_out = converted_out.to_path_buf();
     let mut convert: Vec<OsString> = vec!["cs-convert".into(), "convert".into(), "--client".into()];
     convert.push(args.clients[0].clone().into());
     if let Some(server) = args.servers.first() {
@@ -169,18 +375,26 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         Ok(converted) => converted,
         Err(error) => {
             log.push(format!("convert: refused or stopped: {}", error.1));
-            write_log(&out, &log);
+            write_log(out, log);
             return Err(error);
         }
     };
     log.push(format!("convert: exit {} into {CONVERT}/", converted.code));
+    Ok((converted.code, converted.wrote_package))
+}
 
-    // CONV-081: every source inventoried, with the conversion's outcome for the sources it took.
-    let report = fs::read(converted_out.join(crate::writer::REPORT))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    let not_known = match super::inventory::build(registry, &args.clients, &args.servers, report.as_ref()) {
-        Ok(inventory) => {
+/// The scan stage (CONV-081, CONV-082): every source scanned and inventoried with the conversion's `report`, into
+/// `inventory.json` and `report.html`. Returns the statuses that make the exit code 1.
+fn scan_stage(
+    registry: &Registry,
+    args: &ImportArgs,
+    report: &[u8],
+    out: &Path,
+    log: &mut Vec<String>,
+) -> BTreeSet<&'static str> {
+    let report = serde_json::from_slice::<serde_json::Value>(report).ok();
+    match super::inventory::build(registry, &args.clients, &args.servers, report.as_ref()) {
+        Ok((inventory, scans)) => {
             let written = fs::write(out.join(INVENTORY), inventory.to_json());
             log.push(match written {
                 Ok(()) => format!(
@@ -191,78 +405,45 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
                 ),
                 Err(error) => format!("inventory: not written: {error}"),
             });
+            // CONV-082: the report for people, from the inventory and the features the converted sources carry.
+            let features = super::report_html::features(
+                &scans,
+                Some("client-1"),
+                (!args.servers.is_empty()).then_some("server-1"),
+            );
+            let html = super::report_html::render(&inventory, &features, None);
+            log.push(match fs::write(out.join(REPORT_HTML), html) {
+                Ok(()) => format!("report: {REPORT_HTML}"),
+                Err(error) => format!("report: not written: {error}"),
+            });
             inventory.not_known()
         }
         Err(error) => {
             log.push(format!("inventory: the scan stopped: {error}"));
             Default::default()
         }
-    };
-    if !converted.wrote_package {
-        log.push(
-            "pack: not packed, the conversion stopped before writing a package (see convert/report.json)"
-                .into(),
-        );
-        write_log(&out, &log);
-        return Ok(1);
     }
+}
 
-    // The release: `cs-pack build`, then `cs-pack release --number 1`.
-    let release = Release {
-        realm,
-        channel,
-        number: NonZeroU64::MIN,
-        created,
+/// The statuses of an earlier run's `inventory.json` that make the exit code 1.
+fn not_known_of(path: &Path) -> BTreeSet<&'static str> {
+    let Ok(inventory) = fs::read(path).map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes))
+    else {
+        return BTreeSet::new();
     };
-    let mut warnings = Vec::new();
-    let packed = release.pack_folder(
-        &converted_out.join(PACKAGE_NAME),
-        &out.join(STORE),
-        None,
-        &mut warnings,
-    );
-    for warning in String::from_utf8_lossy(&warnings).lines() {
-        log.push(format!("pack: {warning}"));
-    }
-    match packed {
-        Ok(report) => log.push(format!(
-            "pack: release {} into {STORE}/",
-            report
-                .release_file
-                .strip_prefix(&out)
-                .unwrap_or(&report.release_file)
-                .display()
-        )),
-        Err(error) => {
-            log.push(format!("pack: failed: {error}"));
-            write_log(&out, &log);
-            return Err((3, format!("packing: {error}").into()));
-        }
-    }
-    let unknown = unknown_parts(&converted_out);
-    let code = u8::from(converted.code != 0 || unknown > 0 || !not_known.is_empty());
-    log.push(format!("unknown parts: {unknown}"));
-    if !not_known.is_empty() {
-        log.push(format!(
-            "inventory: has {} parts",
-            not_known.into_iter().collect::<Vec<_>>().join(", ")
-        ));
-    }
-    if code != 0 {
-        // CONV-083: the support ZIP comes in a later step.
-        log.push(format!(
-            "support: the support ZIP ({}, up to {} MB of files) is not made yet",
-            match args.support_zip {
-                Some(SupportZip::Yes) => "yes",
-                Some(SupportZip::No) => "no",
-                Some(SupportZip::Ask) | None => "ask",
-            },
-            args.support_cap
-        ));
-    }
-    log.push(format!("exit {code}"));
-    write_log(&out, &log);
-    Ok(code)
+    let Ok(inventory) = inventory else {
+        return BTreeSet::new();
+    };
+    ["files", "tables"]
+        .into_iter()
+        .flat_map(|list| inventory[list].as_array().cloned().unwrap_or_default())
+        .filter_map(|entry| match entry["status"].as_str() {
+            Some("unknown") => Some("unknown"),
+            Some("damaged") => Some("damaged"),
+            Some("failed") => Some("failed"),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The files the conversion's report lists as unknown: a later client's refused files (CONV-065) and the server

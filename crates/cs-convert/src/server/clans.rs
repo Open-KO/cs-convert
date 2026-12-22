@@ -449,6 +449,12 @@ pub(super) fn write(
             .expect("room presentation")
             .insert("join_sound".into(), id);
     }
+    symbol_cost_line(
+        &mut presentation,
+        cs_profile::engine::profile_schema()?
+            .entry(SYMBOL_COST_LINE)
+            .is_some(),
+    );
     package.merge_toml(
         "profile/social.toml",
         AssetKind::Profile,
@@ -1514,6 +1520,25 @@ pub(crate) fn texture_alias(source: &str) -> Option<String> {
 
 /// MAP-723's `item_looks` plug rows: the two cloak models per player body, then the clan-grade plugs
 /// 200,000,010 + g for grades 1 to 5 (Q-1163).
+/// CSC-084 (Q-2176): the line printed for the clan symbol's cost.
+const SYMBOL_COST_LINE: &str = "clans.symbol.cost_line";
+
+/// CSC-084 (Q-2176): the symbol's cost prints as the money-lost line (`items.money.lost`, text 6089), as clan
+/// creation's `cost_line` does, where the pinned engine takes the line (`known`); an engine without it prints none.
+fn symbol_cost_line(presentation: &mut Table, known: bool) {
+    if !known {
+        return;
+    }
+    presentation["clans"]
+        .as_table_mut()
+        .expect("clan presentation")
+        .entry("symbol")
+        .or_insert_with(|| Table::new().into())
+        .as_table_mut()
+        .expect("a symbol group")
+        .insert("cost_line".into(), "ko.text.6089".into());
+}
+
 pub(crate) fn clan_plugs() -> impl Iterator<Item = (u32, u32, String)> {
     const BODIES: [u32; 7] = [1, 2, 3, 4, 11, 12, 13];
     let cloaks = BODIES.into_iter().flat_map(|body| {
@@ -1561,6 +1586,30 @@ mod tests {
             .bytes
             .clone();
         crate::profile::load_written(&["social"], &[("profile/social.toml".into(), bytes)])
+    }
+
+    /// CSC-084 (Q-2176): the symbol's cost line is the money-lost text, written only where the engine takes it.
+    #[test]
+    fn csc_084_q_2176_the_symbol_cost_line_is_the_money_lost_text() {
+        let mut presentation: Table = toml::from_str(SOCIAL_PRESENTATION).unwrap();
+        symbol_cost_line(&mut presentation, false);
+        assert!(presentation["clans"].get("symbol").is_none());
+        symbol_cost_line(&mut presentation, true);
+        assert_eq!(
+            presentation["clans"]["symbol"]["cost_line"].as_str(),
+            presentation["clans"]["create"]["cost_line"].as_str()
+        );
+        assert_eq!(
+            presentation["clans"]["symbol"]["cost_line"].as_str(),
+            Some("ko.text.6089")
+        );
+        // The pinned engine registers the key (CSC-084), so every conversion with server data writes it.
+        assert!(
+            cs_profile::engine::profile_schema()
+                .unwrap()
+                .entry(SYMBOL_COST_LINE)
+                .is_some()
+        );
     }
 
     /// KOP-203 (51o §5.3 to §5.4, 51s §1.6, 51i §6.3.5): the clan creation, membership and event keys, read back
@@ -2201,6 +2250,7 @@ mod tests {
             keeper_objectives: Vec::new(),
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
+            talk_triggers: None,
             report: Default::default(),
         };
         let mut package = Package::default();

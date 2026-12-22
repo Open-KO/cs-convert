@@ -13,7 +13,7 @@ use crate::{
 pub(crate) const EVENTS: [(&str, &[u32], &str); 4] = [
     ("level_up", &LEVEL_UP, "nation"),
     ("respawn", &[10020, 10019], "nation"),
-    ("hit", &[10002, 10048], "random"),
+    ("hit", &HIT, "random"),
     ("move_marker", &[30001], "first"),
 ];
 
@@ -26,11 +26,34 @@ pub(crate) const OLDER_LEVEL_UP: [u32; 2] = [10012, 10018];
 /// MAP-163 (Q-2170): the level-up pair a package can play: `LEVEL_UP` when its converted effect table has both rows
 /// with their effect files, else `OLDER_LEVEL_UP`. A package without an effect table keeps `LEVEL_UP`.
 pub(crate) fn level_up(package: &crate::writer::Package) -> FormatResult<&'static [u32; 2]> {
+    Ok(match playable(package)? {
+        Some(playable) if !LEVEL_UP.iter().all(|id| playable(*id)) => &OLDER_LEVEL_UP,
+        _ => &LEVEL_UP,
+    })
+}
+
+/// MAP-163: the stock pair every NPC strike and a player's first attack clip pick from (MAP-375).
+pub(crate) const HIT: [u32; 2] = [10002, 10048];
+
+/// MAP-163 (Q-2185): the v1068 client's single blood effect, for a client that lacks 10048.
+pub(crate) const OLDER_HIT: [u32; 1] = [10002];
+
+/// MAP-163 (Q-2185): the hit effects a package can play: `HIT` when its converted effect table has 10048 with its
+/// effect file, else `OLDER_HIT`. A package without an effect table keeps `HIT`.
+pub(crate) fn hit(package: &crate::writer::Package) -> FormatResult<&'static [u32]> {
+    Ok(match playable(package)? {
+        Some(playable) if !playable(HIT[1]) => &OLDER_HIT,
+        _ => &HIT,
+    })
+}
+
+/// Whether the package's converted effect table has a row with its effect file, by id; `None` without a table.
+fn playable(package: &crate::writer::Package) -> FormatResult<Option<impl Fn(u32) -> bool>> {
     let Some(table) = package.asset(&"tables/effects.toml".parse()?) else {
-        return Ok(&LEVEL_UP);
+        return Ok(None);
     };
     let table: toml::Table = toml::from_slice(&table.bytes)?;
-    let playable = |id: u32| {
+    Ok(Some(move |id: u32| {
         table
             .get("row")
             .and_then(toml::Value::as_array)
@@ -40,12 +63,7 @@ pub(crate) fn level_up(package: &crate::writer::Package) -> FormatResult<&'stati
                 row.get("id").and_then(toml::Value::as_integer) == Some(i64::from(id))
                     && row.get("effect").and_then(toml::Value::as_str).is_some()
             })
-    };
-    Ok(if LEVEL_UP.iter().all(|id| playable(*id)) {
-        &LEVEL_UP
-    } else {
-        &OLDER_LEVEL_UP
-    })
+    }))
 }
 
 /// KOP-216 (FXR-098, Q-1714): the profile's own event that the graduation event's `effect` action starts.
@@ -92,8 +110,12 @@ struct Event {
     joint: Option<toml::Value>,
 }
 
-pub(super) fn values(quest_markers: bool, level_up: &'static [u32; 2]) -> FormatResult<ValidatedAsset> {
-    values_with(quest_markers, PROFILE_EVENTS_LOADED, level_up)
+pub(super) fn values(
+    quest_markers: bool,
+    level_up: &'static [u32; 2],
+    hit: &'static [u32],
+) -> FormatResult<ValidatedAsset> {
+    values_with(quest_markers, PROFILE_EVENTS_LOADED, level_up, hit)
 }
 
 /// The effect values, with `PROFILE_EVENTS` bound when `profile_events` is set.
@@ -101,6 +123,7 @@ fn values_with(
     quest_markers: bool,
     profile_events: bool,
     level_up: &'static [u32; 2],
+    hit: &'static [u32],
 ) -> FormatResult<ValidatedAsset> {
     const MARKERS: [(&str, &[u32], &str); 3] = [
         ("quest_available", &[30501], "first"),
@@ -135,7 +158,11 @@ fn values_with(
                 .into_iter()
                 .chain(quest_markers.then_some(MARKERS).into_iter().flatten())
                 .map(|(name, ids, choice)| {
-                    let ids: &'static [u32] = if name == "level_up" { level_up } else { ids };
+                    let ids: &'static [u32] = match name {
+                        "level_up" => level_up,
+                        "hit" => hit,
+                        _ => ids,
+                    };
                     (name, ids, Some(choice))
                 })
                 // FXR-098: a profile event takes the first ID of its list, the default choice.
@@ -212,10 +239,36 @@ mod tests {
         assert_eq!(level_up(&package(&no_files)).unwrap(), &OLDER_LEVEL_UP);
         assert_eq!(level_up(&package(&all[..3])).unwrap(), &OLDER_LEVEL_UP);
 
+        // MAP-163 (Q-2185): a client lacking 10048 takes the v1068 client's single blood effect for `hit`.
+        assert_eq!(hit(&crate::writer::Package::default()).unwrap(), &HIT);
+        assert_eq!(hit(&package(&[(10002, true), (10048, true)])).unwrap(), &HIT);
+        assert_eq!(
+            hit(&package(&[(10002, true), (10048, false)])).unwrap(),
+            &OLDER_HIT
+        );
+        assert_eq!(hit(&package(&[(10002, true)])).unwrap(), &OLDER_HIT);
+        let events: toml::Table = toml::from_slice(
+            &values_with(false, false, &LEVEL_UP, &OLDER_HIT)
+                .unwrap()
+                .asset()
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            events["events"]["hit"]["ids"].as_array().unwrap(),
+            &[10002.into()]
+        );
+        load(&values_with(false, false, &LEVEL_UP, &OLDER_HIT).unwrap()).unwrap();
+
         // The engine's profile loader takes the older pair.
-        load(&values_with(false, false, &OLDER_LEVEL_UP).unwrap()).unwrap();
-        let events: toml::Table =
-            toml::from_slice(&values_with(false, false, &OLDER_LEVEL_UP).unwrap().asset().bytes).unwrap();
+        load(&values_with(false, false, &OLDER_LEVEL_UP, &HIT).unwrap()).unwrap();
+        let events: toml::Table = toml::from_slice(
+            &values_with(false, false, &OLDER_LEVEL_UP, &HIT)
+                .unwrap()
+                .asset()
+                .bytes,
+        )
+        .unwrap();
         assert_eq!(
             events["events"]["level_up"]["ids"].as_array().unwrap(),
             &[10012.into(), 10018.into()]
@@ -276,7 +329,7 @@ mod tests {
         );
         // What a conversion writes loads, with or without the quest markers, and binds the graduation.
         for markers in [false, true] {
-            let profile = load(&values(markers, &LEVEL_UP).unwrap()).unwrap();
+            let profile = load(&values(markers, &LEVEL_UP, &HIT).unwrap()).unwrap();
             let ids = profile.list("effects.events.graduation.ids").unwrap();
             assert_eq!(ids, [cs_profile::ProfileValue::Int(20047)]);
             assert_eq!(profile.str("effects.events.graduation.choice"), Some("first"));
@@ -297,7 +350,7 @@ mod tests {
             .collect();
         assert_eq!(named, [GRADUATION]);
         // Without the binding, the values still load and name no event of the profile's own.
-        let profile = load(&values_with(true, false, &LEVEL_UP).unwrap()).unwrap();
+        let profile = load(&values_with(true, false, &LEVEL_UP, &HIT).unwrap()).unwrap();
         assert!(profile.list("effects.events.graduation.ids").is_none());
         assert_eq!(cs_profile::engine::effects::profile_events(&profile).count(), 0);
     }

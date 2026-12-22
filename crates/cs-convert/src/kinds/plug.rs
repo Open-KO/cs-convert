@@ -93,7 +93,11 @@ impl Format for PlugFormat {
                 return Ok(converted);
             }
             plug.mesh = None;
-            plug.cloak = Some(cloak(&Target::Mesh.asset_id(mesh)?, uses_cloth(&plug_id))?);
+            plug.cloak = Some(cloak(
+                &Target::Mesh.asset_id(mesh)?,
+                uses_cloth(&plug_id),
+                CloakShape::of(grid).ok_or("cloak grid shape")?,
+            )?);
         }
 
         if let Some(mesh) = &data.effect_mesh {
@@ -122,7 +126,7 @@ impl Format for PlugFormat {
             .is_some_and(|grid| !valid_cloak_grid(grid))
         {
             return vec![
-                "cloak grid does not have the stock 45 vertices and 192 indices and will not draw".into(),
+                "cloak grid has neither the stock 45 vertices and 192 indices nor the older 49 and 216, and will not draw".into(),
             ];
         }
         Vec::new()
@@ -153,12 +157,54 @@ pub(super) fn mesh_source<'a>(plug: &StockPlug, context: &'a ConversionContext<'
     .then_some(source)
 }
 
-const CLOAK_COLUMNS: u32 = 5;
-const CLOAK_ROWS: u32 = 9;
+/// MAP-067: the cloak grid shapes that convert: 1534's 5 × 9 (45 vertices, 192 indices) and the older 7 × 7 (49
+/// vertices, 216 indices, Q-2186).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CloakShape {
+    Stock,
+    Older,
+}
+
+impl CloakShape {
+    fn of(grid: &PlainMesh) -> Option<Self> {
+        [Self::Stock, Self::Older].into_iter().find(|shape| {
+            let (columns, rows) = shape.size();
+            grid.vertices.len() == (columns * rows) as usize
+                && grid.indices.len() == ((columns - 1) * (rows - 1) * 6) as usize
+        })
+    }
+
+    fn size(self) -> (u32, u32) {
+        match self {
+            Self::Stock => (5, 9),
+            Self::Older => (7, 7),
+        }
+    }
+}
 
 fn valid_cloak_grid(grid: &PlainMesh) -> bool {
-    grid.vertices.len() == (CLOAK_COLUMNS * CLOAK_ROWS) as usize
-        && grid.indices.len() == ((CLOAK_COLUMNS - 1) * (CLOAK_ROWS - 1) * 6) as usize
+    CloakShape::of(grid).is_some()
+}
+
+/// MAP-067 (Q-2186): an older 7 × 7 cloak grid, stored row-major with its top row first, with its rows reversed into
+/// CHR-040's bottom-first order and its indices following its vertices; `None` for any other mesh.
+pub(crate) fn older_cloak_bottom_first(grid: &PlainMesh) -> Option<PlainMesh> {
+    if CloakShape::of(grid) != Some(CloakShape::Older) {
+        return None;
+    }
+    let (columns, rows) = CloakShape::Older.size();
+    let (columns, rows) = (columns as usize, rows as usize);
+    let moved = |index: usize| (rows - 1 - index / columns) * columns + index % columns;
+    let mut vertices = grid.vertices.clone();
+    for (index, vertex) in grid.vertices.iter().enumerate() {
+        vertices[moved(index)] = *vertex;
+    }
+    let indices = grid
+        .indices
+        .iter()
+        .map(|&index| u16::try_from(moved(usize::from(index))).expect("a grid index"))
+        .collect();
+    Some(PlainMesh { vertices, indices })
 }
 
 fn uses_cloth(plug: &AssetId) -> bool {
@@ -169,7 +215,7 @@ fn uses_cloth(plug: &AssetId) -> bool {
         .is_some_and(|race| race.len() == 2 && race.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn cloak(grid: &AssetId, cloth: bool) -> FormatResult<Cloak> {
+fn cloak(grid: &AssetId, cloth: bool, shape: CloakShape) -> FormatResult<Cloak> {
     // The pin exposes the cloak only through the descriptor reader. The
     // rows address the bottom-first mesh and must appear in increasing order.
     let model = if cloth { "cloth" } else { "simple" };
@@ -196,20 +242,31 @@ back = {{ interval = 3.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 
     } else {
         String::new()
     };
+    let (columns, rows) = shape.size();
+    // MAP-067: 51b §9's LOD grids for the stock grid; the older grid's whole mesh at every character LOD, the v1068
+    // client's only live LOD (Q-2186).
+    let lod_grids = match shape {
+        CloakShape::Stock => r#"[
+  { columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+  { columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] },
+  { columns = [0, 2, 4], rows = [0, 1, 2, 5, 8] },
+  "none"
+]"#
+        .to_owned(),
+        CloakShape::Older => {
+            let all = "{ columns = [0, 1, 2, 3, 4, 5, 6], rows = [0, 1, 2, 3, 4, 5, 6] }";
+            format!("[\n  {all},\n  {all},\n  {all},\n  {all}\n]")
+        }
+    };
     let descriptor = format!(
         r#"
 joint = 0
 
 [cloak]
 grid = "{grid}"
-columns = {CLOAK_COLUMNS}
-rows = {CLOAK_ROWS}
-lod_grids = [
-  {{ columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] }},
-  {{ columns = [0, 1, 2, 3, 4], rows = [0, 1, 2, 3, 4, 5, 6, 7, 8] }},
-  {{ columns = [0, 2, 4], rows = [0, 1, 2, 5, 8] }},
-  "none"
-]
+columns = {columns}
+rows = {rows}
+lod_grids = {lod_grids}
 fixed_rows = 2
 anchor_row = 2
 model = "{model}"
@@ -316,6 +373,96 @@ mod tests {
 
     /// MAP-066: a `.n3cplug` → `.csplug` with the joint, the mirrored offset, the rotation part of the orientation
     /// (its translation discarded), the scale, mesh, trail (ARGB → RGBA8) and the effect mesh as its own asset.
+    /// An older cloak grid (MAP-067, Q-2186) as a plain mesh file: 7 × 7, row-major with the top row first (row
+    /// `r` at height `-r`).
+    fn older_grid() -> Vec<u8> {
+        let mut bytes = 49_u32.to_le_bytes().to_vec();
+        for row in 0..7 {
+            for column in 0..7 {
+                let values = [
+                    column as f32,
+                    -(row as f32),
+                    4.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    column as f32 / 6.0,
+                    row as f32 / 6.0,
+                ];
+                bytes.extend(values.into_iter().flat_map(f32::to_le_bytes));
+            }
+        }
+        bytes.extend(216_u32.to_le_bytes());
+        for row in 0..6_u16 {
+            for column in 0..6_u16 {
+                let index = row * 7 + column;
+                bytes.extend(
+                    [index, index + 8, index + 7, index, index + 1, index + 8]
+                        .into_iter()
+                        .flat_map(u16::to_le_bytes),
+                );
+            }
+        }
+        bytes
+    }
+
+    /// MAP-067 (Q-2186): an older cloak plug's 7 × 7 grid converts bottom first, with two fixed rows and its whole
+    /// mesh at every character LOD; a grid of any other shape is still skipped with its warning.
+    #[test]
+    fn map_067_q_2186_the_older_cloak_grid_converts() {
+        let older = super::PlainMesh::from_slice(&older_grid()).unwrap();
+        let converted = super::older_cloak_bottom_first(&older).unwrap();
+        // The top row (height 0) comes last, the bottom row (height -6) first; columns keep their order.
+        assert_eq!(converted.vertices[0].position[..2], [0.0, -6.0]);
+        assert_eq!(converted.vertices[6].position[..2], [6.0, -6.0]);
+        assert_eq!(converted.vertices[42].position[..2], [0.0, 0.0]);
+        // Each triangle keeps its corners: the same positions, in the same order.
+        for (old, new) in older.indices.iter().zip(&converted.indices) {
+            assert_eq!(
+                older.vertices[usize::from(*old)].position,
+                converted.vertices[usize::from(*new)].position
+            );
+        }
+        let stock = super::PlainMesh::from_slice(&fixture::grid()).unwrap();
+        assert!(super::older_cloak_bottom_first(&stock).is_none());
+
+        let client = Client::new();
+        client
+            .file(
+                "ItEm/ClOaK_001.N3CPlug",
+                fixture::plug("Item\\Cloak_001.N3Mesh", false),
+            )
+            .file("Item/Cloak_001.N3Mesh", older_grid());
+        let (package, report) = convert_with(&client, all());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("will not draw")),
+            "{:?}",
+            report.warnings
+        );
+        let plug = plug::parse(
+            &package
+                .asset(&"item/cloak_001.csplug".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let cloak = plug.cloak.unwrap();
+        assert_eq!(
+            (cloak.columns, cloak.rows, cloak.fixed_rows, cloak.anchor_row),
+            (7, 7, 2, 2)
+        );
+        for grid in &cloak.lod_grids {
+            let grid = grid.as_ref().unwrap();
+            assert_eq!((grid.columns.len(), grid.rows.len()), (7, 7));
+        }
+        let mesh = package.asset(&cloak.grid.parse().unwrap()).unwrap();
+        MeshAsset::from_slice(&mesh.bytes).unwrap();
+    }
+
     /// MAP-067 (Q-1057): cloak plugs with the 5 × 9 grid, LOD grids, fixed rows, the simple model's stock values per
     /// state, `cloth` for cloak classes 8 to 12 and `simple` otherwise, and CHR-043's default lights.
     #[test]

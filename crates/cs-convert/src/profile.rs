@@ -305,6 +305,21 @@ pub(crate) fn write(
             });
         }
     }
+    // MAP-163 (Q-2185): a client without effect 10048 takes the v1068 client's single blood effect for `hit`.
+    let hit = effects::hit(package)?;
+    if *hit != effects::HIT
+        && let Some(report) = report.as_deref_mut()
+    {
+        report.warnings.insert(crate::report::Warning {
+            file: "profile".into(),
+            class: crate::report::WarningClass::Absent,
+            reason: format!(
+                "MAP-163: the client has no effect {}: effects.events.hit takes {} (Q-2185)",
+                effects::HIT[1],
+                effects::OLDER_HIT[0]
+            ),
+        });
+    }
     let skill_groups = skills::write_values(package, report.as_deref_mut(), level_up)?;
     let report = report.as_deref();
     let mut values = vec![
@@ -618,6 +633,7 @@ pub(crate) fn write(
         effects::values(
             effects && report.is_some_and(|report| report.server.is_some()),
             level_up,
+            hit,
         )?,
         ValidatedAsset::toml("profile/sky.toml", AssetKind::Profile, Role::Client, &sky)?,
         ValidatedAsset::toml(
@@ -948,7 +964,7 @@ mod tests {
             ));
         }
         // KOP-187 (Q-1247): with the quest markers, each sits on the NPC's highest joint.
-        let effects = super::effects::values(true, &super::effects::LEVEL_UP)
+        let effects = super::effects::values(true, &super::effects::LEVEL_UP, &super::effects::HIT)
             .unwrap()
             .asset()
             .bytes

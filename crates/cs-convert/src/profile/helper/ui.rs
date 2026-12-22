@@ -792,6 +792,18 @@ fn commands(
 mod tests {
     use super::*;
 
+    /// HUD-044 (Q-2172): the pinned engine takes `hud.buffs.blink_shape`, so the generated buff bar's icons blink
+    /// square, as the older clients draw them.
+    #[test]
+    fn hud_044_q_2172_the_pinned_engine_takes_the_square_blink() {
+        assert!(
+            cs_profile::engine::profile_schema()
+                .unwrap()
+                .entry("hud.buffs.blink_shape")
+                .is_some()
+        );
+    }
+
     #[test]
     fn map_753_guard_words_keep_command_order_and_stock_text_ids() {
         let actions = [
