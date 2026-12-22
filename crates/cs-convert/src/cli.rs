@@ -630,7 +630,9 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         .filter(|_| registry.cover_all_by_default)
         .map(|dir| {
             let root = fs::canonicalize(dir)?;
-            writer::check_input_overlap(&out, &root, "server")?;
+            // SVD-140 (Q-2163): a backup file named as the source is read from its folder, as its maps are.
+            let folder = ko_formats::server_export::source_folder(&root);
+            writer::check_input_overlap(&out, &folder, "server")?;
             // SVD-112 (Q-1836): whether the source is ko1298, as CONV-064 settles it below, decides how its
             // `K_NPCPOS` rows are read.
             let server_version = args.server_version;
@@ -661,7 +663,7 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                 .as_deref()
                 .map(|path| export.read_rates(path))
                 .transpose()?;
-            let mut server = crate::server::ServerData::new(root, export, args.npc_hostility);
+            let mut server = crate::server::ServerData::new(folder, export, args.npc_hostility);
             server.rates = rates;
             server.maps = maps;
             server.quest_random_rewards = args.quest_random_rewards;

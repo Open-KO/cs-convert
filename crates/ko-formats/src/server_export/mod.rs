@@ -343,6 +343,8 @@ pub struct ServerExport {
     /// are the zone scripts and the map folder's `.evt` files are not.
     pub quests: Vec<PathBuf>,
     pub accepted_not_read: BTreeMap<&'static str, PathBuf>,
+    /// SVD-105(2) (Q-2163): the source's files on none of SVD-105's lists, relative to its folder; never opened.
+    pub unknown_files: Vec<PathBuf>,
     pub findings: Vec<Finding>,
     /// SVD-144: the backup's inventory when the tables came from a database backup.
     pub backup: Option<BackupInventory>,
@@ -985,6 +987,12 @@ struct Opened {
     found: Vec<ZoneMap>,
 }
 
+/// SVD-140 (Q-2163): the folder a server source's files are read from: the source itself, or the folder of the `.bak`
+/// file named as the source.
+pub fn source_folder(source: &Path) -> PathBuf {
+    classify::source_folder(source).0
+}
+
 /// Opens a server source (SVD-100, SVD-140). `other`: the source to take missing maps from (SVD-145).
 /// `only_zone_info`: read `ZONE_INFO` alone, opening and decoding no other table (SVD-145's other source).
 fn open_source(
@@ -994,7 +1002,10 @@ fn open_source(
     other: Option<&OtherMaps>,
     only_zone_info: bool,
 ) -> Result<Opened, ExportError> {
-    let files = classify::classify(dir)?;
+    // SVD-140 (Q-2163): a `.bak` file named as the source is read from its folder.
+    let (folder, named) = classify::source_folder(dir);
+    let dir = folder.as_path();
+    let files = classify::classify(dir, named.as_deref())?;
     let from_backup = !files.backups.is_empty();
     let manifest = match files.manifest.as_deref() {
         Some(path) => {
@@ -1076,6 +1087,7 @@ fn open_source(
             maps: files.maps,
             quests: files.quests,
             accepted_not_read,
+            unknown_files: files.unknown,
             findings,
             backup,
         },

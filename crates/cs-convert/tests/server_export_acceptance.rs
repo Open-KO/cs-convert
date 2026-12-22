@@ -1665,14 +1665,10 @@ fn svd_145_server_maps_supply_a_source_without_maps() {
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("--server-maps"));
     check(output, 2);
+    // SVD-105(2) (Q-2163): the other source's unlisted file is never opened, and the run goes on.
     write(&other.join("notes.txt"), "unit");
     let output = convert(&client_root, Some(&bare), &refused, &["--server-maps", other_arg]);
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        stderr.contains("--server-maps") && stderr.contains("notes.txt"),
-        "{stderr}"
-    );
-    check(output, 2);
+    check(output, 0);
 }
 
 #[test]
@@ -1959,9 +1955,10 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     check(convert(&client, Some(&server), &bad, &[]), 2);
     assert!(!bad.exists());
     write(&server.join("export.toml"), "format = 1\n");
+    // SVD-105(2) (Q-2163): an unlisted file is never opened; it is listed and the run goes on.
     write(&server.join("unknown.csv"), b"unread");
-    check(convert(&client, Some(&server), &bad, &[]), 2);
-    assert!(!bad.exists());
+    check(convert(&client, Some(&server), &bad, &[]), 0);
+    assert_eq!(report(&bad)["server"]["unknown_files"], json!(["unknown.csv"]));
 }
 
 #[test]
@@ -3314,6 +3311,31 @@ fn synthetic_backup_converts_like_its_export(version: u16, release: &str, sql_se
     }
     for name in trace {
         assert_eq!(table(name)["status"], "read", "{name}");
+    }
+    assert!(report["server"].get("unknown_files").is_none());
+
+    // SVD-140 (Q-2163): `--server` naming the backup file converts as its folder does; the folder's other files, the
+    // other backup and a stray file among them, are neither read nor listed.
+    if version == 957 {
+        write(&bak.join("SHA256SUMS"), "unit");
+        let out_file = root.path().join("out-bak-file");
+        check(
+            convert(&client_root, Some(&bak.join("game.bak")), &out_file, &[]),
+            0,
+        );
+        let mut file_files = output_files(&out_file);
+        let file_report = file_files.remove(Path::new("report.json")).unwrap();
+        assert_eq!(file_files, bak_files);
+        let file_report: serde_json::Value = serde_json::from_slice(&file_report).unwrap();
+        assert!(file_report["server_backup"].get("other_backups").is_none());
+        assert!(file_report["server"].get("unknown_files").is_none());
+        // SVD-105(2) (Q-2163): given the folder, the stray file is listed as unknown, never opened, and the run goes on.
+        let out_folder = root.path().join("out-bak-folder");
+        check(convert(&client_root, Some(&bak), &out_folder, &[]), 0);
+        assert_eq!(
+            self::report(&out_folder)["server"]["unknown_files"],
+            json!(["SHA256SUMS"])
+        );
     }
 }
 

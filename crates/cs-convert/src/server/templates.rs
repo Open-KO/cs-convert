@@ -404,10 +404,26 @@ pub(super) fn write(
             } else {
                 let first = usize::from(kind >= 10);
                 [first, 1 - first].into_iter().find_map(|i| {
-                    names[i]
-                        .1
-                        .get(&sid)
-                        .map(|text| (format!("ko.{}.{sid}", names[i].0), text.as_str()))
+                    let text = names[i].1.get(&sid)?;
+                    let key = format!("ko.{}.{sid}", names[i].0);
+                    if !crate::items::untranslated(text) {
+                        return Some((key, text.as_str()));
+                    }
+                    // MAP-673 (Q-2164): an untranslated cp949 client name is mapped empty and reported; it takes
+                    // the server row's `strName` when that is plain text.
+                    let server = super::companions::name(table, row);
+                    let (text, written) = if crate::items::plain_text(server) {
+                        (server, "written with the server's strName")
+                    } else {
+                        ("", "written empty")
+                    };
+                    report.row_warning(
+                        table,
+                        row,
+                        "sSid",
+                        format!("MAP-673: template {id}: untranslated cp949 client name; {written} (Q-2164)"),
+                    );
+                    Some((key, text))
                 })
             };
             if let Some((key, _)) = &title {
@@ -1434,6 +1450,54 @@ mod map_tests {
             .filter(|(key, _)| key.starts_with("ko.mob.") || key.starts_with("ko.npc."))
             .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
             .collect()
+    }
+
+    /// MAP-673 (Q-2164): a client monster or NPC name in cp949 double-byte text is mapped empty and reported, and
+    /// takes the server row's `strName` when that is plain text; a name in Latin text is kept.
+    #[test]
+    fn map_673_q_2164_untranslated_client_names_take_the_server_name() {
+        let (package, report) = run_with_name_tables(NpcHostility::Peaceful, [false, true], |dir, client| {
+            server_names(
+                dir,
+                "utf-8",
+                &[b"Server beast", b"Dropped duplicate", b"", b"Server seven"],
+                &[b"Server seller", b"Server guard", b"Server gate"],
+            );
+            let korean = || Cell::String(b"\xb0\xa1\xb3\xaa".to_vec());
+            client.file(
+                "Data/Mob_us.tbl",
+                tbl(
+                    &[Column::U32, Column::String],
+                    &[
+                        vec![Cell::U32(500), korean()],
+                        vec![Cell::U32(501), korean()],
+                        vec![Cell::U32(7), text("Synthetic seven")],
+                    ],
+                ),
+            );
+        });
+        let strings = name_strings(&package);
+        let mob = |id: &str| {
+            strings
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, text)| text.as_str())
+        };
+        assert_eq!(mob("ko.mob.500"), Some("Server beast"));
+        assert_eq!(mob("ko.mob.501"), Some(""));
+        assert_eq!(mob("ko.mob.7"), Some("Synthetic seven"));
+        let reasons = reasons(&report);
+        let untranslated: Vec<_> = reasons
+            .iter()
+            .filter(|reason| reason.starts_with("MAP-673"))
+            .collect();
+        assert_eq!(
+            untranslated,
+            [
+                "MAP-673: template 500: untranslated cp949 client name; written with the server's strName (Q-2164)",
+                "MAP-673: template 501: untranslated cp949 client name; written empty (Q-2164)",
+            ]
+        );
     }
 
     /// MAP-254 (Q-1962): a client with neither name table takes each template's name from its own server row's

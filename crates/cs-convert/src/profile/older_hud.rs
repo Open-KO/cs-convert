@@ -44,6 +44,10 @@ enum Ids {
     World,
     /// `nqp.windows.<window>.ids`.
     Party,
+    /// The class change window's `class_window.ids` in the skills profile.
+    ClassWindow,
+    /// `fam.windows.<window>.ids` in the companions profile.
+    Familiar,
 }
 
 impl Ids {
@@ -55,6 +59,8 @@ impl Ids {
             Self::Social => ("profile/social.toml", ["social", "windows", window, "ids"]),
             Self::World => ("profile/wkc.toml", ["wkc", "windows", window, "ids"]),
             Self::Party => ("profile/ui/quests_party.toml", ["nqp", "windows", window, "ids"]),
+            Self::ClassWindow => ("profile/skills.toml", ["", "", "class_window", "ids"]),
+            Self::Familiar => ("profile/ui/companions.toml", ["fam", "windows", window, "ids"]),
         }
     }
 }
@@ -232,6 +238,27 @@ const KO1298_VALUES: &[(&str, &str)] = &[
          'btn_Ok_center'] }",
     ),
 ];
+/// CONV-071A (Q-2143): 1.097's values. Its NPC menu copies `Text_Menu` once per choice and picks a choice by a click
+/// on its text, stretching the three side pieces over the rows and moving the three bottom pieces below the last; its
+/// other values are 1.298's, its talk window having 1.298's controls.
+const KO1097_VALUES: &[(&str, &str)] = &[
+    ("nqp.dialogue.line_gap", "3"),
+    (
+        "nqp.windows.npc_dialogue_menu.rows",
+        "{ templates = ['Text_Menu'], button = 'Text_Menu', label = 'Text_Menu', pitch_from = 'Text_Menu', \
+         grow = ['img_lmenu', 'img_cmenu', 'img_rmenu'], follow = ['img_lBottom', 'img_cBottom', 'img_rBottom'], \
+         max = 10 }",
+    ),
+    ("nqp.windows.npc_dialogue_menu.wrap_margin", "14"),
+    ("nqp.windows.npc_dialogue_menu.text_colour", "0xffffffff"),
+    ("nqp.windows.npc_dialogue.text_colour", "0xffffffff"),
+    (
+        "nqp.windows.npc_dialogue.pager",
+        "{ previous = 'btn_Pre', next = 'btn_Next', single = ['btn_Ok_center'], first = ['', 'btn_UpperEvent'], \
+         middle = ['', 'btn_UpperEvent'], last = ['btn_Ok_right', 'btn_UpperEvent'], enter = ['btn_Ok_right', \
+         'btn_Ok_center'] }",
+    ),
+];
 /// The profile file of [`KO1298_VALUES`].
 const VALUES_FILE: &str = "profile/ui/quests_party.toml";
 /// CONV-071 (Q-2070): the windows that work on the 1.298 layouts only through a value of [`KO1298_VALUES`]: the menu
@@ -362,6 +389,141 @@ const KO1264_CONTROLS: &[Control] = &[
     ("storage", Ids::Items, "text_weight", ""),
 ];
 
+/// 1.097's controls besides 1.298's (Q-2142), applied after them. The evidence is in `docs/versions/ko1097.md`.
+const KO1097_CONTROLS: &[Control] = &[
+    // As 1.264's, its shop and storage windows have no weight text.
+    ("shop", Ids::Items, "text_weight", ""),
+    ("storage", Ids::Items, "text_weight", ""),
+    // Its status page's statistic labels are images, not texts, and it has no realm-point line.
+    ("status_page", Ids::Items, "Title_Strength", ""),
+    ("status_page", Ids::Items, "Title_Stamina", ""),
+    ("status_page", Ids::Items, "Title_Dexterity", ""),
+    ("status_page", Ids::Items, "Title_Intelligence", ""),
+    ("status_page", Ids::Items, "Title_MagicAttack", ""),
+    ("status_page", Ids::Items, "Title_RealmPoint", ""),
+    // Its clan page has one member list across the width of 1.298's four column lists, and no party button.
+    ("clan", Ids::Social, "List_clan_ChrID", "List_clan_Member"),
+    ("clan", Ids::Social, "List_clan_Grade", ""),
+    ("clan", Ids::Social, "List_clan_Job", ""),
+    ("clan", Ids::Social, "List_clan_Level", ""),
+    ("clan", Ids::Social, "btn_Clan_party", ""),
+    // CONV-071A (Q-2143): the NPC menu has no name plate.
+    ("npc_dialogue_menu", Ids::Party, "txt_title", ""),
+    ("npc_dialogue_menu", Ids::Party, "img_bottom", ""),
+    // CONV-071A (Q-2144): the class change offers two specialisations; 1534's one class change takes the first pair,
+    // and the second is hidden (`version::start_hidden`, reported as inert).
+    ("class_change", Ids::ClassWindow, "accept", "Btn_Class0"),
+    ("class_change", Ids::ClassWindow, "info", "Text_info0"),
+    // Its party rows have curse and poison bars in place of the slow, lasting and drop HP bars.
+    ("party", Ids::Party, "progress_hp_0_slow", ""),
+    ("party", Ids::Party, "progress_hp_0_lasting", ""),
+    ("party", Ids::Party, "progress_hp_0_drop", ""),
+    ("party", Ids::Party, "progress_hp_1_slow", ""),
+    ("party", Ids::Party, "progress_hp_1_lasting", ""),
+    ("party", Ids::Party, "progress_hp_1_drop", ""),
+    ("party", Ids::Party, "progress_hp_2_slow", ""),
+    ("party", Ids::Party, "progress_hp_2_lasting", ""),
+    ("party", Ids::Party, "progress_hp_2_drop", ""),
+    ("party", Ids::Party, "progress_hp_3_slow", ""),
+    ("party", Ids::Party, "progress_hp_3_lasting", ""),
+    ("party", Ids::Party, "progress_hp_3_drop", ""),
+    ("party", Ids::Party, "progress_hp_4_slow", ""),
+    ("party", Ids::Party, "progress_hp_4_lasting", ""),
+    ("party", Ids::Party, "progress_hp_4_drop", ""),
+    ("party", Ids::Party, "progress_hp_5_slow", ""),
+    ("party", Ids::Party, "progress_hp_5_lasting", ""),
+    ("party", Ids::Party, "progress_hp_5_drop", ""),
+    ("party", Ids::Party, "progress_hp_6_slow", ""),
+    ("party", Ids::Party, "progress_hp_6_lasting", ""),
+    ("party", Ids::Party, "progress_hp_6_drop", ""),
+    ("party", Ids::Party, "progress_hp_7_slow", ""),
+    ("party", Ids::Party, "progress_hp_7_lasting", ""),
+    ("party", Ids::Party, "progress_hp_7_drop", ""),
+];
+
+/// 1.453's controls (Q-2155): its windows are 1534's in place, so only the controls its layouts lack, or name
+/// otherwise, differ. Each was found by comparing its layouts' control ids with 1534's (`docs/versions/ko1453.md`).
+const KO1453_CONTROLS: &[Control] = &[
+    ("chat", Ids::Hud, "str_Ch", ""),
+    ("minimap", Ids::Hud, "scroll_alpha", ""),
+    ("notice", Ids::Hud, "scroll", ""),
+    ("task_bar", Ids::Hud, "btn_07", ""),
+    ("task_bar_sub", Ids::Hud, "btn_chat_creat", ""),
+    ("task_bar_sub", Ids::Hud, "btn_movie_record", ""),
+    // The cultivation group is named without 1534's second `_new`, with the same area in it.
+    (
+        "world_map",
+        Ids::Hud,
+        "Group_cultivation_new_new",
+        "Group_cultivation_new",
+    ),
+    (
+        "world_map",
+        Ids::Hud,
+        "Group_cultivation_new_new/area_cultivation_new",
+        "Group_cultivation_new/area_cultivation_new",
+    ),
+    // No finder.
+    ("world_map", Ids::Hud, "btn_finder", ""),
+    ("world_map", Ids::Hud, "txt_finder", ""),
+    ("world_map", Ids::Hud, "grp_finder", ""),
+    ("world_map", Ids::Hud, "grp_finder/scroll", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_0", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_1", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_2", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_3", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_4", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_5", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_6", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_7", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_8", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_9", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_10", ""),
+    ("world_map", Ids::Hud, "grp_finder/txt_find_11", ""),
+    // No bag page.
+    ("inventory", Ids::Items, "img_hide", ""),
+    ("inventory", Ids::Items, "base_bag", ""),
+    ("inventory", Ids::Items, "string_Bag", ""),
+    ("inventory", Ids::Items, "btn_bag_ok", ""),
+    ("inventory", Ids::Items, "btn_bag_cancel", ""),
+    ("inventory", Ids::Items, "btn_bag1", ""),
+    ("inventory", Ids::Items, "btn_bag2", ""),
+    ("status_page", Ids::Items, "Title_RealmPoint", ""),
+    // As 1534's, the piece exchange window has start and stop only. The engine wants its OK button when an exchange
+    // service has no roulette, as with the 1.298 round's server data that stands in for 1.453's.
+    ("item_exchange", Ids::Items, "btn_ok", ""),
+    ("alliance_leader", Ids::Social, "text_knightsgrade", ""),
+    ("alliance_member", Ids::Social, "text_knightsgrade", ""),
+    ("clan", Ids::Social, "Text_ClansGrade", ""),
+    ("clan", Ids::Social, "Btn_clan_transfer", ""),
+    ("clan_alt", Ids::Social, "Text_ClansGrade", ""),
+    ("clan_alt", Ids::Social, "Btn_clan_transfer", ""),
+    ("symbol_preview", Ids::Social, "str_bmp1", ""),
+    ("symbol_preview", Ids::Social, "str_bmp2", ""),
+    ("symbol_preview", Ids::Social, "str_tga1", ""),
+    ("symbol_preview", Ids::Social, "str_tga2", ""),
+    // The cloak shop pages through patterns and shows no current cloak.
+    ("cloak_shop", Ids::World, "area_current", ""),
+    ("cloak_shop", Ids::World, "img_current", ""),
+    ("cloak_shop", Ids::World, "img_current_back", ""),
+    ("quest_viewer", Ids::Party, "img_tag_1", ""),
+    ("quest_viewer", Ids::Party, "img_tag_2", ""),
+    ("quest_viewer", Ids::Party, "img_tag_3", ""),
+    ("quest_viewer", Ids::Party, "img_tag_4", ""),
+    // The familiar bar has seven slots and no attack button; the familiar's page no equipment places.
+    ("familiar_bar", Ids::Familiar, "group_layout_0/area_slot_7", ""),
+    ("familiar_bar", Ids::Familiar, "group_layout_0/btn_attack", ""),
+    ("familiar_bar", Ids::Familiar, "group_layout_1/area_slot_7", ""),
+    ("familiar_bar", Ids::Familiar, "group_layout_1/btn_attack", ""),
+    ("familiar_items", Ids::Familiar, "area_place_0", ""),
+    ("familiar_items", Ids::Familiar, "area_place_1", ""),
+    ("familiar_items", Ids::Familiar, "area_place_2", ""),
+    ("familiar_items", Ids::Familiar, "area_place_3", ""),
+    ("familiar_items", Ids::Familiar, "area_place_4", ""),
+    ("familiar_items", Ids::Familiar, "area_place_5", ""),
+    ("familiar_items", Ids::Familiar, "area_place_6", ""),
+];
+
 /// The HUD changes of one version.
 pub(crate) struct VersionHud {
     controls: &'static [Control],
@@ -383,26 +545,54 @@ pub(crate) struct VersionHud {
 impl VersionHud {
     pub(crate) fn of(version: ClientVersion) -> Option<Self> {
         match version {
-            ClientVersion::Ko1534 | ClientVersion::Ko1097 => None,
-            ClientVersion::Ko1298 | ClientVersion::Ko1264 => Some(Self {
-                controls: KO1298_CONTROLS,
-                own_controls: if version == ClientVersion::Ko1264 {
-                    KO1264_CONTROLS
-                } else {
-                    &[]
-                },
-                held: KO1298_HELD,
-                features_off: KO1298_FEATURES_OFF,
-                clan_tab: Some(KO1298_CLAN_TAB),
-                weak: KO1298_WEAK,
-                groups: KO1298_GROUPS,
-                buttons: KO1298_BUTTONS,
-                tabs: KO1298_TABS,
-                status_lines: KO1298_STATUS_LINES,
-                stat_labels: KO1298_STAT_LABELS,
-                values: KO1298_VALUES,
-                window_needs: KO1298_WINDOW_NEEDS,
+            ClientVersion::Ko1534 => None,
+            // Q-2155: 1.453 has 1534's windows in place; its absent windows are left out, and its own controls differ.
+            ClientVersion::Ko1453 => Some(Self {
+                controls: &[],
+                own_controls: KO1453_CONTROLS,
+                held: &[],
+                features_off: &[],
+                clan_tab: None,
+                weak: &[],
+                groups: &[],
+                buttons: &[],
+                tabs: &[],
+                status_lines: &[],
+                stat_labels: &[],
+                values: &[],
+                window_needs: &[],
             }),
+            // CONV-062: 1.264 (Q-2131) and 1.097 (Q-2142) take 1.298's rules with their own differences.
+            ClientVersion::Ko1298 | ClientVersion::Ko1264 | ClientVersion::Ko1268 | ClientVersion::Ko1097 => {
+                Some(Self {
+                    controls: KO1298_CONTROLS,
+                    own_controls: match version {
+                        ClientVersion::Ko1264 | ClientVersion::Ko1268 => KO1264_CONTROLS,
+                        ClientVersion::Ko1097 => KO1097_CONTROLS,
+                        _ => &[],
+                    },
+                    held: KO1298_HELD,
+                    features_off: KO1298_FEATURES_OFF,
+                    clan_tab: Some(KO1298_CLAN_TAB),
+                    weak: KO1298_WEAK,
+                    groups: KO1298_GROUPS,
+                    buttons: KO1298_BUTTONS,
+                    tabs: KO1298_TABS,
+                    status_lines: KO1298_STATUS_LINES,
+                    // Q-2142: 1.097's labels are images, which the stock page shows as they are.
+                    stat_labels: if version == ClientVersion::Ko1097 {
+                        &[]
+                    } else {
+                        KO1298_STAT_LABELS
+                    },
+                    values: if version == ClientVersion::Ko1097 {
+                        KO1097_VALUES
+                    } else {
+                        KO1298_VALUES
+                    },
+                    window_needs: KO1298_WINDOW_NEEDS,
+                })
+            }
         }
     }
 }
@@ -528,6 +718,15 @@ fn apply_version(
     };
     let look = ours.is_some();
     let mine = |window: &str| ours.is_none_or(|ours| ours.contains(window));
+    let mut inert: Vec<(&str, &str, &str)> = Vec::new();
+    if version == ClientVersion::Ko1097 {
+        // CONV-071A (Q-2144): the second specialisation's pair, written hidden.
+        let why = "hidden: the second specialisation of two, which 1534's one class change lacks (CONV-071A)";
+        inert.extend([
+            ("class_change", "Btn_Class1", why),
+            ("class_change", "Text_info1", why),
+        ]);
+    }
     let mut files = Files::default();
     let Some(registry) = files.get(package, cs_formats::layout::registry::ASSET_ID)? else {
         return Ok(None);
@@ -581,6 +780,15 @@ fn apply_version(
         .map(|(window, column)| ((*window).to_owned(), *column))
         .collect();
     changes.windows_absent.clone_from(&absent);
+    for (window, control, why) in inert {
+        if ours.contains(window) {
+            changes
+                .controls_inert
+                .entry(window.to_owned())
+                .or_default()
+                .insert(control.to_owned(), why.to_owned());
+        }
+    }
     changes.windows_waiting = waiting;
     turn_off(package, &mut files, &absent, &mut changes.features_off)?;
     for &(window, ids, control, to) in hud.controls.iter().chain(hud.own_controls) {
@@ -592,6 +800,13 @@ fn apply_version(
             continue;
         };
         table_at(doc, &path).insert(control.to_owned(), Value::String(to.to_owned()));
+        // A version's own entry replaces the shared one for the same control, in the report as in the profile.
+        if let Some(mapped) = changes.controls_mapped.get_mut(window) {
+            mapped.remove(control);
+        }
+        if let Some(off) = changes.controls_off.get_mut(window) {
+            off.remove(control);
+        }
         if to.is_empty() {
             changes
                 .controls_off
@@ -1138,7 +1353,7 @@ fn settings_off(
     };
     let registry = registry.clone();
     let mut roots = BTreeMap::new();
-    for window in ["chat", "info_box", "minimap"] {
+    for window in ["chat", "info_box", "minimap", "status_page", "skills"] {
         if present.contains(window) {
             roots.insert(window, window_roots(package, &registry, window)?);
         }
@@ -1212,6 +1427,63 @@ fn settings_off(
                     }
                     missing.is_empty()
                 });
+            }
+        }
+    }
+    // A chat channel whose button or filter toggle the chat window lacks (1.097 has no alliance channel controls).
+    if let Some(doc) = files.get(package, "profile/hud.toml")?
+        && let Some(Value::Array(rows)) = value_at(doc, &["chat", "channels"])
+    {
+        rows.retain(|row| {
+            let missing = ["button", "filter_toggle"]
+                .into_iter()
+                .filter_map(|key| row.get(key).and_then(Value::as_str))
+                .find(|control| lacks("chat", control));
+            if let Some(control) = missing {
+                let name = row.get("name").and_then(Value::as_str).unwrap_or_default();
+                off.insert(format!("profile/hud.toml chat.channels {name}: chat/{control}"));
+            }
+            missing.is_none()
+        });
+    }
+    // A status page line whose control the page lacks (IWN-032).
+    if let Some(doc) = files.get(package, "profile/iwn.toml")?
+        && let Some(Value::Array(rows)) = value_at(doc, &["status", "lines"])
+    {
+        rows.retain(|row| {
+            let control = row.get("control").and_then(Value::as_str).unwrap_or_default();
+            let gone = lacks("status_page", control);
+            if gone {
+                off.insert(format!("profile/iwn.toml status.lines: status_page/{control}"));
+            }
+            !gone
+        });
+    }
+    // The skill window's controls (a page or tab the window lacks, such as 1.097's master page): an ID is emptied,
+    // and a control is dropped from the lists the window shows per class.
+    if let Some(doc) = files.get(package, "profile/skills.toml")? {
+        if let Some(Value::Table(ids)) = value_at(doc, &["window", "ids"]) {
+            for (key, name) in ids.iter_mut() {
+                if let Some(control) = name.as_str().filter(|control| lacks("skills", control)) {
+                    off.insert(format!("profile/skills.toml window.ids.{key}: skills/{control}"));
+                    *name = Value::String(String::new());
+                }
+            }
+        }
+        if let Some(Value::Array(rows)) = value_at(doc, &["window", "show"]) {
+            for row in rows.iter_mut().filter_map(Value::as_table_mut) {
+                if let Some(Value::Array(list)) = row.get_mut("controls") {
+                    list.retain(|name| {
+                        let gone = name.as_str().is_some_and(|control| lacks("skills", control));
+                        if gone {
+                            off.insert(format!(
+                                "profile/skills.toml window.show: skills/{}",
+                                name.as_str().unwrap_or_default()
+                            ));
+                        }
+                        !gone
+                    });
+                }
             }
         }
     }
@@ -1415,6 +1687,23 @@ fn turn_off(
                 &gone,
                 off,
             );
+        }
+    }
+    // GST-030 (Q-2129): with no groups there is no splash; the engine checks the window only when the key names one,
+    // so a left-out splash window is not named.
+    if let Some(doc) = files.get(package, "profile/front/splash.toml")? {
+        let empty = doc
+            .get("groups")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        if empty && doc.get("window").is_some_and(gone) {
+            let window = doc
+                .remove("window")
+                .and_then(|value| value.as_str().map(str::to_owned));
+            off.insert(format!(
+                "profile/front/splash.toml window: {}",
+                window.unwrap_or_default()
+            ));
         }
     }
     if let Some(doc) = files.get(package, "profile/ui.toml")? {
@@ -2640,6 +2929,55 @@ titles = [
     /// `check-content` does not ask for it: a hit control is emptied in its place, a list loses the name, a drag
     /// handle, a follow rule (KOP-086, Q-1886) and a war map that need the control are dropped, and the war map key
     /// goes with the last war map.
+    /// Q-2142, CONV-071A (Q-2143, Q-2144): 1.097 takes 1.298's rules and window columns with its own differences,
+    /// its NPC menu choosing by its text row and its class change taking the first specialisation's pair.
+    #[test]
+    fn conv_071a_1097_takes_the_older_hud_rules_with_its_own_q_2142_q_2143_q_2144() {
+        let hud = VersionHud::of(ClientVersion::Ko1097).unwrap();
+        for entry in [
+            ("class_change", Ids::ClassWindow, "accept", "Btn_Class0"),
+            ("class_change", Ids::ClassWindow, "info", "Text_info0"),
+            ("npc_dialogue_menu", Ids::Party, "txt_title", ""),
+            ("npc_dialogue_menu", Ids::Party, "img_bottom", ""),
+            ("clan", Ids::Social, "List_clan_ChrID", "List_clan_Member"),
+            ("party", Ids::Party, "progress_hp_7_drop", ""),
+        ] {
+            assert!(hud.own_controls.contains(&entry), "{entry:?}");
+        }
+        assert!(hud.stat_labels.is_empty());
+        let rows = hud
+            .values
+            .iter()
+            .find(|(key, _)| *key == "nqp.windows.npc_dialogue_menu.rows")
+            .unwrap()
+            .1;
+        let rows = parse_value(rows).unwrap();
+        assert_eq!(rows["button"].as_str(), Some("Text_Menu"));
+        assert_eq!(rows["pitch_from"].as_str(), Some("Text_Menu"));
+        assert_eq!(rows["grow"].as_array().unwrap().len(), 3);
+        assert_eq!(rows["follow"][2].as_str(), Some("img_rBottom"));
+        assert_eq!(
+            crate::version::window_column(ClientVersion::Ko1097, "task_bar"),
+            Some(3)
+        );
+        assert!(
+            crate::version::start_hidden(ClientVersion::Ko1097)
+                .iter()
+                .any(|(file, ids)| *file == "co_changeclass.uif" && ids.contains(&"Btn_Class1"))
+        );
+        // Each of 1.264's and 1.298's tables is unchanged by 1.097's.
+        assert!(
+            VersionHud::of(ClientVersion::Ko1298)
+                .unwrap()
+                .own_controls
+                .is_empty()
+        );
+        assert_eq!(
+            VersionHud::of(ClientVersion::Ko1264).unwrap().stat_labels,
+            KO1298_STAT_LABELS
+        );
+    }
+
     #[test]
     fn conv_062_settings_naming_missing_controls_are_off() {
         let mut package = package_with_state_bar();
@@ -2656,7 +2994,9 @@ titles = [
              [[chat.drag_handles]]\ncontrol = \"btn_normal\"\n[[chat.drag_handles]]\ncontrol = \"btn_option\"\n\
              [[chat.follow]]\ncontrol = \"text0\"\nto = \"btn_normal\"\nedge = \"bottom\"\n\
              [[chat.follow]]\ncontrol = \"img_scroll2\"\nto = \"btn_normal\"\nedge = \"top\"\n\
-             [[chat.follow]]\ncontrol = \"text0\"\nto = \"img_sizechange\"\nedge = \"top\"\n",
+             [[chat.follow]]\ncontrol = \"text0\"\nto = \"img_sizechange\"\nedge = \"top\"\n\
+             [[chat.channels]]\nname = \"normal\"\nbutton = \"btn_normal\"\n\
+             [[chat.channels]]\nname = \"alliance\"\nbutton = \"btn_union\"\nfilter_toggle = \"btn_check_union\"\n",
         )
         .unwrap();
         let wkc = toml::from_str::<Table>(
@@ -2717,6 +3057,10 @@ titles = [
             (follow[0]["control"].as_str(), follow[0]["to"].as_str()),
             (Some("text0"), Some("btn_normal"))
         );
+        // A channel whose button the chat window lacks goes (1.097's alliance channel).
+        let channels = hud["chat"]["channels"].as_array().unwrap();
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0]["name"].as_str(), Some("normal"));
         let wkc = doc(&package, "profile/wkc.toml");
         assert!(wkc["wkc"]["war_map"].as_array().unwrap().is_empty());
         let bindings = doc(&package, "profile/controls/bindings.toml");
@@ -2743,6 +3087,7 @@ titles = [
             "profile/hud.toml chat.drag_handles: chat/btn_option",
             "profile/hud.toml chat.follow: chat/img_scroll2",
             "profile/hud.toml chat.follow: chat/img_sizechange",
+            "profile/hud.toml chat.channels alliance: chat/btn_union",
             "profile/wkc.toml wkc.war_map: minimap/Btn_WarMap",
             "profile/controls/bindings.toml bind wkc.war_map: minimap/war map",
         ] {

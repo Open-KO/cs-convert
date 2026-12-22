@@ -21,6 +21,8 @@ pub enum Target {
     File(String),
     /// A server table, by its SVD-103 name.
     Table(String),
+    /// CONV-054 (Q-2163): the server source's map for every `ZONE_INFO` zone; the realm hosts no zone without one.
+    ZoneMaps,
 }
 
 /// One thing a feature needs.
@@ -46,7 +48,7 @@ impl Need {
     pub fn source_kind(&self) -> SourceKind {
         match self.target {
             Target::File(_) => SourceKind::Client,
-            Target::Table(_) => SourceKind::Server,
+            Target::Table(_) | Target::ZoneMaps => SourceKind::Server,
         }
     }
 
@@ -76,6 +78,8 @@ impl Need {
                         && has_rows(table.rows.as_ref())
                 })
             }),
+            // CONV-054 (Q-2163): every zone has its map, and there is at least one zone.
+            Target::ZoneMaps => scan.zones_without_map.as_ref().is_some_and(Vec::is_empty),
         }
     }
 }
@@ -85,6 +89,7 @@ impl fmt::Display for Need {
         match &self.target {
             Target::File(path) => write!(f, "{} {path}", self.kind)?,
             Target::Table(name) => write!(f, "server table {name}")?,
+            Target::ZoneMaps => f.write_str("the server's map for every ZONE_INFO zone")?,
         }
         if !self.rows.is_empty() {
             let rows: Vec<String> = self.rows.iter().map(i64::to_string).collect();
@@ -133,6 +138,9 @@ struct NeedEntry {
     rows: Vec<i64>,
     #[serde(default)]
     versions: Vec<String>,
+    /// CONV-054 (Q-2163): the need is the server's map for every zone of the table (`ZONE_INFO`).
+    #[serde(default)]
+    maps: bool,
 }
 
 impl Features {
@@ -166,12 +174,26 @@ impl Features {
                         "ko1534" => Ok(Version::Ko1534),
                         "ko1298" => Ok(Version::Ko1298),
                         "ko1264" => Ok(Version::Ko1264),
+                        "ko1268" => Ok(Version::Ko1268),
+                        "ko1453" => Ok(Version::Ko1453),
                         "ko1097" => Ok(Version::Ko1097),
                         other => Err(bad(format!("unknown version {other:?}"))),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 if !versions.is_empty() && need.file.is_none() {
                     return Err(bad("only a client need names versions".into()));
+                }
+                if need.maps {
+                    if kind != EntryKind::ServerTable || need.table.as_deref() != Some("ZONE_INFO") {
+                        return Err(bad("a maps need is the server table ZONE_INFO".into()));
+                    }
+                    needs.push(Need {
+                        kind,
+                        target: Target::ZoneMaps,
+                        rows: Vec::new(),
+                        versions: Vec::new(),
+                    });
+                    continue;
                 }
                 match (need.file, need.table) {
                     (Some(file), None) => {

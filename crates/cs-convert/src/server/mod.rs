@@ -159,6 +159,7 @@ impl ServerData {
             zones: None,
             absent_optional_tables: Vec::new(),
             accepted_not_read: self.export.accepted_not_read.clone(),
+            unknown_files: self.export.unknown_files.clone(),
             not_converted: BTreeMap::from([
                 (
                     ".smd heights and collision faces and their cell grid",
@@ -308,6 +309,9 @@ pub(crate) struct ServerReport {
     zones: Option<zones::ZonesReport>,
     absent_optional_tables: Vec<PathBuf>,
     accepted_not_read: BTreeMap<&'static str, PathBuf>,
+    /// SVD-105(2) (Q-2163): the source's files on none of SVD-105's lists, never opened.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unknown_files: Vec<PathBuf>,
     not_converted: BTreeMap<&'static str, &'static str>,
     /// MAP-579: the stock data that is not convertible, by count (`quests::write` adds the quest counts).
     pub(crate) not_convertible: BTreeMap<&'static str, usize>,
@@ -790,6 +794,7 @@ mod tests {
                     tables: Default::default(),
                     maps: Vec::new(),
                     quests: Vec::new(),
+                    unknown_files: Vec::new(),
                     accepted_not_read: accepted
                         .iter()
                         .map(|&name| (name, PathBuf::from(format!("{name}.csv"))))

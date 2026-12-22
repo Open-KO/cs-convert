@@ -117,7 +117,7 @@ fn client_miss(scan: &SourceScan, fingerprint: &Fingerprint) -> Option<String> {
         return Some(format!("{file} is missing"));
     }
     for (file, layout) in &fingerprint.tables {
-        match scan.file(file).map(|record| record.layout.as_ref()) {
+        match scan.client_file(file).map(|record| record.layout.as_ref()) {
             None => return Some(format!("{file} is missing")),
             Some(None) => return Some(format!("{file} is not a readable table")),
             Some(Some(found)) if found != layout => {
@@ -213,6 +213,29 @@ pub(crate) fn server(scan: &mut SourceScan) {
                     }
                 }
             }
+            // CONV-054 (Q-2163): the zones whose map the source lacks, by ZONE_INFO's `strZoneName` (SVD-112). The
+            // reference check leaves such a row out (SVD-113), so the kept and the left-out rows are both looked at.
+            let maps = ko_formats::server_export::map_index(&export.maps);
+            scan.zones_without_map = export.tables.get("ZONE_INFO").and_then(|table| {
+                let rows: Vec<_> = table.rows.iter().chain(&table.rejected_rows).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let mut zones: Vec<i64> = rows
+                    .into_iter()
+                    .filter(|row| {
+                        !matches!(table.cell(row, "strZoneName"), Some(Cell::Text(name))
+                            if maps.contains_key(&ko_formats::server_export::map_file_name(name)))
+                    })
+                    .filter_map(|row| match table.cell(row, "ZoneNo") {
+                        Some(Cell::Integer(zone)) => Some(i64::from(*zone)),
+                        _ => None,
+                    })
+                    .collect();
+                zones.sort_unstable();
+                zones.dedup();
+                Some(zones)
+            });
             // CONV-060, CONV-064: a backup's catalog also shows which server's schema it has.
             let shape = export.backup.as_ref().map(|backup| {
                 crate::version::server_version(backup.tables.iter().map(|table| {
@@ -323,11 +346,12 @@ mod tests {
 
     /// The shipped fingerprints: ko1534 holds every start-up table of 51g §2.1 (42 names and the 43 extension
     /// tables); ko1298 the 17 of them in the 1.298 client and its 24 extension tables, in their 1.298 layouts; ko1264
-    /// its 17 and 24 extension tables, and ko1097 its 10 untailed ones and 24 extension tables (CONV-060).
+    /// its 17 and 24 extension tables, ko1268 the same with its shorter window table, ko1453 38 of 1534's and its 43 extension tables, and ko1097 its 10 untailed ones and 24
+    /// extension tables (CONV-060).
     #[test]
     fn the_shipped_fingerprints_parse() {
-        let [ko1534, ko1298, ko1264, ko1097, later @ ..] = fingerprints() else {
-            panic!("nine versions");
+        let [ko1534, ko1298, ko1264, ko1268, ko1453, ko1097, later @ ..] = fingerprints() else {
+            panic!("eleven versions");
         };
         // CONV-065 (Q-2135): the later clients, each by its base, first extension and window tables.
         let later: Vec<_> = later
@@ -348,6 +372,13 @@ mod tests {
         assert_eq!(ko1264.tables.len(), 24 + 17);
         assert_eq!(ko1264.tables["data/uis_us.tbl"].len(), 131);
         assert_eq!(ko1264.tables["data/item_org_us.tbl"].len(), 36);
+        assert_eq!(ko1268.version, Version::Ko1268);
+        assert_eq!(ko1268.tables.len(), 24 + 17);
+        assert_eq!(ko1268.tables["data/uis_us.tbl"].len(), 117);
+        assert_eq!(ko1453.version, Version::Ko1453);
+        assert_eq!(ko1453.tables.len(), 43 + 38);
+        assert_eq!(ko1453.tables["data/uis_us.tbl"].len(), 198);
+        assert_eq!(ko1453.tables["data/seed_msg_us.tbl"].len(), 22);
         assert_eq!(ko1097.version, Version::Ko1097);
         assert_eq!(ko1097.tables.len(), 24 + 10);
         assert_eq!(ko1097.tables["data/uis.tbl"].len(), 58);

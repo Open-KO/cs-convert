@@ -124,7 +124,7 @@ column (Q-2135). It is catalogue data only: no client reads it yet. Columns are 
 column 0 the row key, so a client's table holds columns 1 to its count less one. Each cell gives the layout's stem: the
 file name in lower case, without its folder or `.uif`. Where the nation 1 and nation 2 rows differ, it gives both, as
 `nation 1 / nation 2`. `-` marks a column the client lacks. `(withheld)` marks a stem holding a withdrawn word:
-column 10 in every client, and column 322 in 2613.
+column 10 in every client, column 322 in 2613 and column 321 in Steam (2613's 322 by place).
 
 Two stems are taken as the same window when they match after dropping the `co_`, `ka_`, `el_` or `re_` prefix and the
 `_us` or `_st` tail. From 2145 the files lose the tail, and many take the `re_` prefix.

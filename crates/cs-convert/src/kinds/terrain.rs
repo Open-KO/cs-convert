@@ -36,7 +36,7 @@ const OLD_LAYOUT_DEFECT: &str = "MAP-118: old terrain layout is unavailable in t
 pub(crate) fn reads_old_layout(version: ClientVersion) -> bool {
     matches!(
         version,
-        ClientVersion::Ko1298 | ClientVersion::Ko1264 | ClientVersion::Ko1097
+        ClientVersion::Ko1298 | ClientVersion::Ko1264 | ClientVersion::Ko1268 | ClientVersion::Ko1097
     )
 }
 pub struct Source {

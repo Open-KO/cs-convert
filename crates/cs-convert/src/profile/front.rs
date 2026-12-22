@@ -629,13 +629,7 @@ fn older_windows(package: &Package) -> FormatResult<BTreeSet<&'static str>> {
         };
         let is_older = |id: &str| {
             let file = id.rsplit('/').next().unwrap_or(id);
-            let stem = file.strip_suffix(".cslayout").unwrap_or(file);
-            stems.iter().any(|older| {
-                stem == *older
-                    || stem
-                        .strip_prefix(older)
-                        .is_some_and(|tail| tail.starts_with('_') && !tail.starts_with("_intro"))
-            })
+            crate::version::is_older_front_stem(stems, file.strip_suffix(".cslayout").unwrap_or(file))
         };
         if !ids.is_empty() && ids.iter().all(|id| is_older(id)) {
             older.insert(window);

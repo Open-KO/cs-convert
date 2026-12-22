@@ -107,6 +107,12 @@ file = "data/zones.tbl"
 kind = "server_table"
 table = "ZONE_INFO"
 
+# CONV-054 (Q-2163): the server's map for each of those zones; the realm hosts no zone without one.
+[[feature.need]]
+kind = "server_table"
+table = "ZONE_INFO"
+maps = true
+
 # MAP-255: the spawns.
 [[feature.need]]
 kind = "server_table"

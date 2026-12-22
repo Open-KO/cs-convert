@@ -329,6 +329,9 @@ my-export/
 
 - The backup goes directly in the folder; its name must end in `.bak` (letter case doesn't matter).
 - A folder that holds both CSV tables and a backup is refused.
+- `--server` may name the backup file itself in place of its folder. The maps, `quests/` and `export.toml` are then
+  taken from the backup's folder, and the folder's other files, other backups and CSV files included, are neither
+  read nor listed.
 - `export.toml` is optional. Its keys have the same meaning as above, but beside a backup `encoding` defaults to
   `cp949` and `row_order` to `database`. `null` doesn't apply: a backup marks NULL itself.
 - The game database is the backup that holds the table `K_MONSTER`. Other backups in the folder, such as an
@@ -402,8 +405,9 @@ counted. Each read table's entry in the report lists these columns under `skippe
 The export holds game data only. The converter never reads account, user, character, password or clan data, and
 refuses an export that offers it:
 
-- A CSV file whose name is not one of the tables below is refused (`unrecognized export files: [...]`). Tables of
-  accounts, characters, clans and the like have no place in the export.
+- A file whose name is not one of the tables below, nor a map, script, backup or `export.toml`, is never opened.
+  It is listed by path in the report's `server.unknown_files` and the run goes on. Tables of accounts, characters,
+  clans and the like have no place in the export: they are listed there and never read.
 - A column whose name contains `account`, `user`, `char`, `passwd`, `password`, `knights` or `clan`, in any letter
   case, is refused in every table the converter reads (`forbidden column <name>`). The one exception is
   `strName`. No column that the converter reads matches these words.
@@ -1208,7 +1212,6 @@ file.
 
 | Reason | Cause |
 | --- | --- |
-| `unrecognized export files: [...]` | A file that is not part of the format. Printed with the export folder's path. |
 | `case-insensitive name collisions: ...` | Two file names that differ only in letter case. |
 | `expected a regular file of at most 1 GiB` | A file over 1 GiB, or not a regular file. |
 | `missing manifest` | `export.toml` is missing. |

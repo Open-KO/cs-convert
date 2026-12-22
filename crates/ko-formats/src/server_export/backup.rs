@@ -838,41 +838,63 @@ mod tests {
         assert_eq!(other.file("a.smd"), Some(Path::new("Map/A.smd")));
     }
 
-    /// SVD-105, SVD-140: a backup and a map folder linked into the server folder are not followed. The refusal
-    /// lists them as unrecognized and names them as symbolic links, so the operator copies them in; an ordinary
-    /// unknown file in the same folder is listed but not called a link. The same backup and map copied in open.
+    /// SVD-140 (Q-2163): the backup file itself may be the source: it is read from its folder, with that folder's
+    /// maps, and the folder's other files are unread and unlisted. Another file in place of a folder, or a missing
+    /// folder, is refused naming the path.
+    #[test]
+    fn svd_140_a_backup_file_is_a_source() {
+        let dir = TempDir::new();
+        let file = dir.path().join("game.bak");
+        fs::write(&file, game_backup()).unwrap();
+        fs::create_dir(dir.path().join("Map")).unwrap();
+        fs::write(dir.path().join("Map/a.smd"), [0xff]).unwrap();
+        fs::write(dir.path().join("notes.txt"), "unit").unwrap();
+        fs::write(dir.path().join("other.bak"), "not read").unwrap();
+        fs::write(dir.path().join("LEVEL_UP.csv"), "not read").unwrap();
+        let export = ServerExport::open(&file, None).unwrap();
+        assert_eq!(export.tables["LEVEL_UP"].rows.len(), 1);
+        assert_eq!(export.maps, [Path::new("Map/a.smd")]);
+        assert!(export.unknown_files.is_empty());
+        assert_eq!(crate::server_export::source_folder(&file), dir.path());
+
+        let notes = dir.path().join("notes.txt");
+        let error = ServerExport::open(&notes, None).unwrap_err();
+        assert_eq!(error.file, notes);
+        assert!(
+            error.reason.starts_with("not a folder or a database backup"),
+            "{}",
+            error.reason
+        );
+        assert!(
+            error.to_string().starts_with(&crate::paths::slash(&notes)),
+            "{error}"
+        );
+        let missing = dir.path().join("missing");
+        let error = ServerExport::open(&missing, None).unwrap_err();
+        assert_eq!(
+            (error.file.as_path(), error.reason.as_str()),
+            (missing.as_path(), "no such folder")
+        );
+    }
+
+    /// SVD-105(2) (Q-2163): a file on none of the lists is never opened: it is listed as unknown and the run goes on.
+    /// A backup or map folder linked into the server folder is not followed, and is listed the same way.
     #[cfg(unix)]
     #[test]
-    fn linked_backup_and_map_folder_are_refused_as_links() {
+    fn svd_105_unknown_and_linked_files_are_listed_and_never_opened() {
         use std::os::unix::fs::symlink;
 
         let source = TempDir::new();
-        fs::write(source.path().join("game.bak"), game_backup()).unwrap();
         fs::create_dir(source.path().join("Map")).unwrap();
         fs::write(source.path().join("Map/a.smd"), [0xff]).unwrap();
         let dir = TempDir::new();
-        symlink(source.path().join("game.bak"), dir.path().join("game.bak")).unwrap();
+        fs::write(dir.path().join("game.bak"), game_backup()).unwrap();
         symlink(source.path().join("Map"), dir.path().join("Map")).unwrap();
-        fs::write(dir.path().join("notes.txt"), "unit").unwrap();
-        let error = ServerExport::open(dir.path(), None).unwrap_err();
-        assert_eq!(
-            error.reason,
-            "unrecognized export files: [\"Map\", \"game.bak\", \"notes.txt\"]; of these, [\"Map\", \"game.bak\"] are \
-             symbolic links, which are not followed: copy the files and folders in instead"
-        );
-        // Without a link, the refusal stays as it was.
-        for name in ["game.bak", "Map"] {
-            fs::remove_file(dir.path().join(name)).unwrap();
-        }
-        let error = ServerExport::open(dir.path(), None).unwrap_err();
-        assert_eq!(error.reason, "unrecognized export files: [\"notes.txt\"]");
-        fs::remove_file(dir.path().join("notes.txt")).unwrap();
-        fs::copy(source.path().join("game.bak"), dir.path().join("game.bak")).unwrap();
-        fs::create_dir(dir.path().join("Map")).unwrap();
-        fs::copy(source.path().join("Map/a.smd"), dir.path().join("Map/a.smd")).unwrap();
+        fs::write(dir.path().join("SHA256SUMS"), "unit").unwrap();
         let export = ServerExport::open(dir.path(), None).unwrap();
         assert_eq!(export.tables["LEVEL_UP"].rows.len(), 1);
-        assert_eq!(export.maps, [Path::new("Map/a.smd")]);
+        assert!(export.maps.is_empty());
+        assert_eq!(export.unknown_files, [Path::new("Map"), Path::new("SHA256SUMS")]);
     }
 
     /// SVD-142: a required table the backup lacks is SVD-110's error, as a missing CSV file is; an `export.toml`

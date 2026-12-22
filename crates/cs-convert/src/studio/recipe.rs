@@ -444,13 +444,8 @@ impl Recipe {
                 args.extend([option.into(), look.path.clone().into()]);
             }
         }
+        // SVD-140 (Q-2163): a server source may be a folder or a backup file.
         if let Some(server) = self.layers.server().map(source) {
-            if server.path.is_file() {
-                return error(format!(
-                    "source {:?}: a build takes the folder that holds the backup and its maps, not the backup file",
-                    server.id
-                ));
-            }
             args.extend(["--server".into(), server.path.clone().into()]);
         }
         let known = recipe_options();

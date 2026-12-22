@@ -341,7 +341,7 @@ pub(crate) fn name_unnamed_texts(
     let mut notes = Vec::new();
     for rule in crate::version::unnamed_texts(version)
         .iter()
-        .filter(|rule| file.eq_ignore_ascii_case(rule.file))
+        .filter(|rule| crate::version::names_layout(version, rule.file, file))
     {
         let mut found = Vec::new();
         candidates(root, rule, &mut Vec::new(), &mut found);
@@ -422,7 +422,7 @@ fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: 
     for (_, ids) in START_HIDDEN
         .iter()
         .chain(crate::version::start_hidden(version))
-        .filter(|(name, _)| file.eq_ignore_ascii_case(name))
+        .filter(|(name, _)| crate::version::names_layout(version, name, file))
     {
         hide(root, ids);
     }
@@ -694,8 +694,14 @@ fn relative_rect(rect: Rect, origin: [i32; 2]) -> FormatResult<Rect> {
     Ok(relative)
 }
 
+/// MAP-124: a layout string as written. U+24D2 ⓒ is written as © U+00A9 (Q-2152): cp949 has no ©, so Korean-made
+/// text uses ⓒ for it.
 fn literal(text: &str) -> Option<TextValue> {
-    (!text.is_empty()).then(|| TextValue::Literal(crate::strings::rewrite_markup(text)))
+    (!text.is_empty()).then(|| {
+        TextValue::Literal(crate::strings::rewrite_markup(
+            &text.replace('\u{24D2}', "\u{A9}"),
+        ))
+    })
 }
 
 fn ui_font(size: u32, bold: bool, italic: bool) -> Font {
@@ -1515,5 +1521,19 @@ mod map_tests {
             report.warnings
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    /// MAP-124 (Q-2152): a layout string's ⓒ (U+24D2) is written as © (U+00A9), in its text and its tooltip alike;
+    /// other text is unchanged.
+    #[test]
+    fn map_124_circled_c_is_written_as_the_copyright_sign_q_2152() {
+        use super::{TextValue, literal};
+        let written = |text: &str| match literal(text) {
+            Some(TextValue::Literal(text)) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(written("\u{24D2} 2001"), "\u{A9} 2001");
+        assert_eq!(written("\u{A9} \u{24D0} plain"), "\u{A9} \u{24D0} plain");
+        assert!(literal("").is_none());
     }
 }

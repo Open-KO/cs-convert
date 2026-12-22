@@ -1091,14 +1091,14 @@ fn base_flags(id: u32, race: u8, sale_kind: i32, kind: u8) -> BTreeSet<&'static 
 /// the report." The name was read as Windows-1252 (MAP-325), which maps each byte to one character, so its own bytes
 /// are tested. Names that are valid Latin text are untouched. It holds whatever tail the tables are read with
 /// (CONV-060): 51g §1.1 names no tail as Korean, and MAP-325 reads every tail's names as Windows-1252.
-fn untranslated(name: &str) -> bool {
+pub(crate) fn untranslated(name: &str) -> bool {
     ko_formats::text::encode_windows1252(name)
         .is_some_and(|bytes| ko_formats::text::is_cp949_double_byte_text(&bytes))
 }
 
 /// MAP-673 (Q-1872): a server `strName` "in plain text": not empty, and text the client's code page holds (Windows-1252,
 /// MAP-325) that is not itself cp949 double-byte text.
-fn plain_text(name: &str) -> bool {
+pub(crate) fn plain_text(name: &str) -> bool {
     !name.is_empty()
         && ko_formats::text::encode_windows1252(name)
             .is_some_and(|bytes| !ko_formats::text::is_cp949_double_byte_text(&bytes))

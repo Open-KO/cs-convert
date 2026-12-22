@@ -240,6 +240,8 @@ the previous package in place.
   (`data`). If `indexed` is very small, `--client` points at the wrong folder.
 - `kinds`: for each asset kind, how many files it `found`, `converted`, `skipped` and `failed`.
 - `errors`: each file that failed, with the `stage` (`read`, `convert`, `validate` or `output`) and the `reason`.
+- `unknown_files`: in a later client, each file its reader refused, with the `reason`: not yet supported, so not an
+  error. Its kind counts it as `unknown`.
 - `warnings`: known defects in the client files, and inputs that were absent and were given their documented
   default.
 - `missing_references`: files that other files name but that the client lacks or that could not be converted.
@@ -419,8 +421,10 @@ has the details.
 | --- | --- | --- |
 | 1534 | `ko1534` | Fully, with its server data. |
 | 1.298 US | `ko1298` | The client: its models, textures, sounds, interface, texts and front end, under the same rules as 1534. With its server's database backup and `Map` folder: rows whose large text values are stored as text trees are left out and reported. |
-| 1.264 US | `ko1264` | Recognised; its tables are read in the 1534 layouts for now, so those with other layouts are reported as errors. |
-| 1.097 | `ko1097` | Recognised; as for 1.264, and its terrain and some layouts are not yet read. |
+| 1.264 US | `ko1264` | The client: its tables rewritten into the 1534 layouts, its interface under 1.298's older-HUD rules and its older front end ([ko1264.md](docs/versions/ko1264.md)). |
+| 1.268 | `ko1268` | As 1.264: the same layouts, with a shorter window table and `_en` tables ([ko1268.md](docs/versions/ko1268.md)). |
+| 1.453 US | `ko1453` | The client: eight tables rewritten into the 1534 layouts, and 1534's windows in place ([ko1453.md](docs/versions/ko1453.md)). |
+| 1.097 | `ko1097` | As 1.264, with its own window table and older terrain ([ko1097.md](docs/versions/ko1097.md)). |
 
 `cs-convert` tells the version from the client's own files and records it in the report's `versions` section. A
 client's own build number, the `Files` value under `[Version]` in its `Server.ini`, is shown beside the version as
@@ -430,7 +434,10 @@ data. A 1.298 client converts into the same `ko1534.base` package; where 1.298 l
 column, a window, the petal weather), that part is left out and the report says so. Its damaged file
 `fx/ice_target1_1.fxb` is reported as a warning. A client that matches neither version converts as 1534, and the report warns that the
 version was assumed and lists the formats it found. A later client's packs are read in place; its version 7 textures
-and the tables in its later table container are reported as found and not decoded. To read a client as another version than its files show, give `--client-version` with one of
+and the tables in its later table container are reported as found and not decoded. In a client detected as a later
+version (2145 or the Steam client, which have no rules of their own yet), a file the readers refuse is not yet
+supported: it is listed under `unknown_files` and counted as `unknown` under its kind, not as an error, and
+everything that reads is still converted. To read a client as another version than its files show, give `--client-version` with one of
 the version names above; the report warns when the files disagree. The details, table by table, are in
 [docs/versions/ko1298.md](https://github.com/Open-KO/cs-convert/blob/main/docs/versions/ko1298.md).
 
@@ -572,7 +579,8 @@ The window has six tabs on the left and the preview on the right:
   double-click it).
 - **Features:** each game feature (front end, HUD, zones, items, skills, quests and so on) is complete, partial or
   absent, for the current choices or for one source. A partial feature lists what is missing and which of your
-  other sources has it. The HUD and the zones can be previewed from here.
+  other sources has it. Zones need the server's map for every zone the server data lists: without them the realm
+  hosts no zone, so zones are not complete. The HUD and the zones can be previewed from here.
 - **Choices:** the source of each part of the game (front end, HUD, zones, items, effects, texts and server data).
   Click a part to move to its next source. Below, the number check between the chosen client and server data: item,
   monster and NPC numbers the client lacks (errors) and client rows the server data lacks (notes).
@@ -910,7 +918,7 @@ cs-convert convert --client <folder> --out <folder> [options]
 | `--client <folder>` | Your Knight Online 1534 client folder: the folder that holds `KnightOnLine.exe` and the game's data folders. Required. A folder only: install an installer or extract an archive first, then give that folder. |
 | `--out <folder>` | The output folder. Required. It must not be inside the client or export folder. |
 | `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
-| `--client-version ko1534\|ko1298\|ko1264\|ko1097` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
+| `--client-version ko1534\|ko1298\|ko1264\|ko1268\|ko1453\|ko1097` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
 | `--client-tail <tail>` | Read the client's tables that hold displayed text with this language tail (such as `_en`, or `none` for no tail) instead of the client's own ([which versions convert](#which-client-versions-convert)). |
 | `--front-end-client <folder>` | Draw the login and selection screens from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
 | `--hud-client <folder>` | Draw the HUD and every other window from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
@@ -1009,7 +1017,7 @@ under `errors`. Exit code 1 means the file could not be read or its type is not 
 | Exit code 0, but `input.indexed` in the report is tiny and `kinds` shows almost nothing | The client folder holds `KnightOnLine.exe` but few of the game's files. Give the folder that holds the program and the game's data folders, from a complete install or extract. |
 | Many `errors` with a `read` stage | The client is probably not version 1534. `cs-convert` reads only that version. It doesn't refuse others, but their files may not read or may convert wrongly. |
 | `output overlaps the read-only client tree` (or `server tree`), exit code 2 | Choose an output folder outside the client and export folders. |
-| `export.toml: missing manifest`, `missing required table`, `unrecognized export files: …` or `forbidden column …`, exit code 2 | The `--server` folder doesn't match the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); its [messages](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#checks-messages-and-exit-codes) section explains each one. Without `--server` the client converts alone, but `cs-server` can't host that package. |
+| `export.toml: missing manifest`, `missing required table` or `forbidden column …`, exit code 2 | The `--server` folder doesn't match the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md); its [messages](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#checks-messages-and-exit-codes) section explains each one. Without `--server` the client converts alone, but `cs-server` can't host that package. |
 | `the following required arguments were not provided: --server` | `--server-choices`, `--server-rates`, `--councillor-entry` and most `--ko-…` options need `--server`. |
 | `unknown stock format kind "…"`, exit code 2 | Use a kind name from the report's `kinds` with `--only`. |
 | `File exists (os error 17)`, exit code 1 | An earlier run was stopped and left `.cs-convert.lock` in the output folder. If no other run uses the folder, delete that file and run again. |

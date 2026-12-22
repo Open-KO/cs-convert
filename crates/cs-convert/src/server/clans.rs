@@ -2184,6 +2184,7 @@ mod tests {
                 tables: BTreeMap::new(),
                 maps: Vec::new(),
                 quests: Vec::new(),
+                unknown_files: Vec::new(),
                 accepted_not_read: Default::default(),
                 backup: None,
                 findings: Vec::new(),

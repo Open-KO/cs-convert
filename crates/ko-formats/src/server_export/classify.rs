@@ -29,6 +29,21 @@ pub(super) struct Files {
     pub unread: BTreeMap<&'static str, PathBuf>,
     /// SVD-140: database backups (`.bak` files at the top of the folder), sorted.
     pub backups: Vec<PathBuf>,
+    /// SVD-105(2) (Q-2163): the files on none of the lists (symbolic links among them), sorted; never opened.
+    pub unknown: Vec<PathBuf>,
+}
+
+/// SVD-140 (Q-2163): the folder a server source's files are read from, and the backup it names when the source is a
+/// `.bak` file itself rather than a folder.
+pub(super) fn source_folder(source: &Path) -> (PathBuf, Option<PathBuf>) {
+    let named = source.is_file()
+        && source
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("bak"));
+    match (named, source.parent(), source.file_name()) {
+        (true, Some(parent), Some(name)) => (parent.to_owned(), Some(PathBuf::from(name))),
+        _ => (source.to_owned(), None),
+    }
 }
 
 /// The SVD-104 tables: accepted, never read from CSV.
@@ -44,23 +59,30 @@ pub(super) fn accepted_name(name: &str) -> Option<&'static str> {
         .find(|table| table.eq_ignore_ascii_case(name))
 }
 
-pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
+/// Classifies every file of the folder `root` (SVD-105). With `named`, the source is that backup file of the folder
+/// (SVD-140, Q-2163): only it, `maps/` (with `quests/`, SVD-146) and `export.toml` are taken, and the folder's other
+/// files are unread and unlisted.
+pub(super) fn classify(root: &Path, named: Option<&Path>) -> Result<Files, ExportError> {
     let mut pending = vec![PathBuf::new()];
     let mut entries = Vec::new();
-    // Symbolic links are never followed (as the client index skips them): each is an unrecognized entry, named in
-    // the refusal as a link so the operator knows to copy the file or folder in.
-    let mut links = Vec::new();
+    // Symbolic links are never followed (as the client index skips them): each is listed as unknown.
+    // SVD-140: the server data is a folder (the CSV export, or a backup with its maps), or a backup file itself.
+    if !root.is_dir() {
+        let reason = if root.exists() {
+            "not a folder or a database backup (.bak): give the folder that holds the CSV tables, or the backup"
+        } else {
+            "no such folder"
+        };
+        return Err(ExportError::new(root, None, reason));
+    }
     while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(root.join(&dir)).map_err(|e| ExportError::new(&dir, None, e))? {
-            let entry = entry.map_err(|e| ExportError::new(&dir, None, e))?;
+        for entry in fs::read_dir(root.join(&dir)).map_err(|e| ExportError::new(&root.join(&dir), None, e))? {
+            let entry = entry.map_err(|e| ExportError::new(&root.join(&dir), None, e))?;
             let path = dir.join(entry.file_name());
             let kind = entry.file_type().map_err(|e| ExportError::new(&path, None, e))?;
             if kind.is_dir() {
                 pending.push(path);
             } else {
-                if kind.is_symlink() {
-                    links.push(path.clone());
-                }
                 entries.push((path, kind.is_file()));
             }
         }
@@ -111,22 +133,21 @@ pub(super) fn classify(root: &Path) -> Result<Files, ExportError> {
             unknown.push(path);
         }
     }
-    if !unknown.is_empty() {
-        let slash = |paths: &[PathBuf]| {
-            paths
-                .iter()
-                .map(|path| path.to_string_lossy().replace('\\', "/"))
-                .collect::<Vec<_>>()
-        };
-        links.sort_unstable();
-        let mut reason = format!("unrecognized export files: {:?}", slash(&unknown));
-        if !links.is_empty() {
-            reason.push_str(&format!(
-                "; of these, {:?} are symbolic links, which are not followed: copy the files and folders in instead",
-                slash(&links)
+    // SVD-105(2) (Q-2163): a file on none of the lists is never opened; it is listed as unknown and the run goes on.
+    files.unknown = unknown;
+    if let Some(named) = named {
+        if !files.backups.iter().any(|backup| backup == named) {
+            return Err(ExportError::new(
+                &root.join(named),
+                None,
+                "not a database backup the folder holds",
             ));
         }
-        return Err(ExportError::new(root, None, reason));
+        files.backups = vec![named.to_owned()];
+        files.tables.clear();
+        files.unread.clear();
+        files.unknown.clear();
+        collisions.clear();
     }
     if !collisions.is_empty() {
         return Err(ExportError::new(

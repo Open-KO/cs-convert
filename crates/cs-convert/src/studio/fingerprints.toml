@@ -116,6 +116,85 @@ tables = [
 ]
 
 [[version]]
+id = "ko1268"
+
+# CONV-060 (Q-2155): the 1.268 client. Its tables carry the `_en` tail, which the index reads as the stock
+# names. The program as for ko1534 (never opened by a scan, CONV-011).
+files = ["knightonline.exe"]
+
+# Its start-up tables present in the 1.268 client: 1.264's layouts but for its window table (`docs/versions/ko1268.md`).
+tables = [
+    { file = "data/texts_us.tbl", columns = "u32 s" },
+    { file = "data/zones.tbl", columns = "u32 7×s 2×i32 2×s i32 s f32 s 4×u32 s i32 s" },
+    { file = "data/uis_us.tbl", columns = "u32 116×s" },
+    { file = "data/upc_defaultlooks.tbl", columns = "u32 16×s 18×i32 3×u8" },
+    { file = "data/item_org_us.tbl", columns = "u32 u8 2×s u32 u8 4×u32 5×u8 5×i16 2×i32 i16 u8 2×u32 2×i8 8×u8" },
+    { file = "data/quest_menu_us.tbl", columns = "u32 s" },
+    { file = "data/quest_talk_us.tbl", columns = "u32 s" },
+    { file = "data/quest_content_us.tbl", columns = "u32 2×i32 3×s" },
+    { file = "data/npc_shout_us.tbl", columns = "u32 s" },
+    { file = "data/disguisering_us.tbl", columns = "u32 s i32 2×u32 u8 s" },
+    { file = "data/cloak.tbl", columns = "u32 s 2×u32 u8" },
+    { file = "data/item_ext_{0..23}_us.tbl", columns = "u32 s u32 s 3×u32 u8 13×i16 9×u8 13×i16 2×u32 8×i16" },
+    { file = "data/npc_looks.tbl", columns = "u32 16×s 18×i32 3×u8" },
+    { file = "data/skill_magic_main_us.tbl", columns = "u32 3×s 15×i32 2×u32 2×i32 2×f32 i32 2×u32 2×i32" },
+    { file = "data/exchange_quest.tbl", columns = "2×u32 s 5×i32 6×u8 6×i32" },
+    { file = "data/fx.tbl", columns = "u32 2×s i32" },
+    { file = "data/ui_help_us.tbl", columns = "u32 2×s" },
+    { file = "data/web_address_us.tbl", columns = "u32 2×s u8 s u8 s u8 s u8" },
+]
+
+[[version]]
+id = "ko1453"
+
+# CONV-060 (Q-2155): the 1.453 US client. The program as for ko1534 (never opened by a scan, CONV-011).
+files = ["knightonline.exe"]
+
+# The 1534 start-up tables present in the 1.453 client, with their 1.453 layouts (`docs/versions/ko1453.md`): it
+# lacks caption, fortune, npcmopmap_info and tiptable, and eight tables have layouts of their own.
+tables = [
+    { file = "data/texts_us.tbl", columns = "u32 s" },
+    { file = "data/zones.tbl", columns = "u32 8×s i32 i32 s s i32 s f32 s 4×u32 s i32 s s" },
+    { file = "data/uis_us.tbl", columns = "u32 197×s" },
+    { file = "data/upc_defaultlooks.tbl", columns = "u32 16×s 18×i32 3×u8" },
+    { file = "data/item_org_us.tbl", columns = "u32 u8 2×s u32 u8 4×u32 5×u8 5×i16 2×i32 i16 u8 2×u32 2×i8 9×u8" },
+    { file = "data/quest_menu_us.tbl", columns = "u32 s" },
+    { file = "data/quest_talk_us.tbl", columns = "u32 s u32 u32" },
+    { file = "data/quest_content_us.tbl", columns = "u32 i32 i32 s s s" },
+    { file = "data/npc_shout_us.tbl", columns = "u32 s" },
+    { file = "data/quest_guide_us.tbl", columns = "u32 i32 i32 s s s" },
+    { file = "data/disguisering_us.tbl", columns = "u32 s i32 u32 u32 u8 s" },
+    { file = "data/cloak.tbl", columns = "u32 s 2×u32 u8" },
+    { file = "data/item_ext_{0..42}_us.tbl", columns = "u32 s u32 s u32 u32 u32 u8 13×i16 9×u8 13×i16 u32 u32 8×i16" },
+    { file = "data/npc_looks.tbl", columns = "u32 16×s 18×i32 3×u8" },
+    { file = "data/skill_magic_main_us.tbl", columns = "u32 3×s 15×i32 2×u32 2×i32 2×f32 i32 2×u32 2×i32 u32" },
+    { file = "data/exchange_quest.tbl", columns = "u32 u32 s 5×i32 6×u8 6×i32" },
+    { file = "data/fx.tbl", columns = "u32 s s i32 u8" },
+    { file = "data/ui_help_us.tbl", columns = "u32 s s" },
+    { file = "data/web_address_us.tbl", columns = "u32 s s u8 s u8 s u8 s u8" },
+    { file = "data/piece_exchange_us.tbl", columns = "u32 u32" },
+    { file = "data/quest_helper_us.tbl", columns = "u32 u8 u8 i32 4×u8 i32 i32 u8 i32 i32 u32 u32 s i32 i32" },
+    { file = "data/item_exchange_us.tbl", columns = "u32 u8 10×(u32 i32) 4×u32" },
+    { file = "data/connect_image_us.tbl", columns = "u32 u32 u32" },
+    { file = "data/quest_image_us.tbl", columns = "u32 s" },
+    { file = "data/seed_msg_us.tbl", columns = "u32 4×u8 i32 3×u8 2×u32 s u8 s u32 s u32 i32 u32 u8 i16 i32" },
+    { file = "data/quest_item_desc_us.tbl", columns = "u32 u32 u32 u32" },
+    { file = "data/quest_npc_desc_us.tbl", columns = "2×u32 2×u8 i32 u8 2×s u32 s 2×i32" },
+    { file = "data/help_large_class_us.tbl", columns = "u32 s u8" },
+    { file = "data/help_medium_class_us.tbl", columns = "u32 u32 s" },
+    { file = "data/help_small_class_us.tbl", columns = "u32 u32 s s" },
+    { file = "data/faq_us.tbl", columns = "u32 s s" },
+    { file = "data/chat_seedmsg_us.tbl", columns = "u32 s i16 u8" },
+    { file = "data/quest_monster_exchange_us.tbl", columns = "u32 20×i32" },
+    { file = "data/player_experience.tbl", columns = "u32 u32" },
+    { file = "data/mob_us.tbl", columns = "u32 s u32 u32" },
+    { file = "data/npc_us.tbl", columns = "u32 s u32" },
+    { file = "data/set_item_us.tbl", columns = "u32 s 16×i16 13×u8" },
+    { file = "data/review_cospre_us.tbl", columns = "u32 u8 s s i32" },
+    { file = "data/review_transform_us.tbl", columns = "u32 u32 s s i32 i32" },
+]
+
+[[version]]
 id = "ko1097"
 
 # CONV-060: the 1.097 client. The program as for ko1534 (never opened by a scan, CONV-011).

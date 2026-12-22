@@ -90,24 +90,26 @@ pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Pack
         Err(_) if index.lookup(CURSOR_PROGRAM).is_none() => Some(MISSING_PROGRAM.into()),
         Err(error) => Some(format!("MAP-129: {error}")),
     };
-    // CONV-062: the program of a client of another version may keep its cursors otherwise than the 1534 program
-    // (MAP-129 is written for it): the cursors are absent, with a warning, and the cursor map names none.
-    if let Some(failure) = &failure
-        && index.version() != crate::version::ClientVersion::Ko1534
-        && index.lookup(CURSOR_PROGRAM).is_some()
-    {
-        // MAP-129 (Q-2058): when none of the program's cursors could be read, the client's texture cursors,
-        // converted as its other UI textures, stand in for them with the hot spots of the groups they replace.
-        let mut stand_ins = 0;
-        if images.is_empty() {
-            for (group, file, hotspot) in TEXTURE_CURSORS {
-                if index.lookup(file).is_some() {
-                    let image = crate::asset::with_extension(file, "ktx2")?.to_string();
-                    images.insert(group, CursorImage { image, hotspot });
-                    stand_ins += 1;
-                }
+    // MAP-129 (Q-2058, Q-2151): when none of the program's cursors could be read, the client's texture cursors,
+    // converted as its other UI textures, stand in for them with the hot spots of the groups they replace, for a
+    // client of any version (1.506, fingerprinted as 1534, declares its cursors past its program's file data).
+    let mut stand_ins = 0;
+    if failure.is_some() && images.is_empty() && index.lookup(CURSOR_PROGRAM).is_some() {
+        for (group, file, hotspot) in TEXTURE_CURSORS {
+            if index.lookup(file).is_some() {
+                let image = crate::asset::with_extension(file, "ktx2")?.to_string();
+                images.insert(group, CursorImage { image, hotspot });
+                stand_ins += 1;
             }
         }
+    }
+    // CONV-062: the program of a client of another version may keep its cursors otherwise than the 1534 program
+    // (MAP-129 is written for it): the cursors are absent, with a warning, and the cursor map names none. A 1534
+    // client's unreadable cursors stay an error unless the texture cursors stand in for them.
+    if let Some(failure) = &failure
+        && (index.version() != crate::version::ClientVersion::Ko1534 || stand_ins > 0)
+        && index.lookup(CURSOR_PROGRAM).is_some()
+    {
         let version = index.version();
         let reason = if stand_ins == 0 {
             format!("{failure}; the {version} client's cursors are not converted (CONV-062)")
@@ -227,6 +229,36 @@ mod tests {
     use super::*;
     use cs_formats::cursor::CursorState;
     use cs_profile::engine::cursors::{CursorEntry, CursorMap as EngineCursorMap};
+
+    /// MAP-129 (Q-2151): a client fingerprinted as 1534 whose program's cursor resources can't be read takes the same
+    /// texture-cursor fallback, with a warning; without the textures it stays an error.
+    #[test]
+    fn map_129_a_1534_client_takes_the_texture_cursor_fallback_q_2151() {
+        for with_textures in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join(CURSOR_PROGRAM), b"MZ not a readable program").unwrap();
+            if with_textures {
+                std::fs::create_dir(root.path().join("UI")).unwrap();
+                for (_, file, _) in TEXTURE_CURSORS {
+                    let name = file.strip_prefix("ui/").unwrap().replace("cursor", "Cursor");
+                    std::fs::write(root.path().join("UI").join(name), b"texture").unwrap();
+                }
+            }
+            let mut index = ClientIndex::build(root.path()).unwrap();
+            index.set_version(crate::version::ClientVersion::Ko1534);
+            let mut report = Report::new(Default::default(), index.counts(), Default::default());
+            let mut package = Package::default();
+            write(&index, &mut report, &mut package).unwrap();
+            let warned = report.warnings.iter().any(|warning| {
+                warning.file == CURSOR_PROGRAM
+                    && warning
+                        .reason
+                        .contains("the ko1534 client's 7 texture cursors stand in for them (Q-2058)")
+            });
+            assert_eq!(warned, with_textures);
+            assert_eq!(report.errors.is_empty(), with_textures, "{:?}", report.errors);
+        }
+    }
 
     /// MAP-129 (Q-2058): a ko1298 client whose program's cursor resources can't be read uses its texture cursors in
     /// their place, with the hot spots of the groups they replace, under one warning; the engine's cursor map reads

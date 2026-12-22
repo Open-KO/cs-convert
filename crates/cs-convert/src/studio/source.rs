@@ -52,6 +52,8 @@ pub enum Version {
     Ko1534,
     Ko1298,
     Ko1264,
+    Ko1268,
+    Ko1453,
     Ko1097,
     /// CONV-065 (Q-2135): the later clients, told apart by their fingerprints and converted as ko1534 until their
     /// layouts are settled for conversion.
@@ -71,6 +73,8 @@ impl Version {
             Self::Ko1534 => "ko1534",
             Self::Ko1298 => "ko1298",
             Self::Ko1264 => "ko1264",
+            Self::Ko1268 => "ko1268",
+            Self::Ko1453 => "ko1453",
             Self::Ko1097 => "ko1097",
             Self::Ko1705 => "ko1705",
             Self::Ko1861 => "ko1861",
@@ -87,6 +91,8 @@ impl Version {
             Self::Ko1534,
             Self::Ko1298,
             Self::Ko1264,
+            Self::Ko1268,
+            Self::Ko1453,
             Self::Ko1097,
             Self::Ko1705,
             Self::Ko1861,
@@ -103,7 +109,7 @@ impl Version {
     /// own (an unknown client, CONV-060, and a later one, CONV-065).
     pub fn converts_as(self) -> Self {
         match self {
-            Self::Ko1534 | Self::Ko1298 | Self::Ko1264 | Self::Ko1097 => self,
+            Self::Ko1534 | Self::Ko1298 | Self::Ko1264 | Self::Ko1268 | Self::Ko1453 | Self::Ko1097 => self,
             _ => Self::Ko1534,
         }
     }

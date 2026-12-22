@@ -17,6 +17,8 @@ fn conv_060_older_clients_settle_their_own_versions() {
     for (folder, expected) in [
         ("1097", Version::Ko1097),
         ("1264", Version::Ko1264),
+        ("1268", Version::Ko1268),
+        ("1453", Version::Ko1453),
         ("1298", Version::Ko1298),
         ("1534", Version::Ko1534),
     ] {

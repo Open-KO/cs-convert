@@ -107,7 +107,7 @@ fn t_conv_07_scan_index_duplicates_unknowns_and_rescan() {
     export(&server, &[1000], &[], &[]);
     // A sound file nothing refers to: understood, and unused as not referenced (CONV-052).
     write(&client.join("snd/orphan.wav"), PCM8);
-    // The duplicate: one client table also lies in the server folder, which the export reader then refuses.
+    // The duplicate: one client table also lies in the server folder, where it is an unknown file (SVD-105(2)).
     let duplicate = fs::read(client.join("data/mob_us.tbl")).unwrap();
     write(&server.join("copies/mob_us.tbl"), &duplicate);
 
@@ -194,19 +194,14 @@ fn t_conv_07_scan_index_duplicates_unknowns_and_rescan() {
         EntryKind::ClientTable
     );
 
-    // The unknown file, and the server source of unknown version.
+    // The unknown file, and the server source, which opens with its unknown file listed (SVD-105(2), Q-2163).
     let unknown_file = client_scan.file("extras/unknown.dat").unwrap();
     assert_eq!(
         (unknown_file.kind, &unknown_file.status),
         (EntryKind::Unknown, &Status::Unknown)
     );
     let server_scan = studio.scan_of(&server_id).unwrap();
-    assert_eq!(server_scan.version, Version::Unknown);
-    assert!(
-        server_scan.version_detail.contains("copies/mob_us.tbl"),
-        "{}",
-        server_scan.version_detail
-    );
+    assert_eq!(server_scan.version, Version::Ko1534);
     assert_eq!(
         server_scan.file("copies/mob_us.tbl").unwrap().status,
         Status::Unknown
@@ -234,7 +229,7 @@ fn t_conv_07_scan_index_duplicates_unknowns_and_rescan() {
         sources,
         [
             (client_id.as_str(), "data/mob_us.tbl", Version::Ko1534),
-            (server_id.as_str(), "copies/mob_us.tbl", Version::Unknown),
+            (server_id.as_str(), "copies/mob_us.tbl", Version::Ko1534),
         ]
     );
     // Every distinct file is one entry; files never opened (the program) are one entry each.
@@ -794,4 +789,51 @@ fn a_count_of_one_is_singular() {
     assert_eq!(counted(1, "file", "files"), "1 file");
     assert_eq!(counted(2, "index entry", "index entries"), "2 index entries");
     assert_eq!(counted(1, "index entry", "index entries"), "1 index entry");
+}
+
+/// CONV-054 (Q-2163): zones need the server source's maps. A `ZONE_INFO` zone whose map the source lacks leaves the
+/// zones feature short of that need, and the scan names the zone; with the map in place the need is met.
+#[test]
+fn conv_054_q_2163_zones_need_the_server_maps() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = temp.path().join("server");
+    export(&server, &[], &[], &[]);
+    write(
+        &server.join("ZONE_INFO.csv"),
+        "ZoneNo,strZoneName,InitX,InitZ\n21,zone21.smd,1,1\n",
+    );
+    let mut studio = studio(temp.path());
+    let server_id = studio.add_source(SourceKind::Server, &server).unwrap();
+    scan_all(&mut studio);
+    let maps_need = "the server's map for every ZONE_INFO zone";
+    let zones_missing = |studio: &Studio| -> Vec<String> {
+        studio
+            .features_for_source(&server_id)
+            .into_iter()
+            .find(|state| state.feature == "zones")
+            .unwrap()
+            .missing
+            .iter()
+            .map(|missing| missing.need.to_string())
+            .collect()
+    };
+    let scan = studio.scan_of(&server_id).unwrap();
+    assert_eq!(scan.zones_without_map, Some(vec![21]), "{}", scan.version_detail);
+    assert!(
+        zones_missing(&studio).iter().any(|need| need == maps_need),
+        "{:?}",
+        zones_missing(&studio)
+    );
+
+    write(&server.join("maps/Zone21.SMD"), [0xff]);
+    scan_all(&mut studio);
+    assert_eq!(
+        studio.scan_of(&server_id).unwrap().zones_without_map,
+        Some(vec![])
+    );
+    assert!(
+        !zones_missing(&studio).iter().any(|need| need == maps_need),
+        "{:?}",
+        zones_missing(&studio)
+    );
 }

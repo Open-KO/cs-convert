@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- **Zones need the server's maps in the studio** (CONV-054, Q-2163): the zones feature is complete only when the
+  server source holds the map of every `ZONE_INFO` zone, as the realm hosts no zone without one; until then the
+  map need is listed as missing. Before, a source without maps showed zones complete.
+- **A later client's refused files are unknown, not failed** (CONV-065, Q-2163): in a client detected as a later
+  version without rules of its own (2145, the Steam client), a file a 1534 reader refuses is listed under the
+  report's `unknown_files` and counted as `unknown` under its kind; it is no error and stops nothing. What reads is
+  still converted. Conversion failures of files that did read are errors as before.
+- **Unknown server files no longer stop the run** (SVD-105, Q-2163): a file in the server source that is none of the
+  export's tables, maps, scripts, backups or `export.toml`, symbolic links included, is never opened; it is listed in
+  the report's `server.unknown_files` and the conversion goes on. The column checks are unchanged.
+- **`--server` may name a database backup file** (SVD-140, Q-2163), in the command line and in a studio build: its
+  folder's maps, `quests/` and `export.toml` are read with it, and the folder's other files are neither read nor
+  listed. Another file in place of the folder is refused, naming its path.
+- **Untranslated monster and NPC names** (MAP-673, Q-2164): a client name in cp949 double-byte text, which the
+  stock US client shows as Latin-1 garbage (1.453's monster table holds only such names), is written empty and
+  reported, or as the server row's `strName` when that is plain text, as untranslated item names already are.
+- **A server source that is not a folder is refused by name** (SVD-140): given a file that is not a database
+  backup, or a missing folder, the message names the path and says what is wanted, where it named nothing before.
+- **The 1.453 client converts as `ko1453`** (CONV-060, CONV-061, Q-2155): its own fingerprint, and eight tables
+  rewritten into the 1534 layouts (cloak and item_org as 1.298's; npc, quest_npc_desc, seed_msg, set_item,
+  skill_magic_main and its 198-column window table settled against 1534's on shared rows). Its windows are 1534's in
+  place, with the older-HUD rules (CONV-062) for its own differences only: absent windows left out, and the controls
+  its layouts lack or name otherwise mapped or turned off, each reported.
+- **The 1.268 client converts as `ko1268`** (CONV-060, CONV-061, Q-2155): its own fingerprint, 1.264's table
+  layouts with its 117-column window table, and 1.264's interface and front-end rules. The studio's scan reads a
+  fingerprint's tables under the client's own language tail, as the converter does, so a client with `_en` tables is
+  recognised there too. A rule naming a `_us` layout file applies to 1.268's `_en` layout of that name.
+- **Older front-end windows are found by stem** (MAP-198A, Q-2156): a front-end window with no layout of its own
+  takes the older window the client's own UI table names by stem (`co_login`, `ka_`/`el_charactercreate`,
+  `ka_`/`el_characterselect`, `co_nationselect`), wherever its table holds it, not at 1534's column.
+- **The texture-cursor fallback applies to a client of any version** (MAP-129, Q-2151): a client fingerprinted as
+  1534 whose program's cursors can't be read takes its texture cursors with a warning, as the older clients do; without
+  them it stays an error.
+- **ⓒ in layout text is written as ©** (MAP-124, Q-2152): cp949 has no ©, so Korean-made text uses ⓒ (U+24D2) for it.
+- **Program resource directories larger than their file data are read** (MAP-129): PE/COFF zero-fills a section past
+  its file data at load, so the cursor reader reads the part of the resource directory in the file instead of
+  rejecting the program, and each bound it still checks is named in its error.
+- **1.097's HUD** (CONV-062, CONV-071A; Q-2142, Q-2143, Q-2144): 1.097 takes the older-HUD rules 1.298 and 1.264
+  take, with its own differences (`docs/versions/ko1097.md`). Its task bar, HP bar and NPC dialogue are drawn from its
+  own command bar, state bar and quest windows. Its NPC menu chooses by its text row, and its class change takes the
+  first of its two specialisations. With it the 1.097 package passes `cs-server check-content`. A chat channel, status
+  line or skill window control naming a control its window lacks is now turned off and reported for any older client,
+  and an empty splash no longer names a left-out splash window.
 - **Engine pinned at main `b35bcbf00`** (HLP-064, Q-2137): the helper profile gives the world map's page list its
   row spacing at each of the map's sizes, `hlp.world_map.list_spacing = [3, 4, 8]`.
 - **A first look at 1.268, 1.453 and 1.506** (`docs/versions/14xx-15xx.md`): what a plain `convert --all` of each

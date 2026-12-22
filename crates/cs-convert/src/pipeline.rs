@@ -788,8 +788,8 @@ fn discover<'a>(
                             report.warnings.insert(warning);
                             continue;
                         }
-                        report.fail(kind, key, ErrorStage::Read, error.to_string());
-                        if report.options.strict {
+                        // CONV-065 (Q-2163): in a later client, a refused file is unknown and stops nothing.
+                        if report.refuse(Some(kind), key, error.to_string()) && report.options.strict {
                             report.stopped_early = true;
                             return discovery;
                         }

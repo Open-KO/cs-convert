@@ -52,6 +52,9 @@ pub struct KindCounts {
     pub converted: usize,
     pub skipped: usize,
     pub failed: usize,
+    /// CONV-065 (Q-2163): files a later client's reader refused, which are not yet supported.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unknown: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -133,6 +136,13 @@ pub enum WarningClass {
 pub struct FileError {
     pub file: String,
     pub stage: ErrorStage,
+    pub reason: String,
+}
+
+/// CONV-065 (Q-2163): a later client's file its reader refused, with the reader's reason.
+#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct UnknownFile {
+    pub file: String,
     pub reason: String,
 }
 
@@ -267,6 +277,10 @@ pub struct Report {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) opened_by_fixed_name: BTreeMap<String, &'static str>,
     pub unused_files: BTreeSet<String>,
+    /// CONV-065 (Q-2163): in a later client without rules of its own, the files its readers refused: not yet
+    /// supported, so unknown rather than failed.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub unknown_files: BTreeSet<UnknownFile>,
     pub deviations: Vec<Deviation>,
     pub stopped_early: bool,
 }
@@ -316,6 +330,7 @@ impl Report {
             dangling_references: BTreeSet::new(),
             opened_by_fixed_name: BTreeMap::new(),
             unused_files: BTreeSet::new(),
+            unknown_files: BTreeSet::new(),
             deviations: Vec::new(),
             stopped_early: false,
         }
@@ -368,6 +383,37 @@ impl Report {
         let counts = self.references.entry(kind).or_default();
         counts.resolved += resolved;
         counts.nulled += nulled;
+    }
+
+    /// CONV-065 (Q-2163): a file its reader refused. In a client detected as a later version without rules of its
+    /// own, the file is unknown (not yet supported) and nothing fails; otherwise it fails at the read stage. Returns
+    /// whether it failed. `kind` is counted when given.
+    pub(crate) fn refuse(&mut self, kind: Option<&'static str>, file: &str, reason: String) -> bool {
+        if !self
+            .versions
+            .as_ref()
+            .is_some_and(crate::version::VersionReport::later_without_rules)
+        {
+            match kind {
+                Some(kind) => self.fail(kind, file, ErrorStage::Read, reason),
+                None => {
+                    self.errors.insert(FileError {
+                        file: file.to_owned(),
+                        stage: ErrorStage::Read,
+                        reason,
+                    });
+                }
+            }
+            return true;
+        }
+        if let Some(kind) = kind {
+            self.kinds.entry(kind).or_default().unknown += 1;
+        }
+        self.unknown_files.insert(UnknownFile {
+            file: file.to_owned(),
+            reason,
+        });
+        false
     }
 
     pub(crate) fn fail(&mut self, kind: &'static str, file: &str, stage: ErrorStage, reason: String) {

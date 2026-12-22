@@ -57,6 +57,10 @@ pub struct SourceScan {
     /// For a client source, the language tail its tailed tables are read with (CONV-060, Q-1853); empty for no tail.
     #[serde(default)]
     pub tail: Option<String>,
+    /// CONV-054 (Q-2163): for a server source the export reader opened, the `ZONE_INFO` zones whose map it lacks,
+    /// ascending; `None` when it was not opened or its `ZONE_INFO` has no zone.
+    #[serde(default)]
+    pub zones_without_map: Option<Vec<i64>>,
 }
 
 impl SourceScan {
@@ -74,6 +78,20 @@ impl SourceScan {
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .ok()
             .map(|index| &self.files[index])
+    }
+
+    /// CONV-060 (Q-1853, Q-2155): a stock table name, `data/<name>_us.tbl`, as the client reads it: under the client's
+    /// own language tail when that is another (1.268's `_en`), else the name itself.
+    pub fn client_file(&self, path: &str) -> Option<&FileRecord> {
+        let tailed = self
+            .tail
+            .as_deref()
+            .filter(|tail| *tail != crate::index::STOCK_TAIL)
+            .and_then(|tail| {
+                let stem = path.strip_prefix("data/")?.strip_suffix("_us.tbl")?;
+                self.file(&format!("data/{stem}{tail}.tbl"))
+            });
+        tailed.or_else(|| self.file(path))
     }
 
     /// CONV-065: the formats detection found, each with its file count: packs by index form, textures by version,
@@ -370,6 +388,7 @@ fn scan_source(
         export_checked: false,
         reference_walk: String::new(),
         tail: index.as_ref().map(|index| index.tail().to_owned()),
+        zones_without_map: None,
     };
     if let Some(index) = &index {
         record_packs(&mut scan, index);
@@ -402,6 +421,7 @@ fn scan_source(
             Some(cached) => {
                 scan.version = cached.version;
                 scan.version_detail.clone_from(&cached.version_detail);
+                scan.zones_without_map.clone_from(&cached.zones_without_map);
             }
             None => {
                 scan.export_checked = true;

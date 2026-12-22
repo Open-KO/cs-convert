@@ -645,7 +645,10 @@ impl Sources {
                 Ok(value)
             }
             Err(error) => {
-                failed(report, file, ErrorStage::Read, error.to_string());
+                // CONV-065 (Q-2163): in a later client, a refused file is unknown and stops nothing.
+                if report.refuse(None, file, error.to_string()) {
+                    report.stopped_early |= report.options.strict;
+                }
                 Err(error.into())
             }
         }

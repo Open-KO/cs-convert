@@ -71,7 +71,7 @@ pub(super) fn window_registry(
         let mut layout = column_layout(table, source, context)?;
         // MAP-198A (Q-2129, Q-2131): a front-end window with no layout the client ships takes its older window.
         if layout.is_none()
-            && let Some(older) = crate::version::older_front_column(&name)
+            && let Some(older) = crate::version::older_front_column(&name, &table.rows)
         {
             layout = column_layout(table, older, context)?;
         }
@@ -1693,6 +1693,8 @@ mod tests {
             crate::version::ClientVersion::Ko1534 => COLUMN_COUNT,
             crate::version::ClientVersion::Ko1298 => 145,
             crate::version::ClientVersion::Ko1264 => 131,
+            crate::version::ClientVersion::Ko1268 => 117,
+            crate::version::ClientVersion::Ko1453 => 198,
             crate::version::ClientVersion::Ko1097 => 58,
         };
         let paths: Vec<_> = paths.iter().map(|&(column, path)| (column, [path; 2])).collect();

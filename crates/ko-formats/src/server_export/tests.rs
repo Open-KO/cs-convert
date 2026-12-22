@@ -105,10 +105,11 @@ fn svd_140_the_stock_map_folder_is_the_maps_folder() {
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .collect();
     assert_eq!(names, ["Map/Test.SMD"]);
-    // Another folder name is still unrecognized.
+    // Another folder name's files are unknown (SVD-105(2), Q-2163): listed, never opened.
     fs::create_dir(fixture.0.join("Mapz")).unwrap();
     fixture.write("Mapz/other.smd", [0xff]);
-    assert!(fixture.open().is_err());
+    let export = fixture.open().unwrap();
+    assert_eq!(export.unknown_files, [Path::new("Mapz/other.smd")]);
 }
 
 #[test]
@@ -126,17 +127,21 @@ fn t_svd_05_classification_and_header_refusal() {
     for name in ["unknown.csv", "maps/unknown.txt"] {
         fixture.write(name, [0xff]);
     }
-    let error = fixture.open().unwrap_err();
-    assert!(error.reason.starts_with("unrecognized export files"));
+    // SVD-105(2) (Q-2163): listed as unknown, never opened; the run goes on.
+    let export = fixture.open().unwrap();
+    assert_eq!(
+        export.unknown_files,
+        [Path::new("maps/unknown.txt"), Path::new("unknown.csv")]
+    );
     for name in ["unknown.csv", "maps/unknown.txt"] {
-        assert!(error.reason.contains(name));
         fs::remove_file(fixture.0.join(name)).unwrap();
     }
-    // A map file is only accepted directly under maps/.
+    // A map file is only taken directly under maps/: a deeper one is unknown.
     fs::create_dir_all(fixture.0.join("maps/nested")).unwrap();
     fixture.write("maps/nested/deep.smd", [0xff]);
-    let error = fixture.open().unwrap_err();
-    assert!(error.reason.contains("maps/nested/deep.smd"), "{}", error.reason);
+    let export = fixture.open().unwrap();
+    assert!(export.maps.iter().all(|map| !map.starts_with("maps/nested")));
+    assert_eq!(export.unknown_files, [Path::new("maps/nested/deep.smd")]);
     fs::remove_dir_all(fixture.0.join("maps/nested")).unwrap();
     fixture.write("K_WARPINFO.CSV", [0xff]);
     assert_eq!(
@@ -1544,7 +1549,8 @@ fn svd_145_maps_from_another_source() {
     );
 }
 
-/// SVD-145: the other source passes SVD-105 as any server source does, and must hold a `ZONE_INFO`.
+/// SVD-145: the other source passes SVD-105 as any server source does, and must hold a `ZONE_INFO`; a file on none of
+/// SVD-105's lists is unknown there too, never opened (Q-2163).
 #[test]
 fn svd_145_the_other_source_is_checked_as_a_source() {
     let other = Fixture::new();
@@ -1555,8 +1561,7 @@ fn svd_145_the_other_source_is_checked_as_a_source() {
     assert_eq!(error.to_string(), "ZONE_INFO.csv: missing required table");
     other.table("ZONE_INFO", &[&[("strZoneName", "a.smd")]]);
     other.write("accounts.csv", "x\n");
-    let error = OtherMaps::open(&other.0).unwrap_err();
-    assert!(error.reason.contains("accounts.csv"), "{error}");
+    assert_eq!(OtherMaps::open(&other.0).unwrap().zone_map(1), Some("a.smd"));
     fs::remove_file(other.0.join("accounts.csv")).unwrap();
     assert_eq!(OtherMaps::open(&other.0).unwrap().zone_map(1), Some("a.smd"));
 }

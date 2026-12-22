@@ -91,21 +91,31 @@ impl<'a, R: ReadRef<'a>> Resources<R> {
             .pe_file_range_at(rva)
             .ok_or_else(|| invalid("invalid PE resource directory offset"))?;
         let (offset, size) = (u64::from(offset), u64::from(size));
-        let end = offset + size;
         let headers_end = sections_offset + (sections.len() * size_of::<pe::ImageSectionHeader>()) as u64;
-        if size > u64::from(available)
-            || offset < headers_end
-            || end
-                > reader
-                    .len()
-                    .map_err(|()| invalid("cannot determine PE file size"))?
-            || sections.iter().any(|other| {
-                let start = u64::from(other.pointer_to_raw_data.get(LE));
-                let length = u64::from(other.size_of_raw_data.get(LE));
-                !std::ptr::eq(section, other) && length != 0 && start < end && offset < start + length
-            })
+        // PE/COFF: a section whose file data is shorter than its virtual size is zero-filled past that data at load,
+        // so a resource directory may extend past the file data (1.506's does). Only the bytes in the file are read;
+        // a cursor that would lie past them is an error when it is read.
+        let size = size.min(u64::from(available));
+        let end = offset + size;
+        // Each other failure is named, so a report says which bound a client's program breaks.
+        if offset < headers_end {
+            return Err(invalid("PE resource directory overlaps the PE headers"));
+        }
+        if end
+            > reader
+                .len()
+                .map_err(|()| invalid("cannot determine PE file size"))?
         {
-            return Err(invalid("invalid or overlapping PE resource directory range"));
+            return Err(invalid("PE resource directory runs past the end of the file"));
+        }
+        if sections.iter().any(|other| {
+            let start = u64::from(other.pointer_to_raw_data.get(LE));
+            let length = u64::from(other.size_of_raw_data.get(LE));
+            !std::ptr::eq(section, other) && length != 0 && start < end && offset < start + length
+        }) {
+            return Err(invalid(
+                "PE resource directory overlaps another section's file data",
+            ));
         }
         Ok(Self {
             reader,
@@ -268,6 +278,22 @@ mod tests {
         fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
             self.input.seek(position)
         }
+    }
+
+    /// MAP-129: a resource directory whose declared size runs past its section's file data (zero-filled at load, as
+    /// PE/COFF allows) is read for the part in the file, so cursors there still read.
+    #[test]
+    fn map_129_a_resource_directory_larger_than_its_file_data_is_read() {
+        let mut program = FIXTURE.to_vec();
+        let nt = u32::from_le_bytes(program[0x3c..0x40].try_into().unwrap()) as usize;
+        // PE32: the optional header follows the 4-byte signature and the 20-byte file header; the resource entry is
+        // the third data directory, at 96 bytes into it, and its size the entry's second word.
+        let size_at = nt + 24 + 96 + 2 * 8 + 4;
+        let size = u32::from_le_bytes(program[size_at..size_at + 4].try_into().unwrap());
+        program[size_at..size_at + 4].copy_from_slice(&(size + 0x10000).to_le_bytes());
+        let groups = read(Cursor::new(program)).unwrap();
+        assert_eq!(groups.len(), CURSORS.len());
+        assert!(groups.iter().all(|(_, image)| image.is_ok()));
     }
 
     #[test]
