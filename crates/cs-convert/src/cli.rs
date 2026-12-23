@@ -25,6 +25,7 @@ pub(crate) mod sound;
 #[path = "sound_table.rs"]
 pub(crate) mod sound_table;
 mod support_zip;
+mod triage;
 mod zones;
 
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, ValueHint, error::ErrorKind};
@@ -60,6 +61,10 @@ enum Command {
     /// the unknown, damaged and failed files, never a database, settings, log or credentials file. It lists the
     /// contents and asks, unless given `--yes`.
     SupportZip(support_zip::SupportZipArgs),
+    /// Triage support ZIPs (CONV-084): key each unknown, damaged or failed file by kind, format signature and reason,
+    /// and draft an issue for each key not seen before, with at most 64 header bytes of any file. Nothing leaves the
+    /// machine without `--open`. `triage fixture` writes a synthetic file of an entry's kind for the test corpus.
+    Triage(triage::TriageArgs),
     /// Open the import studio window: add client folders and server sources, scan them, browse the index and the
     /// features, choose a source per layer, preview, and save, load or build a recipe. Nothing is written into a
     /// source.
@@ -358,6 +363,7 @@ where
         Command::Build(args) => build(registry, &args, stderr),
         Command::Import(args) => import::run(registry, args),
         Command::SupportZip(args) => support_zip::run(&args, stdout),
+        Command::Triage(args) => triage::run(&args, stdout),
         Command::Studio(args) => studio(args),
         Command::Character(args) => character::run(registry, &args, stdout, stderr),
         Command::Inspect { file } => inspect(registry, &file, stdout)

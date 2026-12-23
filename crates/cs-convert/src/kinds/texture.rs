@@ -46,8 +46,10 @@ impl Format for TextureFormat {
     const KIND: &'static str = "texture";
     const EXTENSIONS: &'static [&'static str] = &["dxt", "gtt", "tga", "bmp"];
 
-    fn roots(&self, _index: &ClientIndex) -> Vec<String> {
-        Vec::new()
+    /// Textures are reached through references, except MAP-129's texture cursors when they stand in for the
+    /// program's: the cursor map names them, and nothing else does (CONV-012).
+    fn roots(&self, index: &ClientIndex) -> Vec<String> {
+        crate::profile::cursors::stand_in_roots(index)
     }
 
     fn read(&self, file: DataFile) -> FormatResult<Parsed<Self::Data>> {

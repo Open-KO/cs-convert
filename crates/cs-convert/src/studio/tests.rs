@@ -837,3 +837,100 @@ fn conv_054_q_2163_zones_need_the_server_maps() {
         zones_missing(&studio)
     );
 }
+
+/// CONV-055, CONV-057 (Q-2219): a chosen server source short of maps that another server source of its version has
+/// is offered "maps from" it, on by default. The recipe keeps that source as a `[[source]]` and names it by
+/// `server-maps`, so `build` gets the maps with no hand edit; loading the recipe keeps both sources and the choice;
+/// turned off, the recipe has neither.
+#[test]
+fn conv_055_q_2219_maps_from_another_server_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    write_program(&client);
+    let (bare, mapped) = (temp.path().join("bare"), temp.path().join("mapped"));
+    for server in [&bare, &mapped] {
+        export(server, &[], &[], &[]);
+        write(
+            &server.join("ZONE_INFO.csv"),
+            "ZoneNo,strZoneName,InitX,InitZ\n21,zone21.smd,1,1\n",
+        );
+    }
+    write(&mapped.join("maps/Zone21.SMD"), [0xff]);
+    let mut studio = studio(temp.path());
+    let client_id = studio.add_source(SourceKind::Client, &client).unwrap();
+    let bare_id = studio.add_source(SourceKind::Server, &bare).unwrap();
+    let mapped_id = studio.add_source(SourceKind::Server, &mapped).unwrap();
+    scan_all(&mut studio);
+    studio.choose_client(&client_id).unwrap();
+    // With the mapped source chosen, nothing is missing and nothing is offered.
+    studio.choose(Layer::Server, &mapped_id).unwrap();
+    assert!(studio.maps_from_offers().is_empty());
+    studio.choose(Layer::Server, &bare_id).unwrap();
+    assert_eq!(studio.maps_from_offers(), std::slice::from_ref(&mapped_id));
+    assert_eq!(studio.maps_from().as_deref(), Some(mapped_id.as_str()));
+
+    let output = Output {
+        dir: temp.path().join("out"),
+        ..Output::default()
+    };
+    let path = studio.workspace().recipes_dir().join("maps.toml");
+    let recipe = studio.save_recipe(&path, output.clone(), Vec::new()).unwrap();
+    let ids: Vec<&str> = recipe.sources.iter().map(|source| source.id.as_str()).collect();
+    assert!(
+        ids.contains(&mapped_id.as_str()) && ids.contains(&bare_id.as_str()),
+        "{ids:?}"
+    );
+    let mapped_path = studio
+        .sources()
+        .iter()
+        .find(|source| source.id == mapped_id)
+        .unwrap()
+        .path
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        recipe.options.get("server-maps"),
+        Some(&OptionValue::Text(mapped_path.clone()))
+    );
+    let args: Vec<String> = recipe
+        .convert_args()
+        .unwrap()
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.contains(&format!("--server-maps={mapped_path}")), "{args:?}");
+
+    // Loading keeps every source and the choice; saving again gives the same recipe.
+    let loaded_recipe = Recipe::load(&path).unwrap();
+    let mut loaded = Studio::open(Workspace::open(&temp.path().join("studio-2")).unwrap());
+    loaded.load_recipe(&loaded_recipe).unwrap();
+    assert_eq!(loaded.sources().len(), 3);
+    scan_all(&mut loaded);
+    assert_eq!(loaded.maps_from_choice(), &MapsFrom::Source(mapped_id.clone()));
+    let again = loaded
+        .recipe(
+            output.clone(),
+            loaded_recipe.options.clone().into_iter().collect(),
+        )
+        .unwrap();
+    assert_eq!(again, recipe);
+
+    // The Recipe tab's note follows the choice: the options the recipe carries.
+    let names = |studio: &Studio| -> Vec<String> {
+        studio
+            .recipe_options(loaded_recipe.options.clone().into_iter().collect())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    assert_eq!(names(&loaded), ["server-maps"]);
+
+    // Off: no `server-maps` and no maps source, even with the loaded options passed back.
+    loaded.set_maps_from(MapsFrom::Off);
+    assert!(names(&loaded).is_empty(), "{:?}", names(&loaded));
+    let off = loaded
+        .recipe(output, loaded_recipe.options.into_iter().collect())
+        .unwrap();
+    assert!(!off.options.contains_key("server-maps"), "{:?}", off.options);
+    assert!(!off.sources.iter().any(|source| source.id == mapped_id));
+}

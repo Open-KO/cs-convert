@@ -229,6 +229,19 @@ fn condition(statement: &EvtStatement) -> Option<Fields> {
                 ("args", vec![arg(0), arg(1)].into()),
             ],
         ),
+        // MAP-552 (Q-2213): in a clan whose tier is exactly 2; the stock server ignores the argument.
+        "CHECK_KNIGHT" => op(
+            "rule",
+            [("name", CLAN_KNIGHT_RULE.into()), ("args", Value::Array(vec![]))],
+        ),
+        // MAP-552 (Q-2213): the clan's ranking place within [lo, hi] inclusive.
+        "CHECK_CLAN_RANKING" => op(
+            "rule",
+            [
+                ("name", CLAN_RANKING_RULE.into()),
+                ("args", vec![arg(0), arg(1)].into()),
+            ],
+        ),
         "CHECK_WEIGHT" if arg(0) > 0 && arg(1) > 0 => op(
             "fits",
             [("item", value(0)), ("count", value(1)), ("not", true.into())],
@@ -734,6 +747,16 @@ fn action(
             [
                 ("name", GIVE_PROMOTION_QUEST_RULE.into()),
                 ("args", Value::Array(vec![])),
+            ],
+        ),
+        // MAP-552 (Q-2213): the clan becomes knights (tier 2) whatever it was, leaves its alliance and clears its
+        // cloak, with no check of its own: the script's conditions guard it.
+        "PROMOTE_KNIGHT" => op(
+            "clan_tier",
+            [
+                ("tier", 2.into()),
+                ("leave_alliance", true.into()),
+                ("clear_cloak", true.into()),
             ],
         ),
         "SKILL_POINT_FREE" => op("reset", [("kind", "skills".into())]),
@@ -1427,6 +1450,8 @@ const CLAN_GRADE_RULE: &str = "ko_clan_grade";
 const PROMOTION_GATE_RULE: &str = "ko_promotion_gate";
 const GIVE_PROMOTION_QUEST_RULE: &str = "ko_give_promotion_quest";
 const CHANGE_LOYALTY_RULE: &str = "ko_change_loyalty";
+const CLAN_KNIGHT_RULE: &str = "ko_clan_knight";
+const CLAN_RANKING_RULE: &str = "ko_clan_ranking";
 
 /// The duty number of a clan's chief, as the converted profile's `clans.chief_duty` gives it.
 const CHIEF_DUTY: u8 = 1;
@@ -1458,6 +1483,8 @@ pub(super) fn write_script_rules(package: &mut crate::writer::Package) -> Format
         PROMOTION_GATE_RULE,
         GIVE_PROMOTION_QUEST_RULE,
         CHANGE_LOYALTY_RULE,
+        CLAN_KNIGHT_RULE,
+        CLAN_RANKING_RULE,
     ] {
         if uses_rule(package, name)? {
             used.push(name);
@@ -1536,6 +1563,12 @@ fn script_rules(names: &[&str], quests: &BTreeSet<i64>) -> FormatResult<Option<A
             // MAP-552 (Q-2189, Q-2193): n national points, or nothing in the zone where the stock server does nothing.
             CHANGE_LOYALTY_RULE => "    if character.zone == args[2] then\n        return {}\n    end\n    \
                  return { { op = \"national_points\", amount = args[1] } }"
+                .to_owned(),
+            // MAP-552 (Q-2213): in a clan whose tier is exactly 2 (knights).
+            CLAN_KNIGHT_RULE => "    return character.clan ~= nil and character.clan.tier == 2".to_owned(),
+            // MAP-552 (Q-2213): in a clan whose ranking place is within [lo, hi].
+            CLAN_RANKING_RULE => "    return character.clan ~= nil and character.clan.ranking >= args[1] and \
+                 character.clan.ranking <= args[2]"
                 .to_owned(),
             // MAP-552 (Q-2189): in a clan whose grade is within [lo, hi].
             CLAN_GRADE_RULE => "    return character.clan ~= nil and character.clan.grade >= args[1] and \
@@ -2823,7 +2856,7 @@ E RUN_EXCHANGE 23";
         use cs_script::{
             DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
         };
-        let names = [LOYALTY_RULE, CLAN_GRADE_RULE];
+        let names = [LOYALTY_RULE, CLAN_GRADE_RULE, CLAN_KNIGHT_RULE, CLAN_RANKING_RULE];
         let source =
             String::from_utf8(script_rules(&names, &BTreeSet::new()).unwrap().unwrap().bytes).unwrap();
         let signatures = names
@@ -2898,6 +2931,73 @@ E RUN_EXCHANGE 23";
         assert_eq!(
             call(CLAN_GRADE_RULE, character(0, V::Nil), [1, 3]),
             V::Bool(false)
+        );
+        // MAP-552 (Q-2213): knights are tier 2 exactly; the ranking place within [lo, hi].
+        let clan = |tier: i64, ranking: i64| view(vec![("tier", V::Int(tier)), ("ranking", V::Int(ranking))]);
+        assert_eq!(
+            call(CLAN_KNIGHT_RULE, character(0, clan(2, 0)), [1, 0]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(CLAN_KNIGHT_RULE, character(0, clan(3, 0)), [1, 0]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_KNIGHT_RULE, character(0, V::Nil), [1, 0]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_RANKING_RULE, character(0, clan(2, 3)), [1, 5]),
+            V::Bool(true)
+        );
+        assert_eq!(
+            call(CLAN_RANKING_RULE, character(0, clan(2, 0)), [1, 5]),
+            V::Bool(false)
+        );
+        assert_eq!(
+            call(CLAN_RANKING_RULE, character(0, V::Nil), [1, 5]),
+            V::Bool(false)
+        );
+    }
+
+    /// MAP-552 (Q-2213): `CHECK_KNIGHT n` is `ko_clan_knight` (n ignored), `CHECK_CLAN_RANKING lo hi` is
+    /// `ko_clan_ranking [lo, hi]`, and `PROMOTE_KNIGHT` is `clan_tier { tier = 2, leave_alliance, clear_cloak }`.
+    #[test]
+    fn q_2213_the_clan_verbs_convert() {
+        let (events, _, _, verbs) = convert_older(
+            b"EVENT 36\nA CHECK_KNIGHT 1\nA CHECK_CLAN_RANKING 1 5\nE PROMOTE_KNIGHT\nE RETURN\nEND\n",
+            false,
+        );
+        assert!(verbs.dropped_actions.is_empty(), "{:?}", verbs.dropped_actions);
+        assert_eq!(
+            events[0].conditions,
+            [
+                op(
+                    "rule",
+                    [("name", CLAN_KNIGHT_RULE.into()), ("args", Value::Array(vec![]))]
+                ),
+                op(
+                    "rule",
+                    [("name", CLAN_RANKING_RULE.into()), ("args", vec![1, 5].into())]
+                ),
+            ]
+        );
+        assert_eq!(
+            events[0].actions[0],
+            op(
+                "clan_tier",
+                [
+                    ("tier", 2.into()),
+                    ("leave_alliance", true.into()),
+                    ("clear_cloak", true.into()),
+                ]
+            )
+        );
+        // The pinned format takes the set, `clan_tier` included.
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        assert_eq!(
+            set.events[0].actions[0].get("op"),
+            Some(&Value::from("clan_tier"))
         );
     }
 

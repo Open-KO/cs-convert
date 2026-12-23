@@ -310,8 +310,16 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         }
         Some(Err(error)) => {
             log.push(format!("pack: failed: {error}"));
+            // CONV-065 (Q-2216): a later client's package need not pack: its report names the refusal, and the
+            // support ZIP is offered as for any run that misses something; it still exits 3.
+            let Some(named) = name_not_packable(&report_bytes, &out, &error.to_string()) else {
+                write_log(&out, &log);
+                return Err((3, format!("packing: {error}").into()));
+            };
+            log.push(format!("pack: {named}"));
+            offer_support(&args, &out, &mut log);
             write_log(&out, &log);
-            return Err((3, format!("packing: {error}").into()));
+            return Err((3, format!("packing: {named}").into()));
         }
     }
     let unknown = unknown_parts(&converted_out);
@@ -325,25 +333,47 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
     }
     log.push(format!("exit {code}"));
     if code != 0 {
-        // CONV-083: the support ZIP, offered when anything is unknown or failed: asked on a terminal by default.
-        let choice = args.support_zip.unwrap_or(if std::io::stdin().is_terminal() {
-            SupportZip::Ask
-        } else {
-            SupportZip::No
-        });
-        if choice == SupportZip::No {
-            log.push("support: not made (`cs-convert support-zip <out> --yes` makes it)".into());
-        } else {
-            // The ZIP carries the log as it stands, without its support lines.
-            write_log(&out, &log);
-            match super::support_zip::make(&out, args.support_cap, choice == SupportZip::Yes) {
-                Ok((lines, _)) => log.extend(lines),
-                Err(error) => log.push(format!("support: not made: {error}")),
-            }
-        }
+        offer_support(&args, &out, &mut log);
     }
     write_log(&out, &log);
     Ok(code)
+}
+
+/// CONV-083: the support ZIP, offered when anything is unknown or failed: asked on a terminal by default.
+fn offer_support(args: &ImportArgs, out: &Path, log: &mut Vec<String>) {
+    let choice = args.support_zip.unwrap_or(if std::io::stdin().is_terminal() {
+        SupportZip::Ask
+    } else {
+        SupportZip::No
+    });
+    if choice == SupportZip::No {
+        log.push("support: not made (`cs-convert support-zip <out> --yes` makes it)".into());
+    } else {
+        // The ZIP carries the log as it stands, without its support lines.
+        write_log(out, log);
+        match super::support_zip::make(out, args.support_cap, choice == SupportZip::Yes) {
+            Ok((lines, _)) => log.extend(lines),
+            Err(error) => log.push(format!("support: not made: {error}")),
+        }
+    }
+}
+
+/// CONV-065 (Q-2216): when the conversion's `report` detected a later version without rules of its own, the pack's
+/// `refusal` named as a later client's, written into the report in `out`; `None` for any other client.
+fn name_not_packable(report: &[u8], out: &Path, refusal: &str) -> Option<String> {
+    let later = serde_json::from_slice::<serde_json::Value>(report).is_ok_and(|report| {
+        report["versions"]["client_detected"]
+            .as_str()
+            .is_some_and(crate::version::later_without_rules)
+    });
+    if !later {
+        return None;
+    }
+    let path = out.join(REPORT_HTML);
+    if let Ok(html) = fs::read_to_string(&path) {
+        let _ = fs::write(&path, super::report_html::with_not_packable(&html, refusal));
+    }
+    Some(format!("{}: {refusal}", super::report_html::NOT_YET_PACKABLE))
 }
 
 /// The conversion stage: `convert` into an emptied `converted_out`. Returns its exit code and whether it wrote a
@@ -503,6 +533,41 @@ mod tests {
     use super::*;
 
     /// CONV-080: `import`'s own options go first and every other argument after `--`, in its order.
+    /// CONV-065 (Q-2216): a later client's pack refusal is named "later client, not yet packable (Steam-era
+    /// milestone)" in its report, before the support section, once; a 1534 client's is not.
+    #[test]
+    fn conv_065_q_2216_a_later_clients_pack_refusal_is_named() {
+        let out = tempfile::tempdir().unwrap();
+        let html = "<h1>Import</h1>\n<h2>Support</h2>\n<p>none</p>\n</body>\n</html>\n";
+        let report = |version: &str| format!(r#"{{"versions":{{"client_detected":"{version}"}}}}"#);
+        let refusal = "profile not loaded: tables/forms.cstbl: key `5.nation`: unknown nation ID";
+        fs::write(out.path().join(REPORT_HTML), html).unwrap();
+        assert_eq!(
+            name_not_packable(report("ko1534").as_bytes(), out.path(), refusal),
+            None
+        );
+        assert_eq!(fs::read_to_string(out.path().join(REPORT_HTML)).unwrap(), html);
+        for _ in 0..2 {
+            let named = name_not_packable(report("ko1705").as_bytes(), out.path(), refusal).unwrap();
+            assert_eq!(
+                named,
+                format!("later client, not yet packable (Steam-era milestone): {refusal}")
+            );
+        }
+        let written = fs::read_to_string(out.path().join(REPORT_HTML)).unwrap();
+        assert_eq!(
+            written.matches("not yet packable (Steam-era milestone)").count(),
+            1,
+            "{written}"
+        );
+        let section = written.find("<h2>Not yet packable</h2>").unwrap();
+        assert!(section < written.find("<h2>Support</h2>").unwrap(), "{written}");
+        assert!(written.contains("<code>profile not loaded: tables/forms.cstbl: key `5.nation`"));
+        // The support section, rewritten once the ZIP is made, keeps it.
+        let supported = crate::cli::report_html::with_support(&written, None);
+        assert!(supported.contains("<h2>Not yet packable</h2>"));
+    }
+
     #[test]
     fn conv_080_convert_options_may_come_anywhere() {
         let args = |line: &str| -> Vec<OsString> { line.split(' ').map(Into::into).collect() };

@@ -368,6 +368,10 @@ def joint_display(armature):
         mesh.free()
         pose_bone.custom_shape = bpy.data.objects.new(shape.name, shape)
         pose_bone.use_custom_shape_bone_size = False
+        # The importer leaves its own shape transform (a scale near bone length / 10); the shape is drawn as built.
+        pose_bone.custom_shape_scale_xyz = (1.0, 1.0, 1.0)
+        pose_bone.custom_shape_translation = (0.0, 0.0, 0.0)
+        pose_bone.custom_shape_rotation_euler = (0.0, 0.0, 0.0)
     armature.data.show_bone_custom_shapes = True
     armature.show_in_front = True
 

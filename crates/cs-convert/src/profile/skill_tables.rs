@@ -457,6 +457,16 @@ pub(crate) fn write(
                 .any(|row| row.get("id").and_then(Value::as_integer) == Some(FORM_SIT_EFFECT));
             write_bindings(BTreeSet::new(), &BTreeSet::new(), form_sit_effect, package)?;
         }
+        // CONV-065: the classes are the profile's own catalog, not the skill table's. A client read in later layouts,
+        // or detected as a later version whether or not its later layouts read, has forms that name them, so they are
+        // written though its skill table does not read (1.705's forms failed to pack without them).
+        let later_version = report
+            .versions
+            .as_ref()
+            .is_some_and(crate::version::VersionReport::later_without_rules);
+        if (later || later_version) && package.asset(&"tables/classes.toml".parse()?).is_none() {
+            emit(package, "classes", catalog::class_rows())?;
+        }
         return Ok(());
     }
 

@@ -163,10 +163,21 @@ impl RecipeTab {
         (!path.is_empty()).then(|| PathBuf::from(path))
     }
 
+    /// The names of the options the recipe carries as the choices stand (Q-2219: the "maps from" choice adds or drops
+    /// `server-maps`), for the tab's note.
+    pub(crate) fn option_names(&self, studio: &Studio) -> Vec<String> {
+        studio
+            .recipe_options(self.options())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui<'_>,
         rect: Rect,
+        studio: &Studio,
         building: bool,
         picking: Picking,
         actions: &mut Vec<Action>,
@@ -184,12 +195,12 @@ impl RecipeTab {
         self.realm.show(ui, realm);
         self.channel.show(ui, channel);
         self.package.show(ui, package);
-        if !self.options.is_empty() {
-            let names: Vec<&str> = self.options.iter().map(|(name, _)| name.as_str()).collect();
+        let names = self.option_names(studio);
+        if !names.is_empty() {
             note(
                 ui,
                 rows.next(),
-                &format!("Options from the loaded recipe: {}", names.join(", ")),
+                &format!("Options the recipe carries: {}", names.join(", ")),
             );
         }
 

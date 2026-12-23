@@ -45,7 +45,7 @@ impl Entry {
 }
 
 /// A filter of the index view; every field given must match.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub kind: Option<EntryKind>,
     pub source: Option<String>,

@@ -388,3 +388,53 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
     out.push_str(&text[last..]);
     out
 }
+
+#[cfg(test)]
+mod clan_tier_tests {
+    use cs_script::{HostOptions, ScriptHost, Value};
+
+    /// KOP-202 (Q-2213): `clan_tier` runs in the script host with the engine's signature. Ranking places 1 – 5 with 20
+    /// members are royal (13 − place), 20 members accredited (8 − grade), 10 members training (2), and a clan already
+    /// of tier 2 or above stays training (a script's `PROMOTE_KNIGHT` is not undone); otherwise plain (1).
+    #[test]
+    fn kop_202_q_2213_clan_tier_keeps_a_promotion() {
+        let signature =
+            cs_script::profile::signature(cs_profile::rules::engine_rule("clan_tier").unwrap()).unwrap();
+        let mut host = ScriptHost::load(
+            &[(
+                "profile/rules/clan_tier.luau",
+                include_str!("rules/clan_tier.luau"),
+            )],
+            vec![signature],
+            HostOptions::default(),
+        )
+        .unwrap();
+        let mut tier = |members: i64, ranking: i64, grade: i64, tier: i64| {
+            // The engine's `clan` record (C6), every field given; only these four decide.
+            let clan = Value::record([
+                ("id", Value::Int(1)),
+                ("nation", Value::Int(1)),
+                ("name", Value::str("clan")),
+                ("chief", Value::Nil),
+                ("grade", Value::Int(grade)),
+                ("tier", Value::Int(tier)),
+                ("ranking", Value::Int(ranking)),
+                ("points", Value::Int(0)),
+                ("members", Value::Int(members)),
+                ("member_max", Value::Int(50)),
+                ("created", Value::Int(0)),
+                ("wins", Value::Int(0)),
+                ("losses", Value::Int(0)),
+                ("alliance", Value::Int(0)),
+            ]);
+            let result = host.call("clan_tier", &[clan]).unwrap();
+            assert_eq!(host.consecutive_failures("clan_tier"), 0);
+            result
+        };
+        assert_eq!(tier(25, 3, 4, 1), Value::Int(10));
+        assert_eq!(tier(25, 0, 3, 1), Value::Int(5));
+        assert_eq!(tier(12, 0, 5, 1), Value::Int(2));
+        assert_eq!(tier(3, 0, 5, 2), Value::Int(2), "a promoted clan stays training");
+        assert_eq!(tier(3, 0, 5, 1), Value::Int(1));
+    }
+}

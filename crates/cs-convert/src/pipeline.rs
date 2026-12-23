@@ -262,13 +262,11 @@ fn run_until(
     if read_sky_roots {
         match sky::zone_roots(index) {
             Ok(references) => root_references.extend(references),
+            // CONV-065 (Q-2163): in a later client, a zones table its reader refuses is unknown.
             Err(error) => {
-                report.errors.insert(FileError {
-                    file: sky::ZONES_TABLE.into(),
-                    stage: ErrorStage::Read,
-                    reason: error.to_string(),
-                });
-                report.stopped_early = report.options.strict;
+                if report.refuse(None, &index.key_of(sky::ZONES_TABLE), error.to_string()) {
+                    report.stopped_early = report.options.strict;
+                }
             }
         }
     }
@@ -277,6 +275,11 @@ fn run_until(
     if let Some(scope) = report.options.scope.clone() {
         let mut entries = scope.entries;
         entries.extend(effects_table::glow_entries(index, &scope.glows)?);
+        // MAP-129 (Q-2058): a run that writes the front end writes the cursor map, which names the texture cursors when
+        // they stand in for the program's; they are entries too, as they are roots of a whole run.
+        if !scope.files_only && front.enabled {
+            entries.extend(profile::cursors::stand_in_roots(index));
+        }
         if scope.hud {
             entries.extend(layout::hud_layouts(index)?);
         }

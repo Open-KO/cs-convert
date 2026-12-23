@@ -91,8 +91,9 @@ pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Pack
         Err(error) => Some(format!("MAP-129: {error}")),
     };
     // MAP-129 (Q-2058, Q-2151): when none of the program's cursors could be read, the client's texture cursors,
-    // converted as its other UI textures, stand in for them with the hot spots of the groups they replace, for a
-    // client of any version (1.506, fingerprinted as 1534, declares its cursors past its program's file data).
+    // converted as its other UI textures (they are texture roots then, `stand_in_roots`), stand in for them with the
+    // hot spots of the groups they replace, for a client of any version (1.506, fingerprinted as 1534, declares its
+    // cursors past its program's file data).
     let mut stand_ins = 0;
     if failure.is_some() && images.is_empty() && index.lookup(CURSOR_PROGRAM).is_some() {
         for (group, file, hotspot) in TEXTURE_CURSORS {
@@ -139,6 +140,28 @@ pub(crate) fn write(index: &ClientIndex, report: &mut Report, package: &mut Pack
         &cursor_map(&images),
     )?);
     package.add(assets)
+}
+
+/// MAP-129 (Q-2058, CONV-012): the client's texture cursors that stand in for its program's, as texture roots, so that a
+/// conversion that reads only what roots reach (no `--all`) still converts the textures the cursor map names. None
+/// when the program's cursors can be read in part or the program is absent, as [`write`] decides.
+pub(crate) fn stand_in_roots(index: &ClientIndex) -> Vec<String> {
+    if index.lookup(CURSOR_PROGRAM).is_none() {
+        return Vec::new();
+    }
+    let unreadable = match index.read_program_cursors() {
+        Ok(groups) => groups.iter().all(|(_, image)| image.is_err()),
+        Err(_) => true,
+    };
+    if !unreadable {
+        return Vec::new();
+    }
+    TEXTURE_CURSORS
+        .iter()
+        .filter_map(|(_, file, _)| index.lookup(file))
+        .filter(|file| file.class() == crate::index::FileClass::Data)
+        .map(|file| file.key().to_owned())
+        .collect()
 }
 
 pub(crate) fn verify_missing_program(package: &std::path::Path, bytes: &[u8]) -> FormatResult<usize> {
@@ -263,6 +286,87 @@ mod tests {
     /// MAP-129 (Q-2058): a ko1298 client whose program's cursor resources can't be read uses its texture cursors in
     /// their place, with the hot spots of the groups they replace, under one warning; the engine's cursor map reads
     /// the result. Without the textures the states keep the default shape.
+    /// MAP-129 (Q-2058) with CONV-066: a scoped run that writes the front end (the Character tab's dressing, not its
+    /// items' own files) converts the texture cursors that stand in for an unreadable cursor program, since its cursor
+    /// map names them and the scope's entries replace the roots. A 1.298 look failed to export without it.
+    #[test]
+    fn map_129_a_scoped_run_converts_the_stand_in_cursors() {
+        use crate::test_support::{character_fixture, front_fixture};
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path().join("client");
+        front_fixture::write(&client);
+        crate::test_support::write_program(&client);
+        for (_, file, _) in TEXTURE_CURSORS {
+            let name = file.strip_prefix("ui/").unwrap().replace("cursor", "Cursor");
+            character_fixture::write(&client, &format!("UI/{name}"), character_fixture::dxt());
+        }
+        let registry = crate::stock_registry().unwrap();
+        let out = temp.path().join("dressing");
+        let scope = crate::pipeline::Scope {
+            // As the Character tab's character data run (`studio::character::data`): its looks table, the text and
+            // effect tables as context, and the front end's own inputs, so the run writes the front end (Q-1859).
+            entries: ["data/upc_defaultlooks.tbl".to_owned()].into(),
+            context: vec!["strings", crate::effects_table::KIND],
+            files_only: false,
+            front: true,
+            ..Default::default()
+        };
+        let args = ["cs-convert", "convert", "--client"]
+            .map(std::ffi::OsString::from)
+            .into_iter()
+            .chain([
+                client.into_os_string(),
+                "--out".into(),
+                out.clone().into_os_string(),
+            ]);
+        crate::cli::convert_scoped(&registry, args, Some(scope), Default::default()).unwrap();
+        let package = out.join(crate::writer::PACKAGE_NAME);
+        let report = std::fs::read_to_string(out.join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let cursors = std::fs::read_to_string(package.join(CURSORS_FILE)).unwrap_or_else(|_| {
+            panic!(
+                "no cursor map: errors {} front_omitted {}",
+                report["errors"], report["front_omitted"]
+            )
+        });
+        assert!(cursors.contains("ui/cursorka01.ktx2"), "{cursors}");
+        for (_, file, _) in TEXTURE_CURSORS {
+            let id = crate::asset::with_extension(file, "ktx2").unwrap().to_string();
+            assert!(package.join(&id).is_file(), "{id}");
+        }
+    }
+
+    /// MAP-129 (Q-2058, CONV-012): when the texture cursors stand in for an unreadable cursor program, they are
+    /// texture roots, so a conversion without `--all` still converts what the cursor map names; with no program,
+    /// nothing is added. The texture format's roots are these.
+    #[test]
+    fn map_129_stand_in_cursors_are_texture_roots() {
+        use crate::plugin::Format;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("UI")).unwrap();
+        for (_, file, _) in TEXTURE_CURSORS {
+            let name = file.strip_prefix("ui/").unwrap().replace("cursor", "Cursor");
+            std::fs::write(root.path().join("UI").join(name), b"texture").unwrap();
+        }
+        let index = ClientIndex::build(root.path()).unwrap();
+        assert!(stand_in_roots(&index).is_empty(), "no program: nothing stands in");
+
+        std::fs::write(root.path().join(CURSOR_PROGRAM), b"MZ not a readable program").unwrap();
+        let index = ClientIndex::build(root.path()).unwrap();
+        let mut roots = stand_in_roots(&index);
+        roots.sort();
+        let mut expected: Vec<String> = TEXTURE_CURSORS
+            .iter()
+            .map(|(_, file, _)| index.lookup(file).unwrap().key().to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(roots, expected);
+        assert_eq!(roots.len(), 7);
+        let mut texture_roots = crate::texture::TextureFormat.roots(&index);
+        texture_roots.sort();
+        assert_eq!(texture_roots, expected);
+    }
+
     #[test]
     fn map_129_texture_cursors_stand_in_for_an_unreadable_program_q_2058() {
         for with_textures in [true, false] {

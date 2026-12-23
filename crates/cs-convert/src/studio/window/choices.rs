@@ -5,10 +5,12 @@
 use cs_tool_shell::{Button, Rect, Ui};
 
 use super::{Action, Rows, cells, grid::LineList, label, note};
-use crate::studio::{Layer, Mismatch, NumberKind, Studio, counted};
+use crate::studio::{Layer, MapsFrom, Mismatch, NumberKind, Studio, counted};
 
 pub(crate) struct ChoicesTab {
     layers: Vec<(Layer, Button)>,
+    /// CONV-055 (Q-2219): the source of the maps the chosen server lacks.
+    maps_from: Button,
     one_client: Button,
     pub(crate) check: LineList,
 }
@@ -20,6 +22,7 @@ impl ChoicesTab {
                 .into_iter()
                 .map(|layer| (layer, Button::new("none")))
                 .collect(),
+            maps_from: Button::new("none offered"),
             one_client: Button::new("Use one client for every client layer"),
             check: LineList::new("choices-check", "Number check", 480.0, Vec::new()),
         }
@@ -30,6 +33,8 @@ impl ChoicesTab {
         for (layer, button) in &mut self.layers {
             button.label = studio.choices().get(*layer).unwrap_or("none").to_owned();
         }
+        self.maps_from.label = maps_from_label(studio);
+        self.maps_from.enabled = !studio.maps_from_offers().is_empty();
         self.check.items = check_lines(studio);
         self.check.grid.selected = None;
     }
@@ -52,6 +57,16 @@ impl ChoicesTab {
             }
             note(ui, kind, &format!("a {} source", layer.source_kind()));
         }
+        let [name, choice, about] = cells(ui, rows.next(), [110.0, 160.0, 0.0]);
+        label(ui, name, "Maps from");
+        if self.maps_from.show(ui, choice) {
+            actions.push(Action::MapsFrom(next_maps_from(studio)));
+        }
+        note(
+            ui,
+            about,
+            "the maps the chosen server source lacks, from another server source of its version",
+        );
         let [one, _] = cells(ui, rows.next(), [300.0, 0.0]);
         let client = studio
             .choices()
@@ -86,6 +101,29 @@ fn next_source(studio: &Studio, layer: Layer) -> Option<String> {
             .position(|id| *id == current)
             .and_then(|at| ids.get(at + 1))
             .map(|id| (*id).to_owned()),
+    }
+}
+
+/// The "maps from" button's label: the source the maps come from, "off", or "none offered".
+pub(crate) fn maps_from_label(studio: &Studio) -> String {
+    match studio.maps_from() {
+        Some(source) => source,
+        None if studio.maps_from_offers().is_empty() => "none offered".into(),
+        None => "off".into(),
+    }
+}
+
+/// The "maps from" choice after the current one: each offer in turn, then off, then the first offer again.
+fn next_maps_from(studio: &Studio) -> MapsFrom {
+    let offers = studio.maps_from_offers();
+    match studio.maps_from() {
+        None => offers.first().cloned().map_or(MapsFrom::Off, MapsFrom::Source),
+        Some(current) => offers
+            .iter()
+            .position(|offer| *offer == current)
+            .and_then(|at| offers.get(at + 1))
+            .cloned()
+            .map_or(MapsFrom::Off, MapsFrom::Source),
     }
 }
 

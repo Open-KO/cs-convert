@@ -40,7 +40,7 @@ pub(crate) struct SourceEntry {
     pub(crate) path: String,
     pub(crate) version: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    client_says: Option<String>,
+    pub(crate) client_says: Option<String>,
     fingerprint: String,
 }
 
@@ -283,7 +283,14 @@ pub(crate) fn build(
         let mut files: Vec<&FileRecord> = scan.files.iter().collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         for file in files {
-            let (status, why) = file_status(file, converted, &outcome);
+            let (status, why) = if source.kind == SourceKind::Server
+                && ko_formats::server_export::is_checksum_list(Path::new(&file.path))
+            {
+                // SVD-105 (Q-2217): a checksum list beside the export is not part of it.
+                ("unused", Some(CHECKSUM_LIST.to_owned()))
+            } else {
+                file_status(file, converted, &outcome)
+            };
             inventory.files.push(FileEntry {
                 source: source.id.clone(),
                 path: file.path.clone(),
@@ -340,6 +347,9 @@ fn source_entry(source: &Source, given: &Path, scan: &SourceScan) -> SourceEntry
 /// The `why` of a file of no kind the converter reads, which the release does not need (Q-2180).
 /// The `why` of a file in the release only because the run had `--all` (CONV-081, Q-2185).
 const CARRIED_BY_ALL: &str = "carried by --all";
+
+/// SVD-105 (Q-2217): the `why` of a checksum list in a server source.
+const CHECKSUM_LIST: &str = "a checksum list, not part of the export";
 
 const NOT_A_KIND_READ: &str = "not a kind of file the converter reads; the release does not need it";
 

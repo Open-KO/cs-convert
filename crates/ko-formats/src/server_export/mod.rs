@@ -23,6 +23,7 @@ pub use backup::{
     BackupInventory, CatalogTable, OtherBackup, RefusedFeature, SkippedColumn, TableStatus, is_game_table,
     table_status, type_text,
 };
+pub use classify::is_checksum_list;
 pub use csv::{check_csv, check_csv_cells};
 pub use manifest::{Encoding, Manifest, RowOrder, Timer};
 pub use rates::{MAX_RATE_ENTRIES, MAX_RATES_BYTES, RateTable, Rates};

@@ -1871,6 +1871,26 @@ fn window_on(root: &Path, client: &Path) -> (StudioWindow, Headless) {
 /// why, the missing file named in the used list; one with its file dresses as a skeletal plug (CHR-035) carrying the
 /// inner character on the plug's joint, with §5.6's clip map, and the package that holds it records plug 4 where it
 /// recorded plug 3 before.
+/// CONV-070: a later client whose skill table and creation data do not read still gets the profile's catalog of
+/// classes, which the forms and other tables name (1.705's pack refused its forms for want of them).
+#[test]
+fn conv_070_a_later_client_without_creation_data_keeps_the_classes() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("client");
+    later_character_client(&client);
+    fs::remove_file(client.join("data/newchrvalue.tbl")).unwrap();
+    let registry = crate::stock_registry().unwrap();
+    let out = temp.path().join("out");
+    let tables = convert_tables(&registry, &client, None, &out, Default::default());
+    let package = tables.package.unwrap_or_else(|| panic!("{:?}", tables.report));
+    assert!(
+        !package.join("tables/races.toml").exists(),
+        "no creation data, no races"
+    );
+    let classes = fs::read_to_string(package.join("tables/classes.toml")).unwrap();
+    assert_eq!(classes.matches("[[row]]").count(), 24, "{classes}");
+}
+
 #[test]
 fn conv_070_a_later_client_in_the_character_studio() {
     let temp = tempfile::tempdir().unwrap();

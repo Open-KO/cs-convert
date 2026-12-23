@@ -157,10 +157,25 @@ pub struct Studio {
     /// Shared, so a catalogue can be rebuilt on another thread without copying them (CONV-050).
     scans: Vec<Arc<SourceScan>>,
     choices: Choices,
+    /// CONV-055 (Q-2219): where the chosen server source's missing maps come from.
+    maps_from: MapsFrom,
     /// The hash cache; `None` until a scan reads it, and while a scan's thread holds it.
     cache: Option<HashCache>,
     features: Features,
 }
+
+/// CONV-055 (Q-2219): the "maps from" choice. By default the first server source that offers the maps the chosen one
+/// lacks; the operator may pick another offer or turn it off.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MapsFrom {
+    #[default]
+    Offered,
+    Off,
+    Source(String),
+}
+
+/// The convert option the "maps from" choice is saved as.
+const SERVER_MAPS: &str = "server-maps";
 
 impl Studio {
     /// Opens a studio on `workspace`. Its hash cache is read by the first scan, on the scan's thread (CONV-050).
@@ -170,9 +185,52 @@ impl Studio {
             sources: Vec::new(),
             scans: Vec::new(),
             choices: Choices::default(),
+            maps_from: MapsFrom::default(),
             cache: None,
             features: Features::stock(),
         }
+    }
+
+    /// CONV-055 (Q-2219): the server sources that can supply the maps the chosen server source lacks: other scanned
+    /// server sources of its version that have a map for every zone, as the feature view's "supplied by" names them.
+    /// None when no server is chosen or it lacks no map.
+    pub fn maps_from_offers(&self) -> Vec<String> {
+        let Some(chosen) = self.choices.server().and_then(|id| self.scan_of(id)) else {
+            return Vec::new();
+        };
+        if chosen.zones_without_map.as_ref().is_none_or(Vec::is_empty) {
+            return Vec::new();
+        }
+        self.scans
+            .iter()
+            .filter(|scan| {
+                scan.source.kind == SourceKind::Server
+                    && scan.source.id != chosen.source.id
+                    && scan.version == chosen.version
+                    && scan.zones_without_map.as_ref().is_some_and(Vec::is_empty)
+            })
+            .map(|scan| scan.source.id.clone())
+            .collect()
+    }
+
+    /// The "maps from" choice as it stands.
+    pub fn maps_from_choice(&self) -> &MapsFrom {
+        &self.maps_from
+    }
+
+    /// The source the chosen server's missing maps are taken from, when one is: the choice, if it is still offered.
+    pub fn maps_from(&self) -> Option<String> {
+        let offers = self.maps_from_offers();
+        match &self.maps_from {
+            MapsFrom::Off => None,
+            MapsFrom::Offered => offers.into_iter().next(),
+            MapsFrom::Source(id) => offers.into_iter().find(|offer| offer == id),
+        }
+    }
+
+    /// Sets the "maps from" choice.
+    pub fn set_maps_from(&mut self, choice: MapsFrom) {
+        self.maps_from = choice;
     }
 
     pub fn workspace(&self) -> &Workspace {
@@ -318,11 +376,14 @@ impl Studio {
         self.cache = outcome.cache;
         let scans = outcome.scans.map_err(StudioError::Scan)?;
         let scanned = scans.len();
-        self.scans = scans
+        let scans = scans
             .into_iter()
             .filter(|scan| self.sources.contains(&scan.source))
             .map(Arc::new)
             .collect();
+        // T-CONV-11: the scans replaced are dropped off the window's thread.
+        let replaced = std::mem::replace(&mut self.scans, scans);
+        std::thread::spawn(move || drop(replaced));
         outcome.saved?;
         Ok(outcome.index.filter(|_| self.scans.len() == scanned))
     }
@@ -415,11 +476,22 @@ impl Studio {
             sources: Vec::new(),
             scans: Vec::new(),
             choices: Choices::default(),
+            // Q-2219: a loaded recipe's maps come from the source its `server-maps` names, or from none.
+            maps_from: MapsFrom::Off,
             cache: None,
             features: self.features.clone(),
         };
+        // CONV-057 (Q-2219): every listed source is kept, one no layer chooses (named only by an option) included.
         for source in &recipe.sources {
             add(&mut loaded, &source.id, source.kind, &source.path)?;
+        }
+        if let Some(OptionValue::Text(path)) = recipe.options.get(SERVER_MAPS)
+            && let Some(source) = loaded
+                .sources
+                .iter()
+                .find(|source| source.kind == SourceKind::Server && source.path == Path::new(path))
+        {
+            loaded.maps_from = MapsFrom::Source(source.id.clone());
         }
         for (layer, source) in recipe.layers.iter() {
             loaded.choose(layer, source)?;
@@ -431,7 +503,9 @@ impl Studio {
             .cloned()
             .collect();
         loaded.cache = self.cache.take();
-        *self = loaded;
+        // T-CONV-11: the studio replaced, with its scans, is dropped off the window's thread.
+        let replaced = std::mem::replace(self, loaded);
+        std::thread::spawn(move || drop(replaced));
         Ok(())
     }
 
@@ -457,9 +531,16 @@ impl Studio {
         Ok(number_check(scanned(client)?, scanned(server)?))
     }
 
-    /// The recipe of the current choices: the chosen sources, `output` and `options`.
+    /// The recipe of the current choices: the chosen sources, `output` and `options`. CONV-055 (Q-2219): the "maps
+    /// from" source is kept as a `[[source]]` and named by the `server-maps` option, which replaces one the options
+    /// give; with the choice off, an option naming a studio source is dropped.
     pub fn recipe(&self, output: Output, options: Vec<(String, OptionValue)>) -> Result<Recipe, StudioError> {
-        let chosen: Vec<&str> = self.choices.iter().map(|(_, source)| source).collect();
+        let maps_from = self.maps_from();
+        let options = self.recipe_options(options);
+        let mut chosen: Vec<&str> = self.choices.iter().map(|(_, source)| source).collect();
+        if let Some(id) = &maps_from {
+            chosen.push(id);
+        }
         let recipe = Recipe {
             sources: self
                 .sources
@@ -473,6 +554,29 @@ impl Studio {
         };
         recipe.check().map_err(StudioError::Recipe)?;
         Ok(recipe)
+    }
+
+    /// The options a recipe of the current choices carries, from `options` (the loaded recipe's): CONV-055 (Q-2219)
+    /// the "maps from" source named by `server-maps`, which replaces one the options give; with the choice off, an
+    /// option naming a studio source is dropped.
+    pub fn recipe_options(&self, mut options: Vec<(String, OptionValue)>) -> Vec<(String, OptionValue)> {
+        let maps_from = self.maps_from();
+        let names_a_source = |value: &OptionValue| {
+            matches!(value, OptionValue::Text(path)
+                if self.sources.iter().any(|source| source.path == Path::new(path)))
+        };
+        if maps_from.is_some() || self.maps_from == MapsFrom::Off {
+            options.retain(|(name, value)| {
+                name != SERVER_MAPS || (maps_from.is_none() && !names_a_source(value))
+            });
+        }
+        if let Some(source) = maps_from.and_then(|id| self.sources.iter().find(|source| source.id == id)) {
+            options.push((
+                SERVER_MAPS.into(),
+                OptionValue::Text(source.path.to_string_lossy().into_owned()),
+            ));
+        }
+        options
     }
 
     /// Saves the recipe of the current choices at `path` (CONV-057). The path may not be inside a source.

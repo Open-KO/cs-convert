@@ -308,7 +308,11 @@ collar = Bone("collar", (0.2, 0.0, 0.0))
 twin = Bone("twin", (0.0, 0.0, 0.0))
 root = Bone("root", (0.0, 0.0, 0.0), children=[thigh, collar, twin])
 armature.pose = types.SimpleNamespace(
-    bones=[types.SimpleNamespace(bone=bone, custom_shape=None, use_custom_shape_bone_size=True)
+    # As the glTF importer leaves them: a shape scale near bone length / 10, an offset and a turn.
+    bones=[types.SimpleNamespace(bone=bone, custom_shape=None, use_custom_shape_bone_size=True,
+                                 custom_shape_scale_xyz=(0.04, 0.04, 0.04),
+                                 custom_shape_translation=(0.0, 0.01, 0.0),
+                                 custom_shape_rotation_euler=(0.1, 0.0, 0.0))
            for bone in (root, thigh, collar, twin)],
 )
 armature.data = types.SimpleNamespace(show_bone_custom_shapes=False)
@@ -481,6 +485,10 @@ assert mesh.empty_display_type == "ARROWS"
 # Q-2204: each pose bone draws as its joint; the bones are as imported (Bone refuses any change).
 shapes = {pose_bone.bone.name: pose_bone for pose_bone in armature.pose.bones}
 assert all(not pose_bone.use_custom_shape_bone_size for pose_bone in shapes.values())
+# Drawn as built (Q-2204): no scale, offset or turn of the importer's is left on any shape.
+assert all(tuple(pose_bone.custom_shape_scale_xyz) == (1.0, 1.0, 1.0) for pose_bone in shapes.values())
+assert all(tuple(pose_bone.custom_shape_translation) == (0.0, 0.0, 0.0) for pose_bone in shapes.values())
+assert all(tuple(pose_bone.custom_shape_rotation_euler) == (0.0, 0.0, 0.0) for pose_bone in shapes.values())
 assert armature.data.show_bone_custom_shapes and armature.show_in_front
 made = {name: pose_bone.custom_shape.data.made for name, pose_bone in shapes.items()}
 assert [kind for kind, _ in made["root"]] == ["icosphere", "cone", "cone"], made["root"]

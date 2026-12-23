@@ -3322,6 +3322,7 @@ fn synthetic_backup_converts_like_its_export(version: u16, release: &str, sql_se
     // other backup and a stray file among them, are neither read nor listed.
     if version == 957 {
         write(&bak.join("SHA256SUMS"), "unit");
+        write(&bak.join("notes.txt"), "unit");
         let out_file = root.path().join("out-bak-file");
         check(
             convert(&client_root, Some(&bak.join("game.bak")), &out_file, &[]),
@@ -3333,12 +3334,13 @@ fn synthetic_backup_converts_like_its_export(version: u16, release: &str, sql_se
         let file_report: serde_json::Value = serde_json::from_slice(&file_report).unwrap();
         assert!(file_report["server_backup"].get("other_backups").is_none());
         assert!(file_report["server"].get("unknown_files").is_none());
-        // SVD-105(2) (Q-2163): given the folder, the stray file is listed as unknown, never opened, and the run goes on.
+        // SVD-105(2) (Q-2163): given the folder, the stray file is listed as unknown, never opened, and the run goes on;
+        // the checksum list beside it is not part of the export, so not unknown (Q-2217).
         let out_folder = root.path().join("out-bak-folder");
         check(convert(&client_root, Some(&bak), &out_folder, &[]), 0);
         assert_eq!(
             self::report(&out_folder)["server"]["unknown_files"],
-            json!(["SHA256SUMS"])
+            json!(["notes.txt"])
         );
     }
 }

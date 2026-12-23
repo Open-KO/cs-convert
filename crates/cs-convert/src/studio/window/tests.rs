@@ -539,3 +539,40 @@ fn conv_060_the_sources_pane_and_report_show_the_clients_own_build() {
         "{lines:?}"
     );
 }
+
+/// T-CONV-11 (CONV-050): a scan's catalogue reaches the index tab with its rows made off the window's thread, for the
+/// filter the tab had; when the search changed while they were made, the rows follow the new search.
+#[test]
+fn t_conv_11_the_index_rows_are_made_off_the_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut window, _, _) = scanned(temp.path());
+    let total = window.catalogue.entries().len();
+    assert!(total > 0);
+    assert_eq!(window.index.rows.positions.len(), total);
+
+    // A catalogue prepared for the current search is taken as it is.
+    window.index.search.set_text("item_org");
+    let prepared = index::Prepared::new(window.catalogue.clone(), window.index.query());
+    let catalogue = window.index.take(prepared, &window.studio);
+    let found = window.index.rows.positions.clone();
+    assert!(!found.is_empty() && found.len() < total);
+    assert!(
+        found
+            .iter()
+            .all(|&at| catalogue.entries()[at].name.contains("item_org"))
+    );
+    assert_eq!(window.index.shown, (found.len(), total));
+
+    // One prepared before the search changed is filtered again for the new search.
+    let stale = index::Prepared::new(catalogue.clone(), window.index.query());
+    window.index.search.set_text("");
+    window.index.take(stale, &window.studio);
+    assert_eq!(window.index.rows.positions.len(), total);
+
+    // A rescan's catalogue arrives through the worker, and the frame shows it.
+    window.apply(Action::Scan);
+    window.wait_for_scan();
+    assert!(window.indexing.is_none());
+    assert_eq!(window.catalogue.entries().len(), total);
+    assert_eq!(window.index.rows.positions.len(), total);
+}

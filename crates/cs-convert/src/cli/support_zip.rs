@@ -174,8 +174,9 @@ fn sha256_of(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-/// Why a file is never put in, if it is not.
-fn never_included(source: &Source, path: &str) -> Option<&'static str> {
+/// Why a file is never put in by its name alone, if it is not: a database file, or one shaped like settings, a log,
+/// credentials or a data export. CONV-084's fixtures refuse the same files.
+pub(super) fn private_by_name(path: &str) -> Option<&'static str> {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let extension = name
         .rsplit_once('.')
@@ -186,6 +187,14 @@ fn never_included(source: &Source, path: &str) -> Option<&'static str> {
     }
     if PRIVATE_SHAPED.contains(&extension) || PRIVATE_WORDS.iter().any(|word| name.contains(word)) {
         return Some("shaped like settings, a log, credentials or a data export");
+    }
+    None
+}
+
+/// Why a file is never put in, if it is not.
+fn never_included(source: &Source, path: &str) -> Option<&'static str> {
+    if let Some(reason) = private_by_name(path) {
+        return Some(reason);
     }
     if source.server
         && let Some((folder, _)) = path.split_once('/')

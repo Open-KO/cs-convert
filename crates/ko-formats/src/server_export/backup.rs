@@ -884,7 +884,8 @@ mod tests {
     }
 
     /// SVD-105(2) (Q-2163): a file on none of the lists is never opened: it is listed as unknown and the run goes on.
-    /// A backup or map folder linked into the server folder is not followed, and is listed the same way.
+    /// A backup or map folder linked into the server folder is not followed, and is listed the same way. A checksum list
+    /// is neither (Q-2217).
     #[cfg(unix)]
     #[test]
     fn svd_105_unknown_and_linked_files_are_listed_and_never_opened() {
@@ -900,7 +901,26 @@ mod tests {
         let export = ServerExport::open(dir.path(), None).unwrap();
         assert_eq!(export.tables["LEVEL_UP"].rows.len(), 1);
         assert!(export.maps.is_empty());
-        assert_eq!(export.unknown_files, [Path::new("Map"), Path::new("SHA256SUMS")]);
+        // Q-2217: a checksum list is not part of the export: not unknown, and never opened.
+        assert_eq!(export.unknown_files, [Path::new("Map")]);
+    }
+
+    /// SVD-105 (Q-2217): checksum lists by name, in any case; nothing else.
+    #[test]
+    fn svd_105_q_2217_checksum_lists_by_name() {
+        for name in [
+            "SHA256SUMS",
+            "md5sums",
+            "pack.sha256",
+            "game.MD5",
+            "disc.sfv",
+            "Map/SHA256SUMS",
+        ] {
+            assert!(super::super::is_checksum_list(Path::new(name)), "{name}");
+        }
+        for name in ["SHA256SUMS.txt", "sums", "game.bak", "LEVEL_UP.csv", "pack.sha1"] {
+            assert!(!super::super::is_checksum_list(Path::new(name)), "{name}");
+        }
     }
 
     /// SVD-142: a required table the backup lacks is SVD-110's error, as a missing CSV file is; an `export.toml`

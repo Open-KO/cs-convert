@@ -19,7 +19,7 @@ use crate::{
     index::ClientIndex,
     plugin::{ConversionContext, Converted, Format, FormatResult, Parsed},
     profile::effects::EVENTS,
-    report::{EffectCounts, ErrorStage, FileError, Report, Warning, WarningClass},
+    report::{EffectCounts, Report, Warning, WarningClass},
     writer::Package,
 };
 
@@ -455,13 +455,11 @@ fn read_table<T>(
         .and_then(|table| parse(&table))
     {
         Ok(data) => Some(data),
+        // CONV-065 (Q-2163): in a later client, a table its reader refuses is unknown.
         Err(error) => {
-            report.errors.insert(FileError {
-                file: file.into(),
-                stage: ErrorStage::Read,
-                reason: error.to_string(),
-            });
-            report.stopped_early = report.options.strict;
+            if report.refuse(None, &index.key_of(file), error.to_string()) {
+                report.stopped_early = report.options.strict;
+            }
             None
         }
     }

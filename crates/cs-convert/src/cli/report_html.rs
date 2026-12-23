@@ -84,6 +84,40 @@ pub(crate) fn render(
     html
 }
 
+/// CONV-052 (Q-2216): a source's version, with the build its client claims beside it when that is another: a 1506
+/// client whose fingerprints are 1534's reads "ko1534 (the client says 1505; its data reads as ko1534's)".
+fn version_cell(version: &str, says: Option<&str>) -> String {
+    match says {
+        Some(says) if version == "unknown" => format!("{version} (the client says {says})"),
+        Some(says) if version.strip_prefix("ko") != Some(says) => {
+            format!("{version} (the client says {says}; its data reads as {version}'s)")
+        }
+        _ => version.to_owned(),
+    }
+}
+
+/// CONV-065 (Q-2216): how the report names a later client's pack refusals.
+pub(crate) const NOT_YET_PACKABLE: &str = "later client, not yet packable (Steam-era milestone)";
+
+/// CONV-065 (Q-2216): `html` with a section naming a later client's pack `refusal`, before its support section (which
+/// [`with_support`] rewrites). A report that names it already is kept.
+pub(crate) fn with_not_packable(html: &str, refusal: &str) -> String {
+    const HEADING: &str = "<h2>Not yet packable</h2>\n";
+    if html.contains(HEADING) {
+        return html.to_owned();
+    }
+    let at = html
+        .find("<h2>Support</h2>\n")
+        .or_else(|| html.find("</body>"))
+        .unwrap_or(html.len());
+    let section = format!(
+        "{HEADING}<p>This client is a {NOT_YET_PACKABLE}: the conversion and this inventory are complete, but the \
+         pack refused the converted package: <code>{}</code></p>\n",
+        escape(refusal)
+    );
+    format!("{}{section}{}", &html[..at], &html[at..])
+}
+
 /// `html` with its support section rewritten for `support` (CONV-083 names the ZIP once it is made).
 pub(crate) fn with_support(html: &str, support: Option<&SupportZip>) -> String {
     const HEADING: &str = "<h2>Support</h2>\n";
@@ -149,7 +183,7 @@ fn found(html: &mut String, inventory: &Inventory) {
             escape(&source.id),
             source.role,
             escape(&source.path),
-            escape(source.version),
+            escape(&version_cell(source.version, source.client_says.as_deref())),
             source.form.unwrap_or("client"),
             size(files.iter().map(|file| file.size).sum()),
             files.len(),
@@ -404,6 +438,22 @@ fn support_section(html: &mut String, needed: bool, support: Option<&SupportZip>
 
 #[cfg(test)]
 mod tests {
+
+    /// CONV-052 (Q-2216): the claimed build stands beside a detected version it differs from, with the note that the
+    /// data reads as the detected version's; an unknown version names the claim alone.
+    #[test]
+    fn conv_052_q_2216_the_claimed_build_beside_the_version() {
+        assert_eq!(
+            version_cell("ko1534", Some("1505")),
+            "ko1534 (the client says 1505; its data reads as ko1534's)"
+        );
+        assert_eq!(version_cell("ko1534", Some("1534")), "ko1534");
+        assert_eq!(version_cell("ko1534", None), "ko1534");
+        assert_eq!(
+            version_cell("unknown", Some("1505")),
+            "unknown (the client says 1505)"
+        );
+    }
     use super::*;
     use crate::studio::{EntryKind, MissingNeed, Need, Target};
 

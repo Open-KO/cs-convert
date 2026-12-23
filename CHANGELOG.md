@@ -2,7 +2,51 @@
 
 ## Unreleased
 
-- **Engine pinned at main `1a5d06a9`.** Window registry entries take `centre_halves` (LAY-041, Q-2205).
+- **The Recipe tab names the options the recipe carries** (CONV-057, Q-2219). With "Maps from" turned off, the tab no
+  longer lists the loaded recipe's `server-maps`, as the saved recipe does not carry it.
+- **The studio keeps its frame budget after a scan or a recipe load** (T-CONV-11). The index tab's rows for a new
+  catalogue are made off the window's thread with the catalogue, and the catalogue, scans and studio state they
+  replace are dropped off it too.
+- **The studio takes the maps from another server source** (CONV-055, CONV-057). When the chosen server source lacks
+  maps that another scanned server source of its version has, the choices tab shows "Maps from" that source. It is on
+  by default, and can be changed or turned off. The recipe keeps that source and names it by `server-maps`, so a
+  recipe from a `.bak` plus an export builds a hostable release with no hand edit. Loading a recipe keeps every source
+  it lists, and the choice.
+- **`cs-convert triage`** (CONV-084). It reads support ZIPs as data only, within bounds: an absolute or `..` path, a
+  link or an entry over 64 MB is refused by name, and a ZIP over 100,000 entries or 2 GB is refused whole. Nested
+  archives are listed and never opened. Each unknown, damaged or failed file becomes a key (kind, format signature and
+  the reader's reason). Keys the fingerprints know, or that `seen.json` lists, are counted; each new key gets an issue
+  draft with at most 64 bytes of any file. `--open` alone posts the drafts to the tracker that `CS_TRIAGE_URL` names
+  (plain HTTP), skipping titles already there. `triage fixture` writes a synthetic file that keeps an entry's
+  signature and layout, with every row, string and payload byte generated.
+- **A checksum list beside a server source is unused** (SVD-105). `SHA256SUMS`, `MD5SUMS` and `*.sha256`, `*.md5` or
+  `*.sfv` files are listed as "a checksum list, not part of the export" and never opened, so a backup's folder as
+  shipped imports with nothing unknown.
+- **A later client's refused tables are named as they are** (CONV-065). A table read under the client's own tail (the
+  Steam client's `_st`) is reported by that file, so the inventory marks it `unknown`.
+- **Every later client keeps the profile's classes** (CONV-065). The classes are written for any client detected as a
+  later version, not only those whose later layouts read, so 1.705's forms keep the classes they name.
+- **A later client keeps the profile's classes** (CONV-070, MAP-232). When its skill table does not read, the
+  catalog's classes are still written, as its forms name them.
+- **A later client's import reports what it cannot pack** (CONV-065). A table in another layout than its reader's is
+  `unknown`, not damaged, and a pack refusal is named "later client, not yet packable (Steam-era milestone)" in the
+  report, after which the support ZIP is offered and `import` exits 3.
+- **The report shows a client's claimed build** (CONV-052). Beside the detected version stands the build the client
+  says it is, when that is another, with a note that its data reads as the detected version's.
+- **The `.blend`'s joint shapes draw at their size** (CONV-068, Q-2204). Each pose bone's custom shape takes scale 1
+  and no offset or turn, instead of the transform Blender's glTF importer leaves (a scale near bone length ÷ 10).
+- **A 1.298 look exports** (CONV-066, CONV-068, MAP-129). The Character tab's scoped run, which writes the front end
+  and so the cursor map, takes the stand-in texture cursors as entries, since a preview's scope replaces the roots.
+- **A bare client's import packs its stand-in cursors** (MAP-129, CONV-012). When the texture cursors stand in for an
+  unreadable cursor program, they are texture roots, so a conversion without `--all` converts the textures the
+  cursor map names. `import` on a client alone (1.097 to 1.506) packed nothing before.
+- **Engine pinned at main `a9e9267a`.** The event rule view's clan carries `ranking`, and events take the
+  `clan_tier` action (CSS-078, NQS-022, Q-2213, Q-2215).
+- **The clan verbs** (MAP-552, KOP-202, Q-2213). `CHECK_KNIGHT` is the rule `ko_clan_knight` (a clan of tier 2),
+  `CHECK_CLAN_RANKING lo hi` the rule `ko_clan_ranking`, and `PROMOTE_KNIGHT` the `clan_tier` action (tier 2,
+  leaving the alliance and clearing the cloak). The `clan_tier` script keeps a clan already of tier 2 or above at
+  training, so a promotion isn't undone at the next recompute.
+- **Engine pinned at main `d9f86820`.** Window registry entries take `centre_halves` (LAY-041, Q-2205).
 - **The reset bill and the trade's count box centre by halves** (LAY-041, MAP rows 43 and 31, Q-2205), as the stock
   client places them: `centre_halves = true` on `reset_bill` and `count_dialog`.
 - **Engine pinned at main `4563c92e`.** The character export keeps an `alpha`-blended part BLEND when its diffuse

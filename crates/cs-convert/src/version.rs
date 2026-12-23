@@ -1732,10 +1732,14 @@ impl VersionReport {
     /// CONV-065 (Q-2163): whether the client was detected as a later version without rules of its own (2145, the
     /// Steam client), which converts as ko1534.
     pub(crate) fn later_without_rules(&self) -> bool {
-        Version::from_id(&self.client_detected).is_some_and(|version| {
-            version != Version::Unknown && ClientVersion::from_studio(version).is_none()
-        })
+        later_without_rules(&self.client_detected)
     }
+}
+
+/// CONV-065 (Q-2163): whether the version `id` is a later version without rules of its own.
+pub(crate) fn later_without_rules(id: &str) -> bool {
+    Version::from_id(id)
+        .is_some_and(|version| version != Version::Unknown && ClientVersion::from_studio(version).is_none())
 }
 
 /// CONV-075: the version the `front_end` and the `hud` layer each took.
@@ -1978,6 +1982,88 @@ mod tests {
                 assert!(texture.get("unknown").is_none());
                 assert_eq!(texture["failed"], 1);
             }
+        }
+    }
+
+    /// CONV-065 (Q-2216): a client detected as a later version whose later layouts do not read (1.705) still gets
+    /// the profile's catalog of classes, which its forms name; a 1534 client without a skill table does not.
+    #[test]
+    fn conv_065_q_2216_a_later_version_keeps_the_classes() {
+        for (version, written) in [(Version::Ko1705, true), (Version::Ko1534, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let (client, out) = (temp.path().join("client"), temp.path().join("out"));
+            fingerprinted(&client, version);
+            let args = ["cs-convert", "convert", "--client"]
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .chain([
+                    client.into_os_string(),
+                    "--out".into(),
+                    out.clone().into_os_string(),
+                ])
+                .chain(["--jobs", "1"].map(Into::into));
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            crate::cli::run(&crate::test_support::registry(), args, &mut stdout, &mut stderr);
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+            if written {
+                assert_eq!(report["versions"]["client_detected"], version.to_string());
+                assert!(
+                    report["versions"].get("later").is_none(),
+                    "{}",
+                    report["versions"]
+                );
+            }
+            let classes = out.join(crate::writer::PACKAGE_NAME).join("tables/classes.toml");
+            assert_eq!(classes.is_file(), written, "{version}");
+        }
+    }
+
+    /// CONV-065 (Q-2163, Q-2216): in a whole run of a later client, a table in another layout than its reader's is
+    /// unknown (not yet supported), not damaged, named by the client's own file; in a 1534 client the same table fails
+    /// at the read stage.
+    #[test]
+    fn conv_065_q_2216_a_later_clients_wrong_layout_table_is_unknown() {
+        // The Steam client's tables carry its own tail; its refusal names the file as it is (Q-2217).
+        for (version, table) in [
+            (Version::Ko2145, "data/item_ext_9_us.tbl"),
+            (Version::UskoSteam, "data/item_ext_9_st.tbl"),
+            (Version::Ko1534, "data/item_ext_9_us.tbl"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let (client, out) = (temp.path().join("client"), temp.path().join("out"));
+            fingerprinted(&client, version);
+            let wrong_layout = sparse_tbl(&[Column::U32, Column::U32], &[&[(1, 1)]]);
+            std::fs::write(client.join(table), wrong_layout).unwrap();
+            let args = ["cs-convert", "convert", "--client"]
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .chain([
+                    client.into_os_string(),
+                    "--out".into(),
+                    out.clone().into_os_string(),
+                ])
+                .chain(["--jobs", "1"].map(Into::into));
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            crate::cli::run(&crate::test_support::registry(), args, &mut stdout, &mut stderr);
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+            let listed = |list: &str| {
+                report[list].as_array().map_or(0, |entries| {
+                    entries.iter().filter(|entry| entry["file"] == table).count()
+                })
+            };
+            let expected = if version == Version::Ko1534 {
+                (0, 1)
+            } else {
+                (1, 0)
+            };
+            assert_eq!(
+                (listed("unknown_files"), listed("errors")),
+                expected,
+                "{version}: {}",
+                report["errors"]
+            );
         }
     }
 

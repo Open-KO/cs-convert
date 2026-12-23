@@ -40,6 +40,36 @@ impl IndexRows {
     }
 }
 
+/// T-CONV-11: a catalogue made ready for the index tab off the window's thread: the kinds it holds, and its rows for
+/// the filter and sort the tab had when it was asked for.
+pub(crate) struct Prepared {
+    pub(crate) index: Index,
+    kinds: Vec<EntryKind>,
+    filter: Filter,
+    sort: Option<(usize, SortOrder)>,
+    rows: IndexRows,
+}
+
+impl Prepared {
+    /// Prepares `index` for `query`, the tab's filter and sort ([`IndexTab::query`]).
+    pub(crate) fn new(index: Index, (filter, sort): (Filter, Option<(usize, SortOrder)>)) -> Self {
+        let mut kinds: Vec<EntryKind> = index.entries().iter().map(|entry| entry.kind).collect();
+        kinds.sort();
+        kinds.dedup();
+        let mut rows = IndexRows::build(&index, &filter);
+        if let Some((column, order)) = sort {
+            rows.sort(column, order);
+        }
+        Self {
+            index,
+            kinds,
+            filter,
+            sort,
+            rows,
+        }
+    }
+}
+
 impl RowSource for IndexRows {
     fn row_count(&self) -> usize {
         self.cells.len()
@@ -144,7 +174,7 @@ pub(crate) struct IndexTab {
     pub(crate) table: Grid,
     pub(crate) rows: IndexRows,
     /// Entries shown, of the catalogue's.
-    shown: (usize, usize),
+    pub(crate) shown: (usize, usize),
 }
 
 impl IndexTab {
@@ -186,11 +216,33 @@ impl IndexTab {
         }
     }
 
-    /// Takes a new catalogue: the filters offer what it holds.
-    pub(crate) fn refresh(&mut self, index: &Index, studio: &Studio) {
-        let mut kinds: Vec<EntryKind> = index.entries().iter().map(|entry| entry.kind).collect();
-        kinds.sort();
-        kinds.dedup();
+    /// The filter and sort a catalogue is prepared for off the window's thread.
+    pub(crate) fn query(&self) -> (Filter, Option<(usize, SortOrder)>) {
+        (self.filter(), self.table.sort)
+    }
+
+    /// T-CONV-11: takes a prepared catalogue's kinds and rows, made off the window's thread. The rows are rebuilt here
+    /// only when the filter or sort changed while they were made. Returns the catalogue.
+    pub(crate) fn take(&mut self, prepared: Prepared, studio: &Studio) -> Index {
+        let Prepared {
+            index,
+            kinds,
+            filter,
+            sort,
+            rows,
+        } = prepared;
+        self.set_choices(kinds, studio);
+        if self.filter() == filter && self.table.sort == sort {
+            self.rows = rows;
+            self.table.selected = None;
+            self.shown = (self.rows.row_count(), index.entries().len());
+        } else {
+            self.apply(&index);
+        }
+        index
+    }
+
+    fn set_choices(&mut self, kinds: Vec<EntryKind>, studio: &Studio) {
         self.kind.set_values(
             kinds
                 .into_iter()
@@ -204,7 +256,6 @@ impl IndexTab {
                 .map(|source| (source.id.clone(), source.id.clone()))
                 .collect(),
         );
-        self.apply(index);
     }
 
     /// The filter the controls give.

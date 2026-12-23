@@ -730,6 +730,14 @@ impl ClientIndex {
         self.files.get(self.tailed(&relative_key(relative)?).as_ref())
     }
 
+    /// The client's own key of the file `reference` names (a tailed table's stock name read with the client's tail, as
+    /// `data/item_org_st.tbl` for `data/item_org_us.tbl`), so reports and the inventory name the file as it is; the
+    /// reference as given when no file matches.
+    pub(crate) fn key_of(&self, reference: &str) -> String {
+        self.lookup(reference)
+            .map_or_else(|| reference.to_owned(), |file| file.key().to_owned())
+    }
+
     /// Open the configuration file allowed by MAP-201.
     pub(crate) fn open_server_version(&self) -> io::Result<File> {
         self.open_named_file("server.ini")

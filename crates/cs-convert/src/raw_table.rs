@@ -16,11 +16,7 @@ use ko_formats::{
 use serde::Serialize;
 
 use crate::{
-    asset::ValidatedAsset,
-    index::ClientIndex,
-    plugin::FormatResult,
-    report::{ErrorStage, FileError, Report},
-    writer::Package,
+    asset::ValidatedAsset, index::ClientIndex, plugin::FormatResult, report::Report, writer::Package,
 };
 
 mod columns;
@@ -189,13 +185,11 @@ impl Sources {
                         sources.tables.entry(spec.name).or_default().push((ext, table));
                     }
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    // CONV-065 (Q-2163, Q-2216): in a later client, a table in another layout is unknown.
                     Err(error) => {
-                        report.errors.insert(FileError {
-                            file,
-                            stage: ErrorStage::Read,
-                            reason: error.to_string(),
-                        });
-                        if report.options.strict {
+                        if report.refuse(None, &index.key_of(&file), error.to_string())
+                            && report.options.strict
+                        {
                             report.stopped_early = true;
                             return sources;
                         }

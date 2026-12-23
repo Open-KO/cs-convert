@@ -165,6 +165,8 @@ pub enum Action {
     Choose(Layer, String),
     ClearChoice(Layer),
     ChooseClient(String),
+    /// CONV-055 (Q-2219): where the chosen server's missing maps come from.
+    MapsFrom(crate::studio::MapsFrom),
     /// Preview the index entry at this position of the catalogue.
     PreviewEntry(usize),
     PreviewFeature(String),
@@ -217,6 +219,12 @@ struct Adding {
 enum RecipeIo {
     Saved(PathBuf, Result<(), StudioError>),
     Loaded(PathBuf, Result<Recipe, StudioError>),
+}
+
+/// T-CONV-11: drops `value` on another thread, so a large catalogue or set of scans that is replaced does not take
+/// the frame's time.
+pub(crate) fn drop_elsewhere<T: Send + 'static>(value: T) {
+    std::thread::spawn(move || drop(value));
 }
 
 /// The times of the frames drawn so far: each frame's own work on the window's thread.
@@ -332,7 +340,8 @@ pub struct StudioWindow {
     adding: Vec<Adding>,
     recipe_io: Option<JoinHandle<RecipeIo>>,
     /// A catalogue rebuilt off the window's thread.
-    indexing: Option<JoinHandle<Index>>,
+    /// T-CONV-11: the catalogue and its index rows, made off the window's thread.
+    indexing: Option<JoinHandle<index::Prepared>>,
     pub(crate) frame_times: FrameTimes,
     column_widths: ColumnWidths,
 }
@@ -600,6 +609,10 @@ impl StudioWindow {
                 Ok(()) => self.choices_changed(),
                 Err(error) => self.error(error.to_string()),
             },
+            Action::MapsFrom(choice) => {
+                self.studio.set_maps_from(choice);
+                self.choices_changed();
+            }
             Action::PreviewEntry(position) => {
                 let Some(entry) = self.catalogue.entries().get(position) else {
                     return;
@@ -788,16 +801,18 @@ impl StudioWindow {
     fn refresh(&mut self) {
         // The scans are shared, not copied.
         let scans: Vec<Arc<SourceScan>> = self.studio.scans().to_vec();
+        let query = self.index.query();
         self.indexing = Some(std::thread::spawn(move || {
-            Index::build(scans.iter().map(AsRef::as_ref))
+            index::Prepared::new(Index::build(scans.iter().map(AsRef::as_ref)), query)
         }));
         self.choices_changed();
     }
 
-    /// Shows a catalogue: the index tab and the report.
-    fn show_catalogue(&mut self, catalogue: Index) {
-        self.catalogue = catalogue;
-        self.index.refresh(&self.catalogue, &self.studio);
+    /// Shows a prepared catalogue: the index tab and the report. T-CONV-11: the rows were made off the window's thread,
+    /// and the catalogue it replaces is dropped off it too.
+    fn show_catalogue(&mut self, prepared: index::Prepared) {
+        let catalogue = self.index.take(prepared, &self.studio);
+        drop_elsewhere(std::mem::replace(&mut self.catalogue, catalogue));
         self.report
             .refresh(&self.studio, &self.catalogue, self.last_build.as_ref());
     }
@@ -1064,16 +1079,22 @@ impl StudioWindow {
                     };
                     self.scan_states.insert(source.id.clone(), state);
                 }
+                let entries = catalogue
+                    .as_ref()
+                    .map_or(self.catalogue.entries().len(), |catalogue| {
+                        catalogue.entries().len()
+                    });
                 match catalogue {
-                    // The scan's thread built the catalogue; one still building from older scans is dropped.
+                    // The scan's thread built the catalogue; one still building from older scans is dropped. Its
+                    // rows are made off the window's thread (T-CONV-11).
                     Some(catalogue) => {
-                        self.indexing = None;
+                        let query = self.index.query();
+                        self.indexing =
+                            Some(std::thread::spawn(move || index::Prepared::new(catalogue, query)));
                         self.choices_changed();
-                        self.show_catalogue(catalogue);
                     }
                     None => self.refresh(),
                 }
-                let entries = self.catalogue.entries().len();
                 self.info(format!(
                     "Scan finished: {}.",
                     crate::studio::counted(entries, "index entry", "index entries")
@@ -1291,9 +1312,14 @@ impl StudioWindow {
                         1 => self.index.show(ui, body, &self.catalogue, &mut actions),
                         2 => self.features.show(ui, body, &self.studio, &mut actions),
                         3 => self.choices.show(ui, body, &self.studio, &mut actions),
-                        4 => self
-                            .recipe
-                            .show(ui, body, self.build.is_some(), picking, &mut actions),
+                        4 => self.recipe.show(
+                            ui,
+                            body,
+                            &self.studio,
+                            self.build.is_some(),
+                            picking,
+                            &mut actions,
+                        ),
                         CHARACTER_TAB => {
                             self.character.show(ui, body, &self.studio, picking, &mut actions);
                         }

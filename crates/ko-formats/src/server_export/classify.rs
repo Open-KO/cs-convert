@@ -48,6 +48,19 @@ pub(super) fn source_folder(source: &Path) -> (PathBuf, Option<PathBuf>) {
     }
 }
 
+/// SVD-105 (Q-2217): whether `path` names a checksum list (`SHA256SUMS`, `MD5SUMS`, `*.sha256`, `*.md5`, `*.sfv`),
+/// which is not part of the export: listed unused and never opened.
+pub fn is_checksum_list(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_uppercase();
+    matches!(name.as_str(), "SHA256SUMS" | "MD5SUMS")
+        || [".SHA256", ".MD5", ".SFV"]
+            .iter()
+            .any(|extension| name.ends_with(extension))
+}
+
 /// The SVD-104 tables: accepted, never read from CSV.
 pub(super) fn is_accepted(name: &str) -> bool {
     ACCEPTED.iter().any(|table| table.eq_ignore_ascii_case(name))
@@ -137,7 +150,7 @@ pub(super) fn classify(root: &Path, named: Option<&Path>, event_trigger: bool) -
             } else {
                 unknown.push(path);
             }
-        } else {
+        } else if !is_checksum_list(&path) {
             unknown.push(path);
         }
     }
