@@ -101,6 +101,9 @@ fn talk(id: i64, strings: &mut BTreeMap<String, String>, warn: &mut impl FnMut(S
 type Rows = BTreeMap<u32, Vec<Cell>>;
 
 struct Sources {
+    /// MAP-545 (Q-2200, Q-2201): the `giver` record fields the engine declares (`list_order`, `text`); until
+    /// `list_order` is, a quest's state-4 rows naming one template merge into one giver entry.
+    giver_fields: GiverFields,
     random_rewards: RandomRewards,
     exchanges: Rows,
     kills: Rows,
@@ -121,6 +124,7 @@ pub(super) fn write(
 ) -> FormatResult<Vec<cs_formats::events::Event>> {
     let helper = read(index, "Quest_Helper")?;
     let sources = Sources {
+        giver_fields: GiverFields::declared(&cs_profile::engine::engine_tables()?),
         random_rewards: data.quest_random_rewards,
         exchanges: read(index, "Item_Exchange")?,
         kills: read(index, "Quest_Monster_Exchange")?,
@@ -649,32 +653,28 @@ impl Sources {
                 .and_then(|id| id.checked_add(100_000))
                 .filter(|id| templates.contains(id))
         };
-        // MAP-545 (Q-1142): one giver per state-4 row in key order, filtered by that row's class group and nation;
-        // rows naming the same template merge with the union of their filters.
-        let mut givers: Vec<(u32, Vec<i64>, Vec<i64>)> = Vec::new();
+        // MAP-545 (Q-1142, Q-2200): one giver per state-4 row in key order, filtered by that row's class group and
+        // nation, with that row's key as its `list_order`.
+        let mut entries: Vec<Giver> = Vec::new();
         for row in rows.iter().filter(|row| number(row, 11) == 4) {
             let Some(template) = npc(row) else {
                 continue;
             };
-            let (row_classes, row_nations) = (classes(number(row, 5)), nations(number(row, 6)));
-            if let Some(giver) = givers.iter_mut().find(|giver| giver.0 == template) {
-                giver.1 = union(&giver.1, &row_classes);
-                giver.2 = union(&giver.2, &row_nations);
+            // MAP-545 (Q-2201): the row's talk (column 15), null for 0; only written when `text` is declared.
+            let text = if self.giver_fields.text {
+                talk(number(row, 15), strings, warn)
             } else {
-                givers.push((template, row_classes, row_nations));
-            }
+                None
+            };
+            entries.push(Giver {
+                template,
+                key: number(row, 1),
+                classes: classes(number(row, 5)),
+                nations: nations(number(row, 6)),
+                text,
+            });
         }
-        let givers: Vec<Value> = givers
-            .into_iter()
-            .take(8)
-            .map(|(template, classes, nations)| {
-                Value::Table(fields([
-                    ("template", template.into()),
-                    ("classes", classes.into()),
-                    ("nations", nations.into()),
-                ]))
-            })
-            .collect();
+        let givers = givers(entries, self.giver_fields);
         let mut quest = fields([
             ("id", id.into()),
             ("list", list.into()),
@@ -1003,6 +1003,115 @@ impl Sources {
     }
 }
 
+/// MAP-545: one `giver` entry of a quest, from one state-4 helper row: its template, its row's key and its filters.
+#[derive(Debug, Clone)]
+struct Giver {
+    template: u32,
+    key: i64,
+    classes: Vec<i64>,
+    nations: Vec<i64>,
+    /// MAP-545 (Q-2201): the row's talk, `ko.quest_talk.<n>`; none for 0.
+    text: Option<Value>,
+}
+
+/// MAP-545 (Q-2200, Q-2201): which `giver` record fields the engine declares.
+#[derive(Debug, Clone, Copy, Default)]
+struct GiverFields {
+    list_order: bool,
+    text: bool,
+}
+
+impl GiverFields {
+    fn declared(engine: &cs_profile::EngineTables) -> Self {
+        Self {
+            list_order: giver_field_declared(engine, "list_order"),
+            text: giver_field_declared(engine, "text"),
+        }
+    }
+}
+
+/// The engine `quests` table's `giver` record holds at most this many entries (NQS-005).
+const MAX_GIVERS: usize = 8;
+
+/// MAP-545 (Q-1142, Q-2200, Q-2201): a quest's `giver` entries from its state-4 rows (`entries`, in key order).
+///
+/// With `list_order` declared, each row stays its own entry with its key as `list_order`, the stock client's list
+/// order. A quest that would pass eight merges its same-template entries, a template at a time in order, into the first
+/// of them (the union of their filters, the lowest key, the first's `text`), until it fits. Without it, every
+/// template's rows merge into one entry, as before. Entries past eight are left out either way. With `text` declared,
+/// each entry carries its row's talk.
+fn givers(entries: Vec<Giver>, declared: GiverFields) -> Vec<Value> {
+    let per_row = declared.list_order;
+    fn merge_template(entries: &mut Vec<Giver>, template: u32) {
+        let mut merged: Option<usize> = None;
+        let mut index = 0;
+        while index < entries.len() {
+            if entries[index].template != template {
+                index += 1;
+                continue;
+            }
+            match merged {
+                None => {
+                    merged = Some(index);
+                    index += 1;
+                }
+                Some(first) => {
+                    let entry = entries.remove(index);
+                    let into = &mut entries[first];
+                    into.classes = union(&into.classes, &entry.classes);
+                    into.nations = union(&into.nations, &entry.nations);
+                    into.key = into.key.min(entry.key);
+                }
+            }
+        }
+    }
+    let mut entries = entries;
+    let mut templates: Vec<u32> = Vec::new();
+    for entry in &entries {
+        if !templates.contains(&entry.template) {
+            templates.push(entry.template);
+        }
+    }
+    for template in templates {
+        if per_row && entries.len() <= MAX_GIVERS {
+            break;
+        }
+        merge_template(&mut entries, template);
+    }
+    entries
+        .into_iter()
+        .take(MAX_GIVERS)
+        .map(|entry| {
+            let mut giver = fields([
+                ("template", entry.template.into()),
+                ("classes", entry.classes.into()),
+                ("nations", entry.nations.into()),
+            ]);
+            if per_row {
+                giver.insert("list_order".into(), entry.key.into());
+            }
+            if declared.text
+                && let Some(text) = entry.text
+            {
+                giver.insert("text".into(), text);
+            }
+            Value::Table(giver)
+        })
+        .collect()
+}
+
+/// MAP-545 (Q-2200, Q-2201): whether the engine's `quests` table's `giver` record declares `field` (NQS-005).
+fn giver_field_declared(engine: &cs_profile::EngineTables, field: &str) -> bool {
+    use cs_formats::table::{ColumnType, ScalarType};
+    engine
+        .get("quests")
+        .and_then(|schema| schema.column("giver"))
+        .is_some_and(|column| {
+            matches!(&column.ty, ColumnType::List { item: ScalarType::Record(fields), .. }
+                if fields.iter().any(|declared| declared.name == field))
+        })
+}
+
 /// MAP-551 (Q-1938): the `npc_combat` column of the portrait beside an NPC's quest list.
 pub(crate) const QUEST_PORTRAIT: &str = "quest_portrait";
 
@@ -1098,11 +1207,10 @@ pub(super) fn bind_npcs(
         let Some(&kind) = types.get(&id) else { continue };
         let entry = (kind == 37 && councillors.contains(&id))
             .then_some(1100)
-            .or_else(|| match &zones.talk_triggers {
-                // MAP-560 (Q-2192): a source with `EVENT_TRIGGER` starts talk from that table instead.
-                Some(triggers) => u32::try_from(id).ok().and_then(|id| triggers.get(&id).copied()),
-                None => entry_event(kind)
-                    .filter(|entry| npc_events.get(&id).is_some_and(|ids| ids.contains(entry))),
+            .or_else(|| {
+                talk_entry(zones.talk_triggers.as_ref(), kind, id, |entry| {
+                    npc_events.get(&id).is_some_and(|ids| ids.contains(&entry))
+                })
             });
         let guide = match id - 100_000 {
             16085 => Some(4131),
@@ -1166,6 +1274,23 @@ fn talk_mode(id: i64, kind: i32, entry: Option<u32>, quest_talk: bool, familiars
         (15 | 36 | 41 | 78, _) => "none",
         _ if quest_talk => "quests",
         _ => "none",
+    }
+}
+
+/// MAP-560 (Q-2192, Q-2197): template `id`'s entry event. With `EVENT_TRIGGER`, an NPC type its rows name starts talk
+/// from that table (none: talk runs nothing); every other type keeps its type's entry event, when its zones' events
+/// hold it (`held`).
+fn talk_entry(
+    triggers: Option<&super::zones::TalkTriggers>,
+    kind: i32,
+    id: i64,
+    held: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    match triggers {
+        Some(triggers) if triggers.types.contains(&kind) => u32::try_from(id)
+            .ok()
+            .and_then(|id| triggers.entries.get(&id).copied()),
+        _ => entry_event(kind).filter(|&entry| held(entry)),
     }
 }
 
@@ -1340,6 +1465,7 @@ mod tests {
 
     fn sources() -> Sources {
         Sources {
+            giver_fields: GiverFields::default(),
             random_rewards: RandomRewards::Pick,
             exchanges: Rows::new(),
             kills: Rows::new(),
@@ -1549,6 +1675,91 @@ mod tests {
     /// none (the column's default 0). Not declared (the pinned engine), no row gets the column and the report lists
     /// `npc_combat.quest_portrait` as waiting, while the rest of the binding is unchanged; without any portrait to
     /// hold, nothing waits.
+    /// MAP-560 (Q-2197): with `EVENT_TRIGGER`, only the NPC types its rows name start talk from it (a template of
+    /// such a type with no row runs nothing); every other type keeps its type's entry event, as with no table.
+    #[test]
+    fn map_560_q_2197_the_trigger_table_starts_only_the_types_it_names() {
+        let triggers = super::super::zones::TalkTriggers {
+            types: BTreeSet::from([28]),
+            entries: BTreeMap::from([(107_001, 40_001)]),
+        };
+        let held = |_| true;
+        assert_eq!(talk_entry(Some(&triggers), 28, 107_001, held), Some(40_001));
+        assert_eq!(talk_entry(Some(&triggers), 28, 107_002, held), None);
+        assert_eq!(talk_entry(Some(&triggers), 141, 107_003, held), Some(1100));
+        assert_eq!(talk_entry(None, 141, 107_003, held), Some(1100));
+        assert_eq!(talk_entry(Some(&triggers), 141, 107_003, |_| false), None);
+    }
+
+    /// MAP-545 (Q-2200): with `list_order` declared, each state-4 row is its own giver entry with its key; a quest
+    /// past eight entries merges same-template entries, a template at a time, into the first (the union of filters,
+    /// the lowest key). Without it, a template's rows merge as before.
+    #[test]
+    fn map_545_q_2200_giver_entries_keep_their_row_keys() {
+        let entry = |template: u32, key: i64, classes: Vec<i64>, nations: Vec<i64>| Giver {
+            template,
+            key,
+            classes,
+            nations,
+            text: (key % 2 == 0).then(|| Value::from(format!("ko.quest_talk.{key}"))),
+        };
+        let both = GiverFields {
+            list_order: true,
+            text: true,
+        };
+        let none = GiverFields::default();
+        let rows = vec![
+            entry(114_301, 10_248, vec![101, 201], vec![]),
+            entry(114_301, 10_265, vec![102, 202], vec![]),
+            entry(114_302, 10_266, vec![], vec![1]),
+        ];
+        let field = |giver: &Value, key: &str| giver.get(key).cloned();
+        let per_row = givers(rows.clone(), both);
+        assert_eq!(per_row.len(), 3);
+        assert_eq!(
+            per_row
+                .iter()
+                .map(|giver| field(giver, "list_order"))
+                .collect::<Vec<_>>(),
+            [Some(10_248.into()), Some(10_265.into()), Some(10_266.into())]
+        );
+        let merged = givers(rows, none);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            field(&merged[0], "classes"),
+            Some(vec![101, 102, 201, 202].into())
+        );
+        assert_eq!(field(&merged[0], "list_order"), None);
+        // MAP-545 (Q-2201): each entry's row talk; none where the row's talk is 0.
+        assert_eq!(
+            per_row
+                .iter()
+                .map(|giver| field(giver, "text"))
+                .collect::<Vec<_>>(),
+            [
+                Some("ko.quest_talk.10248".into()),
+                None,
+                Some("ko.quest_talk.10266".into())
+            ]
+        );
+        assert_eq!(field(&merged[0], "text"), None);
+        // Ten entries, eight of one template: that template merges, the other two stay apart.
+        let mut many: Vec<Giver> = (0..8)
+            .map(|n| entry(114_301, 100 + n, vec![101 + n], vec![]))
+            .collect();
+        many.push(entry(114_302, 50, vec![], vec![1]));
+        many.push(entry(114_303, 60, vec![], vec![2]));
+        let fitted = givers(many, both);
+        assert_eq!(fitted.len(), 3);
+        assert_eq!(field(&fitted[0], "list_order"), Some(100.into()));
+        assert_eq!(field(&fitted[0], "text"), Some("ko.quest_talk.100".into()));
+        assert_eq!(
+            field(&fitted[0], "classes"),
+            Some(vec![101, 102, 103, 104, 105, 106, 107, 108].into())
+        );
+        assert_eq!(field(&fitted[1], "list_order"), Some(50.into()));
+    }
+
     #[test]
     fn map_551_quest_list_portraits_q_1938() {
         let client = crate::test_support::Client::new();

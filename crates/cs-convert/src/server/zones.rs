@@ -197,9 +197,9 @@ pub struct ZonesOutput {
     pub double_point_tiles: Vec<[u32; 3]>,
     /// MAP-553 (Q-1610): templates spawned as object NPCs, whose `look` MAP-251 leaves null.
     pub object_npc_templates: BTreeSet<u32>,
-    /// MAP-560 (Q-2192): with `EVENT_TRIGGER` read, each NPC template's entry event, the first its placements'
-    /// trigger rows give in spawn order; `None` when the table was not read.
-    pub talk_triggers: Option<BTreeMap<u32, u32>>,
+    /// MAP-560 (Q-2192, Q-2197): with `EVENT_TRIGGER` read, the NPC types its rows name and each NPC template's entry
+    /// event, the first its placements' trigger rows give in spawn order; `None` when the table was not read.
+    pub talk_triggers: Option<TalkTriggers>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -629,6 +629,8 @@ pub(crate) fn convert(
 
     let mut verbs_by_script = BTreeMap::new();
     let mut unplaced_sets = Vec::new();
+    // MAP-552 (Q-2193): whether a converted set runs the promotion chain.
+    let mut promotion = false;
     // SVD-116 and MAP-552: rejected scripts still emit an empty set.
     for (rel_path, path, zone_no, quests) in scripts {
         let converted = match read_bounded(&path, MAX_EVT_BYTES).and_then(|bytes| {
@@ -651,6 +653,8 @@ pub(crate) fn convert(
                         });
                     });
                 verbs_by_script.insert(rel_path, verbs);
+                events::promotion_rule_texts(&converted, dialogue, &mut strings);
+                promotion |= events::runs_promotion_chain(&converted);
                 converted
             }
             Err(reason) => {
@@ -673,6 +677,14 @@ pub(crate) fn convert(
             unplaced_sets.push((zone, rel_path, id.clone(), converted));
             zone_event_sets.insert(zone, id);
         }
+    }
+
+    // MAP-552 (Q-2193): the promotion chain, in the global set, when a converted set runs it.
+    if promotion {
+        assets_by_id.insert(
+            global.into(),
+            events::asset(global, events::promotion_chain(dialogue, &mut strings))?,
+        );
     }
 
     // Parse each .smd once (SVD-116).
@@ -790,6 +802,15 @@ pub(crate) fn convert(
         .map(|(zone, _, _, converted)| (*zone, converted.iter().map(|event| event.id).collect()))
         .collect();
 
+    // MAP-552 (Q-2193): a clan teleport reaches the converted zones whose stock number is below 30; `CHANGE_LOYALTY`
+    // does nothing in stock zone 48's converted zone.
+    let places = events::Places {
+        clan_zones: (1..30)
+            .filter_map(|stock| zones.resolve_converted(stock))
+            .collect(),
+        loyalty_free_zone: zones.resolve_converted(events::LOYALTY_FREE_ZONE),
+    };
+
     // MAP-552 (Q-2074): each set's `ZONE_CHANGE` lands as MAP-144's tile events do.
     for (zone, rel_path, id, mut converted) in unplaced_sets {
         let verbs = verbs_by_script.entry(rel_path).or_default();
@@ -802,7 +823,7 @@ pub(crate) fn convert(
             ),
             None => events::Landing::Unconverted,
         };
-        for reason in events::place_zone_changes(&mut converted, land, verbs) {
+        for reason in events::place_zone_changes(&mut converted, land, &places, verbs) {
             report.warnings.push(ZoneWarning {
                 cs_zone: zones.resolve_converted(zone),
                 file: ko_formats::paths::slash(rel_path),
@@ -1329,10 +1350,21 @@ fn collect_template_by_type(export: &ServerExport) -> BTreeMap<u32, u8> {
     by_type
 }
 
+/// MAP-560 (Q-2192, Q-2197): what `EVENT_TRIGGER` gives talk. Only the NPC types its rows name start talk from it;
+/// every other type keeps its type's entry event (51r §2.2).
+#[derive(Debug)]
+pub struct TalkTriggers {
+    /// The NPC types (`bNpcType`) the table's rows name.
+    pub types: BTreeSet<i32>,
+    /// Each NPC template of those types with a held trigger event: its entry event.
+    pub entries: BTreeMap<u32, u32>,
+}
+
 /// MAP-560 (Q-2192): the entry event of each `K_NPCPOS` NPC placement from `EVENT_TRIGGER`: the row whose `bNpcType`
 /// is the placement's template's NPC type and whose `sNpcID` is its `TrapNumber`, when the placement's zone's events
 /// hold the row's `nTriggerNum`. A template takes the first such event in spawn order; each of its converted spawns
-/// whose event differs (none: 0) gets its own `talk_arg`. Returns the templates' entry events.
+/// whose event differs (none: 0) gets its own `talk_arg`. Returns the types the table names and the templates' entry
+/// events.
 fn talk_triggers(
     triggers: &Table,
     npcpos: &Table,
@@ -1340,7 +1372,7 @@ fn talk_triggers(
     zone_event_ids: &BTreeMap<u16, BTreeSet<u32>>,
     spawns_by_zone: &mut BTreeMap<u16, Vec<SpawnDoc>>,
     report: &mut ZonesReport,
-) -> BTreeMap<u32, u32> {
+) -> TalkTriggers {
     let mut rows: BTreeMap<(i32, i32), u32> = BTreeMap::new();
     for row in &triggers.rows {
         let key = (
@@ -1410,7 +1442,7 @@ fn talk_triggers(
             report.talk_trigger_spawns += 1;
         }
     }
-    entries
+    TalkTriggers { types, entries }
 }
 
 /// MAP-553, MAP-256 (Q-1610, Q-1611): each `K_NPC` `sSid` with its looks number (`sPid`).
@@ -2442,7 +2474,8 @@ mod tests {
             &mut spawns,
             &mut report,
         );
-        assert_eq!(entries, BTreeMap::from([(trigger_npc, 40001)]));
+        assert_eq!(entries.types, BTreeSet::from([28]));
+        assert_eq!(entries.entries, BTreeMap::from([(trigger_npc, 40001)]));
         let talk: Vec<_> = spawns[&210].iter().map(|spawn| spawn.talk_arg).collect();
         assert_eq!(talk, [None, Some(40002), Some(0), Some(0), None]);
         assert_eq!(report.talk_trigger_spawns, 3);

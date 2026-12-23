@@ -158,8 +158,9 @@ pub(super) fn has_item(items: Option<&CompiledTable>, number: u32) -> bool {
     items.is_some_and(|items| items.get(number).is_some())
 }
 
-/// Full numbers in MAP-413, MAP-419 and MAP-421 use the profile's base fallback (MAP-321).
-pub(super) fn resolves_item_number(items: Option<&CompiledTable>, number: u32) -> bool {
+/// Full numbers in MAP-413, MAP-419 and MAP-421 use the profile's base fallback (MAP-321); so do the item numbers of
+/// quest steps, variants included (ITM-002A, Q-2198).
+pub(crate) fn resolves_item_number(items: Option<&CompiledTable>, number: u32) -> bool {
     resolve_rows(items, None, VARIANT_DIVISOR, true, number).is_ok()
 }
 
@@ -926,6 +927,41 @@ pub(super) fn write_exchange_drops(
 #[cfg(test)]
 mod companion_tests {
     use super::*;
+
+    /// ITM-002A (Q-2198): a quest step's item number resolves by ITM-001 with the profile's divisor: a
+    /// variant of a base row with a variant set (its variant row missing: the base, `items.missing_variant` =
+    /// `base`), the base itself; not a variant of a base row without one, nor a number with no base row.
+    #[test]
+    fn itm_002a_q_2198_item_numbers_resolve_with_their_variants() {
+        use cs_formats::table::{ColumnDef, IntType, ScalarType, Schema};
+        let schema = Schema::new(vec![
+            ColumnDef::scalar("id", ScalarType::int(IntType::U32)).key(),
+            ColumnDef::scalar("variant_set", ScalarType::int(IntType::U16)).nullable(),
+        ])
+        .unwrap();
+        let row = |id: i64, set: Option<i64>| {
+            let mut row = Table::from_iter([("id".into(), id.into())]);
+            if let Some(set) = set {
+                row.insert("variant_set".into(), set.into());
+            }
+            row
+        };
+        let asset = crate::items::compile_items(
+            "items",
+            Role::Both,
+            &schema,
+            vec![row(120_510_000, Some(3)), row(379_076_000, None)],
+        )
+        .unwrap();
+        let items = CompiledTable::from_bytes(&asset.asset().bytes).unwrap();
+        let resolves = |number| resolves_item_number(Some(&items), number);
+        assert!(resolves(120_510_000));
+        assert!(resolves(120_510_167));
+        assert!(resolves(379_076_000));
+        assert!(!resolves(379_076_001));
+        assert!(!resolves(203_011_337));
+        assert!(!resolves_item_number(None, 120_510_000));
+    }
 
     #[test]
     fn q_982_familiar_recipes_share_a_failure_that_changes_nothing() {

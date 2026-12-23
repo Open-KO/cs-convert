@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **Quest giver entries carry their helper rows' talk** (MAP-545, Q-2201). Once the engine's `giver` record declares
+  `text`, each entry has its row's talk as `ko.quest_talk.<n>` (none for 0), the NPC quest list's greeting as the
+  stock server picks it; MAP-544's fixed talks stay the fallback.
+- **Quest giver entries keep their helper rows' keys** (MAP-545, Q-2200). Once the engine's `giver` record declares
+  `list_order`, each state-4 row is its own giver entry with its key as `list_order`, so an NPC's quest list follows
+  the character's own row as stock does; a quest past eight entries merges same-template entries until it fits.
+  Until then, a template's rows merge as before.
+- **Engine pinned at main `165c16ed`.** `check-content` fails a front end any nation cannot enter, older windows by
+  their own route (TST-041, Q-2194, Q-2195, Q-2196).
+- **Quest item numbers keep their variants** (ITM-002A, MAP-547, Q-2198). A quest step's needs and rewards keep an
+  item number that resolves by ITM-001, variant included; only an unknown one is left out and reported. On the 1534
+  client this restores 524 rewards and 7 quests.
+- **Engine pinned at main `fb96fb5d`.** Window registry entries take `form` (LAY-040, Q-2196).
+- **Older front-end windows say so in the registry** (LAY-040, MAP-198A, Q-2196). Each window MAP-198A registers from
+  an older client's own layouts has `form = "older"`, which TST-041's way in checks by the older route; every other
+  entry keeps the default.
+- **`EVENT_TRIGGER` starts talk only for the NPC types it names** (MAP-560, Q-2197). Every other NPC type keeps its
+  type's entry event, so a ~1298-era source whose table names one type no longer silences the rest.
+- **Engine pinned at main `006a1fd7`.** Event actions for parties, clans and national points (NQS-022, Q-2193).
+- **The ~1298-era party, clan and loyalty verbs** (MAP-552, Q-2189, Q-2193). `ZONE_CHANGE_PARTY` and
+  `ZONE_CHANGE_CLAN` teleport as `ZONE_CHANGE` does, for the party, or for the clan in the converted zones below stock
+  zone 30. `ROB_ALLITEM_PARTY` empties the first carried place holding the item, for every party member.
+  `CHANGE_LOYALTY` is the rule `ko_change_loyalty`: national points, or nothing in stock zone 48's converted zone.
+- **The older select window sets `select_or_create`, whatever the version** (MAP-198A, TST-041, Q-2195). 1.298's
+  per-nation create and select windows are back, and a front end with an older select window starts from Enter or
+  its start region. The way-in check takes the older windows' route: the select window's `select_or_create`, with a
+  `start_region` where the client has select scenes; the create window's name with a class and a race button.
+- **The ~1298-era promotion verbs** (MAP-552, Q-2193, Q-2194). `PROMOTE_USER` runs the rule `ko_promotion_gate` on
+  the promotion chain, nine generated events in the global set (one per novice class: the line's items, and money
+  for the priest, taken for the next class, its talk and its quest done). `CHECK_PROMOTION_ELIGIBLE` leaves the
+  condition list: the event runs the gate on a generated continuation holding its own actions. `GIVE_PROMOTION_QUEST`
+  is the rule `ko_give_promotion_quest`. A promotion quest the package lacks is its variable, as other quests are.
 - **Engine pinned at main `d50daa88d`.** A zone's spawn row may carry its own `talk_arg` (NQS-002, Q-2192).
 - **NPC talk starts from `EVENT_TRIGGER`** (MAP-560, Q-2192). With that table read, an NPC placement's entry event
   is the row for its template's NPC type and its `TrapNumber`, when its zone's events hold it. The template talks
@@ -24,8 +56,9 @@
   tooltip's unique grade line is 4561. Each is reported. Other absent texts are still written empty.
 - **Per-nation windows on older clients** (MAP-198, Q-2185). A v1068-era client (1.298, 1.264, 1.268, 1.097)
   loads every window from the player's nation's UI-table row, so a window whose two nation rows name different files
-  is registered per nation: the message box no longer takes one fixed row. The create and select windows keep the
-  shared layouts for now, since the older per-nation ones lack controls the front end's roles need.
+  is registered per nation: the older create and select windows replace the shared ones, and the message box no longer
+  takes one fixed row. The front end keeps those older layouts for such a client, and an older window replaces a
+  shared one only when its layouts were converted.
 - **Older cloaks draw** (MAP-067, Q-2186). A cloak mesh of the older shape (1.298's 7 × 7 grid, stored top row
   first) converts with its rows reversed into the engine's bottom-first order, two fixed rows and its whole mesh at
   every character LOD. Any other shape is still skipped with its warning.

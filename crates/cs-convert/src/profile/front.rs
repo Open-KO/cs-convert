@@ -83,6 +83,25 @@ impl Sources {
         if enabled {
             // The normal registry pass reports errors in the UI resource table.
             if let Ok(table) = read_source(index, UI_TABLE, UiTable::read) {
+                // MAP-198 (Q-2185): a client that loads every window from the player's nation's row draws an older
+                // window its two nation rows name per nation, so that column's layouts are kept too.
+                let by_nation = crate::version::loads_windows_by_nation(index.version());
+                let differs = |column| {
+                    let path = |nation| {
+                        table
+                            .rows
+                            .iter()
+                            .find(|row| row.nation == nation)
+                            .and_then(|row| row.path(column))
+                            .filter(|path| !path.is_empty())
+                            .map(str::to_ascii_lowercase)
+                    };
+                    matches!((path(1), path(2)), (Some(one), Some(two)) if one != two)
+                };
+                let per_nation: BTreeSet<usize> = [24, 25]
+                    .into_iter()
+                    .filter(|&column| by_nation && differs(column))
+                    .collect();
                 for row in &table.rows {
                     // MAP-198A (Q-2131): when the client ships no 1534 create or select layout (MAP-198's 122 and
                     // 121), its separate older ones (24 and 25) are the windows it draws, and are kept.
@@ -90,7 +109,9 @@ impl Sources {
                     let older = !ships(121) || !ships(122);
                     for path in [24, 25, 104, 111]
                         .into_iter()
-                        .filter(|column| !(older && matches!(column, 24 | 25)))
+                        .filter(|column| {
+                            !(older && matches!(column, 24 | 25)) && !per_nation.contains(column)
+                        })
                         .filter_map(|column| row.path(column))
                     {
                         if let Some(file) = index.lookup(path) {
@@ -234,6 +255,13 @@ pub(crate) fn write(
     };
     table_mut(&mut values, "loading")?.insert("version_value".into(), Value::String(version));
     version_values(&mut values, context.index.version())?;
+    // MAP-198A (Q-2195): an older select window's values, whatever the version.
+    let older_front = if context.index.version() == crate::version::ClientVersion::Ko1534 {
+        BTreeSet::new()
+    } else {
+        older_windows(package)?
+    };
+    older_values(&mut values, &older_front)?;
     if let Some(music) = optional_sound(context.index, package, report, MUSIC, AssetKind::Music)? {
         values.insert("music".into(), Value::String(music));
     }
@@ -317,10 +345,13 @@ pub(crate) fn write(
         older_roles_mapped(&mut screens, &older, package, report)?;
         screen_roles_off(&mut screens, package, report, context.index.version())?;
         older_required(&screens, &older)?;
-        way_in(&screens, &older)?;
-    } else {
-        way_in(&screens, &BTreeSet::new())?;
     }
+    let scenes_start = scenes_start(
+        assets
+            .iter()
+            .map(|asset| (asset.asset().id.as_str(), asset.asset().bytes.as_slice())),
+    );
+    way_in(&screens, &older_front, &values, scenes_start)?;
     check_controls(&screens, &splash, package, report)?;
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
 
@@ -363,8 +394,22 @@ forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
 /// schema declares, put in the front file under its group. The pinned loader refuses an undeclared key, so the others
 /// are not written: they wait, with their values (`waiting`), until an engine release declares them.
 fn version_values(values: &mut Table, version: crate::version::ClientVersion) -> FormatResult<()> {
+    set_front_values(values, crate::version::front_values(version))
+}
+
+/// MAP-198A (Q-2195): with an older select window, of any nation, the older front values (`select_or_create`),
+/// whatever the client's version.
+fn older_values(values: &mut Table, older: &BTreeSet<&'static str>) -> FormatResult<()> {
+    if older.contains("character_select") {
+        set_front_values(values, crate::version::OLDER_FRONT_VALUES)?;
+    }
+    Ok(())
+}
+
+/// Each of the front values `pairs` (key, value) the pinned schema declares, written into `values`.
+fn set_front_values(values: &mut Table, pairs: &[(&str, bool)]) -> FormatResult<()> {
     let schema = cs_profile::engine::profile_schema()?;
-    for &(key, value) in crate::version::front_values(version) {
+    for &(key, value) in pairs {
         if schema.entry(key).is_none() {
             continue;
         }
@@ -492,17 +537,22 @@ pub(crate) fn apply_look(
     };
     let mut values = read(package, FRONT_FILE)?;
     version_values(&mut values, version)?;
+    let older = older_windows(package)?;
+    older_values(&mut values, &older)?;
     package.replace(profile_asset(FRONT_FILE, &values)?)?;
     let mut splash = read(package, SPLASH_FILE)?;
     splash_groups_off(&mut splash, package, report, version)?;
     package.replace(profile_asset(SPLASH_FILE, &splash)?)?;
     let mut screens = read(package, SCREENS_FILE)?;
     screen_roles_mapped(&mut screens, report, version)?;
-    let older = older_windows(package)?;
     older_roles_mapped(&mut screens, &older, package, report)?;
     screen_roles_off(&mut screens, package, report, version)?;
     older_required(&screens, &older)?;
-    way_in(&screens, &older)?;
+    let scenes_start = scenes_start(package.ids().filter_map(|id| {
+        let asset = package.asset(id)?;
+        Some((asset.id.as_str(), asset.bytes.as_slice()))
+    }));
+    way_in(&screens, &older, &values, scenes_start)?;
     check_controls(&screens, &splash, package, report)?;
     package.replace(profile_asset(SCREENS_FILE, &screens)?)?;
     Ok(())
@@ -705,7 +755,7 @@ fn older_required(screens: &Table, older: &BTreeSet<&'static str>) -> FormatResu
 }
 
 /// TST-041 (Q-2194): the roles a player needs to select or create a character and start (GST-104A), in the 1534-style
-/// windows; an older window's are MAP-198A's (`older_required`).
+/// windows; an older window takes MAP-198A's route instead ([`way_in`]).
 pub(crate) const WAY_IN: [(&str, &str); 7] = [
     ("character_select", "start"),
     ("character_select", "create"),
@@ -738,20 +788,70 @@ pub(crate) fn no_way_in(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<NoWayIn>().is_some()
 }
 
-/// TST-041's way in (Q-2194): every role of `WAY_IN` in a window that is not older resolves to a control.
-fn way_in(screens: &Table, older: &BTreeSet<&'static str>) -> FormatResult<()> {
-    let missing: Vec<String> = WAY_IN
+/// GST-102: whether every select scene among `assets` (id, bytes) has a `start_region`.
+fn scenes_start<'a>(assets: impl Iterator<Item = (&'a str, &'a [u8])>) -> bool {
+    assets
+        .filter(|(id, _)| id.starts_with("profile/front/scenes/"))
+        .all(|(_, bytes)| {
+            toml::from_slice::<Table>(bytes).is_ok_and(|scene| scene.contains_key("start_region"))
+        })
+}
+
+/// TST-041's way in (Q-2194, Q-2195). A 1534-style window resolves every role of `WAY_IN`. An older window
+/// (MAP-198A) takes its own route: the select window `select_or_create` (`values`) and, where the client has select
+/// scenes, their `start_region` (`scenes_start`); the create window `name`, a `class_button.*` and a `race_button.*`.
+fn way_in(
+    screens: &Table,
+    older: &BTreeSet<&'static str>,
+    values: &Table,
+    scenes_start: bool,
+) -> FormatResult<()> {
+    let bound = |window: &str, role: &str| {
+        screens
+            .get(window)
+            .and_then(|controls| controls.get(role))
+            .and_then(Value::as_str)
+            .is_some_and(|path| !path.is_empty())
+    };
+    let any_bound = |window: &str, prefix: &str| {
+        screens
+            .get(window)
+            .and_then(Value::as_table)
+            .is_some_and(|controls| {
+                controls.iter().any(|(role, path)| {
+                    role.starts_with(prefix) && path.as_str().is_some_and(|path| !path.is_empty())
+                })
+            })
+    };
+    let mut missing: Vec<String> = WAY_IN
         .iter()
         .filter(|(window, _)| !older.contains(window))
-        .filter(|(window, role)| {
-            !screens
-                .get(*window)
-                .and_then(|controls| controls.get(*role))
-                .and_then(Value::as_str)
-                .is_some_and(|path| !path.is_empty())
-        })
+        .filter(|(window, role)| !bound(window, role))
         .map(|(window, role)| format!("{window}.{role}"))
         .collect();
+    if older.contains("character_select") {
+        let select_or_create = values
+            .get("select")
+            .and_then(|select| select.get("select_or_create"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        if !select_or_create {
+            missing.push("front.select.select_or_create".into());
+        }
+        if !scenes_start {
+            missing.push("the select scene's start_region".into());
+        }
+    }
+    if older.contains("character_create") {
+        if !bound("character_create", "name") {
+            missing.push("character_create.name".into());
+        }
+        for prefix in ["class_button.", "race_button."] {
+            if !any_bound("character_create", prefix) {
+                missing.push(format!("character_create.{prefix}*"));
+            }
+        }
+    }
     if missing.is_empty() {
         Ok(())
     } else {
@@ -1255,22 +1355,88 @@ mod tests {
                 ])),
             ),
         ]);
-        way_in(&screens, &BTreeSet::new()).unwrap();
+        let none = Table::new();
+        way_in(&screens, &BTreeSet::new(), &none, true).unwrap();
         screens["character_select"]
             .as_table_mut()
             .unwrap()
             .insert("start".into(), Value::from(""));
-        let error = way_in(&screens, &BTreeSet::new()).unwrap_err();
+        let error = way_in(&screens, &BTreeSet::new(), &none, true).unwrap_err();
         assert!(no_way_in(&*error));
         assert_eq!(
             error.to_string(),
             "TST-041 (Q-2194): the front end leaves no way in: character_select.start unresolved"
         );
-        way_in(&screens, &BTreeSet::from(["character_select"])).unwrap();
         screens.remove("character_create");
-        let error = way_in(&screens, &BTreeSet::from(["character_select"])).unwrap_err();
+        let error = way_in(&screens, &BTreeSet::new(), &none, true).unwrap_err();
         assert!(error.to_string().ends_with(
             "character_create.class_group, character_create.race_group, character_create.name_group unresolved"
+        ));
+    }
+
+    /// TST-041 (Q-2195): older windows (MAP-198A) meet the way in by their own route. A 1.264-shaped front end
+    /// (older select and create, `select_or_create`, no select scenes) passes; a 1.298-shaped one with older windows
+    /// but no `select_or_create` fails, as does one whose scenes lack `start_region` or whose create window lacks a
+    /// name or a class or race button.
+    #[test]
+    fn tst_041_q_2195_older_windows_take_their_own_route() {
+        let bound = |roles: &[(&str, &str)]| {
+            Value::Table(Table::from_iter(
+                roles
+                    .iter()
+                    .map(|(role, path)| ((*role).to_owned(), Value::from(*path))),
+            ))
+        };
+        let mut screens = Table::from_iter([
+            (
+                "character_select".to_owned(),
+                bound(&[("delete", "bt_delete"), ("start", ""), ("create", "")]),
+            ),
+            (
+                "character_create".to_owned(),
+                bound(&[
+                    ("name", "edit_name"),
+                    ("class_button.warrior", "btn_class_warrior"),
+                    ("race_button.0", "btn_race_0"),
+                    ("class_group", ""),
+                ]),
+            ),
+        ]);
+        let older = BTreeSet::from(["character_select", "character_create"]);
+        let mut values = Table::new();
+        values.insert("select".into(), Value::Table(Table::new()));
+        let error = way_in(&screens, &older, &values, true).unwrap_err();
+        assert!(no_way_in(&*error));
+        assert_eq!(
+            error.to_string(),
+            "TST-041 (Q-2194): the front end leaves no way in: front.select.select_or_create unresolved"
+        );
+        set_front_values(&mut values, crate::version::OLDER_FRONT_VALUES).unwrap();
+        way_in(&screens, &older, &values, true).unwrap();
+        let error = way_in(&screens, &older, &values, false).unwrap_err();
+        assert!(error.to_string().contains("the select scene's start_region"));
+        screens["character_create"]
+            .as_table_mut()
+            .unwrap()
+            .insert("race_button.0".into(), Value::from(""));
+        let error = way_in(&screens, &older, &values, true).unwrap_err();
+        assert!(error.to_string().contains("character_create.race_button.*"));
+        // MAP-198A: the values follow the older select window, whatever the version.
+        let mut values = Table::from_iter([("select".to_owned(), Value::Table(Table::new()))]);
+        older_values(&mut values, &BTreeSet::from(["character_create"])).unwrap();
+        assert_eq!(values["select"].get("select_or_create"), None);
+        older_values(&mut values, &older).unwrap();
+        assert_eq!(values["select"]["select_or_create"].as_bool(), Some(true));
+        assert!(scenes_start(std::iter::empty()));
+        assert!(scenes_start(
+            [(
+                "profile/front/scenes/ka.toml",
+                &b"start_region = [0.36, 0.44, 0.64, 0.86]"[..]
+            )]
+            .into_iter()
+        ));
+        assert!(!scenes_start(
+            [("profile/front/scenes/el.toml", &b"first_slot = 0"[..])].into_iter()
         ));
     }
 

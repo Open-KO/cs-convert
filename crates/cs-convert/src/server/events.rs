@@ -43,6 +43,17 @@ pub(crate) struct Dialogue {
     /// MAP-552 (Q-2189): the items of the compiled item table that stack (`stack_max` above 1), for the one-argument
     /// `GIVE_ITEM` and `ROB_ITEM`.
     stackable: BTreeSet<i64>,
+    /// MAP-552 (Q-2193): the `CHECK_PROMOTION_ELIGIBLE` continuations generated so far, in conversion order.
+    continuations: std::cell::Cell<u32>,
+}
+
+impl Dialogue {
+    /// MAP-552 (Q-2193): the next `CHECK_PROMOTION_ELIGIBLE` continuation's id, above the promotion chain.
+    fn next_continuation(&self) -> u32 {
+        let id = PROMOTION_CHAIN + PROMOTION_CHAIN_STEPS + 1 + self.continuations.get();
+        self.continuations.set(self.continuations.get() + 1);
+        id
+    }
 }
 
 impl Dialogue {
@@ -358,6 +369,20 @@ const EARLY_SUCCESS: [&str; 14] = [
 /// that still holds one is refused when written.
 const ZONE_CHANGE: &str = "ko_zone_change";
 
+/// The operation [`action`] writes for `CHANGE_LOYALTY` until [`place_zone_changes`] gives it stock zone 48's converted
+/// id; refused when written, as [`ZONE_CHANGE`] is.
+const CHANGE_LOYALTY: &str = "ko_change_loyalty_unplaced";
+
+/// MAP-552 (Q-2189, Q-2193): the stock zone where the stock server's `CHANGE_LOYALTY` does nothing.
+pub(super) const LOYALTY_FREE_ZONE: u16 = 48;
+
+/// MAP-552 (Q-2193): what [`place_zone_changes`] needs beyond the landing: the converted zones a clan teleport reaches
+/// (those whose stock number is below 30) and stock zone 48's converted id.
+pub(super) struct Places {
+    pub(super) clan_zones: Vec<u16>,
+    pub(super) loyalty_free_zone: Option<u16>,
+}
+
 /// Where a `ZONE_CHANGE` lands, from its stock zone and position.
 pub(super) enum Landing {
     /// The converted zone, and the ground height at the position (none: outside the zone's terrain).
@@ -368,17 +393,48 @@ pub(super) enum Landing {
 
 /// MAP-552 (MAP-144, Q-2074): each `ZONE_CHANGE z x y` becomes `teleport { zone, position = [x, ground, −y] }` with
 /// MAP-144's destination for z and the height as MAP-144's tile events take it (0 outside the terrain, warned). One
-/// whose zone was not converted is dropped, warned and counted. Returns the warnings, each with its event.
+/// whose zone was not converted is dropped, warned and counted. `ZONE_CHANGE_PARTY` and `ZONE_CHANGE_CLAN` land the
+/// same way with `for` (Q-2193); a clan one with no zone to reach is dropped, warned and counted. `CHANGE_LOYALTY` gets
+/// stock zone 48's converted id, 0 when that zone was not converted. Returns the warnings, each with its event.
 pub(super) fn place_zone_changes(
     events: &mut [Event],
     land: impl Fn(u16, f32, f32) -> Landing,
+    places: &Places,
     verbs: &mut VerbCounts,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     for event in events {
         event.actions.retain_mut(|action| {
+            if action.get("op").and_then(Value::as_str) == Some(CHANGE_LOYALTY) {
+                let amount = action.get("amount").and_then(Value::as_integer).unwrap_or_default();
+                *action = op(
+                    "rule",
+                    [
+                        ("name", CHANGE_LOYALTY_RULE.into()),
+                        (
+                            "args",
+                            vec![amount, places.loyalty_free_zone.map_or(0, i64::from)].into(),
+                        ),
+                    ],
+                );
+                return true;
+            }
             if action.get("op").and_then(Value::as_str) != Some(ZONE_CHANGE) {
                 return true;
+            }
+            let verb = action
+                .get("verb")
+                .and_then(Value::as_str)
+                .unwrap_or("ZONE_CHANGE")
+                .to_owned();
+            let members = action.get("for").and_then(Value::as_str).map(str::to_owned);
+            if members.as_deref() == Some("clan") && places.clan_zones.is_empty() {
+                warnings.push(format!(
+                    "event {}: {verb} has no converted zone below stock zone 30 for its clan; the action is dropped",
+                    event.id
+                ));
+                *verbs.dropped_actions.entry(verb).or_default() += 1;
+                return false;
             }
             let field = |name: &str| action.get(name).and_then(Value::as_integer).unwrap_or_default();
             let stock = u16::try_from(field("zone")).expect("zone checked");
@@ -410,14 +466,28 @@ pub(super) fn place_zone_changes(
                             ),
                         ],
                     );
+                    if let Some(members) = members {
+                        if members == "clan" {
+                            action.insert(
+                                "for_zones".into(),
+                                places
+                                    .clan_zones
+                                    .iter()
+                                    .map(|&zone| i64::from(zone))
+                                    .collect::<Vec<_>>()
+                                    .into(),
+                            );
+                        }
+                        action.insert("for".into(), members.into());
+                    }
                     true
                 }
                 Landing::Unconverted => {
                     warnings.push(format!(
-                        "event {}: ZONE_CHANGE to zone {stock}, which was not converted; the action is dropped",
+                        "event {}: {verb} to zone {stock}, which was not converted; the action is dropped",
                         event.id
                     ));
-                    *verbs.dropped_actions.entry("ZONE_CHANGE".into()).or_default() += 1;
+                    *verbs.dropped_actions.entry(verb).or_default() += 1;
                     false
                 }
             }
@@ -607,6 +677,39 @@ fn action(
             ZONE_CHANGE,
             [("zone", value(0)), ("x", value(1)), ("y", value(2))],
         ),
+        // MAP-552 (Q-2189, Q-2193): as `ZONE_CHANGE`, for the runner's party or clan; missing arguments are 0, as the
+        // stock server reads them.
+        "ZONE_CHANGE_PARTY" | "ZONE_CHANGE_CLAN" if (0..=i32::from(u16::MAX)).contains(&arg(0)) => op(
+            ZONE_CHANGE,
+            [
+                ("zone", value(0)),
+                ("x", value(1)),
+                ("y", value(2)),
+                ("verb", statement.verb.as_str().into()),
+                (
+                    "for",
+                    if statement.verb == "ZONE_CHANGE_PARTY" {
+                        "party"
+                    } else {
+                        "clan"
+                    }
+                    .into(),
+                ),
+            ],
+        ),
+        // MAP-552 (Q-2189, Q-2193): the first place holding the item, of every party member; the bag and the
+        // equipment are the carried areas.
+        "ROB_ALLITEM_PARTY" if arg(0) > 0 => op(
+            "take_item",
+            [
+                ("item", value(0)),
+                ("whole_place", true.into()),
+                ("areas", "carried".into()),
+                ("for", "party_all".into()),
+            ],
+        ),
+        // MAP-552 (Q-2189, Q-2193): `ko_change_loyalty`, given stock zone 48's converted id by `place_zone_changes`.
+        "CHANGE_LOYALTY" => op(CHANGE_LOYALTY, [("amount", value(0))]),
         "ROLL_DICE" if arg(0) >= 1 => op(
             "rule",
             [("name", ROLL_DICE_RULE.into()), ("args", vec![arg(0)].into())],
@@ -615,6 +718,21 @@ fn action(
             "rule",
             [
                 ("name", PROMOTE_NOVICE_RULE.into()),
+                ("args", Value::Array(vec![])),
+            ],
+        ),
+        // MAP-552 (Q-2193): the promotion chain, behind the gate as stock.
+        "PROMOTE_USER" => op(
+            "rule",
+            [
+                ("name", PROMOTION_GATE_RULE.into()),
+                ("args", vec![i64::from(PROMOTION_CHAIN)].into()),
+            ],
+        ),
+        "GIVE_PROMOTION_QUEST" => op(
+            "rule",
+            [
+                ("name", GIVE_PROMOTION_QUEST_RULE.into()),
                 ("args", Value::Array(vec![])),
             ],
         ),
@@ -722,8 +840,14 @@ pub(super) fn convert(
                 ),
             );
         }
+        // MAP-552 (Q-2193): `CHECK_PROMOTION_ELIGIBLE` leaves `when`; the gate runs the event's own actions, moved to
+        // a continuation.
+        let gated = event.conditions[..tested]
+            .iter()
+            .any(|statement| statement.verb == PROMOTION_ELIGIBLE);
         let conditions = event.conditions[..tested]
             .iter()
+            .filter(|statement| statement.verb != PROMOTION_ELIGIBLE)
             .map(|statement| {
                 // SVD-146 (Q-2065): an unreadable line never holds; it is reported below.
                 if statement.unreadable {
@@ -785,6 +909,28 @@ pub(super) fn convert(
                 }
             }
         }
+        if gated {
+            let continuation = dialogue.next_continuation();
+            events.push(Event {
+                id,
+                conditions,
+                actions: vec![op(
+                    "rule",
+                    [
+                        ("name", PROMOTION_GATE_RULE.into()),
+                        ("args", vec![i64::from(continuation)].into()),
+                    ],
+                )],
+                otherwise: None,
+            });
+            events.push(Event {
+                id: continuation,
+                conditions: Vec::new(),
+                actions,
+                otherwise: None,
+            });
+            continue;
+        }
         events.push(Event {
             id,
             conditions,
@@ -793,6 +939,223 @@ pub(super) fn convert(
         });
     }
     events
+}
+
+/// MAP-552 (Q-2193): the condition the promotion gate replaces.
+const PROMOTION_ELIGIBLE: &str = "CHECK_PROMOTION_ELIGIBLE";
+
+/// MAP-552 (Q-2193): the promotion chain's first event, P, in `events/global.csevt` (the top 1,024 ids are the
+/// converter's generated events).
+pub(super) const PROMOTION_CHAIN: u32 = 4_294_966_272;
+
+/// MAP-552 (Q-2193): the chain's events after P, one per novice class.
+const PROMOTION_CHAIN_STEPS: u32 = 8;
+
+/// MAP-552 (Q-2193): a promotion line, warrior, rogue, mage and priest: its talk prefix x (talk x001, x002, …), its
+/// quest, its two novice classes and what its master class costs (items with counts, and money).
+struct PromotionLine {
+    talk: i64,
+    quest: i64,
+    novices: [i64; 2],
+    items: &'static [(i64, i64)],
+    money: i64,
+}
+
+/// MAP-552 (Q-2193): the three items every line takes ten of.
+const PROMOTION_SHARED: [(i64, i64); 3] = [(389_074_000, 10), (389_075_000, 10), (389_076_000, 10)];
+
+const PROMOTION_LINES: [PromotionLine; 4] = [
+    PromotionLine {
+        talk: 6,
+        quest: 1,
+        novices: [105, 205],
+        items: &[
+            (320_410_011, 1),
+            (320_410_012, 1),
+            (320_410_013, 1),
+            PROMOTION_SHARED[0],
+            PROMOTION_SHARED[1],
+            PROMOTION_SHARED[2],
+        ],
+        money: 0,
+    },
+    PromotionLine {
+        talk: 7,
+        quest: 2,
+        novices: [107, 207],
+        items: &[
+            (379_040_000, 1),
+            (379_041_000, 1),
+            (379_042_000, 1),
+            (379_014_000, 10),
+            PROMOTION_SHARED[0],
+            PROMOTION_SHARED[1],
+            PROMOTION_SHARED[2],
+        ],
+        money: 0,
+    },
+    PromotionLine {
+        talk: 8,
+        quest: 3,
+        novices: [109, 209],
+        items: &[
+            (330_310_014, 1),
+            (379_043_000, 50),
+            (379_044_000, 50),
+            (379_045_000, 1),
+            (379_046_000, 1),
+            (379_014_000, 10),
+            PROMOTION_SHARED[0],
+            PROMOTION_SHARED[1],
+            PROMOTION_SHARED[2],
+        ],
+        money: 0,
+    },
+    PromotionLine {
+        talk: 9,
+        quest: 4,
+        novices: [111, 211],
+        items: &[
+            (379_047_000, 1),
+            PROMOTION_SHARED[0],
+            PROMOTION_SHARED[1],
+            PROMOTION_SHARED[2],
+        ],
+        money: 10_000_000,
+    },
+];
+
+/// The talk `x0nn` of a promotion line (`talk` x, `n` 1 – 11).
+fn line_talk(talk: i64, n: i64) -> String {
+    format!("ko.quest_talk.{}", talk * 1000 + n)
+}
+
+/// A talk with no choices' events, as MAP-552's `SAY` row converts it: `text` and its `pages`.
+fn say(text: String, pages: Vec<String>) -> Fields {
+    let choice = |(label, _): (&str, &str)| Value::Table(Fields::from_iter([("label".into(), label.into())]));
+    let mut operation = op(
+        "menu",
+        [
+            ("style", "talk".into()),
+            ("text", text.into()),
+            ("choices", vec![choice(SAY_OK), choice(SAY_UPPER)].into()),
+        ],
+    );
+    if !pages.is_empty() {
+        operation.insert(
+            "pages".into(),
+            pages.into_iter().map(Value::from).collect::<Vec<_>>().into(),
+        );
+    }
+    operation
+}
+
+/// Whether any of `events` calls the rule `name`.
+pub(super) fn calls_rule(events: &[Event], name: &str) -> bool {
+    events.iter().any(|event| {
+        event.actions.iter().any(|action| {
+            action.get("op").and_then(Value::as_str) == Some("rule")
+                && action.get("name").and_then(Value::as_str) == Some(name)
+        })
+    })
+}
+
+/// MAP-552 (Q-2193): whether `events` hold a `PROMOTE_USER`, which runs the promotion chain.
+pub(super) fn runs_promotion_chain(events: &[Event]) -> bool {
+    events.iter().any(|event| {
+        event.actions.iter().any(|action| {
+            action.get("name").and_then(Value::as_str) == Some(PROMOTION_GATE_RULE)
+                && action
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .and_then(|args| args.first())
+                    .and_then(Value::as_integer)
+                    == Some(i64::from(PROMOTION_CHAIN))
+        })
+    })
+}
+
+/// MAP-552 (Q-2193): the promotion chain, the stock server's `PROMOTE_USER`: P runs P + 1; P + k, for the k-th novice
+/// class in line order, holds when the character is that class and the bag holds the line's items (and the money),
+/// and takes them, changes the class to the next, says the talk x005 and sets the line's quest done; otherwise it
+/// runs P + k + 1, and nothing follows P + 8. The texts it says are added to `strings` as `SAY` adds them.
+pub(super) fn promotion_chain(dialogue: &Dialogue, strings: &mut BTreeMap<String, String>) -> Vec<Event> {
+    let mut events = vec![Event {
+        id: PROMOTION_CHAIN,
+        conditions: Vec::new(),
+        actions: vec![op("run", [("event", i64::from(PROMOTION_CHAIN + 1).into())])],
+        otherwise: None,
+    }];
+    let mut id = PROMOTION_CHAIN;
+    for line in &PROMOTION_LINES {
+        for novice in line.novices {
+            id += 1;
+            let mut conditions = vec![op("class", [("in", vec![novice].into())])];
+            let mut actions = Vec::new();
+            for &(item, count) in line.items {
+                conditions.push(op(
+                    "item",
+                    [
+                        ("item", item.into()),
+                        ("min", count.into()),
+                        ("areas", "bag".into()),
+                    ],
+                ));
+                actions.push(op("take_item", [("item", item.into()), ("count", count.into())]));
+            }
+            if line.money > 0 {
+                conditions.push(op("money", [("min", line.money.into())]));
+                actions.push(op("take_money", [("amount", line.money.into())]));
+            }
+            actions.push(op("class_change", [("to", (novice + 1).into())]));
+            actions.push(say(line_talk(line.talk, 5), Vec::new()));
+            actions.push(op(
+                "quest_set",
+                [
+                    ("quest", line.quest.into()),
+                    ("status", "done".into()),
+                    ("step", 1.into()),
+                ],
+            ));
+            events.push(Event {
+                id,
+                conditions,
+                actions,
+                otherwise: (id < PROMOTION_CHAIN + PROMOTION_CHAIN_STEPS).then_some(id + 1),
+            });
+        }
+    }
+    promotion_texts(dialogue, strings, &[5]);
+    events
+}
+
+/// The texts `ns` (talk x0nn of every line) and the two choice labels, added to `strings` as `SAY` adds them.
+fn promotion_texts(dialogue: &Dialogue, strings: &mut BTreeMap<String, String>, ns: &[i64]) {
+    for (label, literal) in [SAY_OK, SAY_UPPER] {
+        strings.insert(label.into(), literal.into());
+    }
+    for line in &PROMOTION_LINES {
+        for &n in ns {
+            let key = line_talk(line.talk, n);
+            if !dialogue.strings.contains_key(&key) {
+                strings.entry(key).or_default();
+            }
+        }
+    }
+}
+
+/// MAP-552 (Q-2193): the texts the promotion rules say, added to `strings` when `events` call them.
+pub(super) fn promotion_rule_texts(
+    events: &[Event],
+    dialogue: &Dialogue,
+    strings: &mut BTreeMap<String, String>,
+) {
+    if calls_rule(events, PROMOTION_GATE_RULE) {
+        promotion_texts(dialogue, strings, &[1, 6]);
+    }
+    if calls_rule(events, GIVE_PROMOTION_QUEST_RULE) {
+        promotion_texts(dialogue, strings, &[2, 11]);
+    }
 }
 
 /// MAP-552 "Names the package lacks" (Q-2067): every event set's operations that name an item or a quest the package
@@ -1059,6 +1422,9 @@ const PROMOTE_NOVICE_RULE: &str = "ko_promote_novice";
 const CLAN_CHIEF_RULE: &str = "ko_clan_chief";
 const LOYALTY_RULE: &str = "ko_loyalty";
 const CLAN_GRADE_RULE: &str = "ko_clan_grade";
+const PROMOTION_GATE_RULE: &str = "ko_promotion_gate";
+const GIVE_PROMOTION_QUEST_RULE: &str = "ko_give_promotion_quest";
+const CHANGE_LOYALTY_RULE: &str = "ko_change_loyalty";
 
 /// The duty number of a clan's chief, as the converted profile's `clans.chief_duty` gives it.
 const CHIEF_DUTY: u8 = 1;
@@ -1087,19 +1453,27 @@ pub(super) fn write_script_rules(package: &mut crate::writer::Package) -> Format
         CLAN_CHIEF_RULE,
         LOYALTY_RULE,
         CLAN_GRADE_RULE,
+        PROMOTION_GATE_RULE,
+        GIVE_PROMOTION_QUEST_RULE,
+        CHANGE_LOYALTY_RULE,
     ] {
         if uses_rule(package, name)? {
             used.push(name);
         }
     }
-    if let Some(asset) = script_rules(&used)? {
+    let quests: BTreeSet<i64> = crate::profile::skill_tables::package_rows(package, "quests")?
+        .iter()
+        .filter_map(|row| row.get("id")?.as_integer())
+        .collect();
+    if let Some(asset) = script_rules(&used, &quests)? {
         package.add(vec![crate::asset::ValidatedAsset::new(asset)?])?;
     }
     Ok(())
 }
 
-/// The chunk of [`write_script_rules`], holding the rules `names`; none for no names.
-fn script_rules(names: &[&str]) -> FormatResult<Option<Asset>> {
+/// The chunk of [`write_script_rules`], holding the rules `names`; none for no names. `quests` are the quests the
+/// package holds: a promotion quest it lacks is the variable `ko.quest.<q>` (Q-2074).
+fn script_rules(names: &[&str], quests: &BTreeSet<i64>) -> FormatResult<Option<Asset>> {
     if names.is_empty() {
         return Ok(None);
     }
@@ -1111,6 +1485,25 @@ fn script_rules(names: &[&str]) -> FormatResult<Option<Asset>> {
             script.push_str(&format!(" [{from}] = {to},"));
         }
         script.push_str(" }\n\n");
+    }
+    if names.contains(&PROMOTION_GATE_RULE) || names.contains(&GIVE_PROMOTION_QUEST_RULE) {
+        // MAP-552 (Q-2193): each line's novice and master classes, by its talk prefix x; a talk as `SAY` converts it.
+        for (table, classes) in [("novice_line", 0), ("master_line", 1)] {
+            script.push_str(&format!("local {table} = {{"));
+            for line in &PROMOTION_LINES {
+                for novice in line.novices {
+                    script.push_str(&format!(" [{}] = {},", novice + classes, line.talk));
+                }
+            }
+            script.push_str(" }\n");
+        }
+        script.push_str(&format!(
+            "local function say(talk, pages)\n    \
+             local menu = {{ op = \"menu\", style = \"talk\", text = \"ko.quest_talk.\" .. talk, choices = {{ \
+             {{ label = \"{}\" }}, {{ label = \"{}\" }} }} }}\n    \
+             if pages ~= nil then\n        menu.pages = pages\n    end\n    return menu\nend\n\n",
+            SAY_OK.0, SAY_UPPER.0
+        ));
     }
     script.push_str("return {\n");
     for &name in names {
@@ -1138,10 +1531,60 @@ fn script_rules(names: &[&str]) -> FormatResult<Option<Asset>> {
             ),
             // MAP-552 (Q-2189): the character's national points, the total, within [lo, hi].
             LOYALTY_RULE => "    return character.points >= args[1] and character.points <= args[2]".to_owned(),
+            // MAP-552 (Q-2189, Q-2193): n national points, or nothing in the zone where the stock server does nothing.
+            CHANGE_LOYALTY_RULE => "    if character.zone == args[2] then\n        return {}\n    end\n    \
+                 return { { op = \"national_points\", amount = args[1] } }"
+                .to_owned(),
             // MAP-552 (Q-2189): in a clan whose grade is within [lo, hi].
             CLAN_GRADE_RULE => "    return character.clan ~= nil and character.clan.grade >= args[1] and \
                  character.clan.grade <= args[2]"
                 .to_owned(),
+            // MAP-552 (Q-2193): a master class hears its line's x006; at a line's master NPC (types 73 – 76) that
+            // line's novice at level 60 or more goes on to e and anyone else hears the line's x001; at any other
+            // NPC the run goes on to e.
+            PROMOTION_GATE_RULE => "    local master = master_line[character.class]\n    \
+                 if master ~= nil then\n        return { say(master * 1000 + 6) }\n    end\n    \
+                 local kind = if npc ~= nil then npc.type else nil\n    \
+                 if kind ~= nil and kind >= 73 and kind <= 76 then\n        \
+                 local line = kind - 67\n        \
+                 if novice_line[character.class] == line and character.level >= 60 then\n            \
+                 return { { op = \"run\", event = args[1] } }\n        end\n        \
+                 return { say(line * 1000 + 1) }\n    end\n    \
+                 return { { op = \"run\", event = args[1] } }"
+                .to_owned(),
+            // MAP-552 (Q-2193): a novice hears its line's x002 and x011 and takes the line's quest when it has none.
+            GIVE_PROMOTION_QUEST_RULE => {
+                let paged = if format_takes_pages() {
+                    "say(line * 1000 + 2, { \"ko.quest_talk.\" .. (line * 1000 + 11) })"
+                } else {
+                    "say(line * 1000 + 2)"
+                };
+                let held: Vec<String> = PROMOTION_LINES
+                    .iter()
+                    .filter(|line| quests.contains(&line.quest))
+                    .map(|line| format!("[{}] = true", line.quest))
+                    .collect();
+                format!(
+                    "    local line = novice_line[character.class]\n    \
+                     if line == nil then\n        return {{}}\n    end\n    \
+                     local actions = {{ {paged} }}\n    \
+                     local quest = line - 5\n    \
+                     local held = {{ {} }}\n    \
+                     if held[quest] then\n        \
+                     if character.quests[tostring(quest)] == nil then\n            \
+                     table.insert(actions, {{ op = \"quest_set\", quest = quest, status = \"active\", step = 1 }})\n        \
+                     end\n    else\n        \
+                     local name = \"ko.quest.\" .. quest\n        \
+                     local state = character.vars[name]\n        \
+                     if state == nil or state == {NONE} then\n            \
+                     table.insert(actions, {{ op = \"set_var\", name = name, value = {ACTIVE} }})\n        \
+                     end\n    end\n    \
+                     return actions",
+                    held.join(", "),
+                    NONE = QUEST_SET_STATES.iter().position(|&s| s == "none").expect("none"),
+                    ACTIVE = QUEST_SET_STATES.iter().position(|&s| s == "active").expect("active"),
+                )
+            }
             _ => unreachable!("a script rule"),
         };
         script.push_str(&format!("    {name} = {signature}\n{body}\n    end,\n"));
@@ -1433,6 +1876,174 @@ E RUN_EXCHANGE 23";
         );
     }
 
+    /// MAP-552 (Q-2189, Q-2193): `ZONE_CHANGE_PARTY` and `ZONE_CHANGE_CLAN` land as `ZONE_CHANGE` does, for the party
+    /// or for the clan in the converted zones below stock zone 30; a clan one with no such zone is dropped, warned and
+    /// counted. `ROB_ALLITEM_PARTY i` empties the first carried place holding i of every party member, and
+    /// `CHANGE_LOYALTY n` is `ko_change_loyalty` with n and stock zone 48's converted zone (0 when not converted). The
+    /// set is written by the pinned format.
+    #[test]
+    fn q_2193_party_clan_and_loyalty_verbs() {
+        let source = b"EVENT 35\nE ZONE_CHANGE_PARTY 21 812 433\nE ZONE_CHANGE_CLAN 21 1 2\nE ZONE_CHANGE_CLAN 99 1 1\n\
+              E ROB_ALLITEM_PARTY 379\nE CHANGE_LOYALTY 50\nE CHANGE_LOYALTY -20\nE RETURN\nEND\n";
+        let land = |stock: u16, x: f32, z: f32| match stock {
+            21 => Landing::Zone(210, Some(x - z + 0.25)),
+            _ => Landing::Unconverted,
+        };
+        let (mut events, _, _, mut verbs) = convert_older(source, false);
+        let places = Places {
+            clan_zones: vec![10, 210],
+            loyalty_free_zone: Some(480),
+        };
+        let warnings = place_zone_changes(&mut events, land, &places, &mut verbs);
+        assert_eq!(
+            warnings,
+            ["event 35: ZONE_CHANGE_CLAN to zone 99, which was not converted; the action is dropped"]
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ZONE_CHANGE_CLAN".to_owned(), 1)])
+        );
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let teleport = |position: [f64; 3], extra: Vec<(&str, Value)>| {
+            let mut action = op(
+                "teleport",
+                [("zone", 210.into()), ("position", position.to_vec().into())],
+            );
+            for (key, value) in extra {
+                action.insert(key.into(), value);
+            }
+            action
+        };
+        let loyalty = |amount: i64| {
+            op(
+                "rule",
+                [
+                    ("name", CHANGE_LOYALTY_RULE.into()),
+                    ("args", vec![amount, 480].into()),
+                ],
+            )
+        };
+        assert_eq!(
+            set.events[0].actions,
+            [
+                teleport([812.0, 1245.25, -433.0], vec![("for", "party".into())]),
+                teleport(
+                    [1.0, 3.25, -2.0],
+                    vec![("for", "clan".into()), ("for_zones", vec![10, 210].into())]
+                ),
+                op(
+                    "take_item",
+                    [
+                        ("item", 379.into()),
+                        ("whole_place", true.into()),
+                        ("areas", "carried".into()),
+                        ("for", "party_all".into()),
+                    ]
+                ),
+                loyalty(50),
+                loyalty(-20),
+                op("stop", []),
+            ]
+        );
+        // No converted zone below stock zone 30: the clan teleport is dropped; no zone 48: 0.
+        let (mut events, _, _, mut verbs) = convert_older(source, false);
+        let places = Places {
+            clan_zones: Vec::new(),
+            loyalty_free_zone: None,
+        };
+        let warnings = place_zone_changes(&mut events, land, &places, &mut verbs);
+        assert_eq!(
+            warnings[0],
+            "event 35: ZONE_CHANGE_CLAN has no converted zone below stock zone 30 for its clan; the action is dropped"
+        );
+        assert_eq!(
+            verbs.dropped_actions,
+            BTreeMap::from([("ZONE_CHANGE_CLAN".to_owned(), 2)])
+        );
+        assert_eq!(events[0].actions[2].get("args"), Some(&Value::from(vec![50, 0])));
+    }
+
+    /// MAP-552 (Q-2193): `ko_change_loyalty` runs in the script host with the server's signature for an event's action
+    /// rule: n national points, or nothing in the given zone.
+    #[test]
+    fn q_2193_the_loyalty_change_rule_runs_in_the_script_host() {
+        use cs_script::{
+            DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
+        };
+        fn data(depth: u8) -> T {
+            let mut types = vec![T::Bool, T::int(), T::real(), T::String { max_len: 128 }];
+            if depth != 0 {
+                let element = data(depth - 1);
+                types.push(T::list_max(element.clone(), 64));
+                types.push(T::Map {
+                    value: Box::new(element),
+                    max_items: 32,
+                });
+            }
+            T::OneOf(types)
+        }
+        let names = [CHANGE_LOYALTY_RULE];
+        let source =
+            String::from_utf8(script_rules(&names, &BTreeSet::new()).unwrap().unwrap().bytes).unwrap();
+        let signatures = vec![RuleSignature::new(
+            CHANGE_LOYALTY_RULE,
+            &[
+                ("character", T::OpenView(Vec::new())),
+                ("npc", T::Optional(Box::new(T::OpenView(Vec::new())))),
+                ("args", T::list_max(T::int(), 8)),
+                ("answer", T::String { max_len: 64 }),
+                ("rng", T::Rng),
+            ],
+            T::list_max(data(6), 64),
+            DefaultRule::constant(V::List(Vec::new())),
+        )];
+        let mut host = ScriptHost::load(
+            &[("profile/rules/ko_script.luau", source.as_str())],
+            signatures,
+            HostOptions::default(),
+        )
+        .unwrap();
+        let mut call = |zone: i64, args: [i64; 2]| {
+            let character = V::View(View::new(BTreeMap::from([("zone".to_owned(), V::Int(zone))])));
+            let result = host
+                .call(
+                    CHANGE_LOYALTY_RULE,
+                    &[
+                        character,
+                        V::Nil,
+                        V::List(args.into_iter().map(V::Int).collect()),
+                        V::str(""),
+                        V::Rng(Rng::seeded(7)),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(host.consecutive_failures(CHANGE_LOYALTY_RULE), 0);
+            let V::List(actions) = result else {
+                panic!("{result:?}")
+            };
+            actions
+                .iter()
+                .map(|action| {
+                    format!(
+                        "{:?} {:?}",
+                        action.field("op").map(|op| format!("{op:?}")).unwrap_or_default(),
+                        action.field("amount")
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let points = |amount: i64| {
+            format!(
+                "{:?} {:?}",
+                format!("{:?}", V::str("national_points")),
+                Some(V::Int(amount))
+            )
+        };
+        assert_eq!(call(210, [50, 480]), [points(50)]);
+        assert_eq!(call(210, [-20, 0]), [points(-20)]);
+        assert!(call(480, [50, 480]).is_empty());
+    }
+
     /// MAP-552 (MAP-144, Q-2074): `ZONE_CHANGE z x y` lands at MAP-144's destination for z, at [x, ground, −y]; outside
     /// the terrain at height 0, warned; to a zone not converted, dropped, warned and counted.
     #[test]
@@ -1451,7 +2062,11 @@ E RUN_EXCHANGE 23";
             1 => Landing::Zone(10, None),
             _ => Landing::Unconverted,
         };
-        let warnings = place_zone_changes(&mut events, land, &mut verbs);
+        let places = Places {
+            clan_zones: vec![10],
+            loyalty_free_zone: None,
+        };
+        let warnings = place_zone_changes(&mut events, land, &places, &mut verbs);
         assert_eq!(
             verbs.dropped_actions,
             BTreeMap::from([("ZONE_CHANGE".to_owned(), 2)])
@@ -1619,8 +2234,10 @@ E RUN_EXCHANGE 23";
         use cs_script::{
             DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
         };
-        assert!(script_rules(&[]).unwrap().is_none());
-        let only = script_rules(&[CLAN_CHIEF_RULE]).unwrap().unwrap();
+        assert!(script_rules(&[], &BTreeSet::new()).unwrap().is_none());
+        let only = script_rules(&[CLAN_CHIEF_RULE], &BTreeSet::new())
+            .unwrap()
+            .unwrap();
         let only = String::from_utf8(only.bytes).unwrap();
         assert!(only.contains(CLAN_CHIEF_RULE) && !only.contains(ROLL_DICE_RULE) && !only.contains("novice"));
 
@@ -1631,7 +2248,7 @@ E RUN_EXCHANGE 23";
             PROMOTE_NOVICE_RULE,
             CLAN_CHIEF_RULE,
         ];
-        let asset = script_rules(&names).unwrap().unwrap();
+        let asset = script_rules(&names, &BTreeSet::new()).unwrap().unwrap();
         assert_eq!(asset.id.as_str(), "profile/rules/ko_script.luau");
         assert_eq!(asset.role, Role::Server);
         let source = String::from_utf8(asset.bytes).unwrap();
@@ -1763,6 +2380,300 @@ E RUN_EXCHANGE 23";
     /// `CHECK_NOEXIST_ITEM` (both 0: never), the loyalty and clan-grade rules, the one-argument `GIVE_ITEM` and
     /// `ROB_ITEM` (a non-stackable item as with count 1, a stackable one dropped) and an absent `RUN_EVENT` (dropped,
     /// reported); written and validated by the pinned format.
+    /// MAP-552 (Q-2193): `CHECK_PROMOTION_ELIGIBLE` leaves `when` and the event runs the gate on a continuation that
+    /// holds its actions, the continuations taking the ids above the chain in conversion order; `PROMOTE_USER` is the
+    /// gate on the chain and `GIVE_PROMOTION_QUEST` its rule.
+    #[test]
+    fn q_2193_promotion_verbs_convert_to_the_gate_and_its_continuations() {
+        let script = b"EVENT 50\nA CHECK_PROMOTION_ELIGIBLE\nE PROMOTE_USER\nEND\n\
+                       EVENT 51\nA CHECK_PROMOTION_ELIGIBLE\nE GIVE_PROMOTION_QUEST\nEND\n";
+        let (events, _, warnings, verbs) = convert_older(script, false);
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let rule = |name: &str, args: Vec<i64>| op("rule", [("name", name.into()), ("args", args.into())]);
+        let first = PROMOTION_CHAIN + PROMOTION_CHAIN_STEPS + 1;
+        let shape: Vec<_> = set
+            .events
+            .iter()
+            .map(|event| (event.id, event.conditions.clone(), event.actions.clone()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (
+                    50,
+                    vec![],
+                    vec![rule(PROMOTION_GATE_RULE, vec![i64::from(first)])]
+                ),
+                (
+                    first,
+                    vec![],
+                    vec![rule(PROMOTION_GATE_RULE, vec![i64::from(PROMOTION_CHAIN)])]
+                ),
+                (
+                    51,
+                    vec![],
+                    vec![rule(PROMOTION_GATE_RULE, vec![i64::from(first + 1)])]
+                ),
+                (first + 1, vec![], vec![rule(GIVE_PROMOTION_QUEST_RULE, vec![])]),
+            ]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(verbs.never_conditions.is_empty() && verbs.dropped_actions.is_empty());
+        assert!(runs_promotion_chain(&set.events));
+    }
+
+    /// MAP-552 (Q-2193): the promotion chain: P runs P + 1; P + 1 … P + 8 test one novice class each, in line order,
+    /// and the line's items (and the priest's money), take them, change the class to the next, say x005 and set the
+    /// line's quest done, else run the next; P + 8 has no next. Written and validated by the pinned format.
+    #[test]
+    fn q_2193_the_promotion_chain() {
+        let mut strings = BTreeMap::new();
+        let events = promotion_chain(&Dialogue::default(), &mut strings);
+        let set = EventSet::from_slice(&asset(cs_formats::events::GLOBAL_ID, events).unwrap().bytes).unwrap();
+        let ids: Vec<_> = set.events.iter().map(|event| event.id).collect();
+        assert_eq!(ids, (0..=8).map(|k| PROMOTION_CHAIN + k).collect::<Vec<_>>());
+        assert_eq!(
+            set.events[0].actions,
+            [op("run", [("event", i64::from(PROMOTION_CHAIN + 1).into())])]
+        );
+        let classes: Vec<_> = set.events[1..]
+            .iter()
+            .map(|event| {
+                let class = &event.conditions[0];
+                let to = event
+                    .actions
+                    .iter()
+                    .find(|action| action["op"].as_str() == Some("class_change"));
+                (
+                    class["in"].clone(),
+                    to.map(|to| to["to"].clone()),
+                    event.otherwise,
+                )
+            })
+            .collect();
+        let expected: Vec<_> = [105, 205, 107, 207, 109, 209, 111, 211]
+            .into_iter()
+            .enumerate()
+            .map(|(k, class)| {
+                let id = PROMOTION_CHAIN + u32::try_from(k).unwrap() + 1;
+                (
+                    Value::from(vec![class]),
+                    Some(Value::from(class + 1)),
+                    (k < 7).then_some(id + 1),
+                )
+            })
+            .collect();
+        assert_eq!(classes, expected);
+        let warrior = &set.events[1];
+        assert_eq!(warrior.conditions.len(), 7);
+        assert_eq!(
+            warrior.conditions[1],
+            op(
+                "item",
+                [
+                    ("item", 320_410_011.into()),
+                    ("min", 1.into()),
+                    ("areas", "bag".into())
+                ]
+            )
+        );
+        assert_eq!(
+            warrior.actions[0],
+            op("take_item", [("item", 320_410_011.into()), ("count", 1.into())])
+        );
+        let tail: Vec<_> = warrior.actions[6..]
+            .iter()
+            .map(|action| action["op"].clone())
+            .collect();
+        assert_eq!(tail, ["class_change", "menu", "quest_set"].map(Value::from));
+        assert_eq!(warrior.actions[7]["text"].as_str(), Some("ko.quest_talk.6005"));
+        assert_eq!(
+            warrior.actions[8],
+            op(
+                "quest_set",
+                [("quest", 1.into()), ("status", "done".into()), ("step", 1.into())]
+            )
+        );
+        let mage = &set.events[5];
+        assert!(mage.conditions.contains(&op(
+            "item",
+            [
+                ("item", 379_043_000.into()),
+                ("min", 50.into()),
+                ("areas", "bag".into())
+            ]
+        )));
+        let priest = &set.events[8];
+        assert!(
+            priest
+                .conditions
+                .contains(&op("money", [("min", 10_000_000.into())]))
+        );
+        assert!(
+            priest
+                .actions
+                .contains(&op("take_money", [("amount", 10_000_000.into())]))
+        );
+        assert_eq!(priest.actions.last().unwrap()["quest"].as_integer(), Some(4));
+        assert_eq!(strings["ko.say.ok"], "OK");
+        assert!(strings.contains_key("ko.quest_talk.9005"));
+    }
+
+    /// MAP-552 (Q-2193): the gate and the promotion quest rule run in the script host: a master class hears its x006;
+    /// at a line's master NPC that line's novice at level 60 goes on and others hear x001; elsewhere the run goes on;
+    /// a novice hears x002 and x011 and takes the line's quest, a quest the package lacks as its variable.
+    #[test]
+    fn q_2193_the_promotion_rules_run_in_the_script_host() {
+        use cs_script::{
+            DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
+        };
+        let names = [PROMOTION_GATE_RULE, GIVE_PROMOTION_QUEST_RULE];
+        let source =
+            String::from_utf8(script_rules(&names, &BTreeSet::from([3])).unwrap().unwrap().bytes).unwrap();
+        // The pinned server's signature for an event's action rule (its `install_rules`): nested data, six deep.
+        fn data(depth: u8) -> T {
+            let mut types = vec![T::Bool, T::int(), T::real(), T::String { max_len: 128 }];
+            if depth != 0 {
+                let element = data(depth - 1);
+                types.push(T::list_max(element.clone(), 64));
+                types.push(T::Map {
+                    value: Box::new(element),
+                    max_items: 32,
+                });
+            }
+            T::OneOf(types)
+        }
+        let signatures = names
+            .iter()
+            .map(|&name| {
+                RuleSignature::new(
+                    name,
+                    &[
+                        ("character", T::OpenView(Vec::new())),
+                        ("npc", T::Optional(Box::new(T::OpenView(Vec::new())))),
+                        ("args", T::list_max(T::int(), 8)),
+                        ("answer", T::String { max_len: 64 }),
+                        ("rng", T::Rng),
+                    ],
+                    T::list_max(data(6), 64),
+                    DefaultRule::constant(V::List(Vec::new())),
+                )
+            })
+            .collect();
+        let mut host = ScriptHost::load(
+            &[("profile/rules/ko_script.luau", source.as_str())],
+            signatures,
+            HostOptions::default(),
+        )
+        .unwrap();
+        let view = |fields: Vec<(&str, V)>| {
+            V::View(View::new(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect::<BTreeMap<_, _>>(),
+            ))
+        };
+        let character = |class: i64, level: i64, quests: V, vars: V| {
+            view(vec![
+                ("class", V::Int(class)),
+                ("level", V::Int(level)),
+                ("quests", quests),
+                ("vars", vars),
+            ])
+        };
+        let none = || V::map(Vec::<(String, V)>::new());
+        let mut call = |name: &str, character: V, npc: Option<i64>| {
+            let npc = npc.map_or(V::Nil, |kind| view(vec![("type", V::Int(kind))]));
+            let result = host
+                .call(
+                    name,
+                    &[
+                        character,
+                        npc,
+                        V::List(vec![V::Int(77)]),
+                        V::str(""),
+                        V::Rng(Rng::seeded(7)),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(host.consecutive_failures(name), 0, "{name}");
+            let V::List(actions) = result else {
+                panic!("{result:?}")
+            };
+            actions
+                .iter()
+                .map(|action| {
+                    let field = |key| {
+                        action
+                            .field(key)
+                            .map(|value| format!("{value:?}"))
+                            .unwrap_or_default()
+                    };
+                    match action.field("op") {
+                        Some(op) if format!("{op:?}").contains("menu") => format!("menu {}", field("text")),
+                        Some(op) if format!("{op:?}").contains("run") => format!("run {}", field("event")),
+                        Some(op) if format!("{op:?}").contains("quest_set") => {
+                            format!("quest_set {} {}", field("quest"), field("status"))
+                        }
+                        Some(op) if format!("{op:?}").contains("set_var") => {
+                            format!("set_var {} {}", field("name"), field("value"))
+                        }
+                        other => format!("{other:?}"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let gate = PROMOTION_GATE_RULE;
+        let talk = |id: i64| format!("menu {:?}", V::str(&format!("ko.quest_talk.{id}")));
+        let run = format!("run {:?}", V::Int(77));
+        assert_eq!(
+            call(gate, character(106, 70, none(), none()), Some(73)),
+            [talk(6006)]
+        );
+        assert_eq!(
+            call(gate, character(105, 60, none(), none()), Some(73)),
+            std::slice::from_ref(&run)
+        );
+        assert_eq!(
+            call(gate, character(205, 59, none(), none()), Some(73)),
+            [talk(6001)]
+        );
+        assert_eq!(
+            call(gate, character(107, 70, none(), none()), Some(73)),
+            [talk(6001)]
+        );
+        assert_eq!(
+            call(gate, character(111, 70, none(), none()), Some(76)),
+            std::slice::from_ref(&run)
+        );
+        assert_eq!(
+            call(gate, character(105, 10, none(), none()), Some(5)),
+            std::slice::from_ref(&run)
+        );
+        assert_eq!(call(gate, character(105, 10, none(), none()), None), [run]);
+        let give = GIVE_PROMOTION_QUEST_RULE;
+        assert_eq!(
+            call(give, character(109, 10, none(), none()), None),
+            [
+                talk(8002),
+                format!("quest_set {:?} {:?}", V::Int(3), V::str("active"))
+            ]
+        );
+        let taken = V::map([("3".to_owned(), view(vec![("status", V::str("active"))]))]);
+        assert_eq!(call(give, character(209, 10, taken, none()), None), [talk(8002)]);
+        assert_eq!(
+            call(give, character(111, 10, none(), none()), None),
+            [
+                talk(9002),
+                format!("set_var {:?} {:?}", V::str("ko.quest.4"), V::Int(1))
+            ]
+        );
+        let set = V::map([("ko.quest.4".to_owned(), V::Int(2))]);
+        assert_eq!(call(give, character(211, 10, none(), set), None), [talk(9002)]);
+        assert!(call(give, character(101, 10, none(), none()), None).is_empty());
+    }
+
     #[test]
     fn q_2189_older_verb_rows() {
         let script = b"EVENT 41\nA CHECK_NOCLASS 1 -1 -1 -1 -1 -1\nA CHECK_NOEXIST_ITEM 389010000 0\n\
@@ -1849,7 +2760,8 @@ E RUN_EXCHANGE 23";
             DefaultRule, HostOptions, Rng, RuleSignature, ScriptHost, Value as V, ValueType as T, View,
         };
         let names = [LOYALTY_RULE, CLAN_GRADE_RULE];
-        let source = String::from_utf8(script_rules(&names).unwrap().unwrap().bytes).unwrap();
+        let source =
+            String::from_utf8(script_rules(&names, &BTreeSet::new()).unwrap().unwrap().bytes).unwrap();
         let signatures = names
             .iter()
             .map(|&name| {

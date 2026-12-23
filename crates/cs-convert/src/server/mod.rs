@@ -11,7 +11,7 @@ mod exchanges;
 mod helper;
 pub(crate) mod id_change;
 mod items;
-pub(crate) use items::item_table;
+pub(crate) use items::{item_table, resolves_item_number};
 pub(crate) mod quests;
 pub(crate) mod tables;
 mod templates;

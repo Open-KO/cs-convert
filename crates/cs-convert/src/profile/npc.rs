@@ -1100,9 +1100,13 @@ fn sanitize_quest_references(
     use cs_pack_core::AssetKind;
 
     let items = crate::server::item_table(package, "items")?;
+    // ITM-002A (Q-2198): an item number, variant included, is written as stored unless it is unknown by ITM-002.
     let unpackable_item = |entry: &Value| -> Option<u32> {
         let id = u32::try_from(entry.get("item")?.as_integer()?).ok()?;
-        items.as_ref().filter(|table| table.get(id).is_none()).map(|_| id)
+        items
+            .as_ref()
+            .filter(|table| !crate::server::resolves_item_number(Some(table), id))
+            .map(|_| id)
     };
     let mut variants = BTreeMap::new();
     for name in ["quest_steps", "quests"] {
@@ -1122,15 +1126,11 @@ fn sanitize_quest_references(
                     .flatten()
                     .find_map(unpackable_item)
                 {
-                    report.tables_waiting.insert(
-                        "quest_steps.item_variants",
-                        "MAP-547: pinned quest references require a base item key",
-                    );
                     warn(
                         report,
                         name,
                         format!(
-                            "MAP-547 quest {id} needs item {item} without a base-table key; variant omitted"
+                            "MAP-547 (ITM-002A): quest {id} needs item {item}, which is unknown; variant omitted"
                         ),
                     );
                     return false;
@@ -1165,15 +1165,11 @@ fn sanitize_quest_references(
             if let Some(rewards) = row.get_mut("rewards").and_then(Value::as_array_mut) {
                 rewards.retain(|entry| {
                     if let Some(item) = unpackable_item(entry) {
-                        report.tables_waiting.insert(
-                            "quest_steps.item_variants",
-                            "MAP-547: pinned quest references require a base item key",
-                        );
                         warn(
                             report,
                             name,
                             format!(
-                                "MAP-547 quest {id} reward item {item} lacks a base-table key; reward omitted"
+                                "MAP-547 (ITM-002A): quest {id} reward item {item} is unknown; reward omitted"
                             ),
                         );
                         return false;

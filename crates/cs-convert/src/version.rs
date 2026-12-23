@@ -966,7 +966,8 @@ pub(crate) const OLDER_FRONT_STEMS: [(&str, &[&str]); 4] = [
 /// 1.264's groups each nation's controls), in place of the 1534 profile's paths. A role not listed keeps its 1534 path, and is
 /// turned off and reported when the older window has no such control (CONV-062). The older create window has the
 /// 1534 window's controls without their groups; the older select window's start and create are GST-104A's
-/// `select_or_create` (`OLDER_FRONT_VALUES`), and the older login's world list is its list control (GST-052A).
+/// `select_or_create` (`OLDER_FRONT_VALUES`, set wherever the select window is older), and the older login's world
+/// list is its list control (GST-052A).
 pub(crate) const OLDER_FRONT_ROLES: &[(&str, &str, &[&str])] = &[
     ("login", "submit", &["Group_LogIn/Btn_Login"]),
     ("login", "register", &["Group_LogIn/btn_join"]),
@@ -1222,7 +1223,8 @@ pub(crate) const OLDER_FRONT_VALUES: &[(&str, bool)] = &[("front.select.select_o
 pub(crate) fn front_values(version: ClientVersion) -> &'static [(&'static str, bool)] {
     match version {
         ClientVersion::Ko1534 | ClientVersion::Ko1453 => &[],
-        ClientVersion::Ko1264 | ClientVersion::Ko1268 | ClientVersion::Ko1097 => OLDER_FRONT_VALUES,
+        // MAP-198A (Q-2195): the older select window's values follow the window, not the version.
+        ClientVersion::Ko1264 | ClientVersion::Ko1268 | ClientVersion::Ko1097 => &[],
         ClientVersion::Ko1298 => KO1298_FRONT_VALUES,
     }
 }
