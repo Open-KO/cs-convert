@@ -1170,7 +1170,9 @@ pub(super) fn drop_names_the_package_lacks(
         .iter()
         .filter_map(|row| row.get("id")?.as_integer())
         .collect();
-    let holds_item = |id: i64| u32::try_from(id).is_ok_and(|id| super::items::has_item(items.as_ref(), id));
+    // ITM-002A (Q-2198): an event's item number, variant included, is held unless it is unknown by ITM-002.
+    let holds_item =
+        |id: i64| u32::try_from(id).is_ok_and(|id| super::items::resolves_item_number(items.as_ref(), id));
     let single = |id: i64| {
         u32::try_from(id).is_ok_and(|id| {
             items.as_ref().and_then(|items| items.get(id)).is_some_and(|row| {
@@ -1735,6 +1737,68 @@ E RUN_EXCHANGE 23";
             set.events[1].actions.last().unwrap(),
             &op("run", [("event", (2_147_483_648_i64 + 184).into())])
         );
+    }
+
+    /// MAP-552 "Names the package lacks" with ITM-002A (Q-2198): a package's events keep an item number that resolves by
+    /// ITM-001, a variant of a base row with a variant set included; only an unknown number is rewritten.
+    #[test]
+    fn itm_002a_q_2198_events_keep_variant_item_numbers() {
+        use cs_formats::table::{ColumnDef, IntType, ScalarType, Schema};
+        let schema = Schema::new(vec![
+            ColumnDef::scalar("id", ScalarType::int(IntType::U32)).key(),
+            ColumnDef::scalar("variant_set", ScalarType::int(IntType::U16)).nullable(),
+        ])
+        .unwrap();
+        let row = |id: i64, set: Option<i64>| {
+            let mut row = Fields::from_iter([("id".into(), id.into())]);
+            if let Some(set) = set {
+                row.insert("variant_set".into(), set.into());
+            }
+            row
+        };
+        let mut package = crate::writer::Package::default();
+        package
+            .add(vec![
+                crate::items::compile_items(
+                    "items",
+                    cs_pack_core::Role::Both,
+                    &schema,
+                    vec![row(120_510_000, Some(3)), row(379_076_000, None)],
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let event = Event {
+            id: 7021,
+            conditions: vec![op("item", [("item", 120_510_167.into()), ("min", 1.into())])],
+            actions: vec![
+                op("give_item", [("item", 120_510_167.into()), ("count", 1.into())]),
+                op("take_item", [("item", 379_076_000.into()), ("count", 1.into())]),
+                op("give_item", [("item", 379_076_001.into()), ("count", 1.into())]),
+            ],
+            otherwise: None,
+        };
+        package
+            .add(vec![
+                crate::asset::ValidatedAsset::new(asset("events/21.csevt", vec![event]).unwrap()).unwrap(),
+            ])
+            .unwrap();
+        let changes = drop_names_the_package_lacks(&mut package).unwrap();
+        let reasons: Vec<_> = changes.iter().map(|(_, reason)| reason.as_str()).collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("379076001"), "{reasons:?}");
+        let id = "events/21.csevt".parse().unwrap();
+        let set = EventSet::from_slice(&package.asset(&id).unwrap().bytes).unwrap();
+        assert_eq!(set.events[0].conditions[0].get("op"), Some(&Value::from("item")));
+        assert_eq!(
+            set.events[0].actions[0].get("op"),
+            Some(&Value::from("give_item"))
+        );
+        assert_eq!(
+            set.events[0].actions[1].get("op"),
+            Some(&Value::from("take_item"))
+        );
+        assert_eq!(set.events[0].actions[2].get("op"), Some(&Value::from("stop")));
     }
 
     /// MAP-552 "Names the package lacks" (Q-2067): conditions naming an absent quest or item (`not` included) become

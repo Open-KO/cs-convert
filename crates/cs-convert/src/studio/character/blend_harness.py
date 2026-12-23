@@ -20,7 +20,8 @@
 # over one cycle), its image texture's image user set from the action's first frame, cyclic unless it plays once; the
 # flipbook without its frame images keeps its image, logged on one line; the glow frame is additive as the "add" one
 # is; the "fx:" empties show plain axes and the "fx:" mesh stays a mesh, as imported; the import
-# and the save were asked for with the script's arguments. Prints "harness ok".
+# and the save were asked for with the script's arguments; each of the armature's pose bones has its joint shape (a
+# sphere, and a cone to each child not at its own joint) with every bone as imported (Q-2204). Prints "harness ok".
 
 import contextlib
 import importlib.util
@@ -137,6 +138,82 @@ class Object:
         self.animation_data = types.SimpleNamespace(action=action) if action else None
 
 
+class Vector(tuple):
+    """The few `mathutils.Vector` operations the joint shapes use."""
+
+    @property
+    def length(self):
+        return sum(value * value for value in self) ** 0.5
+
+    def normalized(self):
+        return Vector(value / self.length for value in self)
+
+    def rotation_difference(self, other):
+        return types.SimpleNamespace(to_matrix=lambda: types.SimpleNamespace(to_4x4=lambda: Matrix(("turn", other))))
+
+
+class Matrix(tuple):
+    """A stand-in matrix: the identity's inverse maps a point to itself; products and translations are recorded."""
+
+    def inverted(self):
+        return self
+
+    def __matmul__(self, other):
+        if isinstance(other, Vector):
+            return other
+        return Matrix(tuple(self) + tuple(other))
+
+    @staticmethod
+    def Translation(offset):
+        return Matrix((("move", tuple(offset)),))
+
+
+class Bone:
+    """A bone at `head` in armature space, whose axes are the armature's; it refuses any change after it is made, as
+    the joint shapes must leave every bone as imported."""
+
+    def __init__(self, name, head, children=()):
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "head_local", Vector(head))
+        object.__setattr__(self, "matrix_local", Matrix())
+        object.__setattr__(self, "children", list(children))
+
+    def __setattr__(self, name, value):
+        raise AssertionError(f"the joint shapes changed bone {self.name}'s {name}")
+
+
+class Mesh:
+    """A `bmesh` stand-in: the primitives it was given, in order."""
+
+    def __init__(self):
+        self.made = []
+        self.freed = False
+
+    def to_mesh(self, data):
+        data.made = list(self.made)
+
+    def free(self):
+        self.freed = True
+
+
+def create(kind):
+    return lambda mesh, **arguments: mesh.made.append((kind, arguments))
+
+
+class Objects(list):
+    """`bpy.data.objects`, whose new objects are made but linked to no scene."""
+
+    def __init__(self, items):
+        super().__init__(items)
+        self.made = []
+
+    def new(self, name, data):
+        made = types.SimpleNamespace(name=name, data=data)
+        self.made.append(made)
+        self.append(made)
+        return made
+
+
 class Images(list):
     def load(self, filepath):
         image = Image(filepath)
@@ -179,6 +256,9 @@ def flipbook_glb():
         # Starting with an empty frame: the exported mesh draws the first frame that has a texture.
         {"name": "part:hands:0", "extras": {"cs_texture_frames": {"fps": 12, "frames": [None, frames[1], None]}}},
         {"name": "part:hair:0", "extras": {"cs_texture_frames": {"fps": 12, "frames": [None, None]}}},
+        # Q-2203: "alpha" parts the export wrote as MASK and as BLEND by their texture's alpha.
+        {"name": "part:upper:1", "alphaMode": "MASK", "alphaCutoff": 0.5, "extras": {"cs_blend": "alpha"}},
+        {"name": "part:lower:1", "alphaMode": "BLEND", "extras": {"cs_blend": "alpha"}},
     ]
     document = {
         "asset": {"version": "2.0"},
@@ -215,17 +295,31 @@ pingpong = Material("plug:right_hand:0", {})
 lost = Material("part:feet:0", {})
 late = Material("part:hands:0", {})
 empty = Material("part:hair:0", {})
+masked = Material("part:upper:1", {"cs_blend": "alpha"})
+see_through = Material("part:lower:1", {"cs_blend": "alpha"})
 fx = Object("fx:glow:shape:0", "EMPTY")
 tail = Object("fx:fx/glow_tail.cseffect:0", "EMPTY")
 fx_mesh = Object("fx:fx/blade.cseffect:1", "MESH")
 mesh = Object("part:upper:item/2_0101_10_0.part.glb", "MESH")
 armature = Object("warrior", "ARMATURE", action_range=(5.0, 40.0))
+# Q-2204: a root whose children lie along -Y (a thigh) and along X (a collar), and one at its own joint (no cone).
+thigh = Bone("thigh", (0.0, -0.4, 0.0))
+collar = Bone("collar", (0.2, 0.0, 0.0))
+twin = Bone("twin", (0.0, 0.0, 0.0))
+root = Bone("root", (0.0, 0.0, 0.0), children=[thigh, collar, twin])
+armature.pose = types.SimpleNamespace(
+    bones=[types.SimpleNamespace(bone=bone, custom_shape=None, use_custom_shape_bone_size=True)
+           for bone in (root, thigh, collar, twin)],
+)
+armature.data = types.SimpleNamespace(show_bone_custom_shapes=False)
+armature.show_in_front = False
 
 bpy = types.ModuleType("bpy")
 bpy.data = types.SimpleNamespace(
     materials=[glow, named, plain, alpha, none, unknown, weighted, summed, multiply, over, file_noted, glow_frame,
-               looping, once, pingpong, lost, late, empty],
-    objects=[fx, tail, fx_mesh, mesh, armature],
+               looping, once, pingpong, lost, late, empty, masked, see_through],
+    objects=Objects([fx, tail, fx_mesh, mesh, armature]),
+    meshes=types.SimpleNamespace(new=lambda name: types.SimpleNamespace(name=name, made=None)),
     images=Images(),
 )
 bpy.context = types.SimpleNamespace(
@@ -245,6 +339,19 @@ bpy.ops = types.SimpleNamespace(
     import_scene=types.SimpleNamespace(gltf=operator("gltf")),
 )
 sys.modules["bpy"] = bpy
+made_meshes = []
+
+
+def new_mesh():
+    made_meshes.append(Mesh())
+    return made_meshes[-1]
+
+
+sys.modules["bmesh"] = types.SimpleNamespace(
+    new=new_mesh,
+    ops=types.SimpleNamespace(create_icosphere=create("icosphere"), create_cone=create("cone")),
+)
+sys.modules["mathutils"] = types.SimpleNamespace(Matrix=Matrix, Vector=Vector)
 sys.argv = ["blender", "--", glb_path, blend_path]
 
 spec = importlib.util.spec_from_file_location("blend_script", script)
@@ -282,6 +389,9 @@ assert [node.type for node in alpha.node_tree.nodes] == ["TEX_IMAGE", "BSDF_PRIN
 assert alpha.output.inputs["Surface"].links[0].from_socket.name == "BSDF"
 assert alpha.surface_render_method == "BLENDED"
 assert alpha.get("cs_blend_applied") == "alpha"
+# Q-2203: an "alpha" part the file says is MASK stays as imported; one it says is BLEND is drawn blended.
+assert masked.surface_render_method == "DITHERED" and masked.get("cs_blend_applied") == "alpha:mask"
+assert see_through.surface_render_method == "BLENDED" and see_through.get("cs_blend_applied") == "alpha"
 
 for material in (named, plain, none, unknown):
     kinds = [node.type for node in material.node_tree.nodes]
@@ -367,5 +477,18 @@ assert any(node.type == "MIX_SHADER" for node in glow_frame.node_tree.nodes)
 assert fx.empty_display_type == "PLAIN_AXES" and tail.empty_display_type == "PLAIN_AXES"
 assert fx_mesh.type == "MESH" and fx_mesh.empty_display_type == "ARROWS"
 assert mesh.empty_display_type == "ARROWS"
+
+# Q-2204: each pose bone draws as its joint; the bones are as imported (Bone refuses any change).
+shapes = {pose_bone.bone.name: pose_bone for pose_bone in armature.pose.bones}
+assert all(not pose_bone.use_custom_shape_bone_size for pose_bone in shapes.values())
+assert armature.data.show_bone_custom_shapes and armature.show_in_front
+made = {name: pose_bone.custom_shape.data.made for name, pose_bone in shapes.items()}
+assert [kind for kind, _ in made["root"]] == ["icosphere", "cone", "cone"], made["root"]
+assert made["root"][0][1]["radius"] == 0.019
+assert [arguments["depth"] for _, arguments in made["root"][1:]] == [0.4, 0.2]
+assert made["thigh"] == [("icosphere", {"subdivisions": 2, "radius": 0.011})]
+assert shapes["root"].custom_shape.name == "joint_shape_root"
+assert all(made_mesh.freed for made_mesh in made_meshes) and len(made_meshes) == 4
+assert len(bpy.data.objects.made) == 4, "one shape object a bone, linked to no scene"
 shutil.rmtree(folder)
 print("harness ok")

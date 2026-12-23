@@ -26,7 +26,14 @@ struct Window {
     // TST-041's way in checks by the older route; absent (`current`) otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     form: Option<&'static str>,
+    // LAY-041 (Q-2205): the stock client centres these by halves, W ÷ 2 − w ÷ 2, each quotient truncated.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    centre_halves: bool,
 }
+
+/// MAP rows 43 and 31 (LAY-041, Q-2205): the windows the stock client centres by halves, the reset bill and the trade's
+/// count and price box; the change menu, exit menu and warp list centre as (W − w) ÷ 2.
+const CENTRED_BY_HALVES: [&str; 2] = ["reset_bill", "count_dialog"];
 
 #[derive(Clone, Serialize)]
 struct Slide {
@@ -106,6 +113,7 @@ pub(super) fn window_registry(
             // MAP-741 row 208: the familiar's speech balloon is a template.
             template: name == "familiar_balloon",
             form,
+            centre_halves: CENTRED_BY_HALVES.contains(&name.as_str()),
         };
         if name == "report_check" && window.layout.is_none() {
             let fallback = Target::Layout.asset_id("ui_us/co_check_us.uif")?;
@@ -2172,7 +2180,7 @@ mod tests {
             })
         );
         for (viewport, origin) in [([1024, 768], [0, 703]), ([1600, 900], [288, 835])] {
-            let [x, y, ..] = place_root(place, bar, viewport, UiScale::default(), None);
+            let [x, y, ..] = place_root(place, bar, viewport, UiScale::default(), None, false);
             assert_eq!([x, y], origin, "{viewport:?}");
         }
         let (windows, _) = converted_registry_of(ClientVersion::Ko1534, &files);
@@ -2236,7 +2244,14 @@ mod tests {
                     Placement::Anchor(anchor) => anchor.after.as_ref().map(|after| rects[after.as_str()]),
                     _ => None,
                 };
-                let rect = place_root(place, root(name), viewport, UiScale::default(), after);
+                let rect = place_root(
+                    place,
+                    root(name),
+                    viewport,
+                    UiScale::default(),
+                    after,
+                    windows[name].centre_halves,
+                );
                 rects.insert(name, rect);
             }
             rects
@@ -2344,6 +2359,7 @@ mod tests {
                 viewport,
                 UiScale::default(),
                 None,
+                exchange.centre_halves,
             );
             assert_eq!([x, y], origin, "{viewport:?}");
         }
@@ -2414,6 +2430,17 @@ mod tests {
         assert_eq!(reward.place, Placement::CentreOnShow { offset: [0, 0] });
         assert_eq!(windows["quest_viewer"].place, Placement::File);
         assert!(reward.styles.contains(&WindowStyle::IgnoresEscape));
+    }
+
+    // LAY-041 (Q-2205): the reset bill and the trade's count box centre by halves, read back by the pinned registry
+    // reader (which refuses the key on a window that is not centred); the change and exit menus centre as before.
+    #[test]
+    fn lay_041_q_2205_the_reset_bill_and_count_box_centre_by_halves() {
+        let windows = registry(&[]);
+        assert!(windows["reset_bill"].centre_halves);
+        assert!(windows["count_dialog"].centre_halves);
+        assert!(!windows["npc_menu_change"].centre_halves);
+        assert!(!windows["exit_menu"].centre_halves);
     }
 
     // TST-044 (Q-1095, Q-1150): MAP-541's party anchor and the talk window's one-time centring.

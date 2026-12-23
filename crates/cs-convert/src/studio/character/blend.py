@@ -11,8 +11,10 @@
 #     Emission + Transparent through an Add Shader, drawn blended; with the source factor "src_alpha" the emission is
 #     weighted by the material's alpha (a Mix Shader from Transparent to the sum, by alpha), as the engine weighs it;
 #     with "zero" nothing is added (Transparent alone);
-#   - "alpha" is drawn alpha-blended; the factors of a multiplying blend ("zero" and "src_colour", or "dst_colour"
-#     and "zero") make it a Transparent BSDF tinted by the base colour, which multiplies what is behind it;
+#   - "alpha" is drawn alpha-blended when the file's alphaMode is BLEND (or the file does not have the material), and
+#     otherwise left as the importer set it from OPAQUE or MASK, which the export picks by the texture's alpha
+#     (ENG-165, Q-2203); the factors of a multiplying blend ("zero" and "src_colour", or "dst_colour" and "zero")
+#     make it a Transparent BSDF tinted by the base colour, which multiplies what is behind it;
 #   - "none", no note or a value this script does not know leaves the material as imported (an unknown value is
 #     logged on one line);
 # - a material whose flipbook the export notes (Q-1865: "cs_texture_frames", the frame textures with "fps" or
@@ -24,7 +26,10 @@
 #   frame changes). Frames before the first that has a texture show that one, as the exported mesh draws it; a later
 #   frame that draws nothing is a transparent image. Without every frame's image the material keeps its first frame,
 #   logged on one line;
-# - the "fx:" nodes (the effects' places, ENG-166) stay empties, shown as plain axes.
+# - the "fx:" nodes (the effects' places, ENG-166) stay empties, shown as plain axes;
+# - each armature's bones draw as their joints (Q-2204): a sphere at each joint and a cone to each child, in the bone's
+#   own axes, as custom shapes of its pose bones, since Blender draws a bone along its local +Y and the player
+#   skeletons' next joint lies along -Y or X. Display only: no bone is re-rolled or rotated, and no key changes.
 # Unskinned plugs' and glows' flipbooks are STEP scale keys, which the importer animates as they are.
 # Any error ends Blender with a non-zero exit code (--python-exit-code), and cs-convert keeps the .glb.
 
@@ -69,10 +74,14 @@ def read_glb(path):
     return gltf, binary
 
 
+ALPHA_MODE = "gltf_alpha_mode"
+
+
 def material_notes(gltf):
-    """Each glTF material's extras, by its name (the importer names a material after it)."""
+    """Each glTF material's extras, by its name (the importer names a material after it), with its alphaMode (glTF's
+    default OPAQUE when absent) as `ALPHA_MODE`."""
     return {
-        material["name"]: material.get("extras", {})
+        material["name"]: {**material.get("extras", {}), ALPHA_MODE: material.get("alphaMode", "OPAQUE")}
         for material in gltf.get("materials", [])
         if "name" in material
     }
@@ -293,8 +302,8 @@ MULTIPLY = {("zero", "src_colour"), ("dst_colour", "zero")}
 
 
 def make_alpha(material, notes):
-    """Drawn alpha-blended over the background, its shader as imported; a multiplying blend is a Transparent BSDF
-    tinted by the base colour."""
+    """Drawn alpha-blended over the background, its shader as imported, when the file blends it; as imported when the
+    file says OPAQUE or MASK (Q-2203); a multiplying blend is a Transparent BSDF tinted by the base colour."""
     if factors(material, notes) in MULTIPLY:
         material.use_nodes = True
         nodes, links = material.node_tree.nodes, material.node_tree.links
@@ -306,6 +315,11 @@ def make_alpha(material, notes):
             links.new(source, transparent.inputs["Color"])
         links.new(transparent.outputs["BSDF"], output.inputs["Surface"])
         blended(material, "multiply")
+        return
+    # Q-2203: the export picks OPAQUE, BLEND or MASK by the texture's alpha; only BLEND is drawn blended here.
+    mode = notes.get(material.name, {}).get(ALPHA_MODE)
+    if mode not in (None, "BLEND"):
+        material["cs_blend_applied"] = "alpha:" + mode.lower()
         return
     blended(material, "alpha")
 
@@ -323,6 +337,39 @@ def apply_blend(material, notes):
         return
     if BLENDS[blend] is not None:
         BLENDS[blend](material, notes)
+
+
+def joint_display(armature):
+    """Q-2204: each pose bone of `armature` draws as its joint, a sphere at the joint and a cone to each child in the
+    bone's own axes; the shapes' objects are not linked to a scene. Bones and keys are left as they are."""
+    import bmesh
+    from mathutils import Matrix, Vector
+
+    for pose_bone in armature.pose.bones:
+        bone = pose_bone.bone
+        mesh = bmesh.new()
+        bmesh.ops.create_icosphere(mesh, subdivisions=2, radius=0.019 if bone.children else 0.011)
+        for child in bone.children:
+            offset = bone.matrix_local.inverted() @ child.head_local
+            if offset.length < 1e-5:
+                continue
+            turn = Vector((0, 0, 1)).rotation_difference(offset.normalized()).to_matrix().to_4x4()
+            bmesh.ops.create_cone(
+                mesh,
+                cap_ends=True,
+                segments=8,
+                radius1=0.011,
+                radius2=0.005,
+                depth=offset.length,
+                matrix=turn @ Matrix.Translation((0, 0, offset.length / 2)),
+            )
+        shape = bpy.data.meshes.new("joint_shape_" + bone.name)
+        mesh.to_mesh(shape)
+        mesh.free()
+        pose_bone.custom_shape = bpy.data.objects.new(shape.name, shape)
+        pose_bone.use_custom_shape_bone_size = False
+    armature.data.show_bone_custom_shapes = True
+    armature.show_in_front = True
 
 
 def main():
@@ -343,6 +390,9 @@ def main():
     for obj in bpy.data.objects:
         if obj.name.startswith("fx:") and obj.type == "EMPTY":
             obj.empty_display_type = "PLAIN_AXES"
+    # Taken before the shapes add their objects.
+    for armature in [obj for obj in bpy.data.objects if obj.type == "ARMATURE"]:
+        joint_display(armature)
     bpy.ops.wm.save_as_mainfile(filepath=blend)
 
 

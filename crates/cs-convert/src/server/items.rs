@@ -159,7 +159,7 @@ pub(super) fn has_item(items: Option<&CompiledTable>, number: u32) -> bool {
 }
 
 /// Full numbers in MAP-413, MAP-419 and MAP-421 use the profile's base fallback (MAP-321); so do the item numbers of
-/// quest steps, variants included (ITM-002A, Q-2198).
+/// quest steps and events, variants included (ITM-002A, Q-2198).
 pub(crate) fn resolves_item_number(items: Option<&CompiledTable>, number: u32) -> bool {
     resolve_rows(items, None, VARIANT_DIVISOR, true, number).is_ok()
 }

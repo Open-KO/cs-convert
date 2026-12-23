@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Engine pinned at main `1a5d06a9`.** Window registry entries take `centre_halves` (LAY-041, Q-2205).
+- **The reset bill and the trade's count box centre by halves** (LAY-041, MAP rows 43 and 31, Q-2205), as the stock
+  client places them: `centre_halves = true` on `reset_bill` and `count_dialog`.
+- **Engine pinned at main `4563c92e`.** The character export keeps an `alpha`-blended part BLEND when its diffuse
+  alpha is below 1 (ENG-166, Q-2203).
+- **The studio's `.blend` keeps the export's alpha mode** (CONV-068, ENG-165, Q-2203). An `alpha`-noted material is
+  drawn blended only when the `.glb` says BLEND; one the export wrote as OPAQUE or MASK by its texture's alpha stays
+  as Blender imported it, so its back faces no longer draw over its front ones.
+- **Engine pinned at main `b31e20a5`.** The studio's character export picks each alpha-blended part's glTF alpha mode
+  by its texture's alpha (ENG-166, Q-2203).
+- **The studio's `.blend` draws each bone as its joint** (CONV-068, Q-2204). Each armature's pose bones get a custom
+  shape, a sphere at the joint and a cone to each child in the bone's own axes, since Blender draws a bone along its
+  local +Y. Display only: no bone or key changes.
+- **Engine pinned at main `d830e98b`.** Quest giver entries declare `list_order` and `text` (Q-2200, Q-2201), and cs-pack
+  resolves event item numbers with their variants (ITM-002A, Q-2198).
+- **Event item numbers keep their variants** (ITM-002A, MAP-552, Q-2198). An event's item operations and conditions
+  keep an item number that resolves by ITM-001, variant included; only an unknown one is rewritten as lacking.
 - **Quest giver entries carry their helper rows' talk** (MAP-545, Q-2201). Once the engine's `giver` record declares
   `text`, each entry has its row's talk as `ko.quest_talk.<n>` (none for 0), the NPC quest list's greeting as the
   stock server picks it; MAP-544's fixed talks stay the fallback.
@@ -9,7 +26,7 @@
   `list_order`, each state-4 row is its own giver entry with its key as `list_order`, so an NPC's quest list follows
   the character's own row as stock does; a quest past eight entries merges same-template entries until it fits.
   Until then, a template's rows merge as before.
-- **Engine pinned at main `165c16ed`.** `check-content` fails a front end any nation cannot enter, older windows by
+- **Engine pinned at main `dc70c539`.** `check-content` fails a front end any nation cannot enter, older windows by
   their own route (TST-041, Q-2194, Q-2195, Q-2196).
 - **Quest item numbers keep their variants** (ITM-002A, MAP-547, Q-2198). A quest step's needs and rewards keep an
   item number that resolves by ITM-001, variant included; only an unknown one is left out and reported. On the 1534
@@ -34,7 +51,7 @@
   for the priest, taken for the next class, its talk and its quest done). `CHECK_PROMOTION_ELIGIBLE` leaves the
   condition list: the event runs the gate on a generated continuation holding its own actions. `GIVE_PROMOTION_QUEST`
   is the rule `ko_give_promotion_quest`. A promotion quest the package lacks is its variable, as other quests are.
-- **Engine pinned at main `d50daa88d`.** A zone's spawn row may carry its own `talk_arg` (NQS-002, Q-2192).
+- **Engine pinned at main `87f0ce415`.** A zone's spawn row may carry its own `talk_arg` (NQS-002, Q-2192).
 - **NPC talk starts from `EVENT_TRIGGER`** (MAP-560, Q-2192). With that table read, an NPC placement's entry event
   is the row for its template's NPC type and its `TrapNumber`, when its zone's events hold it. The template talks
   `event` with the first such event, and each placement whose event differs gets its own `talk_arg` (0 for none).
@@ -65,7 +82,7 @@
 - **A client without effect 10048 takes one blood effect** (MAP-163, Q-2185): `effects.events.hit` is [10002], the
   older clients' single blood effect, and the run warns. Every client converted so far has 10048, so their output
   is unchanged.
-- **Engine pinned at main `ee027ed4e`** (engine 0.1.15 and later work). It registers `clans.symbol.cost_line`
+- **Engine pinned at main `d6ba30bfb`** (engine 0.1.15 and later work). It registers `clans.symbol.cost_line`
   (CSC-084), so a conversion with server data now writes the symbol's cost line, the money-lost text (Q-2176).
 - **A file `--all` carries is `converted`** (CONV-081, Q-2185). In `inventory.json`, a file nothing refers to that a
   run with `--all` writes into the release is `converted`, with why "carried by --all", no longer `unused`.
