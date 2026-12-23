@@ -18,7 +18,7 @@ mod record;
 mod scan;
 mod source;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod window;
 
 use std::{

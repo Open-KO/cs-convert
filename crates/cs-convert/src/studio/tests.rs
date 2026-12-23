@@ -37,7 +37,7 @@ fn column(code: u32) -> Column {
 
 /// A synthetic client holding the program and every table of the ko1534 fingerprint with its layout, each with one
 /// row of its own key (so no two tables are identical).
-pub(super) fn fingerprinted_client(root: &Path) {
+pub(crate) fn fingerprinted_client(root: &Path) {
     write_program(root);
     for (key, (file, layout)) in detect::fingerprints()[0].tables.iter().enumerate() {
         let columns: Vec<Column> = layout.iter().copied().map(column).collect();
@@ -47,7 +47,7 @@ pub(super) fn fingerprinted_client(root: &Path) {
 
 /// A synthetic export (SVD-100): every required table with its required columns, `ITEM` rows keyed by the numbers
 /// given, and `K_MONSTER` and `K_NPC` rows as (number, looks number) pairs (other cells 1).
-pub(super) fn export(root: &Path, items: &[i64], monsters: &[(i64, i64)], npcs: &[(i64, i64)]) {
+pub(crate) fn export(root: &Path, items: &[i64], monsters: &[(i64, i64)], npcs: &[(i64, i64)]) {
     write(
         &root.join("export.toml"),
         "format = 1\nencoding = 'utf-8'\nexported = 'synthetic tool'\n",

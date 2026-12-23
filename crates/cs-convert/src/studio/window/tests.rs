@@ -376,6 +376,7 @@ fn conv_056_previews_without_a_display() {
     let hud = cs_viewer::Subject::HudSet {
         set: None,
         ui_scale: None,
+        all_windows: false,
     };
     pane.open(
         crate::studio::preview::open_package(first.as_deref().unwrap(), &mut Vec::new()).map(Box::new),
@@ -575,4 +576,55 @@ fn t_conv_11_the_index_rows_are_made_off_the_frame() {
     assert!(window.indexing.is_none());
     assert_eq!(window.catalogue.entries().len(), total);
     assert_eq!(window.index.rows.positions.len(), total);
+}
+
+/// CONV-056 (Q-2220): the HUD preview draws the windows shown on entering the world by default; "All windows" draws
+/// every window of the set, from the same subject and without converting again, and turned off goes back.
+#[test]
+fn conv_056_q_2220_the_hud_preview_s_all_windows_switch() {
+    let hud = |all_windows| cs_viewer::Subject::HudSet {
+        set: None,
+        ui_scale: None,
+        all_windows,
+    };
+    let mut tab = preview::PreviewTab::new();
+    tab.show(
+        crate::studio::preview::Preview {
+            title: "HUD".into(),
+            package: None,
+            subject: Ok(hud(false)),
+            code: 0,
+            report: Vec::new(),
+            load_warnings: Vec::new(),
+            clips: None,
+            shown_alone: false,
+            worn_by: None,
+            screens: Vec::new(),
+        },
+        None,
+    );
+    assert_eq!(tab.subject(), Some(hud(false)));
+    tab.toggle_all_windows();
+    assert!(tab.all_windows);
+    assert_eq!(tab.subject(), Some(hud(true)));
+    tab.toggle_all_windows();
+    assert_eq!(tab.subject(), Some(hud(false)));
+    // A subject other than the HUD is not changed by it.
+    tab.toggle_all_windows();
+    tab.show(
+        crate::studio::preview::Preview {
+            title: "a model".into(),
+            package: None,
+            subject: Ok(cs_viewer::Subject::Model("models/a.glb".parse().unwrap())),
+            code: 0,
+            report: Vec::new(),
+            load_warnings: Vec::new(),
+            clips: None,
+            shown_alone: false,
+            worn_by: None,
+            screens: Vec::new(),
+        },
+        None,
+    );
+    assert!(matches!(tab.subject(), Some(cs_viewer::Subject::Model(_))));
 }

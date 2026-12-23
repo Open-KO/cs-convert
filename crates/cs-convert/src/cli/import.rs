@@ -568,6 +568,218 @@ mod tests {
         assert!(supported.contains("<h2>Not yet packable</h2>"));
     }
 
+    /// The synthetic sources of an `import`: a bare client (the program alone), a second one that is only
+    /// inventoried, and an export (SVD-100); with `stray`, a file in the export that is none of its tables, which
+    /// SVD-105 lists as unknown.
+    fn sources(root: &Path, stray: bool) -> (PathBuf, PathBuf, PathBuf) {
+        let (client, second, server) = (root.join("client"), root.join("second"), root.join("server"));
+        crate::test_support::write_program(&client);
+        crate::test_support::write_program(&second);
+        crate::studio::tests::export(&server, &[], &[], &[]);
+        if stray {
+            fs::write(server.join("notes.txt"), "not a table").unwrap();
+        }
+        (client, second, server)
+    }
+
+    /// Runs `import` of `client` (then `second`) with `server` into `out`; returns its exit code and log.
+    fn import(sources: &(PathBuf, PathBuf, PathBuf), out: &Path, support_zip: &str) -> (u8, String) {
+        let (client, second, server) = sources;
+        let args = ["cs-convert", "import", "--client"]
+            .map(OsString::from)
+            .into_iter()
+            .chain([
+                client.clone().into_os_string(),
+                "--client".into(),
+                second.clone().into_os_string(),
+            ])
+            .chain(["--server".into(), server.clone().into_os_string()])
+            .chain(["--out".into(), out.as_os_str().to_owned()])
+            .chain(["--created", "2026-01-02T03:04:05Z", "--support-zip", support_zip].map(Into::into));
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let code = crate::cli::run(&crate::test_support::registry(), args, &mut stdout, &mut stderr);
+        let log = fs::read_to_string(out.join(LOG)).unwrap_or_default();
+        assert!(
+            stderr.is_empty() || code != 0,
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+        (code, log)
+    }
+
+    fn lines(log: &str) -> Vec<&str> {
+        log.lines()
+            .filter(|line| !line.starts_with("pack: warning"))
+            .collect()
+    }
+
+    /// CONV-080 to CONV-083: `import` logs each stage. The first client is converted and the second inventoried; the
+    /// release time is the one given; convert, scan and pack each run once and are kept while their inputs and outputs
+    /// stand, and run again when an output is gone; the exit code is 0 with nothing unknown, and the kept inventory's
+    /// statuses decide it on a rerun; no support ZIP is made for a run that misses nothing.
+    #[test]
+    fn conv_080_import_runs_and_keeps_its_stages() {
+        let temp = tempfile::tempdir().unwrap();
+        let sources = sources(temp.path(), false);
+        let out = temp.path().join("out");
+        let (code, log) = import(&sources, &out, "yes");
+        let first = lines(&log);
+        assert_eq!(code, 0, "{log}");
+        assert!(
+            first[0].starts_with("client-1: ") && first[0].ends_with(" (converted)"),
+            "{log}"
+        );
+        assert!(
+            first[1].starts_with("client-2: ") && first[1].ends_with(" (inventoried)"),
+            "{log}"
+        );
+        assert!(
+            first[2].starts_with("server-1: ") && first[2].ends_with(" (converted)"),
+            "{log}"
+        );
+        assert_eq!(
+            first[3],
+            "release: realm ko1534, channel live, number 1, created 2026-01-02T03:04:05Z"
+        );
+        assert_eq!(first[4], "convert: exit 0 into convert/");
+        assert!(
+            first[5].starts_with("inventory: 3 source(s), ") && first[5].ends_with(" into inventory.json")
+        );
+        assert_eq!(first[6], "report: report.html");
+        assert_eq!(first[7], "pack: release store/channels/live.release into store/");
+        assert_eq!(first[8..], ["unknown parts: 0", "exit 0"], "{log}");
+        for file in [INVENTORY, REPORT_HTML, LOG] {
+            assert!(out.join(file).is_file(), "{file}");
+        }
+        assert!(out.join(CONVERT).join(crate::writer::REPORT).is_file());
+        // The report's features are judged with the server source's (CONV-082): the report written is the one the
+        // inventory and both sources' features give, which differs from the one without the server's.
+        let html = fs::read_to_string(out.join(REPORT_HTML)).unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(CONVERT).join(crate::writer::REPORT)).unwrap())
+                .unwrap();
+        let (client, second, server) = &sources;
+        let (inventory, scans) = super::super::inventory::build(
+            &crate::test_support::registry(),
+            &[client.clone(), second.clone()],
+            std::slice::from_ref(server),
+            Some(&report),
+        )
+        .unwrap();
+        let rendered = |server: Option<&str>| {
+            super::super::report_html::render(
+                &inventory,
+                &super::super::report_html::features(&scans, Some("client-1"), server),
+                None,
+            )
+        };
+        assert_ne!(rendered(Some("server-1")), rendered(None));
+        assert_eq!(html, rendered(Some("server-1")));
+        assert!(
+            !fs::read_dir(&out)
+                .unwrap()
+                .any(|entry| { entry.unwrap().file_name().to_string_lossy().ends_with(".zip") })
+        );
+
+        // Unchanged inputs: every stage is kept.
+        let (code, log) = import(&sources, &out, "no");
+        assert_eq!(code, 0, "{log}");
+        let kept = lines(&log);
+        assert_eq!(kept[4], "convert: unchanged since the last run, kept convert/");
+        assert_eq!(
+            kept[5],
+            "inventory: unchanged since the last run, kept inventory.json and report.html"
+        );
+        assert_eq!(kept[6], "pack: unchanged since the last run, kept store/");
+
+        // An output gone: its stage runs again. The store alone, then the report.
+        fs::remove_dir_all(out.join(STORE)).unwrap();
+        let (_, log) = import(&sources, &out, "no");
+        let again = lines(&log);
+        assert_eq!(
+            again[5],
+            "inventory: unchanged since the last run, kept inventory.json and report.html"
+        );
+        assert_eq!(
+            again[6], "pack: release store/channels/live.release into store/",
+            "{log}"
+        );
+        fs::remove_file(out.join(REPORT_HTML)).unwrap();
+        let (_, log) = import(&sources, &out, "no");
+        let again = lines(&log);
+        assert!(again[5].starts_with("inventory: 3 source(s), "), "{log}");
+
+        // A kept inventory whose statuses say a file is unknown, damaged or failed makes the exit code 1 and names them.
+        let mut inventory: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(INVENTORY)).unwrap()).unwrap();
+        for (file, status) in inventory["files"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(["unknown", "damaged", "failed"])
+        {
+            file["status"] = status.into();
+        }
+        fs::write(out.join(INVENTORY), inventory.to_string()).unwrap();
+        let (code, log) = import(&sources, &out, "no");
+        assert_eq!(code, 1, "{log}");
+        assert!(
+            lines(&log).contains(&"inventory: has damaged, failed, unknown parts"),
+            "{log}"
+        );
+        assert!(lines(&log).contains(&"support: not made (`cs-convert support-zip <out> --yes` makes it)"));
+    }
+
+    /// CONV-080, CONV-083 (SVD-105): a server source's file of no table is an unknown part: the exit code is 1, the
+    /// log names it, and with `--support-zip yes` the ZIP is made. A rerun whose kept inventory no longer lists it
+    /// still counts the conversion's unknown part.
+    #[test]
+    fn conv_080_conv_083_an_unknown_part_exits_1_with_the_support_zip() {
+        let temp = tempfile::tempdir().unwrap();
+        let sources = sources(temp.path(), true);
+        let out = temp.path().join("out");
+        let (code, log) = import(&sources, &out, "yes");
+        assert_eq!(code, 1, "{log}");
+        let all = lines(&log);
+        assert!(all.contains(&"unknown parts: 1"), "{log}");
+        assert!(all.contains(&"inventory: has unknown parts"), "{log}");
+        assert!(all.contains(&"exit 1"), "{log}");
+        assert!(
+            all.iter()
+                .any(|line| line.starts_with("support: crescentsiege-support-")),
+            "{log}"
+        );
+        assert!(
+            fs::read_dir(&out)
+                .unwrap()
+                .any(|entry| { entry.unwrap().file_name().to_string_lossy().ends_with(".zip") })
+        );
+
+        let mut inventory: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(INVENTORY)).unwrap()).unwrap();
+        for file in inventory["files"].as_array_mut().unwrap() {
+            file["status"] = "unused".into();
+        }
+        fs::write(out.join(INVENTORY), inventory.to_string()).unwrap();
+        let (code, log) = import(&sources, &out, "no");
+        assert_eq!(code, 1, "{log}");
+        assert!(lines(&log).contains(&"unknown parts: 1"), "{log}");
+        assert!(!log.contains("inventory: has"), "{log}");
+    }
+
+    /// The conversion's unknown parts: its own unknown files and its server source's, added up; none without a report.
+    #[test]
+    fn conv_080_unknown_parts_count_both_lists() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(unknown_parts(temp.path()), 0);
+        fs::write(
+            temp.path().join(crate::writer::REPORT),
+            r#"{"unknown_files": [{"file": "a"}], "server": {"unknown_files": ["b", "c"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(unknown_parts(temp.path()), 3);
+    }
+
     #[test]
     fn conv_080_convert_options_may_come_anywhere() {
         let args = |line: &str| -> Vec<OsString> { line.split(' ').map(Into::into).collect() };

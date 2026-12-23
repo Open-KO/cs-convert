@@ -459,6 +459,7 @@ mod load_note_tests {
         let hud = Subject::HudSet {
             set: None,
             ui_scale: None,
+            all_windows: false,
         };
         let noted = preview(Ok(hud), &[MISSING]);
         assert_eq!(
@@ -886,9 +887,12 @@ pub fn resolve(package: &Path, subject: &PreviewSubject) -> Result<Subject, Stri
                     "The converted window registry has no HUD window: see its report lines.".to_owned(),
                 );
             }
+            // CONV-056 (Q-2220): the HUD as on entering the world; the preview tab's "All windows" switch draws the
+            // whole set.
             Subject::HudSet {
                 set: None,
                 ui_scale: None,
+                all_windows: false,
             }
         }
         PreviewSubject::Model { asset: id } => {

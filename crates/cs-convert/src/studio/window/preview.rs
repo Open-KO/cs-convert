@@ -366,6 +366,9 @@ pub(crate) struct PreviewTab {
     /// A front-end preview's screen, by its place among the preview's screens: `None` is the first.
     pub(crate) screen: Option<usize>,
     next_screen: Button,
+    /// CONV-056 (Q-2220): the HUD preview draws every window of the set, not the ones shown on entering the world.
+    pub(crate) all_windows: bool,
+    all_windows_button: Button,
     default_pose: Button,
     cancel: Button,
     pub(crate) report: LineList,
@@ -401,6 +404,8 @@ impl PreviewTab {
             next_clip: Button::new("Next clip"),
             screen: None,
             next_screen: Button::new("Next screen"),
+            all_windows: false,
+            all_windows_button: Button::new(""),
             default_pose: Button::new("Default pose"),
             cancel: Button::new("Cancel"),
             report: LineList::new("preview-report", "Report", 640.0, Vec::new()),
@@ -423,6 +428,22 @@ impl PreviewTab {
             Some((width, height)) => format!("Resolution: {width} x {height}"),
             None => "Resolution: the pane's".into(),
         };
+        self.all_windows_button.label = if self.all_windows {
+            "All windows: on".into()
+        } else {
+            "All windows: off".into()
+        };
+    }
+
+    /// CONV-056 (Q-2220): turns the HUD preview's "All windows" on or off. The same package's subject is handed to
+    /// the pane again, without converting again.
+    pub(crate) fn toggle_all_windows(&mut self) {
+        self.all_windows = !self.all_windows;
+        self.relabel();
+        if let Some(subject @ Subject::HudSet { .. }) = self.subject() {
+            self.pending = Some(Pending::Subject(subject));
+            self.loading_since = Some((Instant::now(), false));
+        }
     }
 
     /// The lines listed when a preview shows nothing: why, then the conversion's report lines, then the warnings its
@@ -542,6 +563,12 @@ impl PreviewTab {
                 set,
                 ui_scale,
             },
+            // CONV-056 (Q-2220): the HUD as on entering the world, or every window with "All windows".
+            Subject::HudSet { set, ui_scale, .. } => Subject::HudSet {
+                set,
+                ui_scale,
+                all_windows: self.all_windows,
+            },
             other => other,
         })
     }
@@ -612,6 +639,18 @@ impl PreviewTab {
                     let at = self.screen.unwrap_or(0) + 1;
                     note(ui, which, &format!("screen {screen}, {at} of {count}"));
                 }
+            }
+            if matches!(self.subject(), Some(Subject::HudSet { .. })) {
+                if self.all_windows_button.show(ui, next) {
+                    self.toggle_all_windows();
+                }
+                // Short enough for the studio's default 1280 x 800 window.
+                let shown = if self.all_windows {
+                    "every HUD window"
+                } else {
+                    "as on entering the world"
+                };
+                note(ui, which, shown);
             }
         } else if self.is_character() {
             let [next, default, clip] = cells(ui, rows.next(), [110.0, 120.0, 0.0]);

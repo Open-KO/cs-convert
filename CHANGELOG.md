@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The HUD preview's switch note fits the studio's default window** (CONV-056, Q-2220): "as on entering the world"
+  or "every HUD window".
+- **The HUD preview shows the HUD as on entering the world** (CONV-056, Q-2220). Its "All windows" switch, off by
+  default, shows every window of the HUD set, from the same package without converting again. The engine pin moves to
+  engine main `c3ee05cb`.
 - **The Recipe tab names the options the recipe carries** (CONV-057, Q-2219). With "Maps from" turned off, the tab no
   longer lists the loaded recipe's `server-maps`, as the saved recipe does not carry it.
 - **The studio keeps its frame budget after a scan or a recipe load** (T-CONV-11). The index tab's rows for a new
@@ -40,7 +45,7 @@
 - **A bare client's import packs its stand-in cursors** (MAP-129, CONV-012). When the texture cursors stand in for an
   unreadable cursor program, they are texture roots, so a conversion without `--all` converts the textures the
   cursor map names. `import` on a client alone (1.097 to 1.506) packed nothing before.
-- **Engine pinned at main `a9e9267a`.** The event rule view's clan carries `ranking`, and events take the
+- **Engine pinned at main `5ff37dbf`.** The event rule view's clan carries `ranking`, and events take the
   `clan_tier` action (CSS-078, NQS-022, Q-2213, Q-2215).
 - **The clan verbs** (MAP-552, KOP-202, Q-2213). `CHECK_KNIGHT` is the rule `ko_clan_knight` (a clan of tier 2),
   `CHECK_CLAN_RANKING lo hi` the rule `ko_clan_ranking`, and `PROMOTE_KNIGHT` the `clan_tier` action (tier 2,
