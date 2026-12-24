@@ -143,7 +143,7 @@ fn map_camera(camera: Camera, file: &str, report: &mut Report) -> FormatResult<P
 }
 
 #[derive(Serialize)]
-struct SceneLight {
+pub(super) struct SceneLight {
     kind: &'static str,
     position: [f32; 3],
     direction: [f32; 3],
@@ -223,7 +223,7 @@ struct Move {
     path: String,
 }
 
-fn record_source(report: &mut Report, source: &str, extension: &str, converted: bool) {
+pub(super) fn record_source(report: &mut Report, source: &str, extension: &str, converted: bool) {
     let counts: &mut SourceCounts = report.source_formats.entry(extension.into()).or_default();
     counts.parsed += 1;
     counts.converted += usize::from(converted);
@@ -248,7 +248,7 @@ fn scene_document(nation: &str, zone: &str) -> FormatResult<Table> {
 /// The zone table the select scenes' rows come from.
 const ZONE_TABLE: &str = "data/zones.tbl";
 
-fn warn_absent(report: &mut Report, file: &str, reason: &str) {
+pub(super) fn warn_absent(report: &mut Report, file: &str, reason: &str) {
     report.warnings.insert(crate::report::Warning {
         file: file.to_owned(),
         class: crate::report::WarningClass::Absent,

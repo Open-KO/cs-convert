@@ -1,5 +1,6 @@
 //! Front-end profile output for MAP-190–205 and KOP-070–079.
 
+pub(crate) mod login;
 mod scene;
 
 use std::{
@@ -53,8 +54,11 @@ pub(crate) const WAR_LOADING_TEXTURES: [&str; 8] = [
 
 /// MAP-202: the shipped front-end files the stock flow never shows (51h §12), reported as unused (CONV-012).
 /// The warning, symbol and separate create and select layouts are found through the UI table in `Sources::load`.
-fn never_shown(key: &str) -> bool {
-    key.starts_with("intro/")
+fn never_shown(key: &str, login_scene: bool) -> bool {
+    // MAP-172A (Q-2221): with the login scene, `Intro\` is the scene's; its files are converted as the scene refers to
+    // them.
+    // Q-2237: so is the roar its sound row plays.
+    ((key.starts_with("intro/") || key == "snd/bgm_login.mp3") && !login_scene)
         || key.starts_with("knightmovie/")
         // `<n>_light_2`: loaded by the stock client but never applied (MAP-193, 51h §8.5).
         || scene::is_unapplied_light(key)
@@ -63,13 +67,15 @@ fn never_shown(key: &str) -> bool {
         || (key.starts_with("chrselect/") && !scene::is_scene_input(key) && !scene::is_select_rig(key))
         || matches!(
             key,
-            "snd/bgm_login.mp3" | "snd/char_select_turn.wav" | "item/upc_ka_pu_hair03.n3cpart"
+            "snd/char_select_turn.wav" | "item/upc_ka_pu_hair03.n3cpart"
         )
 }
 
 pub(crate) struct Sources {
     pub(crate) enabled: bool,
     pub(crate) omitted: BTreeSet<String>,
+    /// MAP-172A (Q-2221): the login scene's roots, when the client has its folder.
+    login: Vec<String>,
 }
 
 impl Sources {
@@ -124,11 +130,16 @@ impl Sources {
                 index
                     .files()
                     .map(|file| file.key())
-                    .filter(|key| never_shown(key))
+                    .filter(|key| never_shown(key, login::present(index)))
                     .map(str::to_owned),
             );
         }
-        Self { enabled, omitted }
+        let login = if enabled { login::roots(index) } else { Vec::new() };
+        Self {
+            enabled,
+            omitted,
+            login,
+        }
     }
 
     /// CONV-066 (Q-1859): the front end's own inputs for a scoped run: its roots, the select scenes' inputs, the
@@ -157,6 +168,7 @@ impl Sources {
             .into_iter()
             .filter(|_| self.enabled)
             .flat_map(|(_, race)| ["n3joint", "n3anim"].map(|suffix| scene::rig_source(race, suffix)))
+            .chain(self.login.iter().cloned())
     }
 }
 
@@ -235,6 +247,7 @@ pub(crate) fn write(
             .count();
     }
     scene::write(context.index, &zones, package, report, &mut assets)?;
+    let login_scene = login::write(context.index, package, report, &mut assets)?;
 
     let mut values: Table = toml::from_str(include_str!("front/values.toml"))?;
     let version = if context.index.lookup(SERVER_INI).is_some() {
@@ -255,6 +268,7 @@ pub(crate) fn write(
     };
     table_mut(&mut values, "loading")?.insert("version_value".into(), Value::String(version));
     version_values(&mut values, context.index.version())?;
+    login::set_scene(&mut values, context.index.version(), login_scene)?;
     // MAP-198A (Q-2195): an older select window's values, whatever the version.
     let older_front = if context.index.version() == crate::version::ClientVersion::Ko1534 {
         BTreeSet::new()
@@ -537,6 +551,9 @@ pub(crate) fn apply_look(
     };
     let mut values = read(package, FRONT_FILE)?;
     version_values(&mut values, version)?;
+    // MAP-172A (Q-2221): an older look brings its login scene, when the package holds it.
+    let login_scene = package.asset(&login::asset_id().parse()?).is_some();
+    login::set_scene(&mut values, version, login_scene)?;
     let older = older_windows(package)?;
     older_values(&mut values, &older)?;
     package.replace(profile_asset(FRONT_FILE, &values)?)?;
@@ -788,10 +805,12 @@ pub(crate) fn no_way_in(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<NoWayIn>().is_some()
 }
 
-/// GST-102: whether every select scene among `assets` (id, bytes) has a `start_region`.
+/// GST-102: whether every select scene among `assets` (id, bytes) has a `start_region`. The login scene (MAP-172A,
+/// GST-040A) is not a select scene: it has no slots and no start.
 fn scenes_start<'a>(assets: impl Iterator<Item = (&'a str, &'a [u8])>) -> bool {
+    let login = login::asset_id();
     assets
-        .filter(|(id, _)| id.starts_with("profile/front/scenes/"))
+        .filter(|(id, _)| id.starts_with("profile/front/scenes/") && *id != login)
         .all(|(_, bytes)| {
             toml::from_slice::<Table>(bytes).is_ok_and(|scene| scene.contains_key("start_region"))
         })
@@ -1437,6 +1456,17 @@ mod tests {
         ));
         assert!(!scenes_start(
             [("profile/front/scenes/el.toml", &b"first_slot = 0"[..])].into_iter()
+        ));
+        // MAP-172A (Q-2221): the login scene has no start and is not a select scene.
+        assert!(scenes_start(
+            [
+                (
+                    "profile/front/scenes/ka.toml",
+                    &b"start_region = [0.36, 0.44, 0.64, 0.86]"[..]
+                ),
+                ("profile/front/scenes/login_intro.toml", &b"backdrop = 0"[..]),
+            ]
+            .into_iter()
         ));
     }
 
@@ -2130,9 +2160,7 @@ mod tests {
             "ChrSelect/upc_ka_xx.n3chr",
             "ChrSelect/select.n3scene",
             "ChrSelect/char_select.uif",
-            "Intro/intro.n3chr",
             "KnightMovie/dungeon.avi",
-            "Snd/bgm_login.MP3",
             "Snd/char_select_turn.wav",
         ];
         let shown = [
@@ -2140,6 +2168,11 @@ mod tests {
             "ChrSelect/el_light_1.n3light",
             "ChrSelect/Data/ka_lording_camera.n3camera",
             "ChrSelect/upc_ka_at.n3joint",
+            // MAP-172A (Q-2221): with its character, `Intro\` is the login scene's.
+            "Intro/intro.n3chr",
+            "Intro/0.n3light",
+            // Q-2237: and so is the roar.
+            "Snd/bgm_login.MP3",
             "Misc/ka_light_2.n3light",
             "UI/hunter01.dxt",
             "UI/main_win01.dxt",
@@ -2169,6 +2202,21 @@ mod tests {
         // A run that is not a full-client run converts no front end and omits nothing.
         let partial = Sources::load(&index, false);
         assert!(!partial.enabled && partial.omitted.is_empty());
+        // Without the login scene's character, `Intro\` is never shown.
+        let bare = tempfile::tempdir().unwrap();
+        for path in [
+            "ChrSelect/ka_light_0.n3light",
+            "Intro/0.n3light",
+            "Snd/bgm_login.MP3",
+        ] {
+            let path = bare.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, []).unwrap();
+        }
+        let index = ClientIndex::build(bare.path()).unwrap();
+        let bare = Sources::load(&index, true);
+        assert!(bare.enabled && bare.omitted.contains("intro/0.n3light"));
+        assert!(bare.omitted.contains("snd/bgm_login.mp3"));
     }
 
     // TST-044 (Q-1193): KOP-078's variants stand alone; no war loading variant is written.

@@ -582,4 +582,246 @@ mod tests {
             ("unused", Some(NOT_REFERENCED.into()))
         );
     }
+
+    /// A scanned file of `kind` and `format` at `path`.
+    fn kind_file(path: &str, kind: EntryKind, format: &str) -> FileRecord {
+        FileRecord {
+            kind,
+            format: format.into(),
+            ..file(path, Status::Understood)
+        }
+    }
+
+    /// CONV-082: a file's area, from its kind and, for a table, its name; a server source's quest or event files are
+    /// quests and its backup is server data, whatever their kind, and a client's are not.
+    #[test]
+    fn conv_082_each_file_has_its_area() {
+        use EntryKind as K;
+        let (client, server) = (SourceKind::Client, SourceKind::Server);
+        for (path, kind, format, role, area) in [
+            ("quest_helper.csv", K::ServerTable, "csv", server, Area::Quests),
+            ("data/event.n3chr", K::Model, "n3chr", client, Area::Characters),
+            ("data/quest.n3chr", K::Model, "n3chr", client, Area::Characters),
+            ("item.csv", K::ServerTable, "csv", server, Area::ServerData),
+            ("game.bak", K::Other, "backup", server, Area::ServerData),
+            ("game.bak", K::Other, "backup", client, Area::Other),
+            ("notes.dat", K::Other, "unknown", server, Area::Other),
+            ("zones/a.gtd", K::Zone, "gtd", client, Area::World),
+            ("zones/a.opd", K::Terrain, "opd", client, Area::World),
+            ("chr/a.n3chr", K::Model, "n3chr", client, Area::Characters),
+            ("chr/a.look", K::CharacterLook, "look", client, Area::Characters),
+            ("chr/a.n3anim", K::Animation, "n3anim", client, Area::Characters),
+            (
+                "data/item_ext_0_us.tbl",
+                K::ItemTableRowGroup,
+                "tbl",
+                client,
+                Area::Items,
+            ),
+            ("fx/a.fxb", K::Effect, "fxb", client, Area::Skills),
+            ("ui/a.uif", K::LayoutWindow, "uif", client, Area::Ui),
+            ("ui/set.uif", K::LayoutSet, "uif", client, Area::Ui),
+            ("data/texts_us.tbl", K::StringSet, "tbl", client, Area::Ui),
+            (
+                "data/quest_menu_us.tbl",
+                K::ClientTable,
+                "tbl",
+                client,
+                Area::Quests,
+            ),
+            (
+                "data/skill_magic_1.tbl",
+                K::ClientTable,
+                "tbl",
+                client,
+                Area::Skills,
+            ),
+            ("data/item_org_us.tbl", K::ClientTable, "tbl", client, Area::Items),
+            ("data/zones.tbl", K::ClientTable, "tbl", client, Area::World),
+            ("data/help_us.tbl", K::ClientTable, "tbl", client, Area::Ui),
+            (
+                "data/upc_defaultlooks.tbl",
+                K::ClientTable,
+                "tbl",
+                client,
+                Area::Characters,
+            ),
+            ("data/fortune_us.tbl", K::ClientTable, "tbl", client, Area::Other),
+            ("ui/a.dxt", K::Texture, "texture", client, Area::Other),
+        ] {
+            assert_eq!(
+                Area::of(&kind_file(path, kind, format), role),
+                area,
+                "{path} {role:?}"
+            );
+        }
+        let names: Vec<&str> = Area::ALL.iter().map(|area| area.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "World",
+                "Characters",
+                "Items",
+                "Skills and effects",
+                "Interface",
+                "Quests",
+                "Server data",
+                "Textures, sound and other files",
+            ]
+        );
+    }
+
+    /// CONV-081: the conversion's errors at the read stage are damaged files, the others failed ones; a known file
+    /// is converted when its source was converted and unused when not; the backup's refused tables come with their
+    /// reasons.
+    #[test]
+    fn conv_081_outcomes_statuses_and_refused_tables() {
+        let report = serde_json::json!({
+            "errors": [
+                {"file": "A.dxt", "stage": "read", "reason": "bad header"},
+                {"file": "b.dxt", "stage": "convert", "reason": "no parts"},
+            ],
+            "server_backup": {"refused": [{"table": "ITEM", "reason": "a column"}, {"reason": "no table"}]},
+        });
+        let outcome = Outcome::read(Some(&report), SourceKind::Client);
+        assert_eq!(
+            outcome.damaged,
+            BTreeMap::from([("a.dxt".to_owned(), "bad header".to_owned())])
+        );
+        assert_eq!(
+            outcome.failed,
+            BTreeMap::from([("b.dxt".to_owned(), "no parts".to_owned())])
+        );
+        let known = file("ui/c.dxt", Status::Understood);
+        assert_eq!(
+            file_status(&known, true, &Outcome::default()),
+            ("converted", None)
+        );
+        assert_eq!(
+            file_status(&known, false, &Outcome::default()),
+            ("unused", Some(NOT_TAKEN.into()))
+        );
+        assert_eq!(
+            refused_tables(Some(&report)),
+            BTreeMap::from([("ITEM".to_owned(), "a column".to_owned())])
+        );
+        assert!(refused_tables(None).is_empty());
+    }
+
+    /// A backup with one game table (`ITEM`, an int column) and a personal one, from the reader's fixture builder.
+    fn backup() -> Vec<u8> {
+        use mssql_bak::fixture::{ContainerOptions, DatabaseSpec, HeapColumn, container, software_major_for};
+        let mut db = DatabaseSpec::new("unit_game");
+        db.version = 957;
+        let page = db.add_heap(
+            100,
+            "ITEM",
+            &[HeapColumn::int("Num")],
+            &[vec![Some(1i32.to_le_bytes().to_vec())]],
+            64,
+        );
+        db.add_heap(
+            900,
+            "TB_USER",
+            &[HeapColumn::varchar("strAccountID", 16)],
+            &[vec![Some(b"unit-marker".to_vec())]],
+            page,
+        );
+        let options = ContainerOptions {
+            software_major: Some(software_major_for(957)),
+            ..ContainerOptions::default()
+        };
+        container(&db.data_stream(), options)
+    }
+
+    /// CONV-081 (SVD-141, SVD-144, Q-2217): `build` lists each source with its form, a backup folder's checksum list
+    /// as unused, and the converted backup's tables: the one the conversion refused as unknown with its reason. The
+    /// same backup in a second server source, not converted, has no table converted; a CSV export's form is csv.
+    #[test]
+    fn conv_081_build_lists_a_backup_s_tables_and_forms() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, bak, other, csv) = (
+            temp.path().join("client"),
+            temp.path().join("bak"),
+            temp.path().join("other"),
+            temp.path().join("csv"),
+        );
+        crate::test_support::write_program(&client);
+        std::fs::write(client.join("game.bak"), backup()).unwrap();
+        for folder in [&bak, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("game.bak"), backup()).unwrap();
+        }
+        std::fs::write(bak.join("SHA256SUMS"), "unit").unwrap();
+        crate::studio::tests::export(&csv, &[], &[], &[]);
+        let report = serde_json::json!({
+            "server_backup": {"refused": [{"table": "ITEM", "reason": "a refused column"}]},
+        });
+        let (inventory, _) = build(
+            &crate::test_support::registry(),
+            std::slice::from_ref(&client),
+            &[bak.clone(), other.clone(), csv.clone()],
+            Some(&report),
+        )
+        .unwrap();
+        let forms: Vec<Option<&str>> = inventory.sources.iter().map(|source| source.form).collect();
+        assert_eq!(forms, [None, Some("backup"), Some("backup"), Some("csv")]);
+        let checksum = inventory
+            .files
+            .iter()
+            .find(|file| file.source == "server-1" && file.path == "sha256sums")
+            .unwrap();
+        assert_eq!(
+            (checksum.status, checksum.why.as_deref()),
+            ("unused", Some(CHECKSUM_LIST))
+        );
+        let table = |source: &str, name: &str| {
+            inventory
+                .tables
+                .iter()
+                .find(|table| table.source == source && table.name == name)
+                .map(|table| (table.status, table.why.clone()))
+        };
+        assert_eq!(
+            table("server-1", "ITEM"),
+            Some(("unknown", Some("a refused column".to_owned()))),
+            "{:?}",
+            inventory.tables
+        );
+        assert_eq!(
+            table("server-1", "TB_USER").map(|(status, _)| status),
+            Some("personal")
+        );
+        assert_ne!(
+            table("server-2", "ITEM").map(|(status, _)| status),
+            Some("converted")
+        );
+        assert!(table("server-2", "ITEM").is_some());
+        // A client's own backup file is not read as one.
+        assert!(
+            !inventory.tables.iter().any(|table| table.source == "client-1"),
+            "{:?}",
+            inventory.tables
+        );
+
+        // The converted server's backup that the conversion did not take (listed unknown, SVD-105): its tables are not
+        // read as converted, and the refusals are not theirs.
+        let report = serde_json::json!({
+            "server": {"unknown_files": ["game.bak"]},
+            "server_backup": {"refused": [{"table": "ITEM", "reason": "a refused column"}]},
+        });
+        let (inventory, _) = build(
+            &crate::test_support::registry(),
+            std::slice::from_ref(&client),
+            std::slice::from_ref(&bak),
+            Some(&report),
+        )
+        .unwrap();
+        let item = inventory
+            .tables
+            .iter()
+            .find(|table| table.source == "server-1" && table.name == "ITEM")
+            .unwrap();
+        assert_eq!(item.status, "unused", "{:?}", item.why);
+    }
 }

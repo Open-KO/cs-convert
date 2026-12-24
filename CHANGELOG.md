@@ -2,11 +2,23 @@
 
 ## Unreleased
 
+- **The engine pin moves to engine main `0db8944f`**, which draws the login scene's figure (MAP-172A).
+- **The login scene plays its roar** (MAP-172A, MAP-202, Q-2237). `Snd\bgm_login.MP3`, which was left out as never
+  played, is converted whenever the login scene is written, so the scene's sound row has its asset; it is still left
+  out when there is no login scene. A roar row without its asset is reported as an error.
+- **The older login scene** (MAP-172A). A client with an `Intro\` folder gets the login scene descriptor
+  `profile/front/scenes/login_intro.toml`: a black backdrop, a fixed camera and view, the folder's lights, the moon
+  as a screen image, the orc converted as a character with its parts and axe plug playing its first clip, and the
+  sound table's roar restarting every 21.66 s. Clients detected as ko1097 to ko1268 also get `front.login.scene`; a
+  missing light, moon, figure or roar is reported and left out. The engine pin moves to engine main `ffbd4eeb`, which
+  draws the login scene (GST-040A).
+- **The HUD preview draws the hot-key bar's start group, and the world map behind the rest** (CONV-056, Q-2226,
+  Q-2227). The engine pin moves to engine main `30d27409`.
 - **The HUD preview's switch note fits the studio's default window** (CONV-056, Q-2220): "as on entering the world"
   or "every HUD window".
 - **The HUD preview shows the HUD as on entering the world** (CONV-056, Q-2220). Its "All windows" switch, off by
   default, shows every window of the HUD set, from the same package without converting again. The engine pin moves to
-  engine main `c3ee05cb`.
+  engine main `1390edbe`.
 - **The Recipe tab names the options the recipe carries** (CONV-057, Q-2219). With "Maps from" turned off, the tab no
   longer lists the loaded recipe's `server-maps`, as the saved recipe does not carry it.
 - **The studio keeps its frame budget after a scan or a recipe load** (T-CONV-11). The index tab's rows for a new

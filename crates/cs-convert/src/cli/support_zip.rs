@@ -534,18 +534,28 @@ pub(crate) fn write(plan: &Plan, path: &Path) -> Result<SupportZip, String> {
 
 /// Whether the person running it said yes, on a terminal, after the listing.
 fn asked(listing: &[String]) -> bool {
-    if !io::stdin().is_terminal() {
+    asked_on(
+        io::stdin().is_terminal(),
+        &mut io::stdin().lock(),
+        &mut io::stderr(),
+        listing,
+    )
+}
+
+/// [`asked`] with its terminal given: on a `terminal`, the listing and the question go to `prompt` and the answer is
+/// read from `answers`; off one, nothing is asked and the answer is no.
+fn asked_on(terminal: bool, answers: &mut impl BufRead, prompt: &mut impl Write, listing: &[String]) -> bool {
+    if !terminal {
         return false;
     }
-    let mut stderr = io::stderr();
-    let _ = writeln!(stderr, "The support ZIP would hold:");
+    let _ = writeln!(prompt, "The support ZIP would hold:");
     for line in listing {
-        let _ = writeln!(stderr, "  {line}");
+        let _ = writeln!(prompt, "  {line}");
     }
-    let _ = write!(stderr, "Make it, to send to {SUPPORT_ADDRESS}? [y/N] ");
-    let _ = stderr.flush();
+    let _ = write!(prompt, "Make it, to send to {SUPPORT_ADDRESS}? [y/N] ");
+    let _ = prompt.flush();
     let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+    answers.read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
 }
 
 /// Makes the ZIP of `out` when `yes`, or when asked and answered yes; then names it in `out/report.html`. Returns the
@@ -590,4 +600,364 @@ pub(crate) fn run(args: &SupportZipArgs, stdout: &mut impl Write) -> super::Comm
         let _ = writeln!(stdout, "{line}");
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID_ONE: &str = "client-1";
+
+    fn put(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// The SHA-256 of `bytes` in hex.
+    fn hash(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// An `import` output folder over a client and a server source, with every case of the plan: flagged files
+    /// that go in (one named in another case on disk, one whose hash the inventory lacks), the cap's edge, a
+    /// settings file, a database, a server file outside its folders, a folder, a file gone since the import, and a
+    /// converted file that is not flagged. A third source, `x`, is a one-letter relative path, which the scrubber
+    /// must not replace.
+    fn folder(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (client, server, out) = (root.join("client"), root.join("server"), root.join("out"));
+        put(&client.join("data/a.dxt"), &[1; 10]);
+        put(&client.join("data/b.dxt"), &[2; 20]);
+        put(&client.join("data/c.dxt"), &[3; 1]);
+        put(&client.join("UI/Mixed.Case.DXT"), &[]);
+        put(&client.join("option.ini"), b"[x]\n");
+        fs::create_dir_all(client.join("data/folder.dxt")).unwrap();
+        put(&client.join("data/fine.dxt"), &[4; 4]);
+        put(&server.join("game.bak"), b"not a backup");
+        put(&server.join("maps/z.smd"), &[]);
+        put(&server.join("logs/run.dat"), b"x");
+        let file = |source: &str, path: &str, status: &str, sha: Option<&str>| {
+            let mut file = json!({"source": source, "path": path, "status": status});
+            if let Some(sha) = sha {
+                file["sha256"] = sha.into();
+            }
+            file
+        };
+        let inventory = json!({
+            "sources": [
+                {"id": ID_ONE, "role": "client", "path": client.to_string_lossy()},
+                {"id": "server-1", "role": "server", "path": server.to_string_lossy()},
+                {"id": "client-3", "role": "client", "path": "x"},
+            ],
+            "files": [
+                file(ID_ONE, "data/a.dxt", "unknown", Some("aa")),
+                file(ID_ONE, "data/b.dxt", "damaged", Some("bb")),
+                file(ID_ONE, "data/c.dxt", "failed", None),
+                file(ID_ONE, "ui/mixed.case.dxt", "unknown", Some("mm")),
+                file(ID_ONE, "option.ini", "unknown", Some("ii")),
+                file(ID_ONE, "data/folder.dxt", "unknown", Some("ff")),
+                file(ID_ONE, "data/gone.dxt", "unknown", Some("gg")),
+                file(ID_ONE, "data/fine.dxt", "converted", Some("ok")),
+                file("server-1", "game.bak", "unknown", Some("bk")),
+                file("server-1", "maps/z.smd", "unknown", Some("zz")),
+                file("server-1", "logs/run.dat", "unknown", Some("rr")),
+                {"source": "client-9", "path": "data/a.dxt", "status": "unknown"},
+            ],
+            "tables": [
+                {"source": "server-1", "file": "game.bak", "name": "ITEM", "rows": 3},
+                {"source": "server-1", "file": "game.bak", "name": "MAGIC", "rows": 1},
+            ],
+            "note": "a box of mixed text",
+        });
+        put(&out.join("inventory.json"), &pretty(&inventory));
+        let given = client.to_string_lossy().into_owned();
+        put(
+            &out.join("report.html"),
+            format!(
+                "<td><code>{given}</code></td> {given}/data and {}\n",
+                out.display()
+            )
+            .as_bytes(),
+        );
+        put(
+            &out.join(super::super::import::LOG),
+            b"convert: exit 0\nsupport: earlier line\nexit 1\n",
+        );
+        (client, server, out)
+    }
+
+    fn entry<'a>(plan: &'a Plan, name: &str) -> &'a Entry {
+        plan.entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    fn text(plan: &Plan, name: &str) -> String {
+        match &entry(plan, name).body {
+            Body::Bytes(bytes) => String::from_utf8(bytes.clone()).unwrap(),
+            Body::File(file) => fs::read_to_string(file).unwrap(),
+        }
+    }
+
+    /// CONV-083: the plan holds the reports with every source folder written as its id, the log without its lines
+    /// on a support ZIP, the backup's schema, and each flagged file up to the cap (the cap itself is not over it).
+    /// A database, a settings file, a server file outside its folders, a folder and a file gone are left out with
+    /// their reason, sizes and hashes (computed when the inventory has none); a converted file is not listed.
+    #[test]
+    fn conv_083_the_plan_takes_and_leaves_out_by_its_rules() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, _, out) = folder(temp.path());
+        let plan = plan(&out, 31).unwrap();
+        let names: Vec<&str> = plan.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "README.txt",
+                "inventory.json",
+                "report.html",
+                super::super::import::LOG,
+                "versions.json",
+                "schema/server-1/game.bak.json",
+                "files-over-cap.json",
+                "files/client-1/data/a.dxt",
+                "files/client-1/data/b.dxt",
+                "files/client-1/data/c.dxt",
+                "files/client-1/ui/mixed.case.dxt",
+                "files/server-1/maps/z.smd",
+            ],
+        );
+        assert_eq!(
+            plan.listing(),
+            [
+                "README.txt",
+                "inventory.json",
+                "report.html",
+                super::super::import::LOG,
+                "versions.json",
+                "schema/server-1/game.bak.json",
+                "files-over-cap.json",
+                "files/: 5 unknown, damaged or failed file(s), 31 byte(s)",
+                "files-over-cap.json: 5 file(s) listed with size and hash only",
+            ]
+        );
+        // The mixed-case file is the one on disk.
+        assert!(matches!(
+            &entry(&plan, "files/client-1/ui/mixed.case.dxt").body,
+            Body::File(path) if path.ends_with("UI/Mixed.Case.DXT")
+        ));
+        let left: Value = serde_json::from_str(&text(&plan, "files-over-cap.json")).unwrap();
+        let why = |path: &str| {
+            left.as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["path"] == path)
+                .map(|entry| entry["why"].as_str().unwrap().to_owned())
+        };
+        assert_eq!(
+            why("client-1/option.ini").as_deref(),
+            Some("shaped like settings, a log, credentials or a data export")
+        );
+        assert_eq!(why("server-1/game.bak").as_deref(), Some("a database file"));
+        assert_eq!(
+            why("server-1/logs/run.dat").as_deref(),
+            Some("outside the server source's top folder, maps/ and quests/")
+        );
+        assert_eq!(
+            why("client-1/data/folder.dxt").as_deref(),
+            Some("not a regular file")
+        );
+        assert_eq!(
+            why("client-1/data/gone.dxt").as_deref(),
+            Some("gone since the import")
+        );
+        assert_eq!(why("client-1/data/fine.dxt"), None);
+        // The reports: each folder as its id, the output folder as `<out>`, and the one-letter path left alone.
+        let inventory = text(&plan, "inventory.json");
+        assert!(
+            !inventory.contains(&temp.path().to_string_lossy().into_owned()),
+            "{inventory}"
+        );
+        assert!(inventory.contains("a box of mixed text"), "{inventory}");
+        let inventory: Value = serde_json::from_str(&inventory).unwrap();
+        assert_eq!(inventory["sources"][0]["path"], ID_ONE);
+        let report = text(&plan, "report.html");
+        assert_eq!(report, "<td><code>client-1</code></td> client-1/data and <out>\n");
+        assert_eq!(
+            text(&plan, super::super::import::LOG),
+            "convert: exit 0\nexit 1\n"
+        );
+        assert!(text(&plan, "README.txt").contains("up to 0 MB"));
+        let versions: Value = serde_json::from_str(&text(&plan, "versions.json")).unwrap();
+        assert!(versions["sources"][0].get("path").is_none());
+        let schema: Value = serde_json::from_str(&text(&plan, "schema/server-1/game.bak.json")).unwrap();
+        assert_eq!(schema["tables"].as_array().unwrap().len(), 2);
+        assert!(schema["tables"][0].get("source").is_none());
+
+        // One byte less, and the last flagged file is over the cap; its hash is the file's own.
+        let plan = super::plan(&out, 30).unwrap();
+        let left: Value = serde_json::from_str(&text(&plan, "files-over-cap.json")).unwrap();
+        let over = left
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == "client-1/data/c.dxt")
+            .unwrap();
+        assert_eq!(over["why"], "over the cap");
+        assert_eq!(over["sha256"], hash(&[3]));
+        assert!(
+            plan.listing()
+                .contains(&"files/: 4 unknown, damaged or failed file(s), 30 byte(s)".to_owned())
+        );
+    }
+
+    /// CONV-083: a file's hash, over every block of it.
+    #[test]
+    fn conv_083_sha256_of_reads_the_whole_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let bytes: Vec<u8> = (0..200_000u32).map(|at| (at % 251) as u8).collect();
+        put(&temp.path().join("f"), &bytes);
+        assert_eq!(sha256_of(&temp.path().join("f")).unwrap(), hash(&bytes));
+    }
+
+    /// CONV-083: the ZIP's entries are deflated when that is smaller, stored otherwise, and each reads back as it
+    /// went in.
+    #[test]
+    fn conv_083_write_deflates_or_stores_each_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        // One byte deflates to more than one, so it is stored.
+        let noise = vec![7_u8];
+        let plan = Plan {
+            entries: vec![
+                Entry {
+                    name: "text".into(),
+                    body: Body::Bytes(vec![b'a'; 4096]),
+                },
+                Entry {
+                    name: "noise".into(),
+                    body: Body::Bytes(noise.clone()),
+                },
+            ],
+            left_out: 0,
+            files_size: 0,
+        };
+        let path = temp.path().join("t.zip");
+        let zip = write(&plan, &path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(zip.size, bytes.len() as u64);
+        // Each local header: the method at byte 8, the stored size at 18, the name length at 26.
+        let mut at = 0;
+        let mut methods = Vec::new();
+        for _ in 0..2 {
+            let field = |offset: usize, width: usize| -> usize {
+                bytes[at + offset..at + offset + width]
+                    .iter()
+                    .rev()
+                    .fold(0, |value, byte| value << 8 | usize::from(*byte))
+            };
+            methods.push(field(8, 2));
+            at += 30 + field(26, 2) + field(18, 4);
+        }
+        assert_eq!(methods, [8, 0]);
+        assert_eq!(zip.largest[1], ("noise".to_owned(), 1));
+    }
+
+    /// CONV-083: without `--yes` and with no terminal to ask on, no ZIP is made; with it, the ZIP is named for today
+    /// and the report names it. The cap is in MB: a 1.5 MB file fits a 2 MB cap.
+    #[test]
+    fn conv_083_make_asks_or_makes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (client, _, out) = folder(temp.path());
+        put(&client.join("data/large.dxt"), &vec![5; 1_572_864]);
+        let mut inventory: Value =
+            serde_json::from_slice(&fs::read(out.join("inventory.json")).unwrap()).unwrap();
+        inventory["files"].as_array_mut().unwrap().insert(
+            0,
+            json!({"source": ID_ONE, "path": "data/large.dxt", "status": "unknown", "sha256": "ll"}),
+        );
+        put(&out.join("inventory.json"), &pretty(&inventory));
+        put(&out.join("report.html"), b"<h2>Support</h2>\n</body>\n</html>\n");
+        let (log, zip) = make(&out, 2, false).unwrap();
+        assert!(zip.is_none());
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("support: no support ZIP made (`cs-convert support-zip <out> --yes` makes it)")
+        );
+        assert!(
+            log.contains(
+                &"support: would hold files/: 6 unknown, damaged or failed file(s), 1572895 byte(s)"
+                    .to_owned()
+            ),
+            "{log:?}"
+        );
+        let (log, zip) = make(&out, 2, true).unwrap();
+        let zip = zip.unwrap();
+        let date = cs_pack::time::OffsetDateTime::now_utc().date();
+        let expected = format!(
+            "crescentsiege-support-{:04}-{:02}-{:02}.zip",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        );
+        assert_eq!(zip.path, expected);
+        assert!(out.join(&expected).is_file());
+        assert_eq!(
+            log.last().unwrap(),
+            &format!("support: {expected} ({} bytes)", zip.size)
+        );
+        assert!(
+            fs::read_to_string(out.join("report.html"))
+                .unwrap()
+                .contains(&expected)
+        );
+    }
+
+    /// CONV-083: a missing or broken inventory stops the plan with its path.
+    #[test]
+    fn conv_083_the_plan_needs_the_inventory() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(plan(temp.path(), 1).err().unwrap().contains("inventory.json"));
+        put(&temp.path().join("inventory.json"), b"not json");
+        assert!(plan(temp.path(), 1).err().unwrap().contains("inventory.json"));
+    }
+
+    /// A reader whose reads fail.
+    struct Broken;
+
+    impl io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("closed"))
+        }
+    }
+
+    /// CONV-083: on a terminal the listing is shown and a yes makes the ZIP; any other answer, a failed read, or no
+    /// terminal at all (where nothing is shown) is a no.
+    #[test]
+    fn conv_083_the_prompt_takes_only_a_yes() {
+        let listing = vec!["README.txt".to_owned(), "files/: 1 unknown".to_owned()];
+        let ask = |terminal: bool, answer: &str| {
+            let mut prompt = Vec::new();
+            let said = asked_on(terminal, &mut answer.as_bytes(), &mut prompt, &listing);
+            (said, String::from_utf8(prompt).unwrap())
+        };
+        for yes in ["y\n", "Y\n", "yes\n", "Yes\n", " y \n"] {
+            let (said, prompt) = ask(true, yes);
+            assert!(said, "{yes:?}");
+            assert!(prompt.starts_with("The support ZIP would hold:\n  README.txt\n  files/: 1 unknown\n"));
+            assert!(prompt.ends_with("? [y/N] "), "{prompt}");
+        }
+        for no in ["n\n", "\n", "", "yess\n"] {
+            assert!(!ask(true, no).0, "{no:?}");
+        }
+        assert_eq!(ask(false, "y\n"), (false, String::new()));
+        let mut prompt = Vec::new();
+        assert!(!asked_on(
+            true,
+            &mut io::BufReader::new(Broken),
+            &mut prompt,
+            &listing
+        ));
+    }
 }
