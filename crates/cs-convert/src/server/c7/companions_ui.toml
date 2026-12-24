@@ -212,6 +212,8 @@ group_layout_1 = "HotKey_Horizontal"
 area_feed = "Feeding"
 group_feed_confirm = "feeding_message"
 "group_feed_confirm/btn_cancel" = "feeding_message/btn_cancle"
+# Q-2244: the worn familiar item's icon, as on the state page.
+img_familiar = "img_pet"
 area_place_0 = "place_0"
 area_place_1 = "place_1"
 area_place_2 = "place_2"

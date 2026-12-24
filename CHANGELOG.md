@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.16
 
-- **The engine pin moves to engine main `0db8944f`**, which draws the login scene's figure (MAP-172A).
+- **Engine 0.1.16.** `cs-convert` is built against the Crescent Siege engine 0.1.16; pack and serve its packages with
+  engine 0.1.16 or later. The package version is 0.1.16: pack it as `ko1534.base@0.1.16`. The engine uses up potions
+  and scrolls when they are used.
+- **A familiar's name plate shows its kind's name, and its items page the familiar's icon** (FMS-030, MAP-742,
+  Q-2243, Q-2244). The world values set `familiars.entity_name = "template"`, and the items page maps `img_familiar`
+  to the layout's `img_pet`, as the state page does.
+- **The engine pin moves to engine main `cc84bb30`**, which has the familiar's name key and the items page's icon
+  binding, and uses up potions and scrolls when they are used.
+- **The engine pin moves to engine main `833e6b14`**, which draws the login scene's figure (MAP-172A).
 - **The login scene plays its roar** (MAP-172A, MAP-202, Q-2237). `Snd\bgm_login.MP3`, which was left out as never
   played, is converted whenever the login scene is written, so the scene's sound row has its asset; it is still left
   out when there is no login scene. A roar row without its asset is reported as an error.

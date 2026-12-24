@@ -569,4 +569,29 @@ mod tests {
             .from_toml(name_max)
             .unwrap();
     }
+
+    // FMS-030 (Q-2243): a familiar's entity carries its kind's name, as the stock client labels it.
+    #[test]
+    fn q_2243_a_familiar_carries_its_kind_s_name() {
+        let world: SourceRow = toml::from_str(include_str!("companions.toml")).unwrap();
+        let entity_name = &world["familiars"]["entity_name"];
+        assert_eq!(entity_name.as_str(), Some("template"));
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        schema
+            .entry("familiars.entity_name")
+            .unwrap()
+            .ty
+            .from_toml(entity_name)
+            .unwrap();
+    }
+
+    // MAP-742 (Q-2244): the items page's top-left image is the worn familiar item's icon, `img_pet`, as on the state
+    // page.
+    #[test]
+    fn q_2244_the_items_page_shows_the_familiar_s_icon() {
+        let ui: toml::Table = toml::from_str(include_str!("c7/companions_ui.toml")).unwrap();
+        let ids = |window: &str| ui["fam"]["windows"][window]["ids"]["img_familiar"].as_str();
+        assert_eq!(ids("familiar_items"), Some("img_pet"));
+        assert_eq!(ids("familiar_items"), ids("familiar_state"));
+    }
 }

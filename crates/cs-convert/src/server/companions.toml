@@ -20,6 +20,8 @@ name_max = 16
 name_chars = "ascii"
 unique_names = true
 max_per_character = 5
+# FMS-030 (Q-2243): a familiar's name plate and target bar carry its kind's name, as the stock client labels it.
+entity_name = "template"
 
 # KOP-040 §5.
 [guards]

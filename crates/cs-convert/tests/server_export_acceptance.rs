@@ -434,6 +434,7 @@ fn map_740_map_760_companions_follow_server_inputs_and_switches() {
             name_chars = "ascii"
             unique_names = true
             max_per_character = 5
+            entity_name = "template"
 
             [guards]
             max = 1
