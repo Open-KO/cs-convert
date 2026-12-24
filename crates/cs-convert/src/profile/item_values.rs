@@ -612,7 +612,11 @@ mod tests {
             (
                 "iwn.money_lines.reasons",
                 "reasons",
-                Value::Array(["seal", "fee", "script", "quest"].map(Value::from).into()),
+                Value::Array(
+                    ["seal", "fee", "service", "script", "quest"]
+                        .map(Value::from)
+                        .into(),
+                ),
             ),
             (
                 "iwn.money_lines.gain_colour",
@@ -627,7 +631,8 @@ mod tests {
         ]
     }
 
-    // MAP-423 (IWN-097, Q-1932): the item values list the money lines' reasons (seal, fee, script and quest) and the
+    // MAP-423 (IWN-097, Q-1932, Q-2249): the item values list the money lines' reasons (seal, fee, service, script and
+    // quest) and the
     // 1534 client's gain and loss colours. The writer puts them in the item UI profile's `money_lines` group when the
     // pinned schema declares them, each passing its declared type, and otherwise leaves each waiting with its value
     // (reported), writing none of them.
@@ -667,7 +672,7 @@ mod tests {
         crate::profile::assert_values(
             &profile,
             r#"
-            "iwn.money_lines.reasons" = ["seal", "fee", "script", "quest"]
+            "iwn.money_lines.reasons" = ["seal", "fee", "service", "script", "quest"]
             "iwn.money_lines.gain_colour" = 0xFF6565FF
             "iwn.money_lines.loss_colour" = 0xFFFF3B3B
             "#,
@@ -1076,6 +1081,23 @@ mod tests {
         let first = &iwn["count_rules"][0];
         assert_eq!(first["show"].as_str(), Some("none"));
         assert_eq!(first["windows"], vec!["hotkeys"].into());
+        // IWN-006 (Q-2247): the piece exchange's opening row comes before the four service windows' rows, so it wins
+        // there while the opening fills the cell.
+        let rules = iwn["count_rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 7);
+        let opening = &rules[2];
+        assert_eq!(opening["when"].as_str(), Some("ko_stack in [1, 3]"));
+        assert_eq!(opening["show"].as_str(), Some("count"));
+        assert_eq!(opening["windows"], vec!["item_exchange"].into());
+        assert_eq!(opening["hide_at_most"].as_integer(), Some(0));
+        assert_eq!(opening["opening"].as_bool(), Some(true));
+        assert_eq!(rules[3]["when"].as_str(), Some("kind = 255"));
+        assert!(
+            rules
+                .iter()
+                .filter(|rule| rule != &opening)
+                .all(|rule| rule.get("opening").is_none())
+        );
         // The no-count cases of 51m §8.2: owner digit 2 or 3 with rarity 4, 6 or 12, and item 379006000.
         use cs_profile::items::condition::{Condition, Context, FieldKind, Value as Field};
         struct Item(i128, i128, i128);

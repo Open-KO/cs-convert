@@ -353,7 +353,6 @@ fn read_zip(
         let (source, path) = (text("source"), text("path"));
         let copy = zip
             .entry(&format!("files/{source}/{path}"))
-            .filter(|entry| entry.refusal().is_none() && !entry.is_archive())
             .cloned()
             .and_then(|entry| zip.read(&entry).ok());
         let kind = Some(text("format"))

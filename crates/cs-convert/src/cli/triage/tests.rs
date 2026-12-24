@@ -393,3 +393,176 @@ fn conv_084_open_posts_new_titles_to_a_mock_tracker() {
     );
     assert!(Tracker::new("https://example.invalid/x", None).is_err());
 }
+
+/// CONV-084: a layout's runs of one type are counted (`u32 2×s 17×i32`), and every type has its short name.
+#[test]
+fn conv_084_layouts_count_runs_and_name_every_type() {
+    let columns: Vec<Column> = [Column::U32, Column::String, Column::String]
+        .into_iter()
+        .chain([Column::I32; 17])
+        .collect();
+    assert_eq!(super::layout(&columns), "u32 2×s 17×i32");
+    assert_eq!(
+        super::layout(&[Column::U32, Column::U32, Column::String, Column::U32]),
+        "2×u32 s u32"
+    );
+    let all = (1..=10).map(column).collect::<Vec<_>>();
+    assert_eq!(super::layout(&all), "i8 u8 i16 u16 i32 u32 s f32 f64 i64");
+}
+
+/// CONV-084: a reason's numbers become `#`, one for each run of digits, so files that fail alike share a key.
+#[test]
+fn conv_084_reasons_lose_their_numbers() {
+    assert_eq!(
+        super::normalised("KOP-010: expected 9 columns, found 10"),
+        "KOP-#: expected # columns, found #"
+    );
+    assert_eq!(super::normalised("a1b22c"), "a#b#c");
+    assert_eq!(super::normalised("no digits"), "no digits");
+}
+
+/// CONV-084: a table's stem drops a two-letter tail (`_us`, `_st`) whatever its case, and nothing else.
+#[test]
+fn conv_084_a_table_stem_drops_a_two_letter_tail() {
+    for (path, stem) in [
+        ("Data/Item_Org_ST.tbl", "data/item_org"),
+        ("data/zones_us.tbl", "data/zones"),
+        ("data/zones.tbl", "data/zones"),
+        ("data/skill_abc.tbl", "data/skill_abc"),
+        ("data/item_1x.tbl", "data/item_1x"),
+        ("data/item_x.tbl", "data/item_x"),
+        ("data/readme", "data/readme"),
+    ] {
+        assert_eq!(super::table_stem(path), stem, "{path}");
+    }
+}
+
+/// CONV-084: a ZIP's hash is the SHA-256 of all of it, read in 64 KiB pieces.
+#[test]
+fn conv_084_a_file_hash_covers_every_byte() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("file");
+    for bytes in [
+        Vec::new(),
+        b"abc".to_vec(),
+        (0..200_000_u32).map(|n| n as u8).collect(),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            super::file_hash(&path).unwrap(),
+            super::hex(&Sha256::digest(&bytes))
+        );
+    }
+}
+
+/// CONV-084: a table fixture's rows are generated: key `row + 1`, small numbers `(row × 7 + column) mod 100` and
+/// floats `row + 0.5`, with the source's columns.
+#[test]
+fn conv_084_a_table_fixture_generates_its_rows() {
+    let columns = [
+        Column::U32,
+        Column::I32,
+        Column::U8,
+        Column::I16,
+        Column::U32,
+        Column::I64,
+        Column::F32,
+        Column::F64,
+    ];
+    let source = tbl(&columns, &[row(&columns, 77_001, SECRET)]);
+    let (bytes, _) = super::table_fixture(&source).unwrap();
+    let table = Table::from_slice(&bytes).unwrap();
+    assert_eq!(table.columns, columns);
+    assert_eq!(table.row_order, [1, 2, 3, 4]);
+    for row in 0..super::FIXTURE_ROWS {
+        let small = |index: u32| (row * 7 + index) % 100;
+        let cells = &table.rows[&(row + 1)];
+        assert_eq!(
+            cells[1..6],
+            [
+                Cell::I32(small(1) as i32),
+                Cell::U8(small(2) as u8),
+                Cell::I16(small(3) as i16),
+                Cell::U32(small(4)),
+                Cell::I64(i64::from(small(5))),
+            ]
+        );
+        assert_eq!(cells[6], Cell::F32(row as f32 + 0.5));
+        assert_eq!(cells[7], Cell::F64(f64::from(row) + 0.5));
+    }
+}
+
+/// CONV-084: a flagged file's copy in the ZIP gives its signature (its first 16 bytes); a nested archive is never
+/// read, so it has none.
+#[test]
+fn conv_084_a_nested_archive_is_never_read_for_a_signature() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut texture = b"NTX9".to_vec();
+    texture.extend([0x22; 40]);
+    let inner = zip(&[("inner.dxt", texture.clone())]);
+    let inventory = json!({"files": [
+        entry("client-1", "ui/odd.tex", "dxt", "unknown", "unknown texture header", &texture),
+        entry("client-1", "ui/pack.zip", "zip", "unknown", "an archive in the client folder", &inner),
+    ]});
+    let path = temp.path().join("support.zip");
+    fs::write(
+        &path,
+        zip(&[
+            ("inventory.json", serde_json::to_vec(&inventory).unwrap()),
+            ("files/client-1/ui/odd.tex", texture.clone()),
+            ("files/client-1/ui/pack.zip", inner),
+        ]),
+    )
+    .unwrap();
+    let out = temp.path().join("out");
+    super::triage(&[path], &out, None, None).unwrap();
+    let signatures: Vec<String> = drafts(&out)
+        .iter()
+        .flat_map(|name| {
+            fs::read_to_string(out.join("issues").join(name))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|line| {
+            line.strip_prefix("- **Signature:** `")
+                .map(|rest| rest.trim_end_matches('`').to_owned())
+        })
+        .collect();
+    assert!(signatures.contains(&super::hex(&texture[..16])), "{signatures:?}");
+    assert!(
+        signatures.contains(&"zip: not in the ZIP".to_owned()),
+        "{signatures:?}"
+    );
+    // The inventory's format names the kind, whatever the file's extension.
+    let report = read_json(&out.join("triage.json"));
+    let titles: Vec<&str> = report["new"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|new| new["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.iter().any(|title| title.contains(" dxt ")), "{titles:?}");
+    assert!(!titles.iter().any(|title| title.contains(" tex ")), "{titles:?}");
+}
+
+/// CONV-084: a seen list that can't be read for any reason but its absence stops the run, naming it.
+#[test]
+fn conv_084_an_unreadable_seen_list_stops_the_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let (known, _) = zips(temp.path());
+    let seen = temp.path().join("seen-dir");
+    fs::create_dir(&seen).unwrap();
+    let error = super::triage(
+        std::slice::from_ref(&known),
+        &temp.path().join("out"),
+        Some(&seen),
+        None,
+    )
+    .unwrap_err();
+    assert!(error.starts_with(&seen.display().to_string()), "{error}");
+    let missing = temp.path().join("missing.json");
+    super::triage(&[known], &temp.path().join("out2"), Some(&missing), None).unwrap();
+}

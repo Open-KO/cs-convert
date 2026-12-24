@@ -217,3 +217,335 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, made_on: u8, mode: u32) -> Entry {
+        Entry {
+            name: name.into(),
+            method: 8,
+            flags: 0,
+            crc: 0,
+            compressed: 0,
+            size: 0,
+            made_on,
+            external: mode << 16,
+            offset: 0,
+        }
+    }
+
+    /// A ZIP of a central directory alone, its entries (name, uncompressed size) stored with no data.
+    fn directory_only(entries: &[(&str, u32)]) -> Vec<u8> {
+        let mut directory = Vec::new();
+        for (name, size) in entries {
+            directory.extend(DIRECTORY_ENTRY.to_le_bytes());
+            directory.extend([20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            directory.extend(0_u32.to_le_bytes());
+            directory.extend(0_u32.to_le_bytes());
+            directory.extend(size.to_le_bytes());
+            directory.extend((name.len() as u16).to_le_bytes());
+            directory.extend([0; 8]);
+            directory.extend((0o100_644_u32 << 16).to_le_bytes());
+            directory.extend(0_u32.to_le_bytes());
+            directory.extend(name.as_bytes());
+        }
+        let mut out = directory.clone();
+        out.extend(END_OF_DIRECTORY.to_le_bytes());
+        out.extend([0; 4]);
+        out.extend((entries.len() as u16).to_le_bytes());
+        out.extend((entries.len() as u16).to_le_bytes());
+        out.extend((directory.len() as u32).to_le_bytes());
+        out.extend(0_u32.to_le_bytes());
+        out.extend([0; 2]);
+        out
+    }
+
+    /// CONV-084: an absolute path is refused with a drive or a leading slash alone, and a link only when it was made
+    /// on a Unix host with the link file type.
+    #[test]
+    fn conv_084_absolute_paths_and_links_are_refused() {
+        for name in ["/etc/passwd", "\\windows", "C:data"] {
+            assert_eq!(
+                entry(name, 0, 0).refusal().as_deref(),
+                Some("an absolute path"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            entry("files/link", 3, 0o120_777).refusal().as_deref(),
+            Some("a link")
+        );
+        assert_eq!(entry("files/plain", 3, 0o100_644).refusal(), None);
+        assert_eq!(entry("files/directory", 3, 0o040_755).refusal(), None);
+        assert_eq!(entry("files/dos", 0, 0o120_777).refusal(), None);
+    }
+
+    /// CONV-084: the bounds are 64 MiB an entry and 2 GiB together. An entry of 1.5 MiB is read, and so is a ZIP of
+    /// 24 entries of 63 MiB (1.48 GiB); 33 of them (2.03 GiB) are refused.
+    #[test]
+    fn conv_084_the_size_bounds_are_64_mib_and_2_gib() {
+        assert_eq!((MAX_ENTRY, MAX_TOTAL), (64 << 20, 2 << 30));
+        let mut middling = entry("files/middling.bin", 3, 0o100_644);
+        middling.size = 3 << 19;
+        assert_eq!(middling.refusal(), None);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("big.zip");
+        let names: Vec<String> = (0..33).map(|index| format!("files/{index}.bin")).collect();
+        let entries: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 63 << 20)).collect();
+        std::fs::write(&path, directory_only(&entries[..24])).unwrap();
+        let zip = Archive::open(&path).unwrap();
+        assert!(zip.entries.iter().all(|entry| entry.refusal().is_none()));
+        std::fs::write(&path, directory_only(&entries)).unwrap();
+        let error = Archive::open(&path).err().unwrap();
+        assert!(error.starts_with("over 2 GB uncompressed"), "{error}");
+        // 32 entries of 64 MiB are exactly 2 GiB, which is still read.
+        let names: Vec<String> = (0..32).map(|index| format!("files/{index}.bin")).collect();
+        let entries: Vec<(&str, u32)> = names.iter().map(|name| (name.as_str(), 64 << 20)).collect();
+        std::fs::write(&path, directory_only(&entries)).unwrap();
+        let zip = Archive::open(&path).unwrap();
+        assert!(zip.entries.iter().all(|entry| entry.refusal().is_none()));
+        let mut exact = entry("files/exact.bin", 3, 0o100_644);
+        exact.size = MAX_ENTRY;
+        assert_eq!(exact.refusal(), None);
+        exact.size += 1;
+        assert!(exact.refusal().unwrap().starts_with("over 64 MB"));
+    }
+
+    /// One entry written in full: its local header (with `local_extra` bytes of extra field), its data, and its
+    /// central-directory record (with `central_extra` bytes of extra field and a comment).
+    struct Raw {
+        name: String,
+        method: u16,
+        stored: Vec<u8>,
+        size: u32,
+        crc: u32,
+        mode: u32,
+        local_extra: usize,
+        central_extra: usize,
+    }
+
+    fn raw(name: &str, data: &[u8]) -> Raw {
+        Raw {
+            name: name.into(),
+            method: 0,
+            stored: data.to_vec(),
+            size: data.len() as u32,
+            crc: crc32fast::hash(data),
+            mode: 0o100_644,
+            local_extra: 0,
+            central_extra: 0,
+        }
+    }
+
+    fn deflated(name: &str, data: &[u8]) -> Raw {
+        use std::io::Write;
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        Raw {
+            name: name.into(),
+            method: 8,
+            stored: encoder.finish().unwrap(),
+            size: data.len() as u32,
+            crc: crc32fast::hash(data),
+            mode: 0o100_644,
+            local_extra: 0,
+            central_extra: 0,
+        }
+    }
+
+    fn build(entries: &[Raw]) -> Vec<u8> {
+        let (mut out, mut directory) = (Vec::new(), Vec::new());
+        for entry in entries {
+            let offset = out.len() as u32;
+            out.extend(LOCAL_HEADER.to_le_bytes());
+            out.extend([20, 0, 0, 0]);
+            out.extend(entry.method.to_le_bytes());
+            out.extend([0; 4]);
+            out.extend(entry.crc.to_le_bytes());
+            out.extend((entry.stored.len() as u32).to_le_bytes());
+            out.extend(entry.size.to_le_bytes());
+            out.extend((entry.name.len() as u16).to_le_bytes());
+            out.extend((entry.local_extra as u16).to_le_bytes());
+            out.extend(entry.name.as_bytes());
+            out.extend(vec![0xEE; entry.local_extra]);
+            out.extend(&entry.stored);
+            directory.extend(DIRECTORY_ENTRY.to_le_bytes());
+            directory.extend([20, 3, 20, 0, 0, 0]);
+            directory.extend(entry.method.to_le_bytes());
+            directory.extend([0; 4]);
+            directory.extend(entry.crc.to_le_bytes());
+            directory.extend((entry.stored.len() as u32).to_le_bytes());
+            directory.extend(entry.size.to_le_bytes());
+            directory.extend((entry.name.len() as u16).to_le_bytes());
+            directory.extend((entry.central_extra as u16).to_le_bytes());
+            directory.extend(3_u16.to_le_bytes());
+            directory.extend([0; 4]);
+            directory.extend((entry.mode << 16).to_le_bytes());
+            directory.extend(offset.to_le_bytes());
+            directory.extend(entry.name.as_bytes());
+            directory.extend(vec![0xDD; entry.central_extra]);
+            directory.extend(b"why");
+        }
+        let start = out.len() as u32;
+        out.extend(&directory);
+        out.extend(end_record(entries.len() as u16, directory.len() as u32, start));
+        out
+    }
+
+    fn end_record(count: u16, size: u32, start: u32) -> Vec<u8> {
+        let mut out = END_OF_DIRECTORY.to_le_bytes().to_vec();
+        out.extend([0; 4]);
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(size.to_le_bytes());
+        out.extend(start.to_le_bytes());
+        out.extend([0; 2]);
+        out
+    }
+
+    fn opened(bytes: &[u8]) -> (tempfile::TempDir, Result<Archive, String>) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("support.zip");
+        std::fs::write(&path, bytes).unwrap();
+        let archive = Archive::open(&path);
+        (temp, archive)
+    }
+
+    fn read_one(raw: Raw) -> Result<Vec<u8>, String> {
+        let (_temp, archive) = opened(&build(&[raw]));
+        let mut archive = archive.unwrap();
+        let entry = archive.entries[0].clone();
+        archive.read(&entry)
+    }
+
+    /// CONV-084: the end record is looked for in the last 64 KiB and 22 bytes only, so a ZIP with more after it is not
+    /// read; a split ZIP or a ZIP64 is refused by any one of their markers; and the central directory must lie inside
+    /// the file, though it may end at its very end.
+    #[test]
+    fn conv_084_the_end_record_is_checked_field_by_field() {
+        let good = build(&[raw("files/a.txt", b"alpha")]);
+        let mut trailing = good.clone();
+        trailing.extend(vec![0; 70_000]);
+        let error = opened(&trailing).1.err().unwrap();
+        assert!(error.starts_with("not a ZIP"), "{error}");
+        let end = good.len() - 22;
+        let patched = |offset: usize, bytes: &[u8]| {
+            let mut patched = good.clone();
+            patched[end + offset..end + offset + bytes.len()].copy_from_slice(bytes);
+            opened(&patched).1.err().unwrap()
+        };
+        assert!(patched(4, &[1, 0]).starts_with("a ZIP split"));
+        assert!(patched(6, &[1, 0]).starts_with("a ZIP split"));
+        assert!(patched(10, &[0xFF, 0xFF]).starts_with("a ZIP64"));
+        assert!(patched(12, &[0xFF; 4]).starts_with("a ZIP64"));
+        assert!(patched(16, &[0xFF; 4]).starts_with("a ZIP64"));
+        let length = good.len() as u32;
+        let start = u32::from_le_bytes(good[end + 16..end + 20].try_into().unwrap());
+        let error = patched(12, &(length - start + 1).to_le_bytes());
+        assert!(error.starts_with("the central directory lies outside"), "{error}");
+        // A directory of no entries that is the end record itself ends where the file does.
+        let archive = opened(&end_record(0, 22, 0)).1.unwrap();
+        assert!(archive.entries.is_empty());
+    }
+
+    /// CONV-084: entries are walked past their extra fields and comments, and a Unix entry's host and mode come from
+    /// "version made by" and the external attributes.
+    #[test]
+    fn conv_084_the_directory_walk_skips_extras_and_reads_the_host() {
+        let mut first = raw("files/first.txt", b"one");
+        first.central_extra = 9;
+        let mut link = raw("files/link", b"target");
+        link.mode = 0o120_777;
+        let (_temp, archive) = opened(&build(&[first, link]));
+        let archive = archive.unwrap();
+        let names: Vec<&str> = archive.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["files/first.txt", "files/link"]);
+        assert_eq!(archive.entries[0].refusal(), None);
+        assert_eq!(archive.entries[1].refusal().as_deref(), Some("a link"));
+        assert!(archive.entries.iter().all(|entry| entry.made_on == 3));
+    }
+
+    /// CONV-084: an entry's data starts after its local name and extra field; it must lie inside the file, though it
+    /// may end at its very end; a nested archive is never read; and a wrong CRC alone is damage.
+    #[test]
+    fn conv_084_an_entry_is_read_from_its_own_data() {
+        let mut extra = raw("files/extra.txt", b"payload");
+        extra.local_extra = 6;
+        assert_eq!(read_one(extra).unwrap(), b"payload");
+        assert_eq!(
+            read_one(deflated("files/deflated.txt", b"payload payload")).unwrap(),
+            b"payload payload"
+        );
+        let error = read_one(raw("files/inner.zip", b"PK")).err().unwrap();
+        assert!(error.starts_with("a nested archive"), "{error}");
+        let mut crc = raw("files/crc.txt", b"payload");
+        crc.crc ^= 1;
+        assert!(read_one(crc).err().unwrap().contains("damaged"));
+        let mut long = raw("files/long.txt", b"payload");
+        long.size += 1;
+        assert!(read_one(long).err().unwrap().contains("damaged"));
+
+        // A ZIP whose one entry's data is its own end record, the last 22 bytes of the file.
+        let end = |directory: usize| end_record(1, directory as u32, 0);
+        let header_at = |directory: &[u8]| directory.len() as u32;
+        let record = |crc: u32, compressed: u32, offset: u32| {
+            let mut directory = DIRECTORY_ENTRY.to_le_bytes().to_vec();
+            directory.extend([20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            directory.extend(crc.to_le_bytes());
+            directory.extend(compressed.to_le_bytes());
+            directory.extend(22_u32.to_le_bytes());
+            directory.extend(1_u16.to_le_bytes());
+            directory.extend([0; 8]);
+            directory.extend((0o100_644_u32 << 16).to_le_bytes());
+            directory.extend(offset.to_le_bytes());
+            directory.push(b'x');
+            directory
+        };
+        let size = record(0, 0, 0).len();
+        let tail = end(size);
+        let crc = crc32fast::hash(&tail);
+        let file = |compressed: u32| {
+            let directory = record(crc, compressed, size as u32);
+            let mut out = directory.clone();
+            assert_eq!(header_at(&directory), size as u32);
+            out.extend(LOCAL_HEADER.to_le_bytes());
+            out.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            out.extend(crc.to_le_bytes());
+            out.extend(compressed.to_le_bytes());
+            out.extend(22_u32.to_le_bytes());
+            out.extend(1_u16.to_le_bytes());
+            out.extend(0_u16.to_le_bytes());
+            out.push(b'x');
+            out.extend(&tail);
+            out
+        };
+        let read = |bytes: Vec<u8>| {
+            let (_temp, archive) = opened(&bytes);
+            let mut archive = archive.unwrap();
+            let entry = archive.entries[0].clone();
+            archive.read(&entry)
+        };
+        assert_eq!(read(file(22)).unwrap(), tail);
+        let error = read(file(23)).err().unwrap();
+        assert!(error.contains("lies outside the file"), "{error}");
+    }
+
+    /// CONV-084: an entry is inflated to 64 MiB at most. One of exactly 64 MiB is read; one, stored or deflated, that
+    /// gives a byte more than its declared 64 MiB is refused as over the bound, not as damage.
+    #[test]
+    fn conv_084_an_entry_is_inflated_to_its_bound() {
+        let exact = vec![0_u8; MAX_ENTRY as usize];
+        assert_eq!(
+            read_one(raw("files/exact.bin", &exact)).unwrap().len(),
+            exact.len()
+        );
+        let over = vec![0_u8; MAX_ENTRY as usize + 1];
+        for mut entry in [deflated("files/over.bin", &over), raw("files/over.bin", &over)] {
+            entry.size = MAX_ENTRY as u32;
+            let error = read_one(entry).err().unwrap();
+            assert!(error.starts_with("over 64 MB"), "{error}");
+        }
+    }
+}

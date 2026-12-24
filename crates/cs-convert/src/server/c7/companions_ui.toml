@@ -101,6 +101,12 @@ slots = 8
 snap = 10
 flash = 20
 auto_interval = 0.05
+# FAM-051 (Q-2246): the stock bar starts every session horizontal (layout 1) and docked above the hotkey bar, and turns
+# with it; layout 0 docks left or right of it, layout 1 above or below.
+start_layout = 1
+start_dock = "above"
+layout_sides = [["left", "right"], ["above", "below"]]
+turn_with_hotkeys = true
 
 [fam.windows.familiar.ids]
 btn_items = "btn_item"

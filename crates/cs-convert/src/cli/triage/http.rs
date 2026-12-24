@@ -180,3 +180,111 @@ fn dechunk(mut bytes: &[u8]) -> Result<Vec<u8>, String> {
         bytes = bytes.get(size + 2..).ok_or("a truncated chunk")?;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// A tracker on a local port that answers each request with what `answer` gives for its request line, until
+    /// `requests` have been answered.
+    fn tracker(
+        requests: usize,
+        answer: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (Tracker, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(&answer(&request));
+            }
+        });
+        (
+            Tracker::new(&format!("http://{address}/api/v1/repos/o/r"), None).unwrap(),
+            server,
+        )
+    }
+
+    fn json_answer(body: &str) -> Vec<u8> {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    /// CONV-084: a chunked answer is joined chunk by chunk, extensions and all, and a truncated one is refused.
+    #[test]
+    fn conv_084_a_chunked_answer_is_joined() {
+        assert_eq!(
+            dechunk(b"4\r\nWiki\r\n5;name=x\r\npedia\r\nA\r\n in chunks\r\n0\r\n\r\n").unwrap(),
+            b"Wikipedia in chunks"
+        );
+        assert_eq!(dechunk(b"0\r\n\r\n").unwrap(), b"");
+        assert_eq!(dechunk(b"4\r\nWik").unwrap_err(), "a truncated chunk");
+        assert_eq!(dechunk(b"4\r\nWiki").unwrap_err(), "a truncated chunk");
+        assert_eq!(
+            dechunk(b"4\r\nWiki\r\n").unwrap_err(),
+            "a truncated chunked answer"
+        );
+        assert_eq!(dechunk(b"zz\r\n").unwrap_err(), "an invalid chunk size");
+    }
+
+    /// CONV-084: the tracker's titles are listed 50 to a page, and a full page asks for the next.
+    #[test]
+    fn conv_084_titles_are_listed_page_by_page() {
+        let (tracker, server) = tracker(2, |request| {
+            let (page, count) = if request.contains("&page=1 ") {
+                (1, PAGE)
+            } else {
+                (2, 3)
+            };
+            let issues: Vec<Value> = (0..count)
+                .map(|index| json!({"title": format!("page {page} issue {index}")}))
+                .collect();
+            json_answer(&Value::from(issues).to_string())
+        });
+        // Checked before the join, so a listing that stops early fails here rather than leaving the server waiting.
+        let titles = tracker.titles().unwrap();
+        assert_eq!(titles.len(), PAGE + 3);
+        assert_eq!(
+            (titles[0].as_str(), titles[PAGE].as_str()),
+            ("page 1 issue 0", "page 2 issue 0")
+        );
+        server.join().unwrap();
+    }
+
+    /// CONV-084: an answer is read to 16 MiB: one of exactly 16 MiB is taken, and one a byte over is refused.
+    #[test]
+    fn conv_084_an_answer_is_read_to_16_mib() {
+        assert_eq!(MAX_ANSWER, 16 << 20);
+        let sized = |length: u64| {
+            let head = b"HTTP/1.1 200 OK\r\n\r\n[]".to_vec();
+            let mut answer = head.clone();
+            answer.resize(length as usize, b' ');
+            answer
+        };
+        let (tracker, server) = tracker(2, move |request| {
+            sized(if request.contains("limit=50 ") {
+                MAX_ANSWER
+            } else {
+                MAX_ANSWER + 1
+            })
+        });
+        assert_eq!(tracker.support_label().unwrap(), None);
+        let error = tracker.open("title", "body", None).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error, "the tracker's answer is over 16 MB");
+    }
+}

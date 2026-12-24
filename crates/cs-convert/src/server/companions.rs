@@ -594,4 +594,31 @@ mod tests {
         assert_eq!(ids("familiar_items"), Some("img_pet"));
         assert_eq!(ids("familiar_items"), ids("familiar_state"));
     }
+
+    // FAM-051 (Q-2246): the familiar bar starts horizontal and docked above the hotkey bar, docks only on its layout's
+    // sides, and turns with the hotkey bar; each value passes the pinned schema.
+    #[test]
+    fn q_2246_the_familiar_bar_starts_docked_above_the_hotkeys() {
+        let ui: toml::Table = toml::from_str(include_str!("c7/companions_ui.toml")).unwrap();
+        let bar = ui["fam"]["bar"].as_table().unwrap();
+        let expected: toml::Table = toml::from_str(
+            r#"
+            start_layout = 1
+            start_dock = "above"
+            layout_sides = [["left", "right"], ["above", "below"]]
+            turn_with_hotkeys = true
+            "#,
+        )
+        .unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        for (key, value) in &expected {
+            assert_eq!(bar.get(key), Some(value), "{key}");
+            schema
+                .entry(&format!("fam.bar.{key}"))
+                .unwrap()
+                .ty
+                .from_toml(value)
+                .unwrap();
+        }
+    }
 }

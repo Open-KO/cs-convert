@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The familiar bar starts horizontal, docked above the hotkey bar, and turns with it** (FAM-051, Q-2246):
+  `fam.bar.start_layout = 1`, `start_dock = "above"`, `layout_sides` and `turn_with_hotkeys = true`.
+- **The piece exchange shows a stackable item's count of 1 as it opens** (IWN-006, Q-2247): a `count_rules` row with
+  `opening = true` for `item_exchange`, before the four service windows' rows.
+- **Every item service that takes a fee prints the coins line** (IWN-097, Q-2249): `service` joins
+  `iwn.money_lines.reasons`.
+- **The engine pin moves to engine main `1eea088d`**, which has the familiar bar's start keys and the count rows'
+  `opening`.
+
 ## 0.1.16
 
 - **Engine 0.1.16.** `cs-convert` is built against the Crescent Siege engine 0.1.16; pack and serve its packages with
