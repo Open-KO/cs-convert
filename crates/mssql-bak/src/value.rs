@@ -350,6 +350,42 @@ mod tests {
         assert_eq!(civil(36_523), (1999, 12, 31));
         assert_eq!(civil(36_524), (2000, 1, 1));
         assert_eq!(civil(-1), (1899, 12, 31));
+        // February, and the last days of a four-year cycle and of a leap year.
+        for (days, date) in [
+            (31, (1900, 2, 1)),
+            (58, (1900, 2, 28)),
+            (36_583, (2000, 2, 29)),
+            (37_984, (2003, 12, 31)),
+            (38_044, (2004, 2, 29)),
+            (38_350, (2004, 12, 31)),
+            (72_743, (2099, 3, 1)),
+            (-53_690, (1753, 1, 1)),
+        ] {
+            assert_eq!(civil(days), date, "{days}");
+        }
+    }
+
+    #[test]
+    fn names_and_text_kinds() {
+        assert_eq!(SqlType::Int.name(), "int");
+        assert_eq!(SqlType::from_xtype(250).name(), "type 250");
+        assert!(SqlType::VarChar.is_code_page_text());
+        assert!(!SqlType::NChar.is_code_page_text());
+        assert!(SqlType::NVarChar.is_unicode_text());
+        assert!(!SqlType::VarChar.is_unicode_text());
+    }
+
+    #[test]
+    fn whole_reals_keep_a_point_below_their_exact_range() {
+        assert_eq!(Value::Real(3.0).to_string(), "3.0");
+        assert_eq!(Value::Real(1.25).to_string(), "1.25");
+        assert_eq!(Value::Real(1e7).to_string(), "10000000");
+        assert_eq!(Value::Real(9_999_999.0).to_string(), "9999999.0");
+        assert_eq!(Value::Float(1.25).to_string(), "1.25");
+        assert_eq!(Value::Float(1e15).to_string(), "1000000000000000");
+        assert_eq!(Value::Float(4.0).to_string(), "4.0");
+        assert_eq!(Value::Money(0).to_string(), "0.0000");
+        assert_eq!(Value::Money(-12_345).to_string(), "-1.2345");
     }
 
     #[test]

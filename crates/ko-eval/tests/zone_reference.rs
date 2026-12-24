@@ -50,8 +50,10 @@ fn t_conv_03_map_104_camera_movement_and_arrival_use_winding() {
     );
     assert_eq!(world.movement(look, direction, 1.5, &[]), None);
     assert_eq!(world.movement(eye, [-1.0, 0.0, 0.0], 3.0, &[]), None);
+    // The ground pick front-tests the wall: seen from behind it is missed, and seen from the front it is steep and
+    // faces the camera, so it is skipped.
     assert_eq!(world.pick_ground(eye, [-1.0, 0.0, 0.0]), None);
-    assert_eq!(world.pick_ground(look, direction).unwrap().point, wall);
+    assert_eq!(world.pick_ground(look, direction), None);
 
     let placement = make_grid(&ordinary);
     let world = Collision {

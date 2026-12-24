@@ -732,3 +732,104 @@ fn mesh(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close<const N: usize>(actual: [f32; N], expected: [f32; N]) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{actual:?} vs {expected:?}");
+        }
+    }
+
+    /// A turn by `angle` about z as a quaternion.
+    fn about_z(angle: f32) -> [f32; 4] {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        [0.0, 0.0, sin, cos]
+    }
+
+    /// 51a 5.5: the short arc, a plain normalised blend once the dot reaches 0.9995, normalised output.
+    #[test]
+    fn rotation_keys_blend_on_the_short_arc() {
+        let third = 2.0 * std::f32::consts::FRAC_PI_3;
+        let none = [0.0, 0.0, 0.0, 1.0];
+        close(slerp(none, about_z(third), 0.25), about_z(third / 4.0));
+        // The same rotation stored negated takes the same arc.
+        close(
+            slerp(none, about_z(third).map(|x| -x), 0.25),
+            about_z(third / 4.0),
+        );
+        // A dot of exactly zero is not negated: a half turn goes the stored way.
+        close(
+            slerp(none, [0.0, 0.0, 1.0, 0.0], 0.25),
+            about_z(std::f32::consts::FRAC_PI_4),
+        );
+        // Near-parallel keys blend linearly, then normalise.
+        let near = about_z(0.02);
+        let blend = [0.0, 0.0, 0.25 * near[2], 0.75 + 0.25 * near[3]];
+        let length = blend.iter().map(|x| x * x).sum::<f32>().sqrt();
+        close(slerp(none, near, 0.25), blend.map(|x| x / length));
+        // Unequal keys away from the ends: 30° to 90°, a third of the way.
+        close(
+            slerp(about_z(0.5), about_z(1.5), 1.0 / 3.0),
+            about_z(0.5 + 1.0 / 3.0),
+        );
+    }
+
+    #[test]
+    fn a_stored_rotation_is_normalised_unless_its_w_is_zero() {
+        assert_eq!(loaded_quaternion([1.0, 0.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 1.0]);
+        close(loaded_quaternion([0.0, 0.0, 3.0, 4.0]), [0.0, 0.0, 0.6, 0.8]);
+        close(normalize_quaternion([0.0, 2.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_sampled_shape_moves_a_point_by_its_rows_then_its_position() {
+        let shape = SampledShape {
+            rows: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]],
+            position: [1.0, 2.0, 3.0],
+            scale: [1.0; 3],
+        };
+        assert_eq!(shape.point([1.0, 1.0, 1.0]), [13.0, 17.0, 22.0]);
+        assert_eq!(shape.point([2.0, 0.0, -1.0]), [-4.0, -2.0, -1.0]);
+    }
+
+    /// Keys at 15 a second: frame 3 is time 0.1, halfway between keys 1 and 2.
+    #[test]
+    fn a_shape_samples_between_its_keys() {
+        let values = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [6.0, 0.0, 0.0]];
+        let shape = Shape {
+            bounds: Bounds {
+                min: [0.0; 3],
+                max: [0.0; 3],
+            },
+            position: [9.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            position_keys: Some(crate::joints::Keys {
+                rate: 15.0,
+                values: &values,
+            }),
+            rotation_keys: None,
+            scale_keys: None,
+            sections: &[],
+        };
+        close(shape.sample(3.0).point([0.0; 3]), [4.5, 0.0, 0.0]);
+        close(shape.sample(1.0).point([0.0; 3]), [1.5, 0.0, 0.0]);
+    }
+
+    /// 51e 1.8: int(clock × fps), modulo the count only when looping.
+    #[test]
+    fn a_flip_book_wraps_only_when_it_loops() {
+        let textures = Textures {
+            count: 3,
+            missing: &[],
+        };
+        assert_eq!(flipbook(textures, 2.0, 2.0, true).index, Some(1));
+        assert_eq!(flipbook(textures, 2.0, 2.0, false).index, None);
+        assert_eq!(flipbook(textures, 0.9, 2.0, false).index, Some(1));
+        let empty = Textures::default();
+        assert_eq!(flipbook(empty, 2.0, 2.0, true).index, None);
+    }
+}

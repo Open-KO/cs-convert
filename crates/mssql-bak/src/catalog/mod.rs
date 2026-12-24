@@ -298,3 +298,64 @@ pub(super) fn unicode_var(record: &DataRecord<'_>, index: usize, what: &str) -> 
         .collect();
     String::from_utf16(&units).map_err(|_| Error::malformed(format!("catalog {what} is not UTF-16 text")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        fixture::{PageSpec, data_record, pid, utf16},
+        page::Page,
+    };
+
+    /// A page header naming object `object` and index id `index` (in a later release: the allocation unit they make).
+    fn header(object: u32, index: u16) -> Vec<u8> {
+        PageSpec::new(pid(30), 1, object, index).build()[..96].to_vec()
+    }
+
+    #[test]
+    fn a_sql_server_2000_owner_is_its_object_and_for_a_heap_index_id_0() {
+        let owner = Owner::Object(77);
+        assert!(owner.owns(&header(77, 0), true));
+        assert!(owner.owns(&header(77, 1), false));
+        assert!(!owner.owns(&header(77, 1), true));
+        assert!(!owner.owns(&header(78, 0), false));
+        assert!(!owner.owns(&header(78, 0), true));
+        assert_eq!(owner.to_string(), "object 77");
+        assert!(!owner.later());
+    }
+
+    #[test]
+    fn a_later_table_owns_its_unit_s_pages_and_an_upgraded_database_s() {
+        let unit = header_allocation_unit(&header(500, 256));
+        let owner = Owner::Table { unit, object: 77 };
+        assert!(owner.owns(&header(500, 256), true));
+        assert!(!owner.upgraded(&header(500, 256), true));
+        // Pages naming the table as SQL Server 2000 did.
+        assert!(owner.upgraded(&header(77, 0), true));
+        assert!(owner.upgraded(&header(77, 1), false));
+        assert!(!owner.upgraded(&header(77, 1), true));
+        assert!(!owner.upgraded(&header(78, 0), false));
+        assert!(owner.owns(&header(77, 1), false));
+        assert!(!owner.owns(&header(78, 0), false));
+        assert_eq!(owner.to_string(), format!("allocation unit {unit}"));
+        assert_eq!(Owner::Unit(5 << 16).to_string(), "allocation unit 327680");
+        assert!(owner.later());
+    }
+
+    #[test]
+    fn a_catalog_name_is_utf_16_text_held_in_row() {
+        let name = |data: &[u8], complex: bool| {
+            let page = PageSpec::new(pid(30), 1, 3, 0)
+                .record(data_record(&[], 1, &[], &[(data, complex)]))
+                .build();
+            let page = Page::from_raw(pid(30), page.into_boxed_slice()).unwrap();
+            let start = page.slot(0).unwrap().unwrap();
+            let record = DataRecord::parse(&page, start).unwrap();
+            unicode_var(&record, 1, "name").map_err(|e| e.message().to_string())
+        };
+        assert_eq!(name(&utf16("sysrscols"), false).unwrap(), "sysrscols");
+        let refused = Err("catalog name is not UTF-16 text".to_string());
+        assert_eq!(name(&utf16("sysrscols"), true), refused);
+        assert_eq!(name(b"odd", false), refused);
+    }
+}

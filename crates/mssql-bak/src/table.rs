@@ -1044,3 +1044,481 @@ pub(crate) fn header_slot_count(store: &PageStore, table: &Table) -> Result<u64>
     }
     Ok(slots)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ErrorKind,
+        fixture::{
+            DatabaseSpec, PageSpec, data_fragment, data_record, internal_node, large_root, pid,
+            small_lob_record, stream_of, text_pointer,
+        },
+        mtf::{DataStream, Segment},
+        source::Source,
+    };
+
+    /// The record limit of a page given 3000 slots.
+    const LIMIT: usize = 8192 - 2 * 3000;
+
+    fn store_of(pages: &[Vec<u8>]) -> PageStore {
+        let bytes = stream_of(pages);
+        let len = bytes.len() as u64;
+        let segments = vec![Segment { offset: 0, len }];
+        PageStore::build(Source::Bytes(bytes), vec![DataStream { segments }]).unwrap()
+    }
+
+    /// A page of 3000 slots whose slot 0 holds `record`, placed to end `over` bytes past the record limit.
+    fn edge_page(id: u32, kind: u8, record: &[u8], over: usize) -> Vec<u8> {
+        let mut page = PageSpec::new(pid(id), kind, 101, 255).build();
+        page[22..24].copy_from_slice(&3000u16.to_le_bytes());
+        let start = LIMIT + over - record.len();
+        page[start..start + record.len()].copy_from_slice(record);
+        page[8190..8192].copy_from_slice(&(start as u16).to_le_bytes());
+        page
+    }
+
+    fn text_page_of(id: u32, records: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut spec = PageSpec::new(pid(id), 3, 101, 255);
+        spec.records = records.into_iter().map(Some).collect();
+        spec.build()
+    }
+
+    fn table(columns: Vec<Column>) -> Table {
+        Table {
+            id: 101,
+            name: "T".into(),
+            columns,
+            storage: Storage::Heap { first_iam: pid(40) },
+            catalog_row_count: 0,
+            lob_first_iam: None,
+            compression: Compression::None,
+            owner: Owner::Object(101),
+            off_row_units: Vec::new(),
+            refusal: None,
+        }
+    }
+
+    fn with_length(mut record: Vec<u8>, len: u16) -> Vec<u8> {
+        record[2..4].copy_from_slice(&len.to_le_bytes());
+        record
+    }
+
+    /// Reads the value behind a text pointer to slot 0 of page 61 among `pages`.
+    fn lob(pages: &[Vec<u8>]) -> Result<Vec<u8>> {
+        read_lob(&store_of(pages), &table(Vec::new()), &text_pointer(7, pid(61), 0))
+    }
+
+    fn message<T: std::fmt::Debug>(result: Result<T>) -> String {
+        result.expect_err("an error").message().to_string()
+    }
+
+    #[test]
+    fn reads_a_small_text_value_that_ends_at_the_slot_array() {
+        let small = |data: &[u8]| small_lob_record(7, data, 0);
+        assert_eq!(lob(&[edge_page(61, 3, &small(b"abc"), 0)]).unwrap(), b"abc");
+        assert_eq!(lob(&[edge_page(61, 3, &small(b""), 0)]).unwrap(), b"");
+        assert!(
+            message(lob(&[edge_page(61, 3, &small(b""), 1)]))
+                .contains("text record on page (1:61) too short")
+        );
+        for record in [
+            small(b"abc"),
+            // Its length says one byte more than the page holds.
+            with_length(small(b"abc"), 24),
+            // Its data length says one byte more than the record holds.
+            {
+                let mut r = small(b"abc");
+                r[14..16].copy_from_slice(&4u16.to_le_bytes());
+                r
+            },
+        ] {
+            let over = usize::from(record == small(b"abc"));
+            let error = message(lob(&[edge_page(61, 3, &record, over)]));
+            assert!(
+                error.contains("text record on page (1:61) has a bad length"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_a_text_tree_whose_root_ends_at_the_slot_array() {
+        let fragments = text_page_of(60, vec![data_fragment(7, b"xyz"), data_fragment(7, b"ab")]);
+        let one = large_root(7, 0, 5, &[(3, pid(60), 0)]);
+        assert_eq!(
+            lob(&[fragments.clone(), edge_page(61, 3, &one, 0)]).unwrap(),
+            b"xyz"
+        );
+        let tree = |root: &[u8], over| lob(&[fragments.clone(), edge_page(61, 3, root, over)]);
+        for (root, over) in [(one.clone(), 1), (with_length(one.clone(), 23), 0)] {
+            let error = message(tree(&root, over));
+            assert!(error.contains("its root record has a bad length"), "{error}");
+        }
+        // A root of only its header holds no links.
+        let error = message(tree(&large_root(7, 0, 0, &[]), 0));
+        assert!(
+            error.contains("holds 0 of at most 0 links in 24 bytes"),
+            "{error}"
+        );
+        let error = message(tree(&large_root(7, 0, 5, &[]), 0));
+        assert!(error.contains("holds 0 of at most 5 links"), "{error}");
+        // As many links as it has room for; more; and more than its length holds.
+        let two = [(3, pid(60), 0), (2, pid(60), 1)];
+        assert_eq!(tree(&large_root(7, 0, 2, &two), 0).unwrap(), b"xyzab");
+        let mut over_maximum = large_root(7, 0, 2, &two);
+        over_maximum[14..16].copy_from_slice(&1u16.to_le_bytes());
+        let error = message(tree(&over_maximum, 0));
+        assert!(error.contains("holds 2 of at most 1 links"), "{error}");
+        let error = message(tree(&with_length(large_root(7, 0, 2, &two), 40), 0));
+        assert!(
+            error.contains("holds 2 of at most 2 links in 40 bytes"),
+            "{error}"
+        );
+    }
+
+    /// A tree of `levels` levels below its root: internal nodes on page 62, then a DATA fragment.
+    fn deep_tree(levels: u16) -> Result<Vec<u8>> {
+        let nodes: Vec<Vec<u8>> = (0..levels - 1)
+            .map(|k| {
+                let next = if k + 2 == levels {
+                    (pid(60), 1)
+                } else {
+                    (pid(62), k + 1)
+                };
+                internal_node(7, levels - 1 - k, 1, &[(2, next.0, next.1)])
+            })
+            .collect();
+        lob(&[
+            text_page_of(60, vec![data_fragment(7, b"xyz"), data_fragment(7, b"ab")]),
+            edge_page(61, 3, &large_root(7, levels, 1, &[(2, pid(62), 0)]), 0),
+            text_page_of(62, nodes),
+        ])
+    }
+
+    #[test]
+    fn follows_a_tree_down_to_its_depth_limit() {
+        assert_eq!(deep_tree(16).unwrap(), b"ab");
+        let error = message(deep_tree(17));
+        assert!(error.contains("more than 16 levels"), "{error}");
+    }
+
+    #[test]
+    fn a_tree_link_to_a_page_that_is_not_text_is_damage() {
+        let data = PageSpec::new(pid(63), 1, 101, 0)
+            .record(data_record(&[], 1, &[], &[]))
+            .build();
+        let root = large_root(7, 0, 1, &[(3, pid(63), 0)]);
+        let error = lob(&[edge_page(61, 3, &root, 0), data]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Malformed, "{error}");
+        assert!(
+            error
+                .message()
+                .contains("off-row pointer to page (1:63) of type 1"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn reads_a_tree_s_fragment_that_ends_at_the_slot_array() {
+        let tree = |field: u32, fragment: &[u8], over| {
+            let root = large_root(7, 0, 1, &[(field, pid(64), 0)]);
+            lob(&[edge_page(61, 3, &root, 0), edge_page(64, 3, fragment, over)])
+        };
+        assert_eq!(tree(0, &data_fragment(7, b""), 0).unwrap(), b"");
+        assert_eq!(tree(2, &data_fragment(7, b"ab"), 0).unwrap(), b"ab");
+        for (fragment, over) in [
+            (data_fragment(7, b"ab"), 1),
+            (with_length(data_fragment(7, b"ab"), 13), 0),
+        ] {
+            let error = message(tree(2, &fragment, over));
+            assert!(
+                error.contains("the text record at slot 0 of page (1:64) has a bad length"),
+                "{error}"
+            );
+        }
+        // A fragment whose header runs past the slot array, and a link past the page's slots.
+        let error = message(tree(0, &data_fragment(7, b""), 1));
+        assert!(
+            error.contains("a link to slot 0 of page (1:64), which holds no text record"),
+            "{error}"
+        );
+        let root = large_root(7, 0, 1, &[(2, pid(64), 3000)]);
+        let error = message(lob(&[
+            edge_page(61, 3, &root, 0),
+            edge_page(64, 3, &data_fragment(7, b"ab"), 0),
+        ]));
+        assert!(
+            error.contains("a link to slot 3000 of page (1:64), which holds no text record"),
+            "{error}"
+        );
+    }
+
+    /// A root whose one link is in the page's last bytes, before its one-slot array.
+    #[test]
+    fn reads_a_root_at_the_end_of_its_page() {
+        let root = large_root(7, 0, 1, &[(3, pid(60), 0)]);
+        let mut page = PageSpec::new(pid(61), 3, 101, 255).build();
+        page[22..24].copy_from_slice(&1u16.to_le_bytes());
+        let start = 8190 - root.len();
+        page[start..8190].copy_from_slice(&root);
+        page[8190..8192].copy_from_slice(&(start as u16).to_le_bytes());
+        let fragments = text_page_of(60, vec![data_fragment(7, b"xyz")]);
+        assert_eq!(lob(&[fragments, page]).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn reads_a_value_fragment_that_ends_at_the_slot_array() {
+        let fragment = |record: &[u8], over| {
+            read_fragment(
+                &store_of(&[edge_page(65, 3, record, over)]),
+                &table(Vec::new()),
+                Rid {
+                    page: pid(65),
+                    slot: 0,
+                },
+            )
+        };
+        assert_eq!(fragment(&data_fragment(7, b""), 0).unwrap(), b"");
+        assert_eq!(fragment(&data_fragment(7, b"ab"), 0).unwrap(), b"ab");
+        let error = message(fragment(&data_fragment(7, b""), 1));
+        assert!(
+            error.contains("value fragment on page (1:65) too short"),
+            "{error}"
+        );
+        for (record, over) in [
+            (data_fragment(7, b"ab"), 1),
+            (with_length(data_fragment(7, b"ab"), 13), 0),
+        ] {
+            let error = message(fragment(&record, over));
+            assert!(
+                error.contains("value fragment on page (1:65) has a bad length"),
+                "{error}"
+            );
+        }
+    }
+
+    /// The pages of a database holding heap 101: IAM page 40 maps single page 41 and extent 6 (pages 48 to 55, of
+    /// which only 48 is present and so allocated).
+    fn heap_pages() -> Vec<Vec<u8>> {
+        let mut db = DatabaseSpec::new("t");
+        db.pages = vec![
+            DatabaseSpec::iam_page(pid(40), 101, 0, &[pid(41)], &[6]),
+            PageSpec::new(pid(41), 1, 101, 0),
+            PageSpec::new(pid(48), 1, 101, 0),
+        ];
+        db.build_pages()
+    }
+
+    /// Gives IAM page 40 3000 slots and moves its record in slot `slot` (`len` bytes) to end at `end`.
+    fn move_iam_record(pages: &mut [Vec<u8>], slot: usize, len: usize, end: usize) {
+        let page = pages
+            .iter_mut()
+            .find(|p| p[32..36] == 40u32.to_le_bytes())
+            .expect("IAM page");
+        let s = 8190 - 2 * slot;
+        let at = usize::from(le16(page, s));
+        let record = page[at..at + len].to_vec();
+        page[22..24].copy_from_slice(&3000u16.to_le_bytes());
+        page[end - len..end].copy_from_slice(&record);
+        page[s..s + 2].copy_from_slice(&((end - len) as u16).to_le_bytes());
+    }
+
+    fn heap(pages: &[Vec<u8>]) -> Result<(Vec<PageId>, u64)> {
+        allocation_pages(&store_of(pages), Owner::Object(101), pid(40))
+    }
+
+    #[test]
+    fn reads_an_iam_page_whose_records_end_at_the_slot_array() {
+        let whole = heap(&heap_pages()).unwrap();
+        assert_eq!(whole, (vec![pid(41), pid(48)], 7));
+        // The header record (94 bytes, slot 0), then the extent bitmap (68 bytes, slot 1).
+        for (slot, len, end, outcome) in [
+            (0, 94, LIMIT, None),
+            (0, 94, LIMIT + 1, Some("records out of range")),
+            (1, 68, LIMIT, None),
+            (1, 68, LIMIT + 1, Some("extent bitmap out of range")),
+            (1, 68, LIMIT - 4 + 68, Some("extent bitmap out of range")),
+            (1, 68, LIMIT - 3 + 68, Some("records out of range")),
+        ] {
+            let mut pages = heap_pages();
+            move_iam_record(&mut pages, slot, len, end);
+            match (heap(&pages), outcome) {
+                (Ok(found), None) => assert_eq!(found, whole),
+                (Err(error), Some(what)) => {
+                    assert!(error.message().contains(what), "slot {slot} to {end}: {error}")
+                }
+                (result, _) => panic!("slot {slot} to {end}: {result:?}"),
+            }
+        }
+        // A bitmap record of its 4-byte header alone.
+        let mut pages = heap_pages();
+        let page = pages
+            .iter_mut()
+            .find(|p| p[32..36] == 40u32.to_le_bytes())
+            .unwrap();
+        let bitmap = usize::from(le16(page, 8188));
+        page[bitmap + 2..bitmap + 4].copy_from_slice(&4u16.to_le_bytes());
+        assert!(message(heap(&pages)).contains("extent bitmap out of range"));
+    }
+
+    #[test]
+    fn maps_extents_up_to_the_last_page_number() {
+        for (start, past) in [(u32::MAX - 15, false), (u32::MAX - 14, true)] {
+            let mut pages = heap_pages();
+            let page = pages
+                .iter_mut()
+                .find(|p| p[32..36] == 40u32.to_le_bytes())
+                .unwrap();
+            let (header, bitmap) = (usize::from(le16(page, 8190)), usize::from(le16(page, 8188)));
+            page[header + 40..header + 44].copy_from_slice(&start.to_le_bytes());
+            page[bitmap + 4..bitmap + 68].fill(0);
+            page[bitmap + 4] = 0b10;
+            let error = message(heap(&pages));
+            assert_eq!(error.contains("extent past page 2^32"), past, "{start}: {error}");
+        }
+    }
+
+    fn chain(second_kind: u8, second_level: u8) -> Vec<Vec<u8>> {
+        let mut first = PageSpec::new(pid(80), 1, 101, 0);
+        first.next = pid(81);
+        let mut second = PageSpec::new(pid(81), second_kind, 101, 0);
+        second.prev = pid(80);
+        second.level = second_level;
+        vec![first.build(), second.build()]
+    }
+
+    #[test]
+    fn walks_a_leaf_chain_and_checks_each_page() {
+        let store = store_of(&chain(1, 0));
+        assert_eq!(store.page_count(), 2);
+        assert_eq!(
+            walk_leaf_pages(&store, Owner::Object(101), pid(80), |_| Ok(())).unwrap(),
+            2
+        );
+        for (kind, level, what) in [(2, 0, "is type 2 level 0"), (1, 1, "is type 1 level 1")] {
+            let store = store_of(&chain(kind, level));
+            let error = message(walk_leaf_pages(&store, Owner::Object(101), pid(80), |_| Ok(())));
+            assert!(
+                error.contains(&format!("page (1:81) {what} of another owner")),
+                "{error}"
+            );
+        }
+    }
+
+    fn column(name: &str, xtype: u8, length: u16, xoffset: i16, nullbit: u16) -> Column {
+        Column {
+            name: name.into(),
+            colid: nullbit,
+            sql_type: SqlType::from_xtype(xtype),
+            length,
+            precision: 0,
+            scale: 0,
+            nullable: true,
+            computed: false,
+            collation_id: 0,
+            is_max: false,
+            xoffset,
+            bitpos: 0,
+            nullbit,
+        }
+    }
+
+    /// Decodes `column` from `record`, alone on a data page.
+    fn cell(record: Vec<u8>, column: &Column) -> (Result<Value>, ScanStats) {
+        let page = PageSpec::new(pid(90), 1, 101, 0).record(record).build();
+        let page = Page::from_raw(pid(90), page.into_boxed_slice()).unwrap();
+        let record = DataRecord::parse(&page, page.slot(0).unwrap().unwrap()).unwrap();
+        let store = store_of(&[]);
+        let mut stats = ScanStats::default();
+        let value = column_value(&store, &table(vec![column.clone()]), &record, column, &mut stats);
+        (value, stats)
+    }
+
+    #[test]
+    fn counts_null_cells_and_omitted_trailing_columns() {
+        let (value, stats) = cell(data_record(&[0; 4], 2, &[0], &[]), &column("n", 56, 4, 4, 1));
+        assert_eq!((value.unwrap(), stats.null_cells), (Value::Null, 1));
+        let (value, stats) = cell(data_record(&[0; 4], 2, &[], &[]), &column("v", 167, 10, -1, 2));
+        assert_eq!(value.unwrap(), Value::Null);
+        assert_eq!((stats.omitted_trailing_columns, stats.null_cells), (1, 1));
+    }
+
+    #[test]
+    fn reads_bits_at_their_position() {
+        let mut bit = column("b", 104, 1, 4, 1);
+        assert_eq!(
+            cell(data_record(&[0], 1, &[], &[]), &bit).0.unwrap(),
+            Value::Bit(false)
+        );
+        bit.bitpos = 7;
+        assert_eq!(
+            cell(data_record(&[0x80], 1, &[], &[]), &bit).0.unwrap(),
+            Value::Bit(true)
+        );
+        bit.bitpos = 8;
+        assert!(message(cell(data_record(&[0xff], 1, &[], &[]), &bit).0).contains("bit column b at bit 8"));
+    }
+
+    #[test]
+    fn refuses_cells_stored_out_of_their_kind() {
+        let fixed = data_record(&[0; 8], 2, &[], &[(b"abcd", false)]);
+        for (column, what) in [
+            (column("z", 56, 4, 0, 1), "column z has no record position"),
+            (
+                column("v", 167, 4, 4, 1),
+                "variable-length column v stored as fixed",
+            ),
+            (
+                column("t", 35, 16, -1, 1),
+                "column t: text stored in the row (4 bytes)",
+            ),
+        ] {
+            let error = message(cell(fixed.clone(), &column).0);
+            assert!(error.contains(what), "{error}");
+        }
+        // Sixteen in-row bytes of a text column are not a text pointer without the complex bit.
+        let sixteen = data_record(&[0; 4], 1, &[], &[(&[1; 16], false)]);
+        let error = message(cell(sixteen, &column("t", 35, 16, -1, 1)).0);
+        assert!(
+            error.contains("column t: text stored in the row (16 bytes)"),
+            "{error}"
+        );
+        // SQL Server 2000 has no off-row varchar values, whatever the column says.
+        let mut max = column("m", 167, 0, -1, 1);
+        max.is_max = true;
+        for bytes in [&[1u8; 16][..], b"abcde"] {
+            let complex = data_record(&[0; 4], 1, &[], &[(bytes, true)]);
+            let error = message(cell(complex, &max).0);
+            assert!(error.contains("column m: complex (off-row) value"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_in_row_value_may_fill_its_type() {
+        let v = column("v", 167, 4, -1, 1);
+        let (value, _) = cell(data_record(&[], 1, &[], &[(b"abcd", false)]), &v);
+        assert_eq!(value.unwrap(), Value::Text(b"abcd".to_vec()));
+        let error = message(cell(data_record(&[], 1, &[], &[(b"abcde", false)]), &v).0);
+        assert!(
+            error.contains("column v: 5 bytes, longer than its type"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn counts_records_with_more_columns_than_the_table() {
+        let columns = vec![column("a", 56, 4, 4, 1), column("b", 56, 4, 8, 2)];
+        let table = table(columns);
+        for (count, dropped) in [(2, 0), (3, 1)] {
+            let page = PageSpec::new(pid(90), 1, 101, 0)
+                .record(data_record(&[0; 8], count, &[], &[]))
+                .build();
+            let page = Page::from_raw(pid(90), page.into_boxed_slice()).unwrap();
+            let record = DataRecord::parse(&page, page.slot(0).unwrap().unwrap()).unwrap();
+            let mut stats = ScanStats::default();
+            decode_row(&store_of(&[]), &table, &[true, true], &record, &mut stats).unwrap();
+            assert_eq!(stats.records_with_dropped_columns, dropped, "{count} columns");
+        }
+    }
+}

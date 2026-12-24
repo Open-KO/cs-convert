@@ -184,3 +184,172 @@ impl<'a> DataRecord<'a> {
         Some((&self.bytes[start..end], complex))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ErrorKind,
+        fixture::{PageSpec, forwarding_stub, pid},
+    };
+
+    /// A data page with one slot (its record limit 8190) and `record` placed to end `room` bytes before that limit.
+    fn page_with(record: &[u8], room: usize) -> (Page, usize) {
+        let mut bytes = PageSpec::new(pid(40), 1, 77, 0).build();
+        bytes[22..24].copy_from_slice(&1u16.to_le_bytes());
+        let start = 8190 - room - record.len();
+        bytes[start..start + record.len()].copy_from_slice(record);
+        bytes[8190..8192].copy_from_slice(&(start as u16).to_le_bytes());
+        let page = Page::from_raw(pid(40), bytes.into_boxed_slice()).unwrap();
+        assert_eq!(page.record_limit(), 8190);
+        (page, start)
+    }
+
+    /// A record's column count and its variable-length columns with their complex bits.
+    type Parsed = (usize, Vec<(Vec<u8>, bool)>);
+
+    /// Parses `record` placed to end exactly at the record limit.
+    fn parse_at_limit(record: &[u8]) -> Result<Parsed> {
+        let (page, start) = page_with(record, 0);
+        let parsed = DataRecord::parse(&page, start)?;
+        let vars = (1..)
+            .map_while(|k| parsed.var(k))
+            .map(|(bytes, complex)| (bytes.to_vec(), complex))
+            .collect();
+        Ok((parsed.column_count(), vars))
+    }
+
+    fn malformed(record: &[u8], what: &str) {
+        match parse_at_limit(record) {
+            Ok(_) => panic!("{record:?}: expected {what}"),
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::Malformed, "{error}");
+                assert!(error.message().contains(what), "{record:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn reads_every_record_type() {
+        let kinds: Vec<RecordType> = (0..8u8).map(|t| RecordType::from_status(t << 1 | 0x30)).collect();
+        assert_eq!(
+            kinds,
+            [
+                RecordType::Primary,
+                RecordType::Forwarded,
+                RecordType::ForwardingStub,
+                RecordType::Index,
+                RecordType::BlobFragment,
+                RecordType::GhostIndex,
+                RecordType::GhostData,
+                RecordType::GhostVersion,
+            ]
+        );
+        for (t, name) in [
+            (3u8, "Index"),
+            (5, "GhostIndex"),
+            (6, "GhostData"),
+            (7, "GhostVersion"),
+        ] {
+            malformed(
+                &[t << 1 | 0x10, 0, 4, 0, 0, 0],
+                &format!("not a data record ({name})"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_that_fills_its_room_exactly_is_read() {
+        // Two variable-length columns, the second ending at the record limit: the header, two fixed bytes, the
+        // column count and null bitmap, the variable column count and end offsets, then the data.
+        let mut record = vec![0x30, 0, 6, 0, 0xaa, 0xbb, 3, 0, 0b100, 2, 0];
+        record.extend_from_slice(&16u16.to_le_bytes());
+        record.extend_from_slice(&(19u16 | 0x8000).to_le_bytes());
+        record.extend_from_slice(b"xyzw");
+        let (columns, vars) = parse_at_limit(&record).unwrap();
+        assert_eq!(columns, 3);
+        assert_eq!(vars, [(b"x".to_vec(), false), (b"yzw".to_vec(), true)]);
+
+        let (page, start) = page_with(&record, 0);
+        let parsed = DataRecord::parse(&page, start).unwrap();
+        assert_eq!(parsed.fixed(4, 2).unwrap(), [0xaa, 0xbb]);
+        assert!(parsed.is_null(2).unwrap());
+        assert!(!parsed.is_null(1).unwrap());
+        assert!(parsed.is_null(3).is_err());
+        assert_eq!(parsed.var(0), None);
+        for (offset, len) in [(3, 1), (5, 2)] {
+            let error = parsed.fixed(offset, len).unwrap_err();
+            assert!(
+                error.message().contains("outside the fixed part (6 bytes)"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn checks_each_part_of_a_record_against_the_slot_array() {
+        // The header alone fits; then its column count does not.
+        malformed(&[0x10, 0, 4, 0], "fixed-length part out of range");
+        malformed(&[0x10, 0, 4], "header runs past the slot array");
+        // The column count fits exactly, with no columns.
+        assert_eq!(parse_at_limit(&[0x10, 0, 4, 0, 0, 0]).unwrap(), (0, vec![]));
+        malformed(&[0x10, 0, 4, 0, 0], "fixed-length part out of range");
+        // A fixed part shorter than the header.
+        let (page, start) = page_with(&[0x10, 0, 3, 0, 0, 0, 0, 0], 40);
+        let error = DataRecord::parse(&page, start).err().expect("refused");
+        assert!(
+            error.message().contains("fixed-length part out of range"),
+            "{error}"
+        );
+        // The null bitmap: nine columns take two bytes.
+        assert_eq!(parse_at_limit(&[0x10, 0, 4, 0, 9, 0, 0, 1]).unwrap(), (9, vec![]));
+        malformed(&[0x10, 0, 4, 0, 9, 0, 0], "null bitmap runs past the slot array");
+        // The variable-length column count.
+        assert_eq!(
+            parse_at_limit(&[0x30, 0, 4, 0, 1, 0, 0, 0, 0]).unwrap(),
+            (1, vec![])
+        );
+        malformed(
+            &[0x30, 0, 4, 0, 1, 0, 0, 0],
+            "variable column count runs past the slot array",
+        );
+        // Three column end offsets take six bytes; the columns are empty and end at the limit.
+        let ends = [15u8, 0, 15, 0, 15, 0];
+        let mut fits = vec![0x30, 0, 4, 0, 1, 0, 0, 3, 0];
+        fits.extend_from_slice(&ends);
+        let (_, vars) = parse_at_limit(&fits).unwrap();
+        assert_eq!(vars.len(), 3);
+        fits.pop();
+        malformed(&fits, "variable column offsets run past the slot array");
+    }
+
+    #[test]
+    fn refuses_a_record_without_a_null_bitmap() {
+        let (page, start) = page_with(&[0x00, 0, 4, 0, 0, 0], 40);
+        let error = DataRecord::parse(&page, start).err().expect("refused");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(error.message().contains("no null bitmap"), "{error}");
+    }
+
+    #[test]
+    fn reads_a_forwarding_stub_that_ends_at_the_slot_array() {
+        let stub = forwarding_stub(pid(812), 5);
+        let (page, start) = page_with(&stub, 0);
+        assert_eq!(record_type(&page, start), RecordType::ForwardingStub);
+        assert_eq!(
+            forwarding_target(&page, start).unwrap(),
+            Rid {
+                page: pid(812),
+                slot: 5
+            }
+        );
+        let (page, start) = page_with(&stub[..8], 0);
+        let error = forwarding_target(&page, start).unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("forwarding stub at 8182 runs past the slot array"),
+            "{error}"
+        );
+    }
+}

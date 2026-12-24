@@ -283,6 +283,10 @@ pub struct Report {
     pub unknown_files: BTreeSet<UnknownFile>,
     pub deviations: Vec<Deviation>,
     pub stopped_early: bool,
+    /// MAP-198B: the older front-end forms' values the pinned schema does not declare, moved into the profile's
+    /// waiting keys.
+    #[serde(skip)]
+    pub(crate) front_values_waiting: BTreeMap<String, toml::Value>,
 }
 
 impl Report {
@@ -333,6 +337,7 @@ impl Report {
             unknown_files: BTreeSet::new(),
             deviations: Vec::new(),
             stopped_early: false,
+            front_values_waiting: BTreeMap::new(),
         }
     }
 
@@ -352,6 +357,8 @@ impl Report {
             .as_ref()
             .map_or(Default::default(), |versions| versions.client);
         keys_waiting.extend(crate::profile::front::waiting(version)?);
+        // MAP-198B (Q-2258 to Q-2262): the older front-end forms' values.
+        keys_waiting.extend(self.front_values_waiting.clone());
         self.profile = Some(ProfileReport {
             rules_waiting: crate::profile::rules::all()
                 .filter(|rule| !rule.registered())

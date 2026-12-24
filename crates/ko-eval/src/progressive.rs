@@ -195,3 +195,204 @@ impl<'a> State<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(
+        vertices_delta: usize,
+        indices_delta: usize,
+        positions: [usize; 2],
+        must_continue: bool,
+    ) -> Record {
+        let [positions_start, positions_count] = positions;
+        Record {
+            indices_delta,
+            vertices_delta,
+            positions_start,
+            positions_count,
+            collapse_target: 0,
+            must_continue,
+        }
+    }
+
+    fn mesh<'a>(
+        indices: &'a [u16],
+        records: &'a [Record],
+        positions: &'a [usize],
+        lod: &'a [LodEntry],
+    ) -> Mesh<'a> {
+        Mesh {
+            min_vertices: 0,
+            min_indices: 0,
+            indices,
+            records,
+            positions,
+            lod,
+        }
+    }
+
+    const LOD: [LodEntry; 2] = [
+        LodEntry {
+            distance: 10.0,
+            vertices: 100,
+        },
+        LodEntry {
+            distance: 20.0,
+            vertices: 50,
+        },
+    ];
+
+    #[test]
+    fn a_distance_picks_a_vertex_target() {
+        let empty = mesh(&[], &[], &[], &[]);
+        assert_eq!(empty.distance_target(5.0), DistanceTarget::Everything);
+        let two = mesh(&[], &[], &[], &LOD);
+        for (distance, target) in [
+            (0.0, DistanceTarget::Count(100)),
+            (10.0, DistanceTarget::Count(100)),
+            // 100 + trunc(-50 × 2.5 / 10) = 100 - 12.
+            (12.5, DistanceTarget::Count(88)),
+            (15.0, DistanceTarget::Count(75)),
+            (20.0, DistanceTarget::Unchanged),
+            (25.0, DistanceTarget::Count(50)),
+        ] {
+            assert_eq!(two.distance_target(distance), target, "{distance}");
+        }
+        let one = mesh(&[], &[], &[], &LOD[..1]);
+        assert_eq!(one.distance_target(5.0), DistanceTarget::Count(100));
+        assert_eq!(one.distance_target(10.0), DistanceTarget::Unchanged);
+        assert_eq!(one.distance_target(11.0), DistanceTarget::Count(100));
+    }
+
+    #[test]
+    fn the_lowest_detail_must_fit_the_index_array() {
+        let indices = [0, 0, 0];
+        let mut fits = mesh(&indices, &[], &[], &[]);
+        fits.min_indices = 3;
+        assert_eq!(
+            State::lowest(&fits).map(|state| state.active_indices().len()),
+            Ok(3)
+        );
+        fits.min_indices = 4;
+        assert!(State::lowest(&fits).is_err());
+    }
+
+    /// A refinement points its positions at the newest vertex, V − 1; coarsening points them back.
+    #[test]
+    fn refining_and_coarsening_rewrite_the_listed_positions() {
+        let indices = [0; 6];
+        let records = [record(2, 3, [0, 2], false), record(1, 0, [2, 0], false)];
+        let positions = [4, 5];
+        let lowest = Mesh {
+            min_vertices: 1,
+            min_indices: 3,
+            ..mesh(&indices, &records, &positions, &[])
+        };
+        let mut state = State::lowest(&lowest).unwrap();
+        assert_eq!(
+            (state.vertex_count(), state.active_indices()),
+            (1, &[0, 0, 0][..])
+        );
+        assert_eq!(state.refine(), Ok(true));
+        assert_eq!(
+            (state.vertex_count(), state.active_indices()),
+            (3, &[0, 0, 0, 0, 2, 2][..])
+        );
+        assert_eq!(state.refine(), Ok(true));
+        assert_eq!(
+            (state.vertex_count(), state.active_indices()),
+            (4, &[0, 0, 0, 0, 2, 2][..])
+        );
+        assert_eq!(state.refine(), Ok(false));
+        assert_eq!(state.coarsen(), Ok(true));
+        assert_eq!(state.coarsen(), Ok(true));
+        assert_eq!(
+            (state.vertex_count(), state.active_indices()),
+            (1, &[0, 0, 0][..])
+        );
+        assert_eq!(state.indices, [0; 6]);
+        assert_eq!(state.coarsen(), Ok(false));
+        // A position past the index array is refused.
+        let outside = [4, 6];
+        let bad = Mesh {
+            min_vertices: 1,
+            min_indices: 3,
+            ..mesh(&indices, &records, &outside, &[])
+        };
+        assert!(State::lowest(&bad).unwrap().refine().is_err());
+    }
+
+    /// 51a 4.3: never overshoot when refining, stop at the target when coarsening, then follow must_continue.
+    #[test]
+    fn going_to_a_vertex_count() {
+        let indices = [0; 9];
+        let records = [
+            record(2, 3, [0, 0], false),
+            record(2, 3, [0, 0], false),
+            record(1, 3, [0, 0], false),
+        ];
+        let plain = mesh(&indices, &records, &[], &[]);
+        let mut state = State::lowest(&plain).unwrap();
+        state.go_to(1).unwrap();
+        assert_eq!(state.vertex_count(), 0);
+        state.go_to(3).unwrap();
+        assert_eq!(state.vertex_count(), 2);
+        state.go_to(9).unwrap();
+        assert_eq!(state.vertex_count(), 5);
+        state.go_to(4).unwrap();
+        assert_eq!((state.vertex_count(), state.cursor), (4, 2));
+        state.go_to(-3).unwrap();
+        assert_eq!(state.vertex_count(), 0);
+
+        // A record that adds no vertices is not taken once the target is reached.
+        let flat = [record(2, 3, [0, 0], false), record(0, 3, [0, 0], false)];
+        let flat_mesh = mesh(&indices, &flat, &[], &[]);
+        let mut state = State::lowest(&flat_mesh).unwrap();
+        state.go_to(2).unwrap();
+        assert_eq!((state.vertex_count(), state.active_indices().len()), (2, 3));
+
+        // must_continue carries the refinement on, after a refinement or a coarsening.
+        let chained = [
+            record(2, 3, [0, 0], false),
+            record(1, 3, [0, 0], true),
+            record(1, 3, [0, 0], false),
+        ];
+        let chained_mesh = mesh(&indices, &chained, &[], &[]);
+        let mut state = State::lowest(&chained_mesh).unwrap();
+        state.go_to(2).unwrap();
+        assert_eq!(state.vertex_count(), 3);
+        state.go_to(4).unwrap();
+        state.go_to(2).unwrap();
+        assert_eq!(state.vertex_count(), 3);
+    }
+
+    #[test]
+    fn a_distance_sets_the_detail() {
+        let indices = [0; 9];
+        let records = [record(50, 3, [0, 0], false), record(50, 3, [0, 0], false)];
+        let lod = [
+            LodEntry {
+                distance: 10.0,
+                vertices: 100,
+            },
+            LodEntry {
+                distance: 20.0,
+                vertices: 0,
+            },
+        ];
+        let near = mesh(&indices, &records, &[], &lod);
+        let mut state = State::lowest(&near).unwrap();
+        state.set_distance(5.0).unwrap();
+        assert_eq!(state.vertex_count(), 100);
+        state.set_distance(15.0).unwrap();
+        assert_eq!(state.vertex_count(), 50);
+        state.set_distance(20.0).unwrap();
+        assert_eq!(state.vertex_count(), 50);
+        let everything = mesh(&indices, &records, &[], &[]);
+        let mut state = State::lowest(&everything).unwrap();
+        state.set_distance(1e9).unwrap();
+        assert_eq!(state.vertex_count(), 100);
+    }
+}

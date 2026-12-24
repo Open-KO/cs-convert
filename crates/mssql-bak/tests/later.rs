@@ -7,7 +7,7 @@ use mssql_bak::{
     fixture::{
         ColumnSpec, ContainerOptions, DatabaseSpec, PageSpec, TableSpec, TableStorage, allocation_unit,
         container, data_fragment, data_record, inline_root, internal_node, large_root, observed_root, pid,
-        small_lob_record, software_major_for, stream_of, text_pointer, utf16,
+        small_lob_record, software_major_for, stream_of, text_pointer, unit_row, utf16,
     },
 };
 
@@ -244,6 +244,14 @@ fn checks_page_owners() {
     let backup = Backup::from_bytes(build(&db)).unwrap();
     let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Malformed);
+    let database = backup.database().unwrap();
+    let error = database
+        .header_slot_count(database.table("BIG").unwrap())
+        .unwrap_err();
+    assert!(
+        error.message().contains("of BIG is not one of its data pages"),
+        "{error}"
+    );
 
     // An off-row link to a page of another table.
     let mut db = later_db();
@@ -865,4 +873,221 @@ fn refuses_the_wrapped_compressed_or_encrypted_format() {
         error.message().contains("a compressed or encrypted backup"),
         "{error}"
     );
+}
+
+/// Rewrites `at` bytes into each row of the catalog pages whose header names object `object` that `matches`; returns
+/// how many rows it rewrote.
+fn patch_catalog_rows(
+    pages: &mut [Vec<u8>],
+    object: u32,
+    matches: impl Fn(&[u8]) -> bool,
+    at: usize,
+    value: &[u8],
+) -> usize {
+    let mut patched = 0;
+    for page in pages.iter_mut() {
+        if page[1] != 1 || page[24..28] != object.to_le_bytes() || page[32..36] == [0; 4] {
+            continue;
+        }
+        let slots = usize::from(u16::from_le_bytes([page[22], page[23]]));
+        for slot in 0..slots {
+            let s = 8192 - 2 - 2 * slot;
+            let start = usize::from(u16::from_le_bytes([page[s], page[s + 1]]));
+            if start != 0 && matches(&page[start..]) {
+                page[start + at..start + at + value.len()].copy_from_slice(value);
+                patched += 1;
+            }
+        }
+    }
+    patched
+}
+
+fn open_pages(pages: &[Vec<u8>]) -> Backup {
+    let bytes = container(
+        &stream_of(pages),
+        ContainerOptions {
+            software_major: Some(16),
+            ..Default::default()
+        },
+    );
+    Backup::from_bytes(bytes).unwrap()
+}
+
+fn catalog_error(pages: &[Vec<u8>]) -> mssql_bak::Error {
+    match open_pages(pages).database() {
+        Ok(_) => panic!("expected the catalog to be refused"),
+        Err(error) => error,
+    }
+}
+
+/// A bootstrap table's rowset must be its object's clustered index (index 1).
+#[test]
+fn refuses_a_bootstrap_rowset_of_another_index() {
+    let mut pages = later_db().build_pages();
+    let rowset = allocation_unit(3, 0).to_le_bytes();
+    // sys.sysrowsets (object 5): idminor at record offset 17.
+    let patched = patch_catalog_rows(&mut pages, 5, |r| r[4..12] == rowset, 17, &2i32.to_le_bytes());
+    assert_eq!(patched, 1);
+    let error = catalog_error(&pages);
+    assert!(
+        error
+            .message()
+            .contains("sys.sysrscols: its rowset belongs to object 3 index 2"),
+        "{error}"
+    );
+}
+
+/// Where a sys.sysschobjs row's name starts: the header, 40 fixed bytes, the column count, a 2-byte null bitmap, the
+/// variable column count and the name's end offset.
+const NAME_AT: usize = 52;
+
+/// sys.sysschobjs must list itself, by id, name and type together.
+#[test]
+fn refuses_an_object_list_without_its_own_row() {
+    let mut pages = later_db().build_pages();
+    let name = utf16("sysschobjs");
+    let own = |r: &[u8]| r[4..8] == 34i32.to_le_bytes() && r[NAME_AT..NAME_AT + name.len()] == name[..];
+    assert_eq!(
+        patch_catalog_rows(&mut pages, 34, own, 4, &35i32.to_le_bytes()),
+        1
+    );
+    let error = catalog_error(&pages);
+    assert!(
+        error
+            .message()
+            .contains("sys.sysschobjs does not list sys.sysschobjs as object 34"),
+        "{error}"
+    );
+}
+
+/// A catalog table's first page must be a data page of its own allocation unit.
+#[test]
+fn refuses_a_catalog_table_whose_first_page_is_another_unit_s() {
+    let mut pages = later_db().build_pages();
+    let first = pages
+        .iter_mut()
+        .find(|p| p[32..36] == 20u32.to_le_bytes())
+        .expect("sysschobjs' page");
+    assert_eq!(first[24..28], 34u32.to_le_bytes());
+    first[24..28].copy_from_slice(&35u32.to_le_bytes());
+    let error = catalog_error(&pages);
+    assert!(
+        error
+            .message()
+            .contains("sys.sysschobjs: page (1:20) is not its first data page"),
+        "{error}"
+    );
+}
+
+/// A page of sys.sysallocunits' unit whose rows name it as another unit's first page is not sys.sysallocunits.
+#[test]
+fn finds_the_allocation_units_by_their_own_row() {
+    let mut db = later_db();
+    db.pages.push(PageSpec::new(pid(300), 1, 7, 0).record(unit_row(
+        allocation_unit(999, 0),
+        1,
+        allocation_unit(999, 0),
+        pid(300),
+        pid(0),
+    )));
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let names: Vec<String> = backup
+        .database()
+        .unwrap()
+        .tables()
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(names, ["BIG", "CALC", "PAGED", "PARTS"]);
+}
+
+/// A user table outside the sys schema must have a rowset.
+#[test]
+fn refuses_a_user_table_without_a_rowset() {
+    let mut pages = later_db().build_pages();
+    let name = utf16("trace_xe_action_map");
+    let listed = |r: &[u8]| r[NAME_AT..NAME_AT + name.len()] == name[..];
+    // nsid at record offset 8: the dbo schema.
+    assert_eq!(
+        patch_catalog_rows(&mut pages, 34, listed, 8, &1i32.to_le_bytes()),
+        1
+    );
+    let error = catalog_error(&pages);
+    assert!(
+        error
+            .message()
+            .contains("table trace_xe_action_map has no heap or clustered rowset"),
+        "{error}"
+    );
+}
+
+/// A table with two heap or clustered rowsets is partitioned, whatever its partition count says.
+#[test]
+fn refuses_a_table_with_two_rowsets() {
+    let mut db = later_db();
+    db.tables
+        .iter_mut()
+        .find(|t| t.name == "BIG")
+        .unwrap()
+        .second_rowset = true;
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
+    assert!(
+        error.message().contains("table BIG is partitioned (2 rowsets)"),
+        "{error}"
+    );
+}
+
+/// A column without a null bit in its rowset has no record position.
+#[test]
+fn refuses_a_column_without_a_null_bit() {
+    let db = later_db();
+    let rowset = db
+        .tables
+        .iter()
+        .find(|t| t.name == "BIG")
+        .unwrap()
+        .rowset_id()
+        .to_le_bytes();
+    let mut pages = db.build_pages();
+    // sys.sysrscols (object 3): rscolid at record offset 12, nullbit at 48.
+    let column = |r: &[u8]| r[4..12] == rowset && r[12..16] == 1u32.to_le_bytes();
+    assert_eq!(
+        patch_catalog_rows(&mut pages, 3, column, 48, &0u32.to_le_bytes()),
+        1
+    );
+    let backup = open_pages(&pages);
+    let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("table BIG: column id has no record position in its rowset"),
+        "{error}"
+    );
+}
+
+/// A text page that names the table by its object id is the table's only with SQL Server 2000's text index id, 255.
+#[test]
+fn a_text_page_of_the_table_s_object_and_another_index_belongs_elsewhere() {
+    let mut db = later_db();
+    with_page(&mut db, 72, |p| {
+        p.upgraded = true;
+        p.object = 201;
+        p.index = 1;
+    });
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let error = rows(&backup.database().unwrap(), "BIG").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(error.message().contains("another allocation unit"), "{error}");
+}
+
+/// A row-overflow value may be as long as its column.
+#[test]
+fn a_row_overflow_value_may_fill_its_type() {
+    let mut db = later_db();
+    let big = db.tables.iter_mut().find(|t| t.name == "BIG").unwrap();
+    big.columns.iter_mut().find(|c| c.name == "v").unwrap().length = 5000;
+    let backup = Backup::from_bytes(build(&db)).unwrap();
+    let (rows, _) = rows(&backup.database().unwrap(), "BIG").unwrap();
+    assert_eq!(rows[0][1], Value::Text(vec![b'x'; 5000]));
 }

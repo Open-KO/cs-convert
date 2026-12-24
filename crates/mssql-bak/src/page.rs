@@ -149,7 +149,7 @@ impl Page {
         PAGE_SIZE - 2 * self.slot_count()
     }
 
-    fn from_raw(id: PageId, mut bytes: Box<[u8]>) -> Result<Self> {
+    pub(crate) fn from_raw(id: PageId, mut bytes: Box<[u8]>) -> Result<Self> {
         if bytes[0] != 1 {
             return Err(Error::unsupported(format!(
                 "page {id}: header version {}",
@@ -314,5 +314,126 @@ impl PageStore {
         let mut header = [0u8; HEADER_SIZE];
         self.streams[location.stream].read_at(&self.source, location.offset, &mut header)?;
         Ok(header)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ErrorKind,
+        fixture::{PageSpec, pid},
+        mtf::Segment,
+    };
+
+    fn raw(spec: &PageSpec) -> Result<Page> {
+        Page::from_raw(spec.id, spec.build().into_boxed_slice())
+    }
+
+    #[test]
+    fn a_page_id_is_null_only_with_file_and_page_zero() {
+        assert!(PageId::NULL.is_null());
+        assert!(!PageId { file: 1, page: 0 }.is_null());
+        assert!(!PageId { file: 0, page: 5 }.is_null());
+    }
+
+    #[test]
+    fn reads_the_header_fields() {
+        let mut spec = PageSpec::new(pid(12), 2, 77, 1);
+        spec.level = 2;
+        spec.records = vec![
+            Some(vec![0x10, 0, 4, 0, 0, 0]),
+            None,
+            Some(vec![0x10, 0, 4, 0, 0, 0]),
+        ];
+        let page = raw(&spec).unwrap();
+        assert_eq!((page.kind(), page.level(), page.slot_count()), (2, 2, 3));
+        assert_eq!(page.record_limit(), 8186);
+        assert!(!page.has_checksum());
+        assert!(!header_has_checksum(page.bytes()));
+        assert_eq!(page.slot(1).unwrap(), None);
+        spec.checksum = true;
+        let page = raw(&spec).unwrap();
+        assert!(page.has_checksum());
+    }
+
+    #[test]
+    fn restores_the_bits_a_torn_page_check_moved() {
+        let mut spec = PageSpec::new(pid(16), 1, 77, 0);
+        spec.records = vec![Some((0..8000u32).map(|i| (i * 7 % 256) as u8).collect())];
+        let whole = spec.build();
+        spec.torn = true;
+        let torn = spec.build();
+        assert_ne!(torn[96..], whole[96..], "the fixture moves the bits");
+        let page = Page::from_raw(spec.id, torn.into_boxed_slice()).unwrap();
+        assert_eq!(page.bytes()[96..], whole[96..]);
+    }
+
+    #[test]
+    fn checks_the_slot_count_against_the_page() {
+        let mut bytes = PageSpec::new(pid(8), 1, 77, 0).build();
+        bytes[22..24].copy_from_slice(&4048u16.to_le_bytes());
+        assert_eq!(
+            Page::from_raw(pid(8), bytes.clone().into_boxed_slice())
+                .unwrap()
+                .record_limit(),
+            96
+        );
+        bytes[22..24].copy_from_slice(&4049u16.to_le_bytes());
+        let error = Page::from_raw(pid(8), bytes.into_boxed_slice())
+            .err()
+            .expect("refused");
+        assert_eq!(error.kind(), ErrorKind::Malformed);
+        assert!(error.message().contains("slot count 4049"), "{error}");
+    }
+
+    fn store(bytes: Vec<u8>, segment: Segment) -> Result<PageStore> {
+        PageStore::build(
+            Source::Bytes(bytes),
+            vec![DataStream {
+                segments: vec![segment],
+            }],
+        )
+    }
+
+    #[test]
+    fn a_stream_may_be_its_alignment_padding_alone() {
+        let empty = store(
+            vec![0; 600],
+            Segment {
+                offset: 100,
+                len: 412,
+            },
+        )
+        .unwrap();
+        assert_eq!((empty.page_count(), empty.empty_pages), (0, 0));
+        let error = store(
+            vec![0; 600],
+            Segment {
+                offset: 100,
+                len: 300,
+            },
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            error.message().contains("shorter than its alignment padding"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn skips_blocks_that_are_not_pages() {
+        let page = |id: u32, kind: u8| PageSpec::new(pid(id), kind, 77, 0).build();
+        let mut version = page(10, 1);
+        version[0] = 2;
+        let mut bytes = Vec::new();
+        for p in [page(8, 1), page(9, 99), version, page(12, 1)] {
+            bytes.extend(p);
+        }
+        let len = bytes.len() as u64;
+        let store = store(bytes, Segment { offset: 0, len }).unwrap();
+        assert_eq!(store.ids(), [pid(8)]);
+        assert_eq!(store.skipped_blocks, [8192, 16384, 24576]);
     }
 }

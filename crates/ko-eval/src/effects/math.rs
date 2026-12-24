@@ -189,3 +189,163 @@ pub(super) fn turn(v: Vec3, mode: Turn) -> Basis {
     }
     IDENTITY.map(|row| scale(row, -1.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close_basis(actual: Basis, expected: Basis, tolerance: f32) {
+        for (row, (a, e)) in actual.iter().zip(expected).enumerate() {
+            for (column, (a, e)) in a.iter().zip(e).enumerate() {
+                assert!(
+                    (a - e).abs() < tolerance,
+                    "[{row}][{column}] {a} vs {e}: {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// RotZ(a) of 51e §0 in row form: x′ = x cos a − y sin a, y′ = x sin a + y cos a.
+    fn rot_z(a: f32) -> Basis {
+        let (sin, cos) = a.sin_cos();
+        [[cos, sin, 0.0], [-sin, cos, 0.0], FORWARD]
+    }
+
+    #[test]
+    fn a_unit_vector_keeps_its_direction_at_any_scale() {
+        assert_eq!(unit([0.0; 3]), [0.0; 3]);
+        for scale in [1.0, 1e30, 1e-30, 1e-40] {
+            let got = unit([3.0 * scale, 0.0, -4.0 * scale]);
+            assert!(
+                (got[0] - 0.6).abs() < 1e-6 && got[1] == 0.0 && (got[2] + 0.8).abs() < 1e-6,
+                "{scale}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rotation_about_no_axis_or_by_no_angle_is_none() {
+        assert_eq!(rotation([0.0; 3], 1.0), IDENTITY);
+        assert_eq!(rotation(UP, 0.0), IDENTITY);
+        close_basis(rotation(FORWARD, 0.7), rot_z(0.7), 1e-6);
+        close_basis(rotation([0.0, 0.0, 5.0], 0.7), rot_z(0.7), 1e-6);
+    }
+
+    /// 51e §1.9.4: for RotZ(a), M12 − M21 = 2 sin a and w = cos(a/2), so the vector is (0, 0, sin(a/2)).
+    #[test]
+    fn a_rotation_s_quaternion_vector() {
+        for a in [0.3_f32, 1.0, -2.0] {
+            let v = quaternion_vector(rot_z(a));
+            assert!(
+                v[0].abs() < 1e-6 && v[1].abs() < 1e-6 && (v[2] - (a / 2.0).sin()).abs() < 1e-6,
+                "{a}: {v:?}"
+            );
+        }
+        // About a tilted axis the vector lies along the axis with length sin(a/2).
+        let axis = unit([1.0, 2.0, 2.0]);
+        let v = quaternion_vector(rotation(axis, 1.2));
+        for (v, axis) in v.iter().zip(axis) {
+            assert!(
+                (v - axis * 0.6_f32.sin()).abs() < 1e-6,
+                "{v} vs {}",
+                axis * 0.6_f32.sin()
+            );
+        }
+        // Not normalised: a scaled matrix keeps the differences but changes w.
+        let doubled = rot_z(1.0).map(|row| scale(row, 2.0));
+        let w = (1.0 + 2.0 * (2.0 * 1.0_f32.cos() + 1.0)).sqrt() / 2.0;
+        let v = quaternion_vector(doubled);
+        assert!((v[2] - 4.0 * 1.0_f32.sin() / (4.0 * w)).abs() < 1e-6, "{v:?}");
+        // A half turn has w = 0: the vector is zero.
+        assert_eq!(
+            quaternion_vector([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], FORWARD]),
+            [0.0; 3]
+        );
+    }
+
+    /// The quaternion (u sin h, cos h) is the rotation by 2h about u, in the same row form.
+    #[test]
+    fn a_quaternion_s_matrix() {
+        for (axis, h) in [
+            ([0.0, 0.0, 1.0], 0.4_f32),
+            ([1.0, 2.0, 2.0], 0.6),
+            ([-3.0, 1.0, 0.5], -1.1),
+        ] {
+            let axis = unit(axis);
+            let q = [axis[0] * h.sin(), axis[1] * h.sin(), axis[2] * h.sin(), h.cos()];
+            let got = quaternion(q).map(|row| row.map(|x| x as f32));
+            close_basis(got, rotation(axis, 2.0 * h), 1e-5);
+        }
+        // A non-unit quaternion is used as it is.
+        let got = quaternion([0.0, 0.0, 0.0, 2.0]);
+        assert_eq!(got, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let got = quaternion([1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(got, [[-3.0, 4.0, 0.0], [0.0, -3.0, 4.0], [4.0, 0.0, -3.0]]);
+    }
+
+    /// 51e §0 Turn(+z → v): +z goes onto v's direction; +z itself stays; −z and zero negate.
+    #[test]
+    fn a_turn_carries_forward_onto_the_direction() {
+        for v in [
+            [1.0, 2.0, 2.0],
+            [-3.0, 0.5, 1.0],
+            [0.2, -0.7, -0.4],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ] {
+            let got = apply(FORWARD, turn(v, Turn::Exact));
+            let want = unit(v);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-6, "{v:?}: {got:?}");
+            }
+        }
+        assert_eq!(turn([0.0, 0.0, 3.0], Turn::Exact), IDENTITY);
+        let negated = IDENTITY.map(|row| scale(row, -1.0));
+        for mode in [Turn::Exact, Turn::Quantized] {
+            assert_eq!(turn([0.0, 0.0, -2.0], mode), negated);
+            assert_eq!(turn([0.0; 3], mode), negated);
+        }
+        close_basis(
+            turn([0.0, 0.0, -2.0], Turn::YFallback),
+            rotation(UP, PI_F32),
+            1e-6,
+        );
+        close_basis(
+            turn([0.0; 3], Turn::YFallback),
+            rotation(UP, std::f32::consts::FRAC_PI_2),
+            1e-6,
+        );
+    }
+
+    const PI_F32: f32 = std::f32::consts::PI;
+
+    /// The quantized modes truncate the axis to four decimals toward zero, then renormalise it.
+    #[test]
+    fn a_quantized_turn_truncates_its_axis() {
+        let v = [0.123_456_f32, -0.654_321, 0.3];
+        let [x, y, z] = v.map(f64::from);
+        let length = x.hypot(y).hypot(z);
+        let axis = [-y / length, x / length].map(|a| (a * 1e4).trunc() / 1e4);
+        let norm = axis[0].hypot(axis[1]);
+        let angle = x.hypot(y).atan2(z) as f32;
+        let want = rotation([(axis[0] / norm) as f32, (axis[1] / norm) as f32, 0.0], angle);
+        for mode in [Turn::Quantized, Turn::YFallback] {
+            close_basis(turn(v, mode), want, 1e-6);
+        }
+        // The truncation is visible: the exact turn differs.
+        let exact = turn(v, Turn::Exact);
+        let largest = exact
+            .iter()
+            .flatten()
+            .zip(want.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(largest > 1e-5, "{largest}");
+        // A truncated axis shorter than one is renormalised: only the angle remains.
+        let near_z = [0.000_05, 0.0, 1.0];
+        assert_eq!(
+            turn(near_z, Turn::YFallback),
+            rotation(UP, (0.000_05_f64).atan2(1.0) as f32)
+        );
+    }
+}

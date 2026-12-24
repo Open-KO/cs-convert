@@ -1,6 +1,7 @@
 //! Front-end profile output for MAP-190–205 and KOP-070–079.
 
 pub(crate) mod login;
+mod older_scene;
 mod scene;
 
 use std::{
@@ -74,7 +75,7 @@ fn never_shown(key: &str, login_scene: bool) -> bool {
 pub(crate) struct Sources {
     pub(crate) enabled: bool,
     pub(crate) omitted: BTreeSet<String>,
-    /// MAP-172A (Q-2221): the login scene's roots, when the client has its folder.
+    /// MAP-172A (Q-2221): the login scene's roots, when the client has its folder; and MAP-191A's chair shapes.
     login: Vec<String>,
 }
 
@@ -89,25 +90,6 @@ impl Sources {
         if enabled {
             // The normal registry pass reports errors in the UI resource table.
             if let Ok(table) = read_source(index, UI_TABLE, UiTable::read) {
-                // MAP-198 (Q-2185): a client that loads every window from the player's nation's row draws an older
-                // window its two nation rows name per nation, so that column's layouts are kept too.
-                let by_nation = crate::version::loads_windows_by_nation(index.version());
-                let differs = |column| {
-                    let path = |nation| {
-                        table
-                            .rows
-                            .iter()
-                            .find(|row| row.nation == nation)
-                            .and_then(|row| row.path(column))
-                            .filter(|path| !path.is_empty())
-                            .map(str::to_ascii_lowercase)
-                    };
-                    matches!((path(1), path(2)), (Some(one), Some(two)) if one != two)
-                };
-                let per_nation: BTreeSet<usize> = [24, 25]
-                    .into_iter()
-                    .filter(|&column| by_nation && differs(column))
-                    .collect();
                 for row in &table.rows {
                     // MAP-198A (Q-2131): when the client ships no 1534 create or select layout (MAP-198's 122 and
                     // 121), its separate older ones (24 and 25) are the windows it draws, and are kept.
@@ -115,9 +97,7 @@ impl Sources {
                     let older = !ships(121) || !ships(122);
                     for path in [24, 25, 104, 111]
                         .into_iter()
-                        .filter(|column| {
-                            !(older && matches!(column, 24 | 25)) && !per_nation.contains(column)
-                        })
+                        .filter(|column| !(older && matches!(column, 24 | 25)))
                         .filter_map(|column| row.path(column))
                     {
                         if let Some(file) = index.lookup(path) {
@@ -134,7 +114,13 @@ impl Sources {
                     .map(str::to_owned),
             );
         }
-        let login = if enabled { login::roots(index) } else { Vec::new() };
+        let mut login = if enabled { login::roots(index) } else { Vec::new() };
+        // MAP-191A (Q-2260): the older scenes' chair shapes, with the meshes and textures they name, are converted.
+        if enabled {
+            let older = older_scene::inputs(index);
+            omitted.retain(|key| !older.contains(key));
+            login.extend(older);
+        }
         Self {
             enabled,
             omitted,
@@ -212,6 +198,18 @@ pub(crate) fn select_scene(package: &Package, nation: u8) -> FormatResult<Option
     Ok(package.asset(&id).is_some().then_some(id))
 }
 
+/// MAP-198B (Q-2262): whether the package's create window is drawn as its own screen (`version::OLDER_FORMS`). A
+/// package without a window registry has no create window.
+pub(crate) fn create_screen(package: &Package) -> FormatResult<bool> {
+    if package.asset(&registry::ASSET_ID.parse()?).is_none() {
+        return Ok(false);
+    }
+    let older = older_windows(package)?;
+    Ok(older_forms(package, &older, None)?
+        .iter()
+        .any(|form| form.window == "character_create"))
+}
+
 #[derive(Deserialize)]
 struct Rows<T> {
     row: Vec<T>,
@@ -275,7 +273,9 @@ pub(crate) fn write(
     } else {
         older_windows(package)?
     };
-    older_values(&mut values, &older_front)?;
+    older_values(&mut values, &older_front, &mut report.front_values_waiting)?;
+    let forms = older_forms(package, &older_front, Some(&mut *report))?;
+    older_form_values(&mut values, &forms, report)?;
     if let Some(music) = optional_sound(context.index, package, report, MUSIC, AssetKind::Music)? {
         values.insert("music".into(), Value::String(music));
     }
@@ -357,6 +357,7 @@ pub(crate) fn write(
         screen_roles_mapped(&mut screens, report, context.index.version())?;
         let older = older_windows(package)?;
         older_roles_mapped(&mut screens, &older, package, report)?;
+        older_form_roles(&mut screens, &forms, report)?;
         screen_roles_off(&mut screens, package, report, context.index.version())?;
         older_required(&screens, &older)?;
     }
@@ -408,30 +409,65 @@ forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
 /// schema declares, put in the front file under its group. The pinned loader refuses an undeclared key, so the others
 /// are not written: they wait, with their values (`waiting`), until an engine release declares them.
 fn version_values(values: &mut Table, version: crate::version::ClientVersion) -> FormatResult<()> {
-    set_front_values(values, crate::version::front_values(version))
+    if let Some(slide) = crate::version::create_slide(version) {
+        let slide: Table = toml::from_str(slide)?;
+        let create = values
+            .entry("create")
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or("front value group create is not a table")?;
+        let current = create
+            .entry("slide")
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or("front value create.slide is not a table")?;
+        current.extend(slide);
+    }
+    set_front_values(values, crate::version::front_values(version), None)
 }
 
 /// MAP-198A (Q-2195): with an older select window, of any nation, the older front values (`select_or_create`),
-/// whatever the client's version.
-fn older_values(values: &mut Table, older: &BTreeSet<&'static str>) -> FormatResult<()> {
+/// whatever the client's version; with an older login, its world order (GST-050A, Q-2263). Those the pinned schema does
+/// not declare wait in `waiting`.
+fn older_values(
+    values: &mut Table,
+    older: &BTreeSet<&'static str>,
+    waiting: &mut BTreeMap<String, Value>,
+) -> FormatResult<()> {
     if older.contains("character_select") {
-        set_front_values(values, crate::version::OLDER_FRONT_VALUES)?;
+        set_front_values(values, crate::version::OLDER_FRONT_VALUES, Some(&mut *waiting))?;
+    }
+    if older.contains("login") {
+        set_front_values(values, crate::version::OLDER_LOGIN_VALUES, Some(waiting))?;
     }
     Ok(())
 }
 
-/// Each of the front values `pairs` (key, value) the pinned schema declares, written into `values`.
-fn set_front_values(values: &mut Table, pairs: &[(&str, bool)]) -> FormatResult<()> {
+/// Each of the front values `pairs` (key, value) the pinned schema declares, written into `values`; the others go into
+/// `waiting` when it is given.
+fn set_front_values(
+    values: &mut Table,
+    pairs: &[(&str, crate::version::FrontValue)],
+    mut waiting: Option<&mut BTreeMap<String, Value>>,
+) -> FormatResult<()> {
     let schema = cs_profile::engine::profile_schema()?;
     for &(key, value) in pairs {
         if schema.entry(key).is_none() {
+            if let Some(waiting) = waiting.as_deref_mut() {
+                waiting.insert(key.to_owned(), value.to_value());
+            }
             continue;
         }
         let (group, field) = key
             .strip_prefix("front.")
             .and_then(|key| key.split_once('.'))
             .ok_or_else(|| format!("{key} is not a front value"))?;
-        table_mut(values, group)?.insert(field.to_owned(), Value::Boolean(value));
+        values
+            .entry(group)
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| format!("front value group {group} is not a table"))?
+            .insert(field.to_owned(), value.to_value());
     }
     Ok(())
 }
@@ -443,7 +479,7 @@ pub(crate) fn waiting(version: crate::version::ClientVersion) -> FormatResult<BT
     Ok(crate::version::front_values(version)
         .iter()
         .filter(|(key, _)| schema.entry(key).is_none())
-        .map(|&(key, value)| (key.to_owned(), Value::Boolean(value)))
+        .map(|&(key, value)| (key.to_owned(), value.to_value()))
         .collect())
 }
 
@@ -555,7 +591,9 @@ pub(crate) fn apply_look(
     let login_scene = package.asset(&login::asset_id().parse()?).is_some();
     login::set_scene(&mut values, version, login_scene)?;
     let older = older_windows(package)?;
-    older_values(&mut values, &older)?;
+    older_values(&mut values, &older, &mut report.front_values_waiting)?;
+    let forms = older_forms(package, &older, Some(&mut *report))?;
+    older_form_values(&mut values, &forms, report)?;
     package.replace(profile_asset(FRONT_FILE, &values)?)?;
     let mut splash = read(package, SPLASH_FILE)?;
     splash_groups_off(&mut splash, package, report, version)?;
@@ -563,6 +601,7 @@ pub(crate) fn apply_look(
     let mut screens = read(package, SCREENS_FILE)?;
     screen_roles_mapped(&mut screens, report, version)?;
     older_roles_mapped(&mut screens, &older, package, report)?;
+    older_form_roles(&mut screens, &forms, report)?;
     screen_roles_off(&mut screens, package, report, version)?;
     older_required(&screens, &older)?;
     let scenes_start = scenes_start(package.ids().filter_map(|id| {
@@ -744,6 +783,92 @@ fn older_roles_mapped(
                 .entry(window.to_owned())
                 .or_default()
                 .insert(role.to_owned(), path.to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// MAP-198B (Q-2258 to Q-2262): the forms of `version::OLDER_FORMS` whose older window's layouts all have the named
+/// controls. An older window whose layout lacks them keeps the default form, and is reported when `report` is given.
+fn older_forms(
+    package: &Package,
+    older: &BTreeSet<&'static str>,
+    mut report: Option<&mut Report>,
+) -> FormatResult<Vec<&'static crate::version::OlderForm>> {
+    let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
+    let mut forms = Vec::new();
+    for form in &crate::version::OLDER_FORMS {
+        if !older.contains(form.window) {
+            continue;
+        }
+        let layouts = layouts(form.window, &registry, package)?;
+        let has = |control: &str| {
+            layouts
+                .iter()
+                .all(|(_, layout)| layout.root.find_path(control.split('/')).is_some())
+        };
+        if form.controls.iter().all(|control| has(control)) {
+            forms.push(form);
+        } else if let Some(report) = report.as_deref_mut() {
+            warn(
+                report,
+                SCREENS_FILE,
+                format!(
+                    "MAP-198B: the older {} window has no {}; it keeps the default form",
+                    form.window,
+                    form.controls.join(" and ")
+                ),
+            );
+        }
+    }
+    Ok(forms)
+}
+
+/// MAP-198B: each form's front values the pinned schema declares, written into `values`; the others are listed as
+/// waiting profile keys (`Report::front_values_waiting`) until an engine release declares them.
+fn older_form_values(
+    values: &mut Table,
+    forms: &[&crate::version::OlderForm],
+    report: &mut Report,
+) -> FormatResult<()> {
+    for form in forms {
+        set_front_values(values, form.values, Some(&mut report.front_values_waiting))?;
+    }
+    Ok(())
+}
+
+/// MAP-198B: each form's roles take their paths, listed in the report's `versions` section as CONV-062's mapped roles
+/// are; a role the pinned engine does not declare is not written, and is listed as waiting with its path, as is a role
+/// `with_values` whose form's values the pinned schema does not all declare (Q-2265).
+fn older_form_roles(
+    screens: &mut Table,
+    forms: &[&crate::version::OlderForm],
+    report: &mut Report,
+) -> FormatResult<()> {
+    for form in forms {
+        let Some(controls) = screens.get_mut(form.window).and_then(Value::as_table_mut) else {
+            continue;
+        };
+        let schema = cs_profile::engine::profile_schema()?;
+        let form_declared = form.values.iter().all(|(key, _)| schema.entry(key).is_some());
+        let roles = form.roles.iter().map(|&role| (role, true));
+        let with_values = form.with_values.iter().map(|&role| (role, form_declared));
+        for ((role, path), writable) in roles.chain(with_values) {
+            let declared = writable && screen_role_declared(form.window, role, path)?;
+            if declared {
+                controls.insert(role.to_owned(), Value::from(path));
+            }
+            if let Some(versions) = report.versions.as_mut() {
+                let listed = if declared {
+                    &mut versions.screen_roles_mapped
+                } else {
+                    &mut versions.screen_roles_waiting
+                };
+                listed
+                    .entry(form.window.to_owned())
+                    .or_default()
+                    .insert(role.to_owned(), path.to_owned());
+            }
         }
     }
     Ok(())
@@ -1430,7 +1555,7 @@ mod tests {
             error.to_string(),
             "TST-041 (Q-2194): the front end leaves no way in: front.select.select_or_create unresolved"
         );
-        set_front_values(&mut values, crate::version::OLDER_FRONT_VALUES).unwrap();
+        set_front_values(&mut values, crate::version::OLDER_FRONT_VALUES, None).unwrap();
         way_in(&screens, &older, &values, true).unwrap();
         let error = way_in(&screens, &older, &values, false).unwrap_err();
         assert!(error.to_string().contains("the select scene's start_region"));
@@ -1442,10 +1567,26 @@ mod tests {
         assert!(error.to_string().contains("character_create.race_button.*"));
         // MAP-198A: the values follow the older select window, whatever the version.
         let mut values = Table::from_iter([("select".to_owned(), Value::Table(Table::new()))]);
-        older_values(&mut values, &BTreeSet::from(["character_create"])).unwrap();
+        let mut waiting = BTreeMap::new();
+        older_values(&mut values, &BTreeSet::from(["character_create"]), &mut waiting).unwrap();
         assert_eq!(values["select"].get("select_or_create"), None);
-        older_values(&mut values, &older).unwrap();
+        older_values(&mut values, &older, &mut waiting).unwrap();
         assert_eq!(values["select"]["select_or_create"].as_bool(), Some(true));
+        // GST-050A (Q-2263): an older login's world order, written once the pinned schema declares it.
+        older_values(&mut values, &BTreeSet::from(["login"]), &mut waiting).unwrap();
+        let order = Value::String("population".into());
+        if cs_profile::engine::profile_schema()
+            .unwrap()
+            .entry("front.world_list.order")
+            .is_some()
+        {
+            assert_eq!(values["world_list"]["order"], order);
+        } else {
+            assert_eq!(
+                waiting,
+                BTreeMap::from([("front.world_list.order".to_owned(), order)])
+            );
+        }
         assert!(scenes_start(std::iter::empty()));
         assert!(scenes_start(
             [(
@@ -1746,6 +1887,159 @@ mod tests {
     /// counterpart is turned off and reported; an older select window without `start` is the error MAP-198A names.
     /// A window whose layout is not an older one (`co_nation_select`, 1534's) keeps its roles.
     #[test]
+    fn map_198b_q_2258_older_windows_with_the_named_controls_take_the_stock_1264_forms() {
+        use crate::asset::Asset;
+        use crate::version::FrontValue;
+
+        let node = |kind: &str, id: &str, children: &str| {
+            format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
+        };
+        let layout = |id: &str, children: &[String]| {
+            let bytes = format!(
+                "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, 0, \
+                 1024, 768], children = [{}] }}\n",
+                children.join(", ")
+            );
+            ValidatedAsset::new(Asset {
+                id: id.parse().unwrap(),
+                kind: AssetKind::Layout,
+                role: Role::Client,
+                bytes: bytes.into_bytes(),
+            })
+            .unwrap()
+        };
+        let login = [
+            node("window", "Group_ServerList", &node("static", "List_Server", "")),
+            node("window", "Group_LogIn", &node("button", "Btn_Login", "")),
+        ];
+        let nations = [
+            node("window", "nation_karus", &node("button", "btn_karus_next", "")),
+            node("window", "nation_elmo", &node("button", "btn_elmo_next", "")),
+        ];
+        let create: Vec<_> = ["area_character", "text_str", "img_str"]
+            .map(|id| node("static", id, ""))
+            .into();
+        let registry = "[login]\nlayout = \"ui_us/co_login_us.cslayout\"\n\
+                        [nation_select]\nlayout = \"ui_us/co_nationselect_us.cslayout\"\n\
+                        [character_select]\nlayout = { 1 = \"ui_us/ka_characterselect_us.cslayout\", 2 = \
+                        \"ui_us/el_characterselect_us.cslayout\" }\n\
+                        [character_create]\nlayout = { 1 = \"ui_us/ka_charactercreate_us.cslayout\", 2 = \
+                        \"ui_us/el_charactercreate_us.cslayout\" }\n";
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: registry::ASSET_ID.parse().unwrap(),
+                    kind: AssetKind::Profile,
+                    role: Role::Client,
+                    bytes: registry.as_bytes().to_vec(),
+                })
+                .unwrap(),
+                layout("ui_us/co_login_us.cslayout", &login),
+                layout("ui_us/co_nationselect_us.cslayout", &nations),
+                // Only one nation's select layout has the information text: the select window keeps its form.
+                layout(
+                    "ui_us/ka_characterselect_us.cslayout",
+                    &[node("static", "text00", "")],
+                ),
+                layout(
+                    "ui_us/el_characterselect_us.cslayout",
+                    &[node("static", "text01", "")],
+                ),
+                layout("ui_us/ka_charactercreate_us.cslayout", &create),
+                layout("ui_us/el_charactercreate_us.cslayout", &create),
+            ])
+            .unwrap();
+        let older = older_windows(&package).unwrap();
+        assert_eq!(older.len(), 4);
+        let version = crate::version::ClientVersion::Ko1264;
+        let mut report = version_report(version);
+        let forms = older_forms(&package, &older, Some(&mut report)).unwrap();
+        let windows: Vec<_> = forms.iter().map(|form| form.window).collect();
+        assert_eq!(windows, ["login", "nation_select", "character_create"]);
+        assert!(report.warnings.iter().any(|warning| warning.reason
+            == "MAP-198B: the older character_select window has no text00; it keeps the default form"));
+        assert!(create_screen(&package).unwrap());
+
+        // Each value is written where the pinned schema declares it, and waits otherwise.
+        let mut values = Table::new();
+        older_form_values(&mut values, &forms, &mut report).unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        for (key, value) in [
+            ("front.login.form", FrontValue::Word("classic")),
+            ("front.nation.pages", FrontValue::Switch(true)),
+            ("front.create.form", FrontValue::Word("screen")),
+        ] {
+            let value = match value {
+                FrontValue::Switch(on) => Value::Boolean(on),
+                FrontValue::Word(word) => Value::String(word.to_owned()),
+            };
+            let (group, field) = key["front.".len()..].split_once('.').unwrap();
+            let written = values.get(group).and_then(|group| group.get(field));
+            if schema.entry(key).is_some() {
+                assert_eq!(written, Some(&value), "{key}");
+            } else {
+                assert_eq!(written, None, "{key}");
+                assert_eq!(report.front_values_waiting.get(key), Some(&value), "{key}");
+            }
+        }
+        // The select window kept its form, so none of its values is written or waiting.
+        assert!(!values.contains_key("select"));
+        assert!(
+            report
+                .front_values_waiting
+                .keys()
+                .all(|key| !key.starts_with("front.select."))
+        );
+
+        let source: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let mut screens: Table = ["login", "nation_select", "character_select", "character_create"]
+            .into_iter()
+            .map(|window| (window.to_owned(), source[window].clone()))
+            .collect();
+        older_form_roles(&mut screens, &forms, &mut report).unwrap();
+        let versions = report.versions.as_ref().unwrap();
+        for form in &forms {
+            let form_declared = form.values.iter().all(|(key, _)| schema.entry(key).is_some());
+            let roles = form.roles.iter().map(|&role| (role, true));
+            let with_values = form.with_values.iter().map(|&role| (role, form_declared));
+            for ((role, path), writable) in roles.chain(with_values) {
+                let declared = writable && screen_role_declared(form.window, role, path).unwrap();
+                let written = screens[form.window].get(role).and_then(Value::as_str);
+                let listed = if declared {
+                    &versions.screen_roles_mapped
+                } else {
+                    &versions.screen_roles_waiting
+                };
+                assert_eq!(listed[form.window][role], path, "{role}");
+                // A waiting role keeps what the 1534 screens give it, if anything.
+                let kept = source[form.window].get(role).and_then(Value::as_str);
+                assert_eq!(written, if declared { Some(path) } else { kept }, "{role}");
+            }
+        }
+        // The favoured stat label is the create layout's own; the plain one beneath is not bound.
+        let create = screens["character_create"].as_table().unwrap();
+        assert_eq!(create["stat_favoured.{key}"].as_str(), Some("img_{key}"));
+        assert_eq!(create["stat_plain.{key}"].as_str(), Some(""));
+        assert_eq!(screens["character_select"], source["character_select"]);
+        // Q-2265: the notice patterns take the classic login's paths only with its form.
+        let pattern = "notice_title.{k}.{n}";
+        if schema.entry("front.login.form").is_none() {
+            assert_eq!(screens["login"].get(pattern), source["login"].get(pattern));
+            assert_eq!(
+                versions.screen_roles_waiting["login"][pattern],
+                "Group_Notice_{k}/text_notice_name"
+            );
+        } else {
+            assert_eq!(
+                screens["login"][pattern].as_str(),
+                Some("Group_Notice_{k}/text_notice_name")
+            );
+        }
+        assert!(screens["login"].get("notice_title.{k}.1").is_none());
+    }
+
+    #[test]
     fn map_198a_older_windows_map_their_roles_by_meaning() {
         use crate::asset::Asset;
 
@@ -2027,30 +2321,85 @@ mod tests {
     fn conv_062_the_1298_front_values_wait_for_a_declaring_engine_q_1949() {
         use crate::version::ClientVersion;
 
-        let key = "front.login.centre_panels";
-        let declared = cs_profile::engine::profile_schema().unwrap().entry(key).is_some();
+        let schema = cs_profile::engine::profile_schema().unwrap();
         let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
         version_values(&mut values, ClientVersion::Ko1298).unwrap();
-        let written = values["login"].get("centre_panels").cloned();
         let mut report = version_report(ClientVersion::Ko1298);
         report.record_profile_rules().unwrap();
-        let reported = serde_json::to_value(&report).unwrap()["profile"]["keys_waiting"][key].clone();
-        if declared {
-            assert_eq!(written, Some(Value::Boolean(true)));
-            assert!(waiting(ClientVersion::Ko1298).unwrap().is_empty());
-            assert!(reported.is_null());
-        } else {
-            assert_eq!(written, None);
-            assert_eq!(
-                waiting(ClientVersion::Ko1298).unwrap(),
-                BTreeMap::from([(key.to_owned(), Value::Boolean(true))])
-            );
-            assert_eq!(reported, serde_json::Value::Bool(true));
+        let report = serde_json::to_value(&report).unwrap();
+        let waits = waiting(ClientVersion::Ko1298).unwrap();
+        // GST-052 (Q-1949), GST-050A (Q-2263), GST-054A (Q-2264).
+        for (key, value) in [
+            ("front.login.centre_panels", Value::Boolean(true)),
+            ("front.world_list.order", Value::String("population".into())),
+            ("front.notice.first_last", Value::Boolean(true)),
+        ] {
+            let (group, field) = key["front.".len()..].split_once('.').unwrap();
+            let written = values.get(group).and_then(|group| group.get(field)).cloned();
+            let reported = report["profile"]["keys_waiting"][key].clone();
+            if schema.entry(key).is_some() {
+                assert_eq!(written, Some(value), "{key}");
+                assert!(!waits.contains_key(key), "{key}");
+                assert!(reported.is_null(), "{key}");
+            } else {
+                assert_eq!(written, None, "{key}");
+                assert_eq!(waits.get(key), Some(&value), "{key}");
+                assert_eq!(reported, serde_json::to_value(&value).unwrap(), "{key}");
+            }
         }
         let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
         version_values(&mut values, ClientVersion::Ko1534).unwrap();
         assert!(values["login"].get("centre_panels").is_none());
         assert!(waiting(ClientVersion::Ko1534).unwrap().is_empty());
+    }
+
+    /// CONV-062 (Q-2263): the 1.298 creation panels come in from the sides opposite to 1534's, class from the left and
+    /// race from the right, with the default margins and pacing, and the pinned loader takes the written groups. A 1534
+    /// client keeps the profile default (no groups written).
+    #[test]
+    fn conv_062_the_1298_creation_panels_slide_in_from_the_opposite_sides_q_2263() {
+        use crate::version::ClientVersion;
+
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        version_values(&mut values, ClientVersion::Ko1298).unwrap();
+        let groups = values["create"]["slide"]["groups"].as_array().unwrap();
+        let sides: Vec<_> = groups
+            .iter()
+            .map(|row| {
+                (
+                    row["group"].as_str().unwrap(),
+                    row["from"].as_str().unwrap(),
+                    row["margin"].as_integer().unwrap(),
+                    row["pace"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                ("class_group", "left", 50, "own"),
+                ("race_group", "right", 50, "own"),
+                ("name_group", "bottom", 30, "with:class_group"),
+            ]
+        );
+        let create = Table::from_iter([("create".to_owned(), values["create"].clone())]);
+        let profile = crate::profile::load_written(
+            &["front"],
+            &[(
+                FRONT_FILE.to_owned(),
+                toml::to_string(&create).unwrap().into_bytes(),
+            )],
+        );
+        crate::profile::assert_values(&profile, r#""front.create.slide.lead" = "race_group""#);
+
+        let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+        version_values(&mut values, ClientVersion::Ko1534).unwrap();
+        assert!(
+            values
+                .get("create")
+                .and_then(|create| create.get("slide"))
+                .is_none()
+        );
     }
 
     /// CONV-062 (GST-052, Q-1949): the 1.298 front file centres the account panel and the server list, and the pinned

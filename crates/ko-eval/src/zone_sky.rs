@@ -553,3 +553,339 @@ impl SkyCycle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_clock_takes_dates_and_times_in_range() {
+        let mut clock = Clock::default();
+        let date = Date {
+            year: 2026,
+            month: 12,
+            day: 30,
+        };
+        assert!(clock.set(date, 86_399.0));
+        assert_eq!((clock.date(), clock.seconds()), (date, 86_399.0));
+        for (date, seconds) in [
+            (Date { month: 13, ..date }, 100.0),
+            (Date { day: 31, ..date }, 100.0),
+            (date, 86_400.0),
+            (date, -1.0),
+            (date, f64::NAN),
+        ] {
+            assert!(!clock.set(date, seconds), "{date:?} {seconds}");
+        }
+        assert_eq!((clock.date(), clock.seconds()), (date, 86_399.0));
+    }
+
+    /// 51d 16.1: game time runs ten times real time; a step that is negative, not finite or too long is refused.
+    #[test]
+    fn a_clock_advances_ten_game_seconds_a_second() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(2.0), Some(0));
+        assert_eq!(clock.now, 2.0);
+        assert_eq!(clock.advance(3.0), Some(0));
+        assert_eq!((clock.now, clock.seconds()), (5.0, 36_050.0));
+        assert_eq!(clock.advance(0.0), Some(0));
+        for elapsed in [-0.5, f64::NAN, f64::INFINITY, 1e15] {
+            assert_eq!(clock.advance(elapsed), None, "{elapsed}");
+        }
+        assert_eq!((clock.now, clock.seconds()), (5.0, 36_050.0));
+        assert_eq!(clock.advance(5_040.0), Some(1));
+        assert_eq!(clock.seconds(), 36_050.0 + 50_400.0 - DAY);
+        assert_eq!(
+            clock.date(),
+            Date {
+                year: 0,
+                month: 0,
+                day: 1
+            }
+        );
+    }
+
+    /// The reference is rebased only at midnight; a frame with no time passing is a frame.
+    /// The most midnights one call can report is u32::MAX.
+    #[test]
+    fn a_clock_counts_up_to_the_largest_day_count() {
+        let mut clock = Clock::default();
+        assert!(clock.set(Date::default(), 0.0));
+        let elapsed = f64::from(u32::MAX) * DAY / SCALE;
+        let mut copy = clock;
+        assert_eq!(copy.advance(elapsed), Some(u32::MAX));
+        assert_eq!(clock.advance(elapsed + DAY / SCALE), None);
+    }
+
+    #[test]
+    fn a_clock_follows_real_time_from_its_reference() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance_to(5.0), Some((5.0, 0)));
+        assert_eq!((clock.reference_seconds, clock.reference_now), (36_000.0, 0.0));
+        assert_eq!(clock.advance_to(5.0), Some((0.0, 0)));
+        assert_eq!(clock.advance_to(4.0), None);
+        assert_eq!(clock.advance_to(f64::NAN), None);
+        assert_eq!(clock.seconds(), 36_050.0);
+        assert_eq!(clock.advance_to(5_045.0), Some((5_040.0, 1)));
+        assert_eq!(
+            (clock.reference_seconds, clock.reference_now),
+            (clock.seconds(), 5_045.0)
+        );
+    }
+
+    /// 51d 16.5: p moves only once the accumulator exceeds 0.1 s.
+    #[test]
+    fn an_interpolator_steps_past_each_tenth_of_a_second() {
+        let mut size = Interpolator::new(0.0);
+        size.start(10.0, 1.0);
+        assert_eq!(size.value(), 0.0);
+        size.advance(0.1);
+        assert_eq!(size.value(), 0.0);
+        size.advance(0.05);
+        assert!(near(size.value(), 1.5), "{}", size.value());
+        size.advance(0.08);
+        assert!(near(size.value(), 1.5));
+        for dt in [-1.0, f64::NAN, f64::INFINITY] {
+            size.advance(dt);
+            assert!(near(size.value(), 1.5));
+        }
+        // A refused frame leaves the time already counted: 0.08 + 0.05 crosses the next tenth.
+        size.advance(0.05);
+        assert!(near(size.value(), 2.8), "{}", size.value());
+        size.advance(5.0);
+        assert_eq!(size.value(), 10.0);
+        assert_eq!(size, Interpolator::new(10.0));
+        size.advance(1.0);
+        assert_eq!(size.value(), 10.0);
+    }
+
+    #[test]
+    fn an_interpolator_jumps_without_a_change_or_a_duration() {
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut size = Interpolator::new(1.0);
+            size.start(4.0, duration);
+            assert_eq!(size, Interpolator::new(4.0), "{duration}");
+        }
+        let mut size = Interpolator::new(1.0);
+        size.start(1.0, 5.0);
+        assert_eq!(size, Interpolator::new(1.0));
+        size.set_progress(0.5);
+        assert_eq!(size.value(), 1.0);
+    }
+
+    /// 51d 16.5: one star every time / |target - count| seconds, count at most 200, time 0 jumping.
+    #[test]
+    fn stars_come_and_go_one_at_a_time() {
+        let mut stars = Stars::default();
+        stars.start(10, 5.0);
+        stars.advance(1.2);
+        assert_eq!(stars.count(), 2);
+        assert!(near(stars.elapsed, 0.2));
+        stars.advance(0.35);
+        assert_eq!(stars.count(), 3);
+        assert!((stars.elapsed - 0.05).abs() < 1e-9);
+        for dt in [-1.0, f64::NAN, f64::INFINITY] {
+            stars.advance(dt);
+            assert_eq!(stars.count(), 3);
+        }
+        stars.advance(0.46);
+        assert_eq!(stars.count(), 4);
+        stars.advance(100.0);
+        assert_eq!(stars.count(), 10);
+        stars.start(1, 18.0);
+        stars.advance(2.5);
+        assert_eq!(stars.count(), 9);
+        stars.advance(1.5);
+        assert_eq!(stars.count(), 8);
+        stars.advance(100.0);
+        assert_eq!(stars.count(), 1);
+        stars.advance(100.0);
+        assert_eq!(stars.count(), 1);
+        for seconds in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            let mut stars = Stars::default();
+            stars.start(500, seconds);
+            assert_eq!(stars.count(), 200, "{seconds}");
+        }
+        let mut same = Stars::default();
+        same.start(0, 5.0);
+        assert_eq!(same.seconds_per_star, 0.0);
+    }
+
+    /// Texture indices up to 5; nothing to change, or no time, switches at once.
+    #[test]
+    fn cloud_textures_take_indices_up_to_five() {
+        let mut clouds = CloudTextures::default();
+        clouds.start([6, 1], 4.0);
+        assert_eq!((clouds.current(), clouds.incoming()), ([0, 1], None));
+        clouds.start([5, 1], 4.0);
+        assert_eq!(clouds.incoming(), Some((0, 5, 0.0)));
+        clouds.advance(1.0);
+        assert_eq!(clouds.incoming(), Some((0, 5, 0.25)));
+        for dt in [-1.0, f64::NAN, f64::INFINITY] {
+            clouds.advance(dt);
+            assert_eq!(clouds.incoming(), Some((0, 5, 0.25)));
+        }
+        clouds.advance(3.0);
+        assert_eq!((clouds.current(), clouds.incoming()), ([5, 1], None));
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut clouds = CloudTextures::default();
+            clouds.start([2, 3], duration);
+            assert_eq!(
+                (clouds.current(), clouds.incoming()),
+                ([2, 3], None),
+                "{duration}"
+            );
+        }
+        let mut clouds = CloudTextures::default();
+        clouds.start([0, 1], 4.0);
+        assert_eq!(clouds.incoming(), None);
+    }
+
+    fn change(kind: u32, when: u32, param1: u32, param2: u32, duration: f64) -> Change {
+        Change {
+            kind,
+            when,
+            param1,
+            param2,
+            duration,
+        }
+    }
+
+    /// 51d 16.2: each kind starts its own value, with the time left for stars and clouds' textures.
+    #[test]
+    fn each_kind_of_change_starts_its_value() {
+        let mut state = SkyState::default();
+        state.apply(change(1, 0, 0xff00_0000, 0, 10.0), 4.0, false);
+        assert_eq!(
+            state.fog.value(),
+            Argb::between(Argb(0xff10_2942), Argb(0xff00_0000), 0.4)
+        );
+        state.apply(change(2, 0, 30, 0, 10.0), 4.0, false);
+        assert!(near(state.stars.seconds_per_star, 6.0 / 30.0));
+        state.apply(change(8, 0, 0x8000_0000, 0, 10.0), 5.0, false);
+        assert_eq!(
+            state.clouds[1].value(),
+            Argb::between(Argb(0xffff_ffff), Argb(0x8000_0000), 0.5)
+        );
+        assert_eq!(state.clouds[0].value(), Argb(0xffff_ffff));
+        state.apply(change(7, 0, 0, 0, 10.0), 0.0, true);
+        assert_eq!(state.clouds[0].value(), Argb(0));
+        state.apply(change(9, 0, 2, 3, 10.0), 6.0, false);
+        assert_eq!(state.cloud_textures.incoming(), Some((0, 2, 0.0)));
+        assert!(near(state.cloud_textures.duration, 2.0));
+        state.apply(change(3, 0, 0, 0, 0.0), 0.0, false);
+        assert_eq!(state.moon_phase, 11);
+        // Every interpolator moves on with the frame.
+        state.advance(0.5);
+        assert_eq!(
+            state.fog.value(),
+            Argb::between(Argb(0xff10_2942), Argb(0xff00_0000), 0.45)
+        );
+        assert_eq!(
+            state.clouds[1].value(),
+            Argb::between(Argb(0xffff_ffff), Argb(0x8000_0000), 0.55)
+        );
+        assert_eq!(state.stars.count(), 2);
+        assert_eq!(state.cloud_textures.incoming(), Some((0, 2, 0.25)));
+        state.apply(change(4, 0, 0, 500, 10.0), 0.0, false);
+        state.advance(0.5);
+        assert!(near(state.sun_size[0].value(), 0.1 + (0.5 - 0.1) * 0.05));
+    }
+
+    /// 51d 16.4: the sun at T / 86400 × 360 + 270 degrees, the moon opposite; a fixed hour holds both.
+    #[test]
+    fn the_sun_and_moon_turn_with_the_day() {
+        let mut cycle = SkyCycle::new(Vec::new(), None);
+        for (seconds, sun) in [
+            (21_600.0, 0.0),
+            (43_200.0, FRAC_PI_2),
+            (64_800.0, PI),
+            (0.0, 3.0 * FRAC_PI_2),
+        ] {
+            assert!(cycle.set_time(Date::default(), seconds));
+            let [s, m] = cycle.angles();
+            assert!(
+                near(s, sun) && near(m, (sun + PI).rem_euclid(TAU)),
+                "{seconds}: {s} {m}"
+            );
+        }
+        let held = SkyCycle::new(Vec::new(), Some(12));
+        assert!(near(held.angles()[0], FRAC_PI_2) && near(held.angles()[1], 3.0 * FRAC_PI_2));
+    }
+
+    #[test]
+    fn a_server_time_must_be_in_range() {
+        let mut cycle = SkyCycle::new(Vec::new(), None);
+        assert!(cycle.set_server_time([2026, 12, 30, 23, 59]));
+        assert_eq!(cycle.clock().seconds(), 23.0 * 3600.0 + 59.0 * 60.0);
+        assert_eq!(
+            cycle.clock().date(),
+            Date {
+                year: 2026,
+                month: 12,
+                day: 30
+            }
+        );
+        for fields in [
+            [2026, 13, 1, 1, 1],
+            [2026, -1, 1, 1, 1],
+            [2026, 1, 31, 1, 1],
+            [2026, 1, -1, 1, 1],
+            [2026, 1, 1, 24, 1],
+            [2026, 1, 1, -1, 1],
+            [2026, 1, 1, 1, 60],
+            [2026, 1, 1, 1, -1],
+        ] {
+            assert!(!cycle.set_server_time(fields), "{fields:?}");
+        }
+        assert!(cycle.set_server_time([0, 0, 0, 0, 0]));
+    }
+
+    /// A frame across midnight: the change before midnight and the one after each start at their own age.
+    #[test]
+    fn a_frame_across_midnight_applies_both_days_changes() {
+        let (x, y, z, w) = (
+            Argb(0xff00_00ff),
+            Argb(0xff00_ff00),
+            Argb(0x80ff_0000),
+            Argb(0x4000_0000),
+        );
+        let changes = vec![
+            change(0, 3_600, x.0, 0, 1_000.0),
+            change(0, 50_000, y.0, 0, 100.0),
+            change(7, 40_000, w.0, 0, 10.0),
+            change(7, 85_000, z.0, 0, 1_000.0),
+        ];
+        for weather in [1, 2] {
+            let mut cycle = SkyCycle::new(changes.clone(), None);
+            assert!(cycle.set_time(Date::default(), 82_800.0));
+            assert_eq!((cycle.state.sky.value(), cycle.state.clouds[0].value()), (y, w));
+            // 23:00 to 02:00 is 10 800 game seconds, 1080 real ones.
+            assert!(cycle.advance(1_080.0, weather));
+            assert_eq!(cycle.clock().seconds(), 7_200.0);
+            assert_eq!(cycle.state.moon_phase, 1);
+            if weather == 1 {
+                // 02:00 - 01:00 is 360 real seconds into 1000; 24:00 + 02:00 - 23:36:40 is 860.
+                assert_eq!(cycle.state.sky.value(), Argb::between(y, x, 0.36));
+                assert_eq!(cycle.state.clouds[0].value(), Argb::between(w, z, 0.86));
+            } else {
+                assert_eq!((cycle.state.sky.value(), cycle.state.clouds[0].value()), (y, w));
+            }
+        }
+        assert!(!SkyCycle::new(changes, None).advance(-1.0, 1));
+    }
+
+    /// Without a schedule the moon phase still rolls over at midnight, and only then.
+    #[test]
+    fn the_moon_phase_rolls_over_without_a_schedule() {
+        let mut cycle = SkyCycle::new(Vec::new(), None);
+        assert!(cycle.advance(100.0, 1));
+        assert_eq!(cycle.state.moon_phase, 10);
+        assert!(cycle.advance(5_000.0, 1));
+        assert_eq!(cycle.state.moon_phase, 1);
+    }
+}

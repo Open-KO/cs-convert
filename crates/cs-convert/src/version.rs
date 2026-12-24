@@ -1075,7 +1075,8 @@ pub(crate) fn older_front_column(window: &str, rows: &[ko_formats::tables::uis::
 }
 
 /// MAP-198 (Q-2185): whether the version's program loads every window from the player's nation's row of the UI table,
-/// at create and in game (the v1068-era clients), rather than some windows from one fixed row as 1534 does.
+/// in game (the v1068-era clients), rather than some windows from one fixed row as 1534 does. Its front end draws the
+/// shared create and select windows when it ships them (MAP-198, Q-2257).
 pub(crate) fn loads_windows_by_nation(version: ClientVersion) -> bool {
     matches!(
         version,
@@ -1096,8 +1097,11 @@ pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str,
 
 /// HUD-032 (Q-1961): the debug texts the 1.298 state bars (the HP bar's layouts, `ka_`/`el_statebar`) carry with no
 /// role: the version, the frame rate and the clock (two texts of that ID). No binding maps them, and the stock 1.298
-/// frame shows none of them, so they are written hidden (MAP-210, LAY-002).
+/// frame shows none of them, so they are written hidden (MAP-210, LAY-002). The world list's row arrows, which the stock
+/// 1.298 client never shows (GST-059, Q-2263).
 const KO1298_START_HIDDEN: &[(&str, &[&str])] = &[
+    ("ka_login_intro_us.uif", KO1298_ROW_ARROWS),
+    ("el_login_intro_us.uif", KO1298_ROW_ARROWS),
     (
         "ka_statebar_us.uif",
         &["Text_Version", "string_fps", "SystemTime"],
@@ -1106,6 +1110,30 @@ const KO1298_START_HIDDEN: &[(&str, &[&str])] = &[
         "el_statebar_us.uif",
         &["Text_Version", "string_fps", "SystemTime"],
     ),
+];
+
+/// GST-059 (Q-2263): one arrow image per row of the 1.298 world list (`Group_ServerList_01`).
+const KO1298_ROW_ARROWS: &[&str] = &[
+    "img_arrow1",
+    "img_arrow2",
+    "img_arrow3",
+    "img_arrow4",
+    "img_arrow5",
+    "img_arrow6",
+    "img_arrow7",
+    "img_arrow8",
+    "img_arrow9",
+    "img_arrow10",
+    "img_arrow11",
+    "img_arrow12",
+    "img_arrow13",
+    "img_arrow14",
+    "img_arrow15",
+    "img_arrow16",
+    "img_arrow17",
+    "img_arrow18",
+    "img_arrow19",
+    "img_arrow20",
 ];
 
 /// HUD-032 (Q-2142): the 1.097 state bars, named without a tail, carry only the version text of 1.298's three.
@@ -1211,16 +1239,132 @@ pub(crate) fn screen_roles(version: ClientVersion) -> &'static [(&'static str, &
     }
 }
 
+/// CONV-062 (Q-2263): the 1.298 creation panels come in from the sides opposite to 1534's (class from the left, race from
+/// the right), with the profile default's margins and pacing; race stays the lead (GST-111). `None` keeps the default.
+pub(crate) fn create_slide(version: ClientVersion) -> Option<&'static str> {
+    match version {
+        ClientVersion::Ko1298 => Some(
+            "groups = [\n\
+             { group = 'class_group', from = 'left', margin = 50, pace = 'own' },\n\
+             { group = 'race_group', from = 'right', margin = 50, pace = 'own' },\n\
+             { group = 'name_group', from = 'bottom', margin = 30, pace = 'with:class_group' },\n\
+             ]",
+        ),
+        _ => None,
+    }
+}
+
 /// CONV-062 (GST-052, Q-1949): the 1.298 client draws its 1024 × 768 front scene unscaled and centred, with the account
 /// panel and the server list each centred in it.
-const KO1298_FRONT_VALUES: &[(&str, bool)] = &[("front.login.centre_panels", true)];
+/// GST-050A (Q-2263): its worlds sorted lightest first. GST-054A (Q-2264): its first notice in the last box.
+const KO1298_FRONT_VALUES: &[(&str, FrontValue)] = &[
+    ("front.login.centre_panels", FrontValue::Switch(true)),
+    ("front.world_list.order", FrontValue::Word("population")),
+    ("front.notice.first_last", FrontValue::Switch(true)),
+];
 
 /// MAP-198A (Q-2132): an older select window starts the slot's character, or opens create on an empty slot, from a
 /// click in its start region (GST-104A).
-pub(crate) const OLDER_FRONT_VALUES: &[(&str, bool)] = &[("front.select.select_or_create", true)];
+pub(crate) const OLDER_FRONT_VALUES: &[(&str, FrontValue)] =
+    &[("front.select.select_or_create", FrontValue::Switch(true))];
+
+/// GST-050A (Q-2263): an older login's list control sorts its worlds lightest first, as the v1068 client does.
+pub(crate) const OLDER_LOGIN_VALUES: &[(&str, FrontValue)] =
+    &[("front.world_list.order", FrontValue::Word("population"))];
+
+/// A front value MAP-198B writes: a switch, a word or a string ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrontValue {
+    Switch(bool),
+    Word(&'static str),
+}
+
+impl FrontValue {
+    pub(crate) fn to_value(self) -> toml::Value {
+        match self {
+            Self::Switch(on) => toml::Value::Boolean(on),
+            Self::Word(word) => toml::Value::String(word.to_owned()),
+        }
+    }
+}
+
+/// MAP-198B (Q-2258 to Q-2262): the form an older front-end window (MAP-198A) is drawn in when its layouts have the
+/// named controls, as the stock 1.264 client draws it: the front values that turn the form on and the roles it binds
+/// (an empty path leaves a role unbound). The roles `with_values` are written only once the pinned schema declares all
+/// of the form's values, as an engine without the form reads them otherwise (Q-2265).
+#[derive(Debug)]
+pub(crate) struct OlderForm {
+    pub(crate) window: &'static str,
+    pub(crate) controls: &'static [&'static str],
+    pub(crate) values: &'static [(&'static str, FrontValue)],
+    pub(crate) roles: &'static [(&'static str, &'static str)],
+    pub(crate) with_values: &'static [(&'static str, &'static str)],
+}
+
+pub(crate) static OLDER_FORMS: [OlderForm; 4] = [
+    // GST-052B: the classic login.
+    OlderForm {
+        window: "login",
+        controls: &["Group_ServerList", "Group_LogIn"],
+        values: &[("front.login.form", FrontValue::Word("classic"))],
+        roles: &[
+            ("world_panel", "Group_ServerList"),
+            ("rights", "Text_Rights"),
+            ("notice.{k}", "Group_Notice_{k}"),
+        ],
+        // Q-2265: each notice window holds one pair, read with n = 1; an engine without the classic form would put
+        // several notices into one text.
+        with_values: &[
+            ("notice_title.{k}.{n}", "Group_Notice_{k}/text_notice_name"),
+            ("notice_body.{k}.{n}", "Group_Notice_{k}/text_notice"),
+        ],
+    },
+    // GST-071A: one page per nation.
+    OlderForm {
+        window: "nation_select",
+        controls: &["nation_karus", "nation_elmo"],
+        values: &[("front.nation.pages", FrontValue::Switch(true))],
+        roles: &[
+            ("page.1", "nation_karus"),
+            ("page.2", "nation_elmo"),
+            ("next.1", "nation_karus/btn_karus_next"),
+            ("next.2", "nation_elmo/btn_elmo_next"),
+            ("back.1", "nation_karus/btn_karus_close"),
+            ("back.2", "nation_elmo/btn_elmo_close"),
+        ],
+        with_values: &[],
+    },
+    // GST-100A and GST-092A: the select window's corners and one information text.
+    OlderForm {
+        window: "character_select",
+        controls: &["text00"],
+        values: &[
+            ("front.select.form", FrontValue::Word("corners")),
+            ("front.select.info", FrontValue::Word("ko.text.1201")),
+            ("front.select.empty_hint", FrontValue::Word("ko.text.1202")),
+        ],
+        roles: &[("info", "text00")],
+        with_values: &[],
+    },
+    // GST-114A: create as its own screen. The plain stat label is drawn beneath the favoured one and always shows.
+    OlderForm {
+        window: "character_create",
+        controls: &["area_character"],
+        values: &[("front.create.form", FrontValue::Word("screen"))],
+        roles: &[
+            ("preview_area", "area_character"),
+            ("stat_favoured.{key}", "img_{key}"),
+            ("stat_plain.{key}", ""),
+        ],
+        with_values: &[],
+    },
+];
+
+/// MAP-198B (Q-2262): the nations' `create_text` with the create screen's form (`OLDER_FORMS`).
+pub(crate) const OLDER_CREATE_TEXTS: [(u8, &str); 2] = [(1, "ko.text.6124"), (2, "ko.text.6125")];
 
 /// The front-end profile values (key, value) a version sets in place of the profile's defaults.
-pub(crate) fn front_values(version: ClientVersion) -> &'static [(&'static str, bool)] {
+pub(crate) fn front_values(version: ClientVersion) -> &'static [(&'static str, FrontValue)] {
     match version {
         ClientVersion::Ko1534 | ClientVersion::Ko1453 => &[],
         // MAP-198A (Q-2195): the older select window's values follow the window, not the version.

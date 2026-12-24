@@ -25,6 +25,8 @@ struct Nation {
     name: String,
     history: String,
     king_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    create_text: Option<String>,
     select_scene: Option<AssetId>,
 }
 
@@ -140,6 +142,7 @@ pub(super) fn write(
     // gives the line no look of its own.
     let line_look = has_looks && looks_row(package, 5)?;
     let has_front = front::select_scene(package, 1)?.is_some();
+    let create_screen = front::create_screen(package)?;
     let mut rows = Vec::new();
     let mut race_names = BTreeMap::new();
     let unknown = unknown_races(table);
@@ -160,7 +163,7 @@ pub(super) fn write(
         });
     }
 
-    // KOP-071: omit the nullable create_text field for both nations.
+    // KOP-071: omit the nullable create_text field for both nations, except with MAP-198B's create screen (Q-2262).
     let nations = [(1, 10421, 11414), (2, 10422, 11415)]
         .map(|(id, history, king_label)| {
             Ok(Nation {
@@ -172,6 +175,14 @@ pub(super) fn write(
                 },
                 history: text_ref(history),
                 king_label: text_ref(king_label),
+                create_text: create_screen
+                    .then(|| {
+                        crate::version::OLDER_CREATE_TEXTS
+                            .iter()
+                            .find(|&&(nation, _)| nation == id)
+                    })
+                    .flatten()
+                    .map(|&(_, text)| text.to_owned()),
                 select_scene: front::select_scene(package, id)?,
             })
         })

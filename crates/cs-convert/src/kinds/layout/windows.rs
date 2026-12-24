@@ -89,15 +89,12 @@ pub(super) fn window_registry(
         // (the 1.298 HP bar and task bar, `docs/versions/ko1298.md`).
         let source = crate::version::window_column(context.index.version(), &name).unwrap_or(column);
         let mut layout = column_layout(table, source, context)?;
-        // MAP-198A (Q-2129, Q-2131): a front-end window with no layout the client ships takes its older window.
-        // MAP-198 (Q-2185): so does one whose older window the client names per nation, where the program loads every
-        // window from the player's nation's row (1.298's create and select).
-        // A per-nation older window replaces a working one only when its layouts were converted.
+        // MAP-198A (Q-2129, Q-2131): a front-end window with no layout the client ships takes its older window. A
+        // client that ships the shared create and select layouts draws those, although its table names separate
+        // per-nation ones (the stock 1.298 client, MAP-198, Q-2257).
         let mut form = None;
         if let Some(older) = crate::version::older_front_column(&name, &table.rows)
-            && (layout.is_none()
-                || (crate::version::loads_windows_by_nation(context.index.version())
-                    && nation_rows_differ(table, older)))
+            && layout.is_none()
             && let Some(older) = column_layout(table, older, context)?
         {
             layout = Some(older);
@@ -139,6 +136,11 @@ pub(super) fn window_registry(
         {
             window.layout = Some(Value::String(GENERATED_BUFF_BAR.into()));
             generated_buff_bar = true;
+        }
+        // MAP-198B (Q-2258): the classic login (GST-052B) puts its window's bottom edge on the viewport's, once the
+        // pinned schema declares the form; until then the older login keeps its place.
+        if name == "login" && window.form.is_some() && classic_login(&window, context)? {
+            window.place = Some(anchor("bottom", [0, 0], None));
         }
         keep_layout_x(&mut window, context)?;
         if name == "world_map" {
@@ -394,6 +396,28 @@ fn window_root_layout(
         return Ok(None);
     };
     Ok(Some(layout::read(&asset.bytes)?))
+}
+
+/// MAP-198B: whether an older login window is drawn in the classic form: the pinned schema declares the form and the
+/// window's layout has the world list and account groups (`version::OLDER_FORMS`).
+fn classic_login(window: &Window, context: &ConversionContext<'_>) -> FormatResult<bool> {
+    if cs_profile::engine::profile_schema()?
+        .entry("front.login.form")
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let Some(layout) = window_root_layout(window, context)? else {
+        return Ok(false);
+    };
+    let form = crate::version::OLDER_FORMS
+        .iter()
+        .find(|form| form.window == "login")
+        .ok_or("MAP-198B: no login form")?;
+    Ok(form
+        .controls
+        .iter()
+        .all(|control| layout.root.find_path(control.split('/')).is_some()))
 }
 
 /// Adds `[dx, dy]` to a window's LAY-041 anchor offset; a window placed otherwise is left as it is.
@@ -2040,12 +2064,14 @@ mod tests {
     // offset 0, so the pinned engine's LAY-041 rule keeps its fixed 1024-wide root centred at the bottom at any width.
     // The 1534 task bar (column 157) stays anchored bottom-left. Converted in process through the stock layout reader
     // and read back by the pinned registry reader.
-    /// MAP-198 (Q-2185): the 1.298 program loads every window from the player's nation's row, so a window whose two
-    /// nation rows name different files is registered per nation: the older create and select windows (columns 24
-    /// and 25) in place of the shared `co_` ones, each with `form = "older"` (LAY-040, Q-2196), and the message box
-    /// 1534 fixes to nation 2's row. A 1534 client keeps the shared windows, in the current form, and the fixed row.
+    /// MAP-198 (Q-2185, Q-2257): the 1.298 program loads every window from the player's nation's row, so a window
+    /// whose two nation rows name different files is registered per nation: the message box 1534 fixes to nation 2's
+    /// row. Create and select are the exception: a client that ships the shared `co_` layouts draws those in the
+    /// current form, although its table names older per-nation ones (columns 24 and 25). Without the shared layouts
+    /// the older ones are drawn, each with `form = "older"` (MAP-198A, LAY-040, Q-2196). A 1534 client keeps the
+    /// shared windows and the fixed row.
     #[test]
-    fn map_198_q_2185_older_clients_register_per_nation_windows() {
+    fn map_198_q_2257_older_clients_draw_the_shared_front_windows_they_ship() {
         use crate::version::ClientVersion;
         let region = Some([0, 0, 200, 100]);
         let pair = |one: &str, two: &str| [one.to_owned(), two.to_owned()];
@@ -2067,7 +2093,24 @@ mod tests {
                 BTreeMap::from([("1".to_owned(), layout(one)), ("2".to_owned(), layout(two))]),
             ))
         };
+        use cs_formats::layout::registry::{WindowForm, WindowLayout};
+        let shared = |stem: &str| Some(WindowLayout::Shared(layout(stem)));
         let (windows, _) = converted_registry_by_nation(ClientVersion::Ko1298, &files);
+        assert_eq!(windows["character_create"].layout, shared("co_charactercreate"));
+        // Column 121 is no fixed-row column, so both nations name the one shared layout, as on 1534.
+        assert_eq!(
+            windows["character_select"].layout,
+            by_nation("co_characterselect", "co_characterselect")
+        );
+        assert_eq!(windows["character_create"].form, WindowForm::Current);
+        assert_eq!(windows["character_select"].form, WindowForm::Current);
+        assert_eq!(
+            windows["message_box"].layout,
+            by_nation("ka_messagebox", "el_messagebox")
+        );
+        assert_eq!(windows["message_box"].form, WindowForm::Current);
+        // A client that ships no shared layout draws its older per-nation windows, and says so (LAY-040).
+        let (windows, _) = converted_registry_by_nation(ClientVersion::Ko1298, &files[..3]);
         assert_eq!(
             windows["character_create"].layout,
             by_nation("ka_charactercreate", "el_charactercreate")
@@ -2076,15 +2119,8 @@ mod tests {
             windows["character_select"].layout,
             by_nation("ka_characterselect", "el_characterselect")
         );
-        assert_eq!(
-            windows["message_box"].layout,
-            by_nation("ka_messagebox", "el_messagebox")
-        );
-        // LAY-040 (Q-2196): the older front-end windows say so; the message box is no front-end window.
-        use cs_formats::layout::registry::WindowForm;
         assert_eq!(windows["character_create"].form, WindowForm::Older);
         assert_eq!(windows["character_select"].form, WindowForm::Older);
-        assert_eq!(windows["message_box"].form, WindowForm::Current);
         let (windows, _) = converted_registry_by_nation(ClientVersion::Ko1534, &files);
         assert_eq!(windows["character_create"].form, WindowForm::Current);
         assert_eq!(windows["character_select"].form, WindowForm::Current);
@@ -2102,11 +2138,10 @@ mod tests {
         );
     }
 
-    /// MAP-198 (Q-2185) with the front end's omissions (MAP-198A): a 1.298 client with a front end keeps the older
-    /// create and select layouts its two nation rows name per nation, for the windows MAP-198 registers from them; a
-    /// 1534 client still omits them, since it draws the shared ones.
+    /// MAP-198 (Q-2257) with the front end's omissions (MAP-198A): a client that ships the shared create and select
+    /// layouts omits the older ones, 1.298 as well as 1534, although 1.298's two nation rows name them per nation.
     #[test]
-    fn map_198_q_2185_the_per_nation_front_layouts_are_kept() {
+    fn map_198_q_2257_the_older_front_layouts_are_omitted_beside_the_shared_ones() {
         use crate::version::ClientVersion;
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -2145,7 +2180,7 @@ mod tests {
         ]
         .map(|stem| format!("ui_us/{stem}_us.uif"));
         for (version, count, kept) in [
-            (ClientVersion::Ko1298, 145, true),
+            (ClientVersion::Ko1298, 145, false),
             (ClientVersion::Ko1534, COLUMN_COUNT, false),
         ] {
             std::fs::write(root.join(UI_TABLE), ui_table_of(count, &paths)).unwrap();

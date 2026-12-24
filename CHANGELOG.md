@@ -2,14 +2,42 @@
 
 ## Unreleased
 
+- **The classic login's notice texts bind the existing patterns** (MAP-198B, Q-2265): `notice_title.{k}.{n}` and
+  `notice_body.{k}.{n}` take each notice window's own title and body, and are written only with `front.login.form`. An
+  engine without the classic form would put several notices into one text.
+- **1.264's select scenes are built from its chair shapes** (MAP-191A, Q-2260): scenes `ka` and `el` with no zone, the
+  chair shape as their one object, the stock view, seats and spots, lights 0 and 1, the hover light and 1.264's clip
+  order. The turns to and from the side seats are written as camera paths of 60 keys a second. The scenes use keys the
+  pinned engine does not declare yet (`objects`, `light_on` and a seat's `spot_at`). Until an engine takes them they wait:
+  they are not written, the report lists them, and the chair shapes are not converted.
+- **1.264's front-end screens take the forms the stock 1.264 client draws** (MAP-198B, Q-2258 to Q-2262): an older
+  window whose layout has the named controls turns on the classic login, the nation pages, the select window's corners
+  with one information text, and create as its own screen, with their roles. A layout without them keeps the default
+  form, and is reported. Values and roles the pinned engine does not declare wait in the report until it does.
+  - The favoured stat labels are the create layout's own `img_{key}`, so a stat no longer shows coloured unless it is
+    favoured.
+  - The nations' `create_text` start the create screen's help text.
+  - The older login's portal marks and premium line are written hidden.
+- **Worlds sorted lightest first and the first notice in the last box, for 1.298** (GST-050A, Q-2263; GST-054A, Q-2264):
+  `front.world_list.order = "population"`, also for an older login's list control, and `front.notice.first_last`. Both
+  wait in the report until the engine declares them.
+- **1.298's creation panels come in from the sides opposite to 1534's** (Q-2263): `front.create.slide.groups` has
+  class and stats from the left and race from the right, with the default margins and pacing; race is still the lead.
+- **The 1.298 world list's row arrows are written hidden** (GST-059, Q-2263): each `Group_ServerList_01/img_arrow{n}`,
+  which the stock 1.298 client never shows.
+- **1.298 draws the shared create and select windows** (MAP-198, Q-2257): a client that ships their layouts (1.298
+  does) registers them in the current form, as 1534 does, although its UI table still names separate per-nation ones.
+  Only a client that ships no shared layout (1.264, 1.268, 1.097) keeps the older windows. This reverses Q-2185's
+  per-nation create and select windows.
 - **The familiar bar starts horizontal, docked above the hotkey bar, and turns with it** (FAM-051, Q-2246):
   `fam.bar.start_layout = 1`, `start_dock = "above"`, `layout_sides` and `turn_with_hotkeys = true`.
 - **The piece exchange shows a stackable item's count of 1 as it opens** (IWN-006, Q-2247): a `count_rules` row with
   `opening = true` for `item_exchange`, before the four service windows' rows.
 - **Every item service that takes a fee prints the coins line** (IWN-097, Q-2249): `service` joins
   `iwn.money_lines.reasons`.
-- **The engine pin moves to engine main `1eea088d`**, which has the familiar bar's start keys and the count rows'
-  `opening`.
+- **The engine pin moves to engine main `c06e24c3`**, which has the familiar bar's start keys, the count rows'
+  `opening`, and the creation tables' reference checks (Q-2250).
+- **A profile table's text that the client's text table lacks is written empty and reported**, as a profile file's already is (MAP-499A), so the engine's check of the creation tables' text columns finds every one defined.
 
 ## 0.1.16
 

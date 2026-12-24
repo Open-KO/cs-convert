@@ -134,3 +134,20 @@ impl From<std::io::Error> for Error {
 
 /// The reader's result type.
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_the_kind_and_the_message() {
+        assert_eq!(
+            Error::malformed("page (1:9): bad").to_string(),
+            "malformed backup: page (1:9): bad"
+        );
+        assert_eq!(
+            Error::unsupported("striped").to_string(),
+            "unsupported backup: striped"
+        );
+    }
+}

@@ -255,3 +255,63 @@ fn camera_lateral(camera: Camera) -> Vec3 {
     // 51e §0: D3DX RotY(+π/2) takes (x, y, z) to (z, y, −x).
     [z, 0.0, -x]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGET: Entity = Entity {
+        id: 2,
+        position: [1.0, 0.0, 1.0],
+        facing: FORWARD,
+        bounds: Bounds {
+            min: [0.0, 1.0, 0.0],
+            max: [2.0, 3.0, 4.0],
+        },
+        object: false,
+        joint: Some([5.0, 6.0, 7.0]),
+        height: 1.5,
+        radius: 0.5,
+    };
+
+    /// 51e 5.3: an object's box centre; joint −1 the box's bottom centre; a joint its position, or the
+    /// position + half the height. 5.4: kinds 6–14 add the height at joint −1 only.
+    #[test]
+    fn a_target_point_follows_the_joint_rule() {
+        for floating in [false, true] {
+            let lift = if floating { 1.5 } else { 0.0 };
+            assert_eq!(target_point(TARGET, -1, floating), [1.0, 1.0 + lift, 2.0]);
+            assert_eq!(target_point(TARGET, 3, floating), [5.0, 6.0, 7.0]);
+            let no_joint = Entity {
+                joint: None,
+                ..TARGET
+            };
+            assert_eq!(target_point(no_joint, 3, floating), [1.0, 0.75, 1.0]);
+            let object = Entity {
+                object: true,
+                ..TARGET
+            };
+            assert_eq!(target_point(object, 3, floating), [1.0, 2.0, 2.0]);
+        }
+    }
+
+    /// The horizontal look-at-to-eye direction turned by RotY(+π/2), which takes (x, y, z) to (z, y, −x).
+    #[test]
+    fn the_camera_lateral_is_a_quarter_turn_of_the_view() {
+        let camera = Camera {
+            eye: [10.0, 4.0, 0.0],
+            look_at: [0.0; 3],
+            orientation: IDENTITY,
+            near: 1.0,
+            far: 100.0,
+            fov: 1.0,
+            aspect: None,
+        };
+        assert_eq!(camera_lateral(camera), [0.0, 0.0, -1.0]);
+        let behind = Camera {
+            eye: [0.0, 4.0, -10.0],
+            ..camera
+        };
+        assert_eq!(camera_lateral(behind), [-1.0, 0.0, 0.0]);
+    }
+}

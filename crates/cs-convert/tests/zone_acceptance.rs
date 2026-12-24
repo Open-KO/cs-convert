@@ -229,9 +229,11 @@ fn t_conv_03_map_104_parsed_grid_drives_reference_queries() {
     assert_eq!(world.highest_height(5.0, 5.0), None);
     assert_eq!(
         world
-            .pick_ground([1.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+            .pick_ground([1.0, 5.0, 1.0], [0.0, -1.0, 0.0])
             .unwrap()
             .distance,
-        2.0
+        3.0
     );
+    // Only the face's front is picked.
+    assert_eq!(world.pick_ground([1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), None);
 }

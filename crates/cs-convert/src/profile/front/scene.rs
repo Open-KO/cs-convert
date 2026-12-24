@@ -49,7 +49,7 @@ fn camera_source(nation: &str, movement: &str) -> String {
     format!("chrselect/data/{nation}_{movement}_camera.n3camera")
 }
 
-fn path_id(nation: &str, movement: &str) -> String {
+pub(super) fn path_id(nation: &str, movement: &str) -> String {
     format!("{CAMERA_PREFIX}{nation}_{movement}.toml")
 }
 
@@ -78,15 +78,15 @@ pub(super) fn is_select_rig(path: &str) -> bool {
 }
 
 #[derive(Serialize)]
-struct Path {
-    format: u8,
-    keys_per_second: f32,
-    eye: Vec<[f32; 3]>,
-    look_at: Vec<[f32; 3]>,
-    up: [f32; 3],
+pub(super) struct Path {
+    pub(super) format: u8,
+    pub(super) keys_per_second: f32,
+    pub(super) eye: Vec<[f32; 3]>,
+    pub(super) look_at: Vec<[f32; 3]>,
+    pub(super) up: [f32; 3],
 }
 
-fn mirror([x, y, z]: [f32; 3]) -> [f32; 3] {
+pub(super) fn mirror([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x, y, -z]
 }
 
@@ -266,8 +266,26 @@ pub(super) fn write(
     // Q-2111: a client with neither row (1.264) has no select scenes; the front end clears to its backdrop
     // (GST-080). Its scene cameras and lights stay unread.
     let has_row = |zone_id| zones.row.iter().any(|row| row.id == zone_id);
+    let older = !NATIONS.iter().any(|&(zone_id, _)| has_row(zone_id)) && super::older_scene::shipped(index);
     let scenes = if NATIONS.iter().any(|&(zone_id, _)| has_row(zone_id)) {
         &NATIONS[..]
+    } else if older && super::older_scene::supported()? {
+        // MAP-191A (Q-2260): the chair shapes' scenes. Their select rigs are MAP-194A's.
+        super::older_scene::write(index, package, report, assets)?;
+        &[]
+    } else if older {
+        warn_absent(
+            report,
+            ZONE_TABLE,
+            "MAP-191A (Q-2260): no select scenes: the chair scenes wait for an engine that declares `objects`, \
+             `light_on` and a slot's `spot_at`",
+        );
+        if let Some(versions) = report.versions.as_mut() {
+            versions
+                .select_scenes_absent
+                .extend(NATIONS.map(|(_, nation)| nation.to_owned()));
+        }
+        &[]
     } else {
         warn_absent(
             report,

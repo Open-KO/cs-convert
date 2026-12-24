@@ -1503,3 +1503,916 @@ fn t_conv_03_t_fxr_10_object_centres_and_missing_joint_fallback() {
         .unwrap();
     vector(frame.bundle.placement.position, [3.0, 5.0, 7.0]);
 }
+
+/// 51e 1.8 culling: out past far + radius, or at −radius or less from any frustum plane. The near plane
+/// sits at near ÷ (2 − near ÷ far); the side planes are normalised.
+#[test]
+fn a_sphere_is_culled_against_the_far_distance_and_the_frustum() {
+    // tan(fov / 2) = 0.5 and aspect 2: the side planes have slope 1, the top and bottom 0.5.
+    let camera = Camera {
+        eye: [0.0; 3],
+        look_at: [0.0, 0.0, 1.0],
+        orientation: IDENTITY,
+        near: 1.0,
+        far: 100.0,
+        fov: 2.0 * 0.5_f32.atan(),
+        aspect: Some(2.0),
+    };
+    let ahead = [0.0, 0.0, 50.0];
+    for (distance, visible) in [(101.0, true), (102.0, true), (103.0, false), (150.0, false)] {
+        assert_eq!(
+            camera.sphere_visible(ahead, 2.0, distance),
+            visible,
+            "distance {distance}"
+        );
+    }
+    // Without an aspect only the distance counts.
+    let behind = [0.0, 0.0, -50.0];
+    assert!(
+        Camera {
+            aspect: None,
+            ..camera
+        }
+        .sphere_visible(behind, 1.0, 50.0)
+    );
+    assert!(!camera.sphere_visible(behind, 1.0, 50.0));
+    // Near plane at 1 ÷ 1.99 = 0.5025, so with radius 0.1 the centre must be past 0.4025.
+    for (z, visible) in [(0.41, true), (0.40, false), (0.39, false)] {
+        assert_eq!(
+            camera.sphere_visible([0.0, 0.0, z], 0.1, 0.0),
+            visible,
+            "near {z}"
+        );
+    }
+    // The far plane, tested here apart from the distance check.
+    for (z, visible) in [(100.05, true), (100.2, false)] {
+        assert_eq!(camera.sphere_visible([0.0, 0.0, z], 0.1, 0.0), visible, "far {z}");
+    }
+    // Sides: (10 − |x|) ÷ √2 > −1, so |x| < 11.414 at z = 10.
+    for (x, visible) in [(11.3, true), (-11.3, true), (11.5, false), (-11.5, false)] {
+        assert_eq!(
+            camera.sphere_visible([x, 0.0, 10.0], 1.0, 0.0),
+            visible,
+            "side {x}"
+        );
+    }
+    // Top and bottom: (5 − |y|) ÷ √1.25 > −1, so |y| < 6.118 at z = 10.
+    for (y, visible) in [(6.0, true), (-6.0, true), (6.2, false), (-6.2, false)] {
+        assert_eq!(
+            camera.sphere_visible([0.0, y, 10.0], 1.0, 0.0),
+            visible,
+            "top {y}"
+        );
+    }
+    // A sphere exactly −radius from a plane is out. With no field of view and near = far = 1 the planes
+    // are z = 1 (near and far) and x = 0, y = 0, so the distances are exact.
+    let flat = Camera {
+        near: 1.0,
+        far: 1.0,
+        fov: 0.0,
+        aspect: Some(1.0),
+        ..camera
+    };
+    for (centre, visible) in [
+        ([0.0, 0.0, 0.75], true),
+        ([0.0, 0.0, 0.5], false),
+        ([0.0, 0.0, 1.5], false),
+        ([0.25, 0.0, 0.75], true),
+        ([0.5, 0.0, 0.75], false),
+        ([0.0, -0.5, 0.75], false),
+    ] {
+        assert_eq!(flat.sphere_visible(centre, 0.5, 0.0), visible, "{centre:?}");
+    }
+}
+
+struct Slope;
+
+impl Scene for Slope {
+    fn terrain_height(&self, x: f32, z: f32) -> Option<f32> {
+        Some(x + 2.0 * z)
+    }
+}
+
+#[test]
+fn a_scene_stands_on_its_terrain_unless_it_says_otherwise() {
+    assert_eq!(().terrain_height(1.0, 2.0), None);
+    assert_eq!(().standing_height(1.0, 2.0), None);
+    assert!(().sphere_visible([0.0; 3], 1.0));
+    assert_eq!(Slope.standing_height(1.0, 2.0), Some(5.0));
+}
+
+#[test]
+fn a_texture_index_is_kept_only_in_range() {
+    let textures = Textures {
+        count: 3,
+        missing: &[1],
+    };
+    for (index, frame) in [
+        (0, (Some(0), true)),
+        (1, (Some(1), false)),
+        (2, (Some(2), true)),
+        (3, (None, false)),
+        (7, (None, false)),
+    ] {
+        let got = textures.sample(index);
+        assert_eq!((got.index, got.textured), frame, "{index}");
+    }
+}
+
+/// 51e 1.9.2: a part with a life stops at min(life, 10) + fade_in.
+#[test]
+fn a_part_stops_after_its_fade_in_and_life() {
+    let mut timed = board();
+    timed.common.life = 2.0;
+    timed.common.fade_in = 1.0;
+    timed.common.fade_out = 5.0;
+    let slots = [Some(timed)];
+    let mut draws = Draws::new(&[]);
+    let mut fx = started(bundle(&slots), &mut draws);
+    assert_eq!(
+        fx.advance(2.5, CAMERA, &(), &mut draws).unwrap().parts[0].state,
+        State::Live
+    );
+    assert_eq!(
+        fx.advance(1.0, CAMERA, &(), &mut draws).unwrap().parts[0].state,
+        State::Dying
+    );
+}
+
+/// 51e 1.9.1: only a dying game bundle with life 0 ends when its clock passes 60 s.
+#[test]
+fn only_a_dying_request_ends_after_sixty_seconds() {
+    let mut lasting = board();
+    lasting.common.fade_out = 30.0;
+    let slots = [Some(lasting)];
+    let mut draws = Draws::new(&[]);
+    // A direct bundle with life 0 carries on past 60 s.
+    let mut fx = started(bundle(&slots), &mut draws);
+    assert_eq!(
+        fx.advance(61.0, CAMERA, &(), &mut draws).unwrap().state,
+        State::Live
+    );
+    // So does a request that is not dying.
+    let mut fx = Instance::new(bundle(&slots), InstanceKind::Request, &mut draws).unwrap();
+    fx.start();
+    assert_eq!(
+        fx.advance(61.0, CAMERA, &(), &mut draws).unwrap().state,
+        State::Live
+    );
+    // A dying request ends once its clock is past 60 s, not at 60 s.
+    let mut fx = Instance::new(bundle(&slots), InstanceKind::Request, &mut draws).unwrap();
+    fx.start();
+    fx.advance(60.0, CAMERA, &(), &mut draws).unwrap();
+    fx.stop();
+    assert_eq!(
+        fx.advance(0.0, CAMERA, &(), &mut draws).unwrap().state,
+        State::Dying
+    );
+    assert_eq!(
+        fx.advance(0.5, CAMERA, &(), &mut draws).unwrap().state,
+        State::Dead
+    );
+}
+
+#[test]
+fn a_frame_time_must_be_finite_and_not_negative() {
+    assert_eq!(check_dt(0.0), Ok(()));
+    assert_eq!(check_dt(0.5), Ok(()));
+    for dt in [-0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(check_dt(dt), Err(Error::Invalid("frame time")), "{dt}");
+    }
+}
+
+#[test]
+fn the_public_turn_is_the_stock_turn() {
+    let v = [0.123_456, -0.654_321, 0.3];
+    assert_eq!(turn_basis(v, false), math::turn(v, Turn::Exact));
+    assert_eq!(turn_basis(v, true), math::turn(v, Turn::Quantized));
+    assert_ne!(turn_basis(v, false), turn_basis(v, true));
+}
+
+#[test]
+fn errors_and_draws_describe_themselves() {
+    assert_eq!(
+        Error::MissingDraw { index: 2, upper: 5 }.to_string(),
+        "missing draw 2 (range 0..5)"
+    );
+    assert_eq!(
+        Error::DrawOutOfRange {
+            index: 1,
+            value: 9,
+            upper: 4
+        }
+        .to_string(),
+        "draw 1 is 9, outside 0..4"
+    );
+    assert_eq!(Error::Invalid("life").to_string(), "invalid effect life");
+    assert_eq!(
+        format!("{:?}", Draws::new(&[1, 2])),
+        "Draws { values: [1, 2], consumed: 0, replaying: false }"
+    );
+}
+
+/// One particle at the origin with no motion, life `life`, size 1, emitted on the first frame.
+fn still_particle(life: f32) -> Particle<'static> {
+    Particle {
+        capacity: 1,
+        burst: 1,
+        no_thinning: true,
+        emission: Emission::Spread { degrees: 0.0 },
+        emit_direction: FORWARD,
+        life: [life; 2],
+        size: [1.0; 2],
+        ..Particle::default()
+    }
+}
+
+fn alphas(p: Particle<'_>, fade: [f32; 2], frames: usize) -> Vec<u32> {
+    let mut part = with_kind(PartKind::Particle(p));
+    [part.common.fade_in, part.common.fade_out] = fade;
+    let slots = [Some(part)];
+    let values = [0; 200];
+    let mut draws = Draws::new(&values);
+    let mut fx = started(bundle(&slots), &mut draws);
+    (0..frames)
+        .map(|_| {
+            let frame = fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+            particles(&frame)
+                .first()
+                .map_or(u32::MAX, |q| q.corners[0].argb >> 24)
+        })
+        .collect()
+}
+
+/// 51e 1.9.3 step 6: alpha 255 t ÷ fade_in, then 255 until fade_in + life, then down over fade_out.
+/// Step 1: the particle ends at fade_in + life + fade_out.
+#[test]
+fn a_particle_fades_in_holds_and_fades_out() {
+    assert_eq!(
+        alphas(still_particle(2.0), [1.0, 2.0], 10),
+        [0, 127, 255, 255, 255, 255, 255, 191, 127, 63]
+    );
+    // A fade-in and life whose product passes their sum: at t = 5.5, (7 − 5.5) ÷ 2.
+    assert_eq!(alphas(still_particle(3.0), [2.0, 2.0], 12)[11], 191);
+    // No fade-in: full alpha from the start.
+    assert_eq!(alphas(still_particle(1.0), [0.0, 0.0], 1), [255]);
+}
+
+/// Step 6 with colour keys: key int(t × 100 ÷ life), used as stored.
+#[test]
+fn a_keyed_particle_takes_the_key_for_its_age() {
+    let keys: Vec<u32> = (0..100).collect();
+    let p = Particle {
+        colour_keys: Some(&keys),
+        ..still_particle(2.0)
+    };
+    let slots = [Some(with_kind(PartKind::Particle(p)))];
+    let values = [0; 200];
+    let mut draws = Draws::new(&values);
+    let mut fx = started(bundle(&slots), &mut draws);
+    let argb: Vec<u32> = (0..3)
+        .map(|_| particles(&fx.advance(0.5, CAMERA, &(), &mut draws).unwrap())[0].corners[0].argb)
+        .collect();
+    assert_eq!(argb, [0, 25, 50]);
+}
+
+/// Distance thinning: the limit is max_particles × (30 − d) ÷ 30, truncated, from 10 m on; at 0 none are drawn.
+#[test]
+fn particles_thin_out_from_ten_metres() {
+    let p = Particle {
+        no_thinning: false,
+        ..still_particle(5.0)
+    };
+    let slots = [Some(with_kind(PartKind::Particle(p)))];
+    for (eye, drawn) in [(5.0, 1), (9.9, 1), (10.0, 0), (20.0, 0)] {
+        let values = [0; 200];
+        let mut draws = Draws::new(&values);
+        let mut fx = started(bundle(&slots), &mut draws);
+        let camera = Camera {
+            eye: [0.0, 0.0, -eye],
+            ..CAMERA
+        };
+        let frame = fx.advance(0.5, camera, &(), &mut draws).unwrap();
+        assert_eq!(particles(&frame).len(), drawn, "{eye}");
+    }
+}
+
+/// Step 3 with upright: RotY by the 51a 5.5 yaw rule for d = eye − W, which turns +z away from the eye,
+/// except along z (d.x = 0, unguarded) where it ends half a turn off, toward the eye.
+#[test]
+fn an_upright_particle_turns_about_y_toward_the_eye() {
+    let p = Particle {
+        upright: true,
+        ..still_particle(5.0)
+    };
+    let slots = [Some(with_kind(PartKind::Particle(p)))];
+    for (eye, forward) in [
+        ([5.0, 3.0, 0.0], [-1.0, 0.0, 0.0]),
+        ([-5.0, 3.0, 0.0], [1.0, 0.0, 0.0]),
+        ([3.0, 3.0, 4.0], [-0.6, 0.0, -0.8]),
+        ([-3.0, 3.0, -4.0], [0.6, 0.0, 0.8]),
+        ([0.0, 3.0, 5.0], [0.0, 0.0, 1.0]),
+        ([0.0, 3.0, -5.0], [0.0, 0.0, -1.0]),
+        ([0.0, 7.0, 0.0], [0.0, 0.0, 1.0]),
+    ] {
+        let values = [0; 200];
+        let mut draws = Draws::new(&values);
+        let mut fx = started(bundle(&slots), &mut draws);
+        let camera = Camera { eye, ..CAMERA };
+        let frame = fx.advance(0.5, camera, &(), &mut draws).unwrap();
+        let q = particles(&frame)[0];
+        vector(q.orientation[2], forward);
+        vector(q.orientation[1], UP);
+    }
+}
+
+/// Placement: with an effect scale the velocity is scaled too (spread, unlike gather). Drawing: the sort
+/// distance is from the eye to the average of the first three corners.
+#[test]
+fn a_spread_particle_moves_at_the_scaled_speed_and_sorts_by_three_corners() {
+    let p = Particle {
+        speed: 1.0,
+        ..still_particle(5.0)
+    };
+    let slots = [Some(with_kind(PartKind::Particle(p)))];
+    let values = [0; 200];
+    let mut draws = Draws::new(&values);
+    let mut fx = started(bundle(&slots), &mut draws);
+    let frame = fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+    // Corners (−0.5, 0.5), (0.5, 0.5), (0.5, −0.5) average (1/6, 1/6, 0), seen from (0, 0, −10).
+    near(
+        particles(&frame)[0].sort_distance,
+        (100.0_f32 + 2.0 / 36.0).sqrt(),
+    );
+    let mut fx = started(bundle(&slots), &mut draws);
+    fx.placement.scale = 2.0;
+    fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+    let frame = fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+    vector(particles(&frame)[0].centre, [0.0, 0.0, 1.0]);
+}
+
+/// 51e 5.5: an enemy-area hit shakes within the radius + 1 m.
+#[test]
+fn an_area_shake_reaches_one_metre_past_its_radius() {
+    let bundle = Bundle {
+        quake_delay: Some(0.25),
+        ..Bundle::default()
+    };
+    for (distance, applies) in [(3.5, true), (4.0, true), (4.01, false)] {
+        let mut shake = Shake::default();
+        let hit = ShakeHit::EnemyArea {
+            eligible_zone: true,
+            distance,
+            radius: 3.0,
+        };
+        assert_eq!(shake.schedule(bundle, 255, hit).unwrap(), applies, "{distance}");
+    }
+}
+
+/// The phase runs on while it is below 3π: past 2π it still takes another step.
+#[test]
+fn a_shake_runs_until_its_phase_passes_three_half_turns() {
+    let bundle = Bundle {
+        quake_delay: Some(0.25),
+        ..Bundle::default()
+    };
+    let mut shake = Shake::default();
+    assert!(shake.schedule(bundle, 255, ShakeHit::LocalPlayer).unwrap());
+    let phases: Vec<Option<f32>> = (0..6).map(|_| shake.advance(0.5, false).unwrap().phase).collect();
+    // Due on the first frame at phase 0, then steps of 2π × 0.5 = π, none inside the slow band π/6..π/2.
+    for (got, want) in phases.iter().zip([0.0, PI, 2.0 * PI, 3.0 * PI]) {
+        near(got.unwrap(), want);
+    }
+    assert_eq!(phases[4..], [None, None]);
+}
+
+#[test]
+fn a_plug_shows_unless_its_owner_hides_it() {
+    let slots = [Some(board())];
+    let mut draws = Draws::new(&[]);
+    let joints = [matrix(IDENTITY, [0.0; 3])];
+    for (behaviour, costume, moving, weapon_effects, visible) in [
+        (Behaviour::Periodic, false, false, false, true),
+        (Behaviour::Periodic, true, false, true, true),
+        (Behaviour::Moving, false, true, false, true),
+        (Behaviour::Moving, true, true, true, true),
+        (Behaviour::Periodic, true, true, false, false),
+        (Behaviour::Moving, false, false, true, false),
+    ] {
+        let entry = PlugEntry {
+            joint: 0,
+            offset: [0.0; 3],
+            direction: FORWARD,
+            scale: 1.0,
+            behaviour,
+            costume,
+        };
+        let mut plug = Attachment::new(bundle(&slots), entry, &mut draws).unwrap();
+        let owner = PlugOwner {
+            moving,
+            weapon_effects,
+            ..owner()
+        };
+        let frame = plug
+            .advance(0.25, &joints, owner, CAMERA, &(), &mut draws)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            frame.visible, visible,
+            "{behaviour:?} {costume} {moving} {weapon_effects}"
+        );
+    }
+    // A stopped plug's bundle is dying.
+    let entry = PlugEntry {
+        joint: 0,
+        offset: [0.0; 3],
+        direction: FORWARD,
+        scale: 1.0,
+        behaviour: Behaviour::Periodic,
+        costume: false,
+    };
+    let mut plug = Attachment::new(bundle(&slots), entry, &mut draws).unwrap();
+    plug.advance(0.25, &joints, owner(), CAMERA, &(), &mut draws)
+        .unwrap();
+    plug.stop();
+    let frame = plug
+        .advance(0.25, &joints, owner(), CAMERA, &(), &mut draws)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.bundle.state, State::Dying);
+}
+
+/// 51e 4: the glow is X with no column effect or no X; a staff takes the strongest of fire, ice and
+/// lightning (ties to the earlier), and none of the three gives no glow; others take X with a base, else E.
+#[test]
+fn a_weapon_s_glow_follows_its_columns_and_damage() {
+    let item = WeaponItem {
+        class: 50,
+        effect_column: 30_765,
+        extension_effect: 94,
+        extension_has_base: false,
+        damage: [1, 2, 0, 0],
+        magic_kind: 0,
+    };
+    let glow = |item: WeaponItem| item.visuals().unwrap().glow;
+    assert_eq!(glow(item), 30);
+    assert_eq!(
+        glow(WeaponItem {
+            extension_has_base: true,
+            ..item
+        }),
+        94
+    );
+    assert_eq!(
+        glow(WeaponItem {
+            effect_column: 500,
+            ..item
+        }),
+        94
+    );
+    assert_eq!(
+        glow(WeaponItem {
+            extension_effect: 0,
+            ..item
+        }),
+        0
+    );
+    let staff = WeaponItem { class: 110, ..item };
+    assert_eq!(
+        glow(WeaponItem {
+            damage: [5, 0, 0, 0],
+            ..staff
+        }),
+        30
+    );
+    assert_eq!(
+        glow(WeaponItem {
+            damage: [3, 2, 5, 0],
+            ..staff
+        }),
+        50
+    );
+    assert_eq!(
+        glow(WeaponItem {
+            damage: [3, 5, 5, 0],
+            ..staff
+        }),
+        40
+    );
+    assert_eq!(
+        glow(WeaponItem {
+            damage: [0, 0, 0, 9],
+            ..staff
+        }),
+        0
+    );
+}
+
+/// 51e 4: glow layers add render flag 0x4; detail = distance × field of view; sort = distance + the mesh
+/// box's height.
+#[test]
+fn glow_layers_add_their_flag_and_measure_from_the_eye() {
+    let mut part = board();
+    part.common.material.render_flags = 0x1;
+    let skin = [Some(part)];
+    let tails = [Some(board())];
+    let mesh = GlowMesh {
+        bounds: Bounds {
+            min: [-2.0, 0.0, 0.0],
+            max: [2.0, 2.0, 4.0],
+        },
+        first_normal: UP,
+    };
+    let mut draws = [Draws::new(&[0; 8]), Draws::new(&[0; 8]), Draws::new(&[0; 8])];
+    let mut glow = Glow::new(bundle(&skin), bundle(&tails), mesh, &mut draws).unwrap();
+    let world = matrix(IDENTITY, [10.0, 3.0, 5.0]);
+    let frame = glow.advance(0.5, world, true, CAMERA, &(), &mut draws).unwrap();
+    let distance = (100.0_f32 + 9.0 + 225.0).sqrt();
+    for layer in frame.layers.unwrap() {
+        assert_eq!(layer.material.render_flags, 0x5);
+        near(layer.lod_distance, distance * CAMERA.fov);
+        near(layer.sort_distance, distance + 2.0);
+    }
+}
+
+/// 51e 1.9.5: the fan's centre and ring in the stated order; a vertex's height is read again whenever its
+/// x or z changed; sort distance = eye to the average of the first four vertices + √(size_x² + size_z²).
+#[test]
+fn a_ground_board_lays_its_fan_on_the_terrain() {
+    let ground = Ground {
+        size: [2.0, 4.0],
+        growth: [2.0, 0.0],
+        lift: 0.5,
+        loop_frames: true,
+        on_objects: false,
+    };
+    let slots = [Some(with_kind(PartKind::Ground(ground)))];
+    let mut draws = Draws::new(&[]);
+    let mut fx = started(bundle(&slots), &mut draws);
+    fx.placement.position = [10.0, 0.0, 20.0];
+    let height = |x: f32, z: f32| x + 2.0 * z + 0.1 + 0.5;
+    let ring = [
+        [0.0, 0.0],
+        [-0.5, -0.5],
+        [-0.5, 0.0],
+        [-0.5, 0.5],
+        [0.0, 0.5],
+        [0.5, 0.5],
+        [0.5, 0.0],
+        [0.5, -0.5],
+        [0.0, -0.5],
+        [-0.5, -0.5],
+    ];
+    for size_x in [3.0, 4.0] {
+        let frame = fx.advance(0.5, CAMERA, &Slope, &mut draws).unwrap();
+        let g = ground_frame(&frame);
+        assert_eq!(g.size, [size_x, 4.0]);
+        for (vertex, [x, z]) in g.vertices.iter().zip(ring) {
+            let (x, z) = (10.0 + x * size_x, 20.0 + z * 4.0);
+            vector(vertex.position, [x, height(x, z), z]);
+        }
+        let centre = g.vertices[..4]
+            .iter()
+            .fold([0.0; 3], |sum, v| add(sum, scale(v.position, 0.25)));
+        near(
+            g.sort_distance,
+            length(sub(CAMERA.eye, centre)) + size_x.hypot(4.0),
+        );
+    }
+}
+
+fn one_board(b: Billboard, placement: Vec3, scale: f32, camera: Camera, scene: &impl Scene) -> QuadFrame {
+    let slots = [Some(with_kind(PartKind::Billboard(Billboard {
+        count: 1,
+        size: [2.0, 4.0],
+        ..b
+    })))];
+    let mut draws = Draws::new(&[]);
+    let mut fx = started(bundle(&slots), &mut draws);
+    fx.placement.position = placement;
+    fx.placement.scale = scale;
+    *bill(&fx.advance(0.25, camera, scene, &mut draws).unwrap())
+}
+
+/// 51e 1.9.4: away from the screen the corners are scaled in x and y by the effect scale.
+#[test]
+fn a_board_s_corners_take_the_effect_scale() {
+    let q = one_board(Billboard::default(), [0.0; 3], 3.0, CAMERA, &());
+    vector(q.corners[0].position, [-3.0, 6.0, 0.0]);
+    vector(q.corners[2].position, [3.0, -6.0, 0.0]);
+}
+
+/// Upright: yaw = −atan2(Vx, −Vz), or ∓π/2 when Vz = 0 by the sign of Vx (Vx = 0 counting as positive).
+#[test]
+fn an_upright_board_takes_the_yaw_toward_the_eye() {
+    let upright = Billboard {
+        upright: true,
+        ..Billboard::default()
+    };
+    for (eye, forward) in [
+        ([5.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        ([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0.0, 5.0, 0.0], [-1.0, 0.0, 0.0]),
+        ([3.0, 0.0, 4.0], [-0.6, 0.0, -0.8]),
+        ([-3.0, 0.0, -4.0], [0.6, 0.0, 0.8]),
+    ] {
+        let q = one_board(upright, [0.0; 3], 1.0, Camera { eye, ..CAMERA }, &());
+        vector(q.orientation[2], forward);
+    }
+}
+
+/// On the ground every corner rises by ground(centre) − (centre.y − V.y) + the first corner's scaled y,
+/// which puts the lower edge on the ground. An on-screen board is never grounded.
+#[test]
+fn a_grounded_board_stands_its_lower_edge_on_the_ground() {
+    let grounded = Billboard {
+        on_ground: true,
+        ..Billboard::default()
+    };
+    // Ground at (2, 3) is 2 + 6 + 0.1.
+    let q = one_board(grounded, [2.0, 2.0, 3.0], 1.0, CAMERA, &Slope);
+    let heights = q.corners.map(|corner| corner.position[1]);
+    for (got, want) in heights.into_iter().zip([12.1, 12.1, 8.1, 8.1]) {
+        near(got, want);
+    }
+    let on_screen = Billboard {
+        on_screen: true,
+        on_ground: true,
+        ..Billboard::default()
+    };
+    let q = one_board(on_screen, [0.0; 3], 1.0, CAMERA, &Slope);
+    vector(q.corners[0].position, [-1.0, 2.0, -8.995]);
+}
+
+fn plain_mesh<'a>(shape: &'a Shape<'a>) -> Mesh<'a> {
+    Mesh {
+        shape,
+        shape_fps: 0.0,
+        base_scale: None,
+        growth: [0.0; 3],
+        grow_acceleration: [0.0; 3],
+        uv_scroll: [0.0; 2],
+        loop_shape: false,
+        loop_frames: false,
+        face_camera: false,
+        blink_fade: false,
+    }
+}
+
+fn mesh_frames(part: Part<'_>, steps: &[f32], camera: Camera) -> Vec<Option<MeshFrame>> {
+    let slots = [Some(part)];
+    let mut draws = Draws::new(&[]);
+    let mut fx = started(bundle(&slots), &mut draws);
+    steps
+        .iter()
+        .map(|&dt| {
+            let frame = fx.advance(dt, camera, &(), &mut draws).unwrap();
+            let Geometry::Mesh(sections) = &frame.parts[0].geometry else {
+                panic!("not a mesh")
+            };
+            sections.first().copied()
+        })
+        .collect()
+}
+
+/// 51e 1.9.6: shape frame = part clock × shape fps; past F − 1 it holds at F − 1, or with loop_shape
+/// wraps by floor((frame + 1) ÷ F) × F. Four keys at 15 a second make F = 2.
+#[test]
+fn a_mesh_s_shape_frame_holds_or_wraps_past_its_last() {
+    let values = [[0.0; 3]; 4];
+    let sections = [ShapeSection {
+        pivot: [0.0; 3],
+        bounds: ZERO_BOX,
+        textures: SHEET,
+    }];
+    let shape = Shape {
+        position_keys: Some(crate::joints::Keys {
+            rate: 15.0,
+            values: &values,
+        }),
+        ..shape(&sections)
+    };
+    let held = Mesh {
+        shape_fps: 4.0,
+        ..plain_mesh(&shape)
+    };
+    let looped = Mesh {
+        loop_shape: true,
+        ..held
+    };
+    let frames = |mesh, steps: &[f32]| {
+        mesh_frames(with_kind(PartKind::Mesh(mesh)), steps, CAMERA)
+            .into_iter()
+            .map(|frame| frame.unwrap().shape_frame)
+            .collect::<Vec<f32>>()
+    };
+    assert_eq!(frames(held, &[0.125, 0.125, 0.25]), [0.5, 1.0, 1.0]);
+    // At exactly F − 1 a looping shape stays; past it, 3 − floor(4 ÷ 2) × 2 = −1.
+    assert_eq!(frames(looped, &[0.25, 0.5]), [1.0, -1.0]);
+}
+
+/// 51e 1.8: render flags gain 0x2 and 0x80; one texture never advances; without loop_frames the part is
+/// not drawn once int(index) reaches the count.
+#[test]
+fn a_mesh_s_flip_book_stops_at_its_count_without_looping() {
+    let one = [ShapeSection {
+        pivot: [0.0; 3],
+        bounds: ZERO_BOX,
+        textures: Textures {
+            count: 1,
+            missing: &[],
+        },
+    }];
+    let shape_one = shape(&one);
+    let mut part = with_kind(PartKind::Mesh(plain_mesh(&shape_one)));
+    part.common.fps = 1.0;
+    part.common.material.render_flags = 0x1;
+    for frame in mesh_frames(part, &[0.5, 1.0, 1.0], CAMERA) {
+        let frame = frame.unwrap();
+        assert_eq!(
+            (frame.texture.index, frame.material.render_flags),
+            (Some(0), 0x83)
+        );
+    }
+    let two = [ShapeSection {
+        textures: Textures {
+            count: 2,
+            missing: &[],
+        },
+        ..one[0]
+    }];
+    let shape_two = shape(&two);
+    part.kind = PartKind::Mesh(plain_mesh(&shape_two));
+    let indices: Vec<Option<u32>> = mesh_frames(part, &[0.5, 0.5, 0.5, 0.5], CAMERA)
+        .into_iter()
+        .map(|frame| frame.map(|frame| frame.texture.index.unwrap()))
+        .collect();
+    assert_eq!(indices, [Some(0), Some(1), Some(1), None]);
+}
+
+/// A blinking mesh that is not blended is blended during its fade-in only.
+#[test]
+fn a_blinking_mesh_blends_while_it_fades_in() {
+    let sections = [ShapeSection {
+        pivot: [0.0; 3],
+        bounds: ZERO_BOX,
+        textures: SHEET,
+    }];
+    let shape = shape(&sections);
+    let mut part = with_kind(PartKind::Mesh(Mesh {
+        blink_fade: true,
+        ..plain_mesh(&shape)
+    }));
+    part.common.show_time = 1.0;
+    part.common.hide_time = 0.5;
+    part.common.fade_in = 0.25;
+    part.common.fade_out = 0.25;
+    part.common.material.blended = false;
+    let blended: Vec<bool> = mesh_frames(part, &[0.125, 0.375], CAMERA)
+        .into_iter()
+        .map(|frame| frame.unwrap().material.blended)
+        .collect();
+    assert_eq!(blended, [true, false]);
+}
+
+/// 51e 1.8 culling radius: 1.5 × the section box's diagonal. A box whose sphere reaches 5.0 m past a side
+/// plane (radius 5.11) is still drawn.
+#[test]
+fn a_mesh_section_is_culled_with_one_and_a_half_diagonals() {
+    let sections = [ShapeSection {
+        pivot: [0.0; 3],
+        bounds: Bounds {
+            min: [-1.0, -1.0, -0.95],
+            max: [1.0, 1.0, 0.95],
+        },
+        textures: SHEET,
+    }];
+    let shape = shape(&sections);
+    let part = with_kind(PartKind::Mesh(plain_mesh(&shape)));
+    let camera = Camera {
+        far: 100.0,
+        aspect: Some(1.0),
+        ..CAMERA
+    };
+    let slope = (camera.fov * 0.5).tan();
+    for (past, drawn) in [(5.0, true), (5.2, false)] {
+        let x = 10.0 * slope + past * slope.hypot(1.0);
+        let aside = Camera {
+            eye: [-x, 0.0, -10.0],
+            look_at: [-x, 0.0, 0.0],
+            ..camera
+        };
+        assert_eq!(mesh_frames(part, &[0.25], aside)[0].is_some(), drawn, "{past}");
+    }
+}
+
+/// 51e 1.9.4: nothing is drawn while the frame is at or past the texture count, nor with no boards.
+#[test]
+fn a_board_draws_nothing_past_its_frames_or_with_no_boards() {
+    let drawn = |b: Billboard, fps: f32| {
+        let mut part = with_kind(PartKind::Billboard(Billboard {
+            size: [2.0, 4.0],
+            ..b
+        }));
+        part.common.fps = fps;
+        let slots = [Some(part)];
+        let mut draws = Draws::new(&[]);
+        let mut fx = started(bundle(&slots), &mut draws);
+        let frame = fx.advance(2.0, CAMERA, &(), &mut draws).unwrap();
+        let Geometry::Billboards { count, quad } = &frame.parts[0].geometry else {
+            panic!("not a billboard")
+        };
+        (*count, quad.is_some())
+    };
+    let one = Billboard {
+        count: 1,
+        ..Billboard::default()
+    };
+    // Frame int(2 × 1) = 2 of three textures, then int(2 × 2) = 4.
+    assert_eq!(drawn(one, 1.0), (1, true));
+    assert_eq!(drawn(one, 2.0), (0, false));
+    assert_eq!(
+        drawn(
+            Billboard {
+                loop_frames: true,
+                ..one
+            },
+            2.0
+        ),
+        (1, true)
+    );
+    assert_eq!(drawn(Billboard::default(), 1.0), (0, false));
+}
+
+/// 51e 1.9.6: a stopped mesh part that does not blink plays its fade-out before it ends.
+#[test]
+fn a_stopped_mesh_fades_out_before_it_ends() {
+    let sections = [ShapeSection {
+        pivot: [0.0; 3],
+        bounds: ZERO_BOX,
+        textures: SHEET,
+    }];
+    let shape = shape(&sections);
+    let mut part = with_kind(PartKind::Mesh(plain_mesh(&shape)));
+    part.common.fade_in = 0.5;
+    part.common.fade_out = 0.5;
+    let slots = [Some(part)];
+    let mut draws = Draws::new(&[]);
+    let mut fx = started(bundle(&slots), &mut draws);
+    fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+    fx.stop();
+    let states: Vec<State> = (0..2)
+        .map(|_| fx.advance(0.25, CAMERA, &(), &mut draws).unwrap().parts[0].state)
+        .collect();
+    assert_eq!(states, [State::Dying, State::Dead]);
+}
+
+/// 51e 1.9.3: the emitter shape's frame is part clock × emitter_shape_fps, modulo F.
+#[test]
+fn an_emitter_shape_runs_at_its_own_frame_rate() {
+    let keys = [[0.0; 3], [4.0, 0.0, 0.0], [8.0, 0.0, 0.0], [12.0, 0.0, 0.0]];
+    let emitter = Shape {
+        bounds: Bounds {
+            min: [0.0; 3],
+            max: [2.0, 0.0, 0.0],
+        },
+        scale: [2.0, 3.0, 4.0],
+        position_keys: Some(crate::joints::Keys {
+            values: &keys,
+            rate: 30.0,
+        }),
+        ..shape(&[])
+    };
+    let mut part = with_kind(PartKind::Particle(Particle {
+        capacity: 1,
+        burst: 1,
+        no_thinning: true,
+        emitter: Some((&emitter, 2.0)),
+        life: [2.0; 2],
+        size: [1.0; 2],
+        emission: Emission::Gather { point: [0.0; 3] },
+        emit_direction: FORWARD,
+        spawn_min: FORWARD,
+        spawn_max: FORWARD,
+        ..Particle::default()
+    }));
+    part.common.offset = UP;
+    let slots = [Some(part)];
+    let mut draws = Draws::new(&[0; 10]);
+    let mut fx = started(
+        Bundle {
+            depends_on_target_size: true,
+            ..bundle(&slots)
+        },
+        &mut draws,
+    );
+    fx.placement = Placement {
+        position: [10.0, 0.0, 0.0],
+        scale: 12.0,
+        target_scale: 3.0,
+        ..Placement::default()
+    };
+    // Clock 0.5 × 2 = frame 1: the shape at x = 4, its box centre at 4 + 2 × 1, scaled by 3 from x = 10.
+    let frame = fx.advance(0.5, CAMERA, &(), &mut draws).unwrap();
+    vector(particles(&frame)[0].centre, [28.0, 1.0, 4.0]);
+}

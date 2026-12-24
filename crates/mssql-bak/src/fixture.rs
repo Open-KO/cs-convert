@@ -17,7 +17,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::page::{PAGE_SIZE, PageId};
+use crate::{
+    mtf::DB_HEADER_LEN,
+    page::{PAGE_SIZE, PageId},
+};
 
 /// The word-wise XOR checksum of `words` 16-bit words.
 fn xor_words(bytes: &[u8], words: usize) -> u16 {
@@ -534,7 +537,8 @@ fn page_bytes(id: PageId) -> [u8; 6] {
     b
 }
 
-fn unit_row(id: u64, kind: u8, owner: u64, first: PageId, first_iam: PageId) -> Vec<u8> {
+/// One `sys.sysallocunits` row: unit `id` of type `kind`, owned by rowset `owner`.
+pub fn unit_row(id: u64, kind: u8, owner: u64, first: PageId, first_iam: PageId) -> Vec<u8> {
     base_row(
         SYSALLOCUNITS_DEF,
         &[
@@ -678,6 +682,8 @@ pub struct TableSpec {
     pub compression: u8,
     /// Later releases: `sys.sysrowsets.numpart`.
     pub partitions: i32,
+    /// Later releases: a second heap or clustered rowset, as a table has one per partition.
+    pub second_rowset: bool,
 }
 
 impl TableSpec {
@@ -694,6 +700,7 @@ impl TableSpec {
             unit_object: 0x4000_0000 | ((id as u32) << 2),
             compression: 0,
             partitions: 1,
+            second_rowset: false,
         }
     }
 
@@ -1054,6 +1061,9 @@ impl DatabaseSpec {
                 t.row_count,
                 t.compression,
             ));
+            if t.second_rowset {
+                rowsets.push(rowset_row(rowset + 1, t.id, index, 1, 0, 0));
+            }
             for c in &t.columns {
                 if !c.computed {
                     rscols.push(rscol_row(
@@ -1147,6 +1157,10 @@ pub struct ContainerOptions {
     pub media_sequence: Option<u16>,
     /// Bytes of log stream in the `MSTL` block.
     pub log_bytes: usize,
+    /// The `MSCI` block's offset to its first stream; 56 when `None`.
+    pub info_first_event: Option<u16>,
+    /// Writes the data file in one stream that is not variable-length, in place of two pieces.
+    pub whole_data_stream: bool,
 }
 
 /// The media write date the fixture's SSET carries: 2003-04-05 06:07:08, as MTF_DATE_TIME.
@@ -1162,7 +1176,7 @@ pub const WRITTEN: [u8; 5] = {
 };
 
 fn dblk(kind: &[u8; 4], attributes: u32, fixed: &[u8], first_event: u16, string_type: u8) -> Vec<u8> {
-    let mut b = vec![0u8; usize::from(first_event)];
+    let mut b = vec![0u8; usize::from(first_event).max(DB_HEADER_LEN + fixed.len())];
     b[0..4].copy_from_slice(kind);
     put32(&mut b, 4, attributes);
     put16(&mut b, 8, first_event);
@@ -1215,7 +1229,7 @@ pub fn container(data: &[u8], options: ContainerOptions) -> Vec<u8> {
     sset[43] = 127;
     out.extend(dblk(b"SSET", 0, &sset, 100, 2));
     spad(&mut out);
-    out.extend(dblk(b"MSCI", 0, &[], 56, 0));
+    out.extend(dblk(b"MSCI", 0, &[], options.info_first_event.unwrap_or(56), 0));
     out.extend(stream(b"MQCI", 0, &[0; 16]));
     spad(&mut out);
     if !options.omit_data {
@@ -1224,8 +1238,12 @@ pub fn container(data: &[u8], options: ContainerOptions) -> Vec<u8> {
         let pad = (512 - header_end % 512) % 512;
         let mut payload = vec![0u8; pad];
         payload.extend_from_slice(data);
-        out.extend(stream(b"MQDA", 0x2 | options.stream_media_attributes, &payload));
-        out.extend(stream(b"MQDA", 0x6, &[]));
+        if options.whole_data_stream {
+            out.extend(stream(b"MQDA", options.stream_media_attributes, &payload));
+        } else {
+            out.extend(stream(b"MQDA", 0x2 | options.stream_media_attributes, &payload));
+            out.extend(stream(b"MQDA", 0x6, &[]));
+        }
         spad(&mut out);
         // SQL Server 2019 and 2022 write the data file's first 16 pages again in a second data block.
         if options.software_major.is_some_and(|major| major >= 15) {

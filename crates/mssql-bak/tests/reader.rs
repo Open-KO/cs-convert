@@ -2,11 +2,11 @@
 //! the refusals, and bounds on malformed input.
 
 use mssql_bak::{
-    Backup, Database, ErrorKind, Flavour, Refusal, SqlType, Storage, Value,
+    Backup, Database, ErrorKind, Flavour, PageId, Refusal, SqlType, Storage, Value,
     fixture::{
         ColumnSpec, ContainerOptions, DatabaseSpec, HeapColumn, PageSpec, TableSpec, TableStorage, container,
         data_record, forwarding_stub, pid, record_of_type, small_lob_record, software_major_for, stream_of,
-        text_pointer, utf16,
+        sysindexes_row, text_pointer, utf16,
     },
 };
 
@@ -985,5 +985,184 @@ fn restores_torn_page_bits() {
         let backup = open(build(&db, ContainerOptions::default()));
         let database = backup.database().unwrap();
         assert_eq!(rows(&database, "TYPES")[0][0], Value::Int(1));
+    }
+}
+
+/// The SQL Server 2000 boot record (52 bytes, then the 256-byte database name) may end at the slot array, not past it.
+#[test]
+fn reads_a_boot_record_that_ends_at_the_slot_array() {
+    for (slots, fits) in [(3894u16, true), (3895, false)] {
+        let mut pages = standard().build_pages();
+        let boot = pages
+            .iter_mut()
+            .find(|p| p[32..36] == 9u32.to_le_bytes())
+            .expect("boot page");
+        assert_eq!(boot[8190..8192], 96u16.to_le_bytes());
+        boot[22..24].copy_from_slice(&slots.to_le_bytes());
+        let backup = open(container(&stream_of(&pages), ContainerOptions::default()));
+        match backup.database() {
+            Ok(database) => {
+                assert!(fits, "{slots} slots: the record runs past them");
+                assert_eq!(database.name(), Some("synthetic_db"));
+            }
+            Err(error) => {
+                assert!(!fits, "{slots} slots: {error}");
+                assert!(error.message().contains("boot record too short"), "{error}");
+            }
+        }
+    }
+}
+
+/// Only a leaf page of sysindexes' own clustered index, whose rows name it as sysindexes' first page, is sysindexes:
+/// a page of its index id 1 and a page whose rows name it as another table's first page are not.
+#[test]
+fn finds_sysindexes_by_its_header_and_its_own_row() {
+    let mut db = standard();
+    db.pages
+        .push(PageSpec::new(pid(300), 1, 2, 1).record(sysindexes_row(
+            2,
+            1,
+            pid(300),
+            PageId { file: 0, page: 0 },
+            0,
+        )));
+    db.pages
+        .push(PageSpec::new(pid(301), 1, 2, 0).record(sysindexes_row(
+            99,
+            1,
+            pid(301),
+            PageId { file: 0, page: 0 },
+            0,
+        )));
+    let backup = open(build(&db, ContainerOptions::default()));
+    let database = backup.database().unwrap();
+    assert_eq!(rows(&database, "TYPES")[0][0], Value::Int(1));
+
+    // A second page that passes both is refused.
+    let mut db = standard();
+    db.pages
+        .push(PageSpec::new(pid(300), 1, 2, 0).record(sysindexes_row(
+            2,
+            1,
+            pid(300),
+            PageId { file: 0, page: 0 },
+            0,
+        )));
+    let error = open(build(&db, ContainerOptions::default()))
+        .database()
+        .err()
+        .expect("refused");
+    assert!(
+        error
+            .message()
+            .contains("two page chains both claim to be sysindexes"),
+        "{error}"
+    );
+}
+
+/// Rewrites, in built pages, `at` bytes into syscolumns' row for column `name` of system table `table`.
+fn patch_syscolumns(pages: &mut [Vec<u8>], table: u32, name: &str, at: usize, value: &[u8]) {
+    let name = utf16(name);
+    let mut found = 0;
+    for page in pages
+        .iter_mut()
+        .filter(|p| p[1] == 1 && p[24..28] == 3u32.to_le_bytes())
+    {
+        let slots = usize::from(u16::from_le_bytes([page[22], page[23]]));
+        for slot in 0..slots {
+            let s = 8192 - 2 - 2 * slot;
+            let start = usize::from(u16::from_le_bytes([page[s], page[s + 1]]));
+            // The header, 42 fixed bytes, the column count and 3-byte null bitmap, one variable column: the name.
+            let end = start + usize::from(u16::from_le_bytes([page[start + 53], page[start + 54]]));
+            if page[start + 4..start + 8] == table.to_le_bytes() && page[start + 55..end] == name[..] {
+                page[start + at..start + at + value.len()].copy_from_slice(value);
+                found += 1;
+            }
+        }
+    }
+    assert_eq!(found, 1, "syscolumns row");
+}
+
+/// A system table column is read only where SQL Server 2000 keeps it: at its offset, with its type and length.
+#[test]
+fn refuses_a_2000_catalog_whose_layout_differs() {
+    // syscolumns.xoffset (record offset 18 of its row) at another offset, and syscolumns.colid of another type.
+    for (column, at, value) in [("xoffset", 18, 30u16.to_le_bytes()), ("colid", 8, [56, 0])] {
+        let mut pages = standard().build_pages();
+        patch_syscolumns(&mut pages, 3, column, at, &value);
+        if at == 8 {
+            patch_syscolumns(&mut pages, 3, column, 10, &[56, 0]);
+        }
+        let error = open(container(&stream_of(&pages), ContainerOptions::default()))
+            .database()
+            .err()
+            .expect("refused");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert!(
+            error.message().contains(&format!(
+                "syscolumns.{column} is not stored where SQL Server 2000 keeps it"
+            )),
+            "{error}"
+        );
+    }
+}
+
+fn page_of(db: &mut DatabaseSpec, id: u32) -> &mut PageSpec {
+    db.pages.iter_mut().find(|p| p.id == pid(id)).expect("page")
+}
+
+/// A clustered table's scan counts its pages, ghosts, unverified checksums and (in a later release) pages an upgraded
+/// database names by object id; its header slot count includes the ghost.
+#[test]
+fn counts_a_clustered_table_s_pages() {
+    for version in FLAVOURS {
+        let mut db = standard_at(version);
+        let first = page_of(&mut db, 60);
+        first.checksum = true;
+        first
+            .records
+            .push(Some(record_of_type(6, &13i32.to_le_bytes(), 1, &[], &[])));
+        if version != 539 {
+            page_of(&mut db, 61).upgraded = true;
+        }
+        let backup = open(build(&db, ContainerOptions::default()));
+        let database = backup.database().unwrap();
+        let cl = database.table("CL").unwrap();
+        let stats = database.scan(cl, |_| Ok(())).unwrap();
+        assert_eq!(
+            (
+                stats.pages,
+                stats.rows,
+                stats.ghost_records,
+                stats.unverified_checksums
+            ),
+            (2, 3, 1, 1),
+            "{version}"
+        );
+        assert_eq!(stats.upgraded_pages, u64::from(version != 539), "{version}");
+        assert_eq!(database.header_slot_count(cl).unwrap(), 4, "{version}");
+    }
+}
+
+/// A forwarding stub must lead to a slot of one of the heap's own data pages.
+#[test]
+fn a_forwarding_stub_that_leads_elsewhere_is_damage() {
+    // A text page of the heap's own object, a data page of another table, and a slot past the target's slot array.
+    for (target, slot) in [(56, 0), (48, 0), (43, 9)] {
+        let mut db = standard();
+        db.pages
+            .push(PageSpec::new(pid(56), 3, 102, 0).record(small_lob_record(1, b"x", 0)));
+        page_of(&mut db, 42).records[0] = Some(forwarding_stub(pid(target), slot));
+        let backup = open(build(&db, ContainerOptions::default()));
+        let database = backup.database().unwrap();
+        let error = database
+            .scan(database.table("FWD").unwrap(), |_| Ok(()))
+            .unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("forwarding stub on page (1:42) points away"),
+            "({target}, {slot}): {error}"
+        );
     }
 }

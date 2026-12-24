@@ -667,7 +667,7 @@ dependencies = [
 [[package]]
 name = "cs-audio"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "claxon",
  "cs-formats",
@@ -715,7 +715,7 @@ dependencies = [
 [[package]]
 name = "cs-engine"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-audio",
  "cs-formats",
@@ -739,7 +739,7 @@ dependencies = [
 [[package]]
 name = "cs-formats"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "basisu",
  "blake3",
@@ -765,7 +765,7 @@ dependencies = [
 [[package]]
 name = "cs-pack"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "base64",
  "basis-universal",
@@ -801,7 +801,7 @@ dependencies = [
 [[package]]
 name = "cs-pack-core"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "base64",
  "blake3",
@@ -823,7 +823,7 @@ dependencies = [
 [[package]]
 name = "cs-platform"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "arboard",
  "directories",
@@ -853,7 +853,7 @@ dependencies = [
 [[package]]
 name = "cs-profile"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-pack-core",
@@ -866,7 +866,7 @@ dependencies = [
 [[package]]
 name = "cs-render"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-pack-core",
@@ -885,7 +885,7 @@ dependencies = [
 [[package]]
 name = "cs-script"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-platform",
@@ -898,7 +898,7 @@ dependencies = [
 [[package]]
 name = "cs-server-data"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-pack-core",
@@ -908,7 +908,7 @@ dependencies = [
 [[package]]
 name = "cs-tool-shell"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-platform",
@@ -924,7 +924,7 @@ dependencies = [
 [[package]]
 name = "cs-ui"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "ab_glyph_rasterizer",
  "cs-formats",
@@ -943,7 +943,7 @@ dependencies = [
 [[package]]
 name = "cs-viewer"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "bcdec_rs",
  "cs-audio",
@@ -973,7 +973,7 @@ dependencies = [
 [[package]]
 name = "cs-world"
 version = "0.1.16"
-source = "git+https://github.com/crescentsiege/crescentsiege?rev=3b43cc29b279fe897faecc3ed143e2eab7a923d9#3b43cc29b279fe897faecc3ed143e2eab7a923d9"
+source = "git+https://github.com/crescentsiege/crescentsiege?rev=1b6d47b1842da3f1dda499984c927ec8aa9a13d7#1b6d47b1842da3f1dda499984c927ec8aa9a13d7"
 dependencies = [
  "cs-formats",
  "cs-profile",

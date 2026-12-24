@@ -454,3 +454,268 @@ pub(crate) fn read_container(source: &Source) -> Result<Container> {
     }
     Ok(Container { info, data_streams })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ErrorKind,
+        fixture::{ContainerOptions, container},
+    };
+
+    fn parse(bytes: Vec<u8>) -> Result<Container> {
+        read_container(&Source::Bytes(bytes))
+    }
+
+    fn parsed(options: ContainerOptions) -> Container {
+        parse(container(&[7; 1536], options)).unwrap_or_else(|e| panic!("container parses: {e}"))
+    }
+
+    fn error(bytes: Vec<u8>) -> Error {
+        match parse(bytes) {
+            Ok(_) => panic!("expected an error"),
+            Err(error) => error,
+        }
+    }
+
+    /// The offset of the first `kind` block, searched at 512-byte boundaries.
+    fn block(bytes: &[u8], kind: &[u8; 4]) -> usize {
+        (0..bytes.len())
+            .step_by(512)
+            .find(|&at| &bytes[at..at + 4] == kind)
+            .expect("block present")
+    }
+
+    /// Writes `value` at `at` and refreshes the checksum of the block header or stream header at `header`.
+    fn patch(bytes: &mut [u8], header: usize, words: usize, at: usize, value: &[u8]) {
+        bytes[at..at + value.len()].copy_from_slice(value);
+        let sum = xor_words(&bytes[header..], words);
+        bytes[header + 2 * words..header + 2 * words + 2].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    fn pack(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> [u8; 5] {
+        let v = (year << 26) | (month << 22) | (day << 17) | (hour << 12) | (minute << 6) | second;
+        let b = v.to_be_bytes();
+        [b[3], b[4], b[5], b[6], b[7]]
+    }
+
+    #[test]
+    fn a_date_is_unpacked_only_with_every_field_in_range() {
+        let date = MtfDate::unpack(pack(2003, 4, 5, 6, 7, 8)).unwrap();
+        assert_eq!(date.to_string(), "2003-04-05 06:07:08");
+        assert_eq!(MtfDate::unpack([0; 5]), None);
+        assert!(MtfDate::unpack(pack(2003, 12, 31, 23, 59, 59)).is_some());
+        for (month, day, hour, minute, second) in [
+            (0, 5, 6, 7, 8),
+            (13, 5, 6, 7, 8),
+            (4, 0, 6, 7, 8),
+            (4, 5, 24, 7, 8),
+            (4, 5, 6, 60, 8),
+            (4, 5, 6, 7, 60),
+        ] {
+            assert_eq!(
+                MtfDate::unpack(pack(2003, month, day, hour, minute, second)),
+                None,
+                "{month}-{day} {hour}:{minute}:{second}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_maps_logical_offsets_across_its_segments() {
+        let stream = DataStream {
+            segments: vec![Segment { offset: 100, len: 10 }, Segment { offset: 500, len: 20 }],
+        };
+        assert_eq!(stream.len(), 30);
+        assert_eq!(stream.start(), Some(100));
+        let offsets: Vec<u64> = [0, 9, 10, 29, 30, 35].map(|at| stream.file_offset(at)).to_vec();
+        assert_eq!(offsets, [100, 109, 500, 519, 520, 525]);
+        assert_eq!(DataStream::default().file_offset(3), 3);
+
+        let source = Source::Bytes((0..600u32).map(|i| (i % 251) as u8).collect());
+        let mut buf = [0u8; 6];
+        stream.read_at(&source, 7, &mut buf).unwrap();
+        assert_eq!(
+            buf,
+            [
+                107,
+                108,
+                109,
+                (500 % 251) as u8,
+                (501 % 251) as u8,
+                (502 % 251) as u8
+            ]
+        );
+        stream.read_at(&source, 12, &mut buf).unwrap();
+        assert_eq!(buf, [502, 503, 504, 505, 506, 507].map(|i: u32| (i % 251) as u8));
+        let past = stream.read_at(&source, 25, &mut buf).unwrap_err();
+        assert!(past.message().contains("past the end of a data stream"), "{past}");
+    }
+
+    #[test]
+    fn little_endian_fields_and_tags_read_as_written() {
+        let bytes: Vec<u8> = (0..16).collect();
+        assert_eq!(u32_at(&bytes, 1), 0x0403_0201);
+        assert_eq!(u32_at(&bytes, 3), 0x0605_0403);
+        assert_eq!(show_tag(*b"MS\x01A"), "MS?A");
+        assert_eq!(show_tag(*b"MSDA"), "MSDA");
+    }
+
+    #[test]
+    fn reads_the_blocks_and_the_data_stream() {
+        let container = parsed(ContainerOptions::default());
+        let kinds: Vec<(&[u8; 4], usize)> = container.info.blocks.iter().map(|(k, n)| (k, *n)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (b"TAPE", 1),
+                (b"SFMB", 1),
+                (b"SSET", 1),
+                (b"MSCI", 1),
+                (b"MSDA", 1),
+                (b"MSTL", 1),
+                (b"ESET", 1),
+                (b"SFMB", 1)
+            ]
+        );
+        assert_eq!(container.info.format_logical_block, 1024);
+        assert_eq!(container.info.set_type_bits, SSET_NORMAL);
+        assert_eq!(container.data_streams.len(), 1);
+        let stream = &container.data_streams[0];
+        // One segment: the empty closing piece adds none.
+        assert_eq!(stream.segments.len(), 1);
+        assert!(
+            stream.len() >= 1536 && stream.len() < 1536 + 512,
+            "{}",
+            stream.len()
+        );
+
+        // Two data blocks in a row are counted together, and each holds its own stream.
+        let later = parsed(ContainerOptions {
+            software_major: Some(15),
+            ..Default::default()
+        });
+        assert!(
+            later.info.blocks.contains(&(*b"MSDA", 2)),
+            "{:?}",
+            later.info.blocks
+        );
+        assert_eq!(later.info.blocks.len(), 8);
+        assert_eq!(later.data_streams.len(), 2);
+
+        // A data stream written in one piece, not variable-length.
+        let whole = parsed(ContainerOptions {
+            whole_data_stream: true,
+            ..Default::default()
+        });
+        assert_eq!(whole.data_streams.len(), 1);
+        assert_eq!(whole.data_streams[0].len(), stream.len());
+    }
+
+    #[test]
+    fn checks_the_format_block_size() {
+        let mut bytes = container(&[7; 1536], ContainerOptions::default());
+        bytes[84..86].copy_from_slice(&512u16.to_le_bytes());
+        assert_eq!(parse(bytes.clone()).unwrap().info.format_logical_block, 512);
+        bytes[84..86].copy_from_slice(&2048u16.to_le_bytes());
+        let error = error(bytes);
+        assert!(
+            error.message().contains("format logical block size 2048"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn checks_a_block_s_offset_to_its_first_stream() {
+        for first in [52, 1024] {
+            parsed(ContainerOptions {
+                info_first_event: Some(first),
+                ..Default::default()
+            });
+        }
+        for first in [51, 1025] {
+            let bytes = container(
+                &[7; 1536],
+                ContainerOptions {
+                    info_first_event: Some(first),
+                    ..Default::default()
+                },
+            );
+            let at = block(&bytes, b"MSCI");
+            let error = error(bytes);
+            assert_eq!(error.kind(), ErrorKind::Malformed);
+            assert!(
+                error.message().contains(&format!(
+                    "MSCI block at offset {at}: offset to first stream {first}"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_the_backup_type_bits_and_refuses_partial_backups() {
+        let copy = parsed(ContainerOptions {
+            set_attributes: Some(SSET_COPY | 1 << 8),
+            ..Default::default()
+        });
+        assert_eq!(copy.info.set_type_bits, 2);
+        let normal = parsed(ContainerOptions {
+            set_attributes: Some(4 | 1 << 8),
+            ..Default::default()
+        });
+        assert_eq!(normal.info.set_type_bits, 4);
+        for bits in [1 << 3, 1 << 4, 1 << 5] {
+            let error = error(container(
+                &[7; 1536],
+                ContainerOptions {
+                    set_attributes: Some(bits),
+                    ..Default::default()
+                },
+            ));
+            assert_eq!(error.refusal(), Some(Refusal::Differential), "{bits}: {error}");
+        }
+    }
+
+    #[test]
+    fn refuses_an_encrypted_set_and_a_sparse_stream() {
+        let mut bytes = container(&[7; 1536], ContainerOptions::default());
+        let sset = block(&bytes, b"SSET");
+        patch(&mut bytes, sset, 25, sset + 4, &(1u32 << 17).to_le_bytes());
+        let encrypted = error(bytes);
+        assert_eq!(encrypted.refusal(), Some(Refusal::Encrypted));
+        assert!(encrypted.message().contains("MTF_ENCRYPTION"), "{encrypted}");
+
+        let mut bytes = container(&[7; 1536], ContainerOptions::default());
+        let data = block(&bytes, b"MSDA") + 60;
+        assert_eq!(&bytes[data..data + 4], b"MQDA");
+        patch(&mut bytes, data, 10, data + 4, &(1u16 << 3).to_le_bytes());
+        let sparse = error(bytes);
+        assert_eq!(sparse.kind(), ErrorKind::Unsupported);
+        assert!(sparse.message().contains("sparse stream MQDA"), "{sparse}");
+    }
+
+    #[test]
+    fn reads_the_time_zone_in_its_range() {
+        for (zone, quarters) in [
+            (-4i8, Some(-4)),
+            (-48, Some(-48)),
+            (48, Some(48)),
+            (49, None),
+            (127, None),
+        ] {
+            let mut bytes = container(&[7; 1536], ContainerOptions::default());
+            let sset = block(&bytes, b"SSET");
+            bytes[sset + 95] = zone as u8;
+            assert_eq!(parse(bytes).unwrap().info.time_zone_quarters, quarters, "{zone}");
+        }
+    }
+
+    #[test]
+    fn a_file_cut_before_its_end_of_set_is_truncated() {
+        let mut bytes = container(&[7; 1536], ContainerOptions::default());
+        bytes.truncate(block(&bytes, b"ESET"));
+        let error = error(bytes);
+        assert!(error.message().contains("no end-of-set (ESET) block"), "{error}");
+    }
+}

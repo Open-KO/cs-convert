@@ -385,7 +385,7 @@ fn replace_fortune_light(node: &mut LayoutNode, asset: &str) {
 /// the behaviour that owns one shows it. The HP bar's mail icons; the chat window's filter base, second entry frame
 /// (never drawn, KOP-086, Q-1396) and knights button (KOP-082); the minimap's war map groups and button (WKC-021);
 /// the target bar's trailing health bars; the seal window's answer-field name pieces and placeholder text, which the
-/// stock client never shows (51m §7.5, Q-2021).
+/// stock client never shows (51m §7.5, Q-2021); the older login's portal marks and premium line (MAP-198B, Q-2258).
 const START_HIDDEN: &[(&str, &[&str])] = &[
     ("co_hpbar_us.uif", &["img_mail_normal", "img_mail_on"]),
     (
@@ -407,6 +407,7 @@ const START_HIDDEN: &[(&str, &[&str])] = &[
         &["Progress_HP_slow", "Progress_HP_drop", "Progress_HP_lasting"],
     ),
     ("co_item_seal_us.uif", &["img_name0", "img_name1", "str_finname"]),
+    ("co_login_us.uif", &["Img_Daum", "Img_MGame", "premium"]),
 ];
 
 fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: &mut LayoutNode) {
@@ -1058,7 +1059,7 @@ pub(crate) mod tests {
                 "{file}"
             );
         }
-        assert_eq!(total, 16);
+        assert_eq!(total, 19);
     }
 
     /// A converted inventory layout whose `area_samma` holds the destroy panel: `img_Destroy`, the texts `texts` (an
@@ -1150,6 +1151,43 @@ pub(crate) mod tests {
             let before = ids(&root);
             assert!(name_unnamed_texts(file, version, &mut root).is_empty());
             assert_eq!(ids(&root), before);
+        }
+    }
+
+    /// GST-059 (Q-2263): the 1.298 world list's row arrows are written hidden in both nations' login layouts; a 1534
+    /// client's layout of the same name hides nothing.
+    #[test]
+    fn gst_059_the_1298_world_list_row_arrows_are_hidden_q_2263() {
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 1024, 768]\n",
+        );
+        for (index, id) in ["img_arrow1", "img_arrow20", "List_Server"]
+            .into_iter()
+            .enumerate()
+        {
+            let top = 20 * index as i32;
+            source.push_str(&format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, {top}, 100, {}]\n\
+                 font = {{ role = \"ui\", size = 10.0 }}\n",
+                top + 10
+            ));
+        }
+        let hidden = |file: &str, version| {
+            let mut root = layout::read(source.as_bytes()).unwrap().root;
+            hide_never_drawn(file, version, &mut root);
+            root.children
+                .iter()
+                .filter(|node| node.hidden)
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>()
+        };
+        for file in ["ui_us/ka_login_intro_us.uif", "ui_us/el_login_intro_us.uif"] {
+            assert_eq!(
+                hidden(file, ClientVersion::Ko1298),
+                ["img_arrow1", "img_arrow20"],
+                "{file}"
+            );
+            assert!(hidden(file, ClientVersion::Ko1534).is_empty(), "{file}");
         }
     }
 
