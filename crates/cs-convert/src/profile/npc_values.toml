@@ -169,6 +169,9 @@ btn_tab_options = "btn_option"
 img_portrait = { 1 = "img_seed", 2 = "img_misel" }
 edit_find = "edit_findtext"
 tree_help = "group_help_sub_menu/tree_help_menu"
+# MAP-542 (Q-2271): paths, since `group_help_menu` has a pair of the same names that a search by name would find.
+btn_up = "group_questguide/btn_up"
+btn_down = "group_questguide/btn_down"
 [nqp.windows.reset_bill.ids]
 string_info = "String_info"
 [nqp.windows.warp_list.ids]

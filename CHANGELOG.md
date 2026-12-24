@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The helper's guide page arrows turn its pages** (MAP-542, Q-2271): `nqp.windows.helper.ids` names `btn_up` and
+  `btn_down` as `group_questguide/btn_up` and `group_questguide/btn_down`. By name the help menu's pair of the same
+  names was found, so the guide's own arrows did nothing.
+
 ## 0.1.17
 
 - **Engine 0.1.17.** `cs-convert` is built against the Crescent Siege engine 0.1.17; pack and serve its packages with

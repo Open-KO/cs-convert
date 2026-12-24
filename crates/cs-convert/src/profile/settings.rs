@@ -735,6 +735,52 @@ mod tests {
         toml::to_string(&doc).unwrap().into_bytes()
     }
 
+    /// MAP-542 (Q-2271): the helper's `btn_up` and `btn_down` are the guide's pair, named by path. In a layout with
+    /// both pairs, as the stock one has, `group_help_menu`'s comes after the guide's, so a search by name finds the
+    /// help menu's; the paths name the guide's, and no helper id names the help menu's, which keep their own scroll.
+    #[test]
+    fn map_542_q_2271_the_guide_arrows_are_named_by_path() {
+        let values = crate::profile::npc::values(true).unwrap();
+        let ids = values["nqp"]["windows"]["helper"]["ids"].as_table().unwrap();
+        assert_eq!(ids["btn_up"].as_str(), Some("group_questguide/btn_up"));
+        assert_eq!(ids["btn_down"].as_str(), Some("group_questguide/btn_down"));
+        assert!(!ids.values().any(|path| {
+            path.as_str()
+                .is_some_and(|path| path.starts_with("group_help_menu/"))
+        }));
+
+        let pair = |up: [i32; 4], down: [i32; 4]| {
+            vec![
+                node("push", "btn_up", up, Vec::new()),
+                node("push", "btn_down", down, Vec::new()),
+            ]
+        };
+        let root = vec![
+            node(
+                "window",
+                "group_questguide",
+                [10, 40, 390, 480],
+                pair([369, 163, 385, 179], [369, 186, 385, 202]),
+            ),
+            node(
+                "window",
+                "group_help_menu",
+                [10, 40, 110, 400],
+                pair([90, 40, 106, 56], [90, 380, 106, 396]),
+            ),
+        ];
+        let layout = layout::read(&layout_bytes(node("window", "helper", [0, 0, 400, 500], root))).unwrap();
+        for (role, rect) in [
+            ("btn_up", [369, 163, 385, 179]),
+            ("btn_down", [369, 186, 385, 202]),
+        ] {
+            let path = ids[role].as_str().unwrap();
+            let found = layout.root.find_path(path.split('/')).unwrap();
+            assert_eq!(found.id, role);
+            assert_eq!(found.rect, rect, "{role} names the guide's");
+        }
+    }
+
     /// A synthetic helper layout with the groups and controls 51l §4 and 51t §1 name, as the layout converter
     /// writes them; the sound page also has the `btn_state_talk` that MAP-463 says is absent.
     /// CONV-062 (Q-2155): an older client's options layout that lacks controls turns off the page, control and
