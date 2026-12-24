@@ -267,11 +267,14 @@ pub(super) fn write(
     // (GST-080). Its scene cameras and lights stay unread.
     let has_row = |zone_id| zones.row.iter().any(|row| row.id == zone_id);
     let older = !NATIONS.iter().any(|&(zone_id, _)| has_row(zone_id)) && super::older_scene::shipped(index);
+    let mut older_written = false;
     let scenes = if NATIONS.iter().any(|&(zone_id, _)| has_row(zone_id)) {
         &NATIONS[..]
     } else if older && super::older_scene::supported()? {
-        // MAP-191A (Q-2260): the chair shapes' scenes. Their select rigs are MAP-194A's.
+        // MAP-191A (Q-2260): the chair shapes' scenes, and MAP-194A's rigs beside them.
         super::older_scene::write(index, package, report, assets)?;
+        super::older_scene::write_rigs(index, package, report, assets)?;
+        older_written = true;
         &[]
     } else if older {
         warn_absent(
@@ -299,8 +302,11 @@ pub(super) fn write(
         }
         &[]
     };
-    // Q-2113: nor its select rigs; their files stay unread, and no 1534 rig stands in.
-    let rigs = if scenes.is_empty() {
+    // Q-2113: nor its select rigs; their files stay unread, and no 1534 rig stands in. The older scenes' rigs are
+    // MAP-194A's, written with them.
+    let rigs = if older_written {
+        &[][..]
+    } else if scenes.is_empty() {
         warn_absent(
             report,
             "chrselect",

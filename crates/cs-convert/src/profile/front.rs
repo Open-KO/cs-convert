@@ -824,22 +824,45 @@ fn older_forms(
     Ok(forms)
 }
 
-/// MAP-198B: each form's front values the pinned schema declares, written into `values`; the others are listed as
-/// waiting profile keys (`Report::front_values_waiting`) until an engine release declares them.
+/// MAP-198B (Q-2265): whether the pinned engine declares the whole of `form`: every one of its values and of its roles
+/// `with_form`. Only then is the form written; otherwise all of it waits.
+pub(crate) fn form_complete(form: &crate::version::OlderForm) -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    if !form.values.iter().all(|(key, _)| schema.entry(key).is_some()) {
+        return Ok(false);
+    }
+    for &(role, path) in form.with_form {
+        if !screen_role_declared(form.window, role, path)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// MAP-198B: each whole form's front values, written into `values`; a form the pinned engine does not declare whole has
+/// all its values listed as waiting profile keys (`Report::front_values_waiting`), none written.
 fn older_form_values(
     values: &mut Table,
     forms: &[&crate::version::OlderForm],
     report: &mut Report,
 ) -> FormatResult<()> {
     for form in forms {
-        set_front_values(values, form.values, Some(&mut report.front_values_waiting))?;
+        if form_complete(form)? {
+            set_front_values(values, form.values, None)?;
+        } else {
+            report.front_values_waiting.extend(
+                form.values
+                    .iter()
+                    .map(|&(key, value)| (key.to_owned(), value.to_value())),
+            );
+        }
     }
     Ok(())
 }
 
 /// MAP-198B: each form's roles take their paths, listed in the report's `versions` section as CONV-062's mapped roles
-/// are; a role the pinned engine does not declare is not written, and is listed as waiting with its path, as is a role
-/// `with_values` whose form's values the pinned schema does not all declare (Q-2265).
+/// are. A role the pinned engine does not declare is not written, and is listed as waiting with its path; so are all of
+/// a form's roles `with_form` unless the form is whole ([`form_complete`]).
 fn older_form_roles(
     screens: &mut Table,
     forms: &[&crate::version::OlderForm],
@@ -849,11 +872,10 @@ fn older_form_roles(
         let Some(controls) = screens.get_mut(form.window).and_then(Value::as_table_mut) else {
             continue;
         };
-        let schema = cs_profile::engine::profile_schema()?;
-        let form_declared = form.values.iter().all(|(key, _)| schema.entry(key).is_some());
+        let complete = form_complete(form)?;
         let roles = form.roles.iter().map(|&role| (role, true));
-        let with_values = form.with_values.iter().map(|&role| (role, form_declared));
-        for ((role, path), writable) in roles.chain(with_values) {
+        let with_form = form.with_form.iter().map(|&role| (role, complete));
+        for ((role, path), writable) in roles.chain(with_form) {
             let declared = writable && screen_role_declared(form.window, role, path)?;
             if declared {
                 controls.insert(role.to_owned(), Value::from(path));
@@ -1886,10 +1908,48 @@ mod tests {
     /// each role the first candidate path the window has (a nested nation window here, as 1.264's); a role with no
     /// counterpart is turned off and reported; an older select window without `start` is the error MAP-198A names.
     /// A window whose layout is not an older one (`co_nation_select`, 1534's) keeps its roles.
+    /// MAP-198B (Q-2265): a form is written whole or not at all. One whose value the pinned engine declares but one of
+    /// whose form roles it does not gets nothing written: its value and both roles wait.
+    #[test]
+    fn map_198b_q_2265_a_form_the_engine_declares_only_in_part_waits_whole() {
+        use crate::version::{FrontValue, OlderForm};
+
+        static HALF: OlderForm = OlderForm {
+            window: "login",
+            controls: &[],
+            values: &[("front.login.centre_panels", FrontValue::Switch(true))],
+            roles: &[],
+            with_form: &[("panel", "Group_LogIn"), ("no_such_role", "Text_Rights")],
+        };
+        assert!(
+            cs_profile::engine::profile_schema()
+                .unwrap()
+                .entry("front.login.centre_panels")
+                .is_some()
+        );
+        assert!(screen_role_declared("login", "panel", "Group_LogIn").unwrap());
+        assert!(!form_complete(&HALF).unwrap());
+        let version = crate::version::ClientVersion::Ko1264;
+        let mut report = version_report(version);
+        let mut values = Table::new();
+        older_form_values(&mut values, &[&HALF], &mut report).unwrap();
+        assert!(values.is_empty());
+        assert_eq!(
+            report.front_values_waiting,
+            BTreeMap::from([("front.login.centre_panels".to_owned(), Value::Boolean(true))])
+        );
+        let source: Table = toml::from_str(include_str!("front/screens.toml")).unwrap();
+        let mut screens = Table::from_iter([("login".to_owned(), source["login"].clone())]);
+        older_form_roles(&mut screens, &[&HALF], &mut report).unwrap();
+        assert_eq!(screens["login"], source["login"]);
+        let waiting = &report.versions.as_ref().unwrap().screen_roles_waiting["login"];
+        assert_eq!(waiting["panel"], "Group_LogIn");
+        assert_eq!(waiting["no_such_role"], "Text_Rights");
+    }
+
     #[test]
     fn map_198b_q_2258_older_windows_with_the_named_controls_take_the_stock_1264_forms() {
         use crate::asset::Asset;
-        use crate::version::FrontValue;
 
         let node = |kind: &str, id: &str, children: &str| {
             format!("{{ kind = \"{kind}\", id = \"{id}\", rect = [0, 0, 10, 10], children = [{children}] }}")
@@ -1961,26 +2021,24 @@ mod tests {
             == "MAP-198B: the older character_select window has no text00; it keeps the default form"));
         assert!(create_screen(&package).unwrap());
 
-        // Each value is written where the pinned schema declares it, and waits otherwise.
+        // A whole form's values are written; any other form's all wait (Q-2265).
         let mut values = Table::new();
         older_form_values(&mut values, &forms, &mut report).unwrap();
-        let schema = cs_profile::engine::profile_schema().unwrap();
-        for (key, value) in [
-            ("front.login.form", FrontValue::Word("classic")),
-            ("front.nation.pages", FrontValue::Switch(true)),
-            ("front.create.form", FrontValue::Word("screen")),
-        ] {
-            let value = match value {
-                FrontValue::Switch(on) => Value::Boolean(on),
-                FrontValue::Word(word) => Value::String(word.to_owned()),
-            };
-            let (group, field) = key["front.".len()..].split_once('.').unwrap();
-            let written = values.get(group).and_then(|group| group.get(field));
-            if schema.entry(key).is_some() {
-                assert_eq!(written, Some(&value), "{key}");
-            } else {
-                assert_eq!(written, None, "{key}");
-                assert_eq!(report.front_values_waiting.get(key), Some(&value), "{key}");
+        for form in &forms {
+            let complete = form_complete(form).unwrap();
+            for &(key, value) in form.values {
+                let (group, field) = key["front.".len()..].split_once('.').unwrap();
+                let written = values.get(group).and_then(|group| group.get(field));
+                if complete {
+                    assert_eq!(written, Some(&value.to_value()), "{key}");
+                } else {
+                    assert_eq!(written, None, "{key}");
+                    assert_eq!(
+                        report.front_values_waiting.get(key),
+                        Some(&value.to_value()),
+                        "{key}"
+                    );
+                }
             }
         }
         // The select window kept its form, so none of its values is written or waiting.
@@ -2000,10 +2058,10 @@ mod tests {
         older_form_roles(&mut screens, &forms, &mut report).unwrap();
         let versions = report.versions.as_ref().unwrap();
         for form in &forms {
-            let form_declared = form.values.iter().all(|(key, _)| schema.entry(key).is_some());
+            let complete = form_complete(form).unwrap();
             let roles = form.roles.iter().map(|&role| (role, true));
-            let with_values = form.with_values.iter().map(|&role| (role, form_declared));
-            for ((role, path), writable) in roles.chain(with_values) {
+            let with_form = form.with_form.iter().map(|&role| (role, complete));
+            for ((role, path), writable) in roles.chain(with_form) {
                 let declared = writable && screen_role_declared(form.window, role, path).unwrap();
                 let written = screens[form.window].get(role).and_then(Value::as_str);
                 let listed = if declared {
@@ -2024,7 +2082,8 @@ mod tests {
         assert_eq!(screens["character_select"], source["character_select"]);
         // Q-2265: the notice patterns take the classic login's paths only with its form.
         let pattern = "notice_title.{k}.{n}";
-        if schema.entry("front.login.form").is_none() {
+        let login = forms.iter().find(|form| form.window == "login").unwrap();
+        if !form_complete(login).unwrap() {
             assert_eq!(screens["login"].get(pattern), source["login"].get(pattern));
             assert_eq!(
                 versions.screen_roles_waiting["login"][pattern],

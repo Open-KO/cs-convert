@@ -8,9 +8,10 @@ use cs_profile::engine::front::SCENES_PREFIX;
 use ko_formats::light::Light;
 use toml::{Table, Value};
 
-use super::scene::{Path, SceneLight, mirror, path_id, record_source};
+use super::scene::{Path, SceneLight, mirror, path_id, record_source, warn_absent};
 use crate::{
     asset::{Target, ValidatedAsset},
+    character::descriptor_asset,
     index::ClientIndex,
     plugin::FormatResult,
     report::Report,
@@ -59,6 +60,9 @@ const NATIONS: [Nation; 2] = [
     },
 ];
 
+/// GST-080A (Q-2267): the sound row a turn plays as it starts.
+const MOVE_SOUND: i64 = 2501;
+
 /// The turns' camera paths: 60 keys a second, 0.02 rad a key (1.2 rad/s), the first key at the starting pose.
 const KEYS_PER_SECOND: f32 = 60.0;
 const STEP: f32 = 0.02;
@@ -83,7 +87,8 @@ pub(super) fn shipped(index: &ClientIndex) -> bool {
 }
 
 /// MAP-191A: the files the older scenes convert, when they are written: each chair shape and the meshes and textures
-/// it names, as the client indexes them. Empty for a client with the 1534 scenes' opening paths, without both shapes,
+/// it names, as the client indexes them, the turn sound's file (Q-2267), and MAP-194A's rig files once the engine
+/// declares their table. Empty for a client with the 1534 scenes' opening paths, without both shapes,
 /// or whose pinned loader would refuse the scenes ([`supported`]).
 pub(super) fn inputs(index: &ClientIndex) -> Vec<String> {
     use crate::plugin::Format;
@@ -96,7 +101,20 @@ pub(super) fn inputs(index: &ClientIndex) -> Vec<String> {
     if opening || !shipped(index) || !supported().unwrap_or(false) {
         return Vec::new();
     }
-    let mut files = Vec::new();
+    let mut files = if rigs_declared().unwrap_or(false) {
+        rig_inputs(index)
+    } else {
+        Vec::new()
+    };
+    // Q-2267: the turn sound's file, named by its sound row.
+    if let Ok(table) = index
+        .open("data/sound.tbl")
+        .and_then(ko_formats::audio::SoundTable::read)
+        && let Some(row) = u32::try_from(MOVE_SOUND).ok().and_then(|id| table.rows.get(&id))
+        && let Some(file) = index.lookup(&row.path)
+    {
+        files.push(file.key().to_owned());
+    }
     for nation in &NATIONS {
         let source = shape_source(nation.name);
         let Some(file) = index.lookup(&source) else {
@@ -169,7 +187,7 @@ fn less([x, y, z]: [f32; 3], [a, b, c]: [f32; 3]) -> [f32; 3] {
 }
 
 /// The scene document of `nation` with the lights `lights`, its model the converted chair shape.
-fn document(nation: &Nation, lights: Vec<Value>) -> FormatResult<Table> {
+fn document(nation: &Nation, lights: Vec<Value>, move_sound: Option<i64>) -> FormatResult<Table> {
     let model = Target::Shape.asset_id(&shape_source(nation.name))?;
     let [outer, inner_max, open_rate] = nation.spot;
     let slots = nation
@@ -229,18 +247,25 @@ fn document(nation: &Nation, lights: Vec<Value>) -> FormatResult<Table> {
         ])),
     );
     scene.insert("lights".into(), Value::Array(lights));
+    // Q-2267: the turn sound, played as each move starts.
+    if let Some(sound) = move_sound {
+        scene.insert("move_sound".into(), Value::Integer(sound));
+    }
     scene.insert("slots".into(), Value::Array(slots));
     scene.insert("moves".into(), Value::Array(moves));
     Ok(scene)
 }
 
 /// Each nation's scene (with `lights`) and its move paths, as profile files (id, document).
-fn files(mut lights: impl FnMut(&Nation) -> FormatResult<Vec<Value>>) -> FormatResult<Vec<(String, Table)>> {
+fn files(
+    mut lights: impl FnMut(&Nation) -> FormatResult<Vec<Value>>,
+    move_sound: Option<i64>,
+) -> FormatResult<Vec<(String, Table)>> {
     let mut files = Vec::new();
     for nation in &NATIONS {
         files.push((
             format!("{SCENES_PREFIX}{}.toml", nation.name),
-            document(nation, lights(nation)?)?,
+            document(nation, lights(nation)?, move_sound)?,
         ));
         for &(from, to, name) in &MOVES {
             files.push((
@@ -263,7 +288,8 @@ pub(super) fn supported() -> FormatResult<bool> {
         cs_profile::PROFILE_API
     );
     let mut source = cs_profile::MemorySource::new().with(cs_profile::MANIFEST_ID, manifest.into_bytes());
-    for (id, doc) in files(|_| Ok(Vec::new()))? {
+    // The scenes wait for every key they may carry, the turn sound's included.
+    for (id, doc) in files(|_| Ok(Vec::new()), Some(MOVE_SOUND))? {
         source = source.with(&id, toml::to_string(&doc)?.into_bytes());
     }
     Ok(cs_profile::Profile::load(
@@ -288,22 +314,256 @@ pub(super) fn write(
             return Err(format!("MAP-191A: missing {model}").into());
         }
     }
-    let files = files(|nation| {
-        let mut lights = Vec::new();
-        for slot in 0..2 {
-            let file = format!("chrselect/{}_light_{slot}.n3light", nation.name);
-            let light = super::read_source(index, &file, Light::read)?;
-            let enabled = light.enabled != 0;
-            if enabled {
-                lights.push(Value::try_from(SceneLight::from(light))?);
+    // Q-2267: the turn sound, when the sound table has its row and the row its file (the table names a row's asset
+    // only when the package holds the file); else the key is left out.
+    let rows = crate::profile::skill_tables::package_rows(package, "sound")?;
+    let move_sound = rows
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_integer) == Some(MOVE_SOUND))
+        .filter(|row| row.contains_key("asset"))
+        .map(|_| MOVE_SOUND);
+    if move_sound.is_none() {
+        warn_absent(
+            report,
+            "data/sound.tbl",
+            &format!(
+                "MAP-191A (Q-2267): the turn sound (sound row {MOVE_SOUND}) or its file is absent; it is left out"
+            ),
+        );
+    }
+    let files = files(
+        |nation| {
+            let mut lights = Vec::new();
+            for slot in 0..2 {
+                let file = format!("chrselect/{}_light_{slot}.n3light", nation.name);
+                let light = super::read_source(index, &file, Light::read)?;
+                let enabled = light.enabled != 0;
+                if enabled {
+                    lights.push(Value::try_from(SceneLight::from(light))?);
+                }
+                record_source(report, &file, "n3light", enabled);
             }
-            record_source(report, &file, "n3light", enabled);
-        }
-        Ok(lights)
-    })?;
+            Ok(lights)
+        },
+        move_sound,
+    )?;
     for (id, doc) in files {
         assets.push(ValidatedAsset::toml(&id, AssetKind::Profile, Role::Client, &doc)?);
     }
+    Ok(())
+}
+
+/// MAP-194A (Q-2261): the older select rigs, one line per row of the table: race, class slot (1 warrior, 2 rogue,
+/// 3 mage, 4 priest; `None` for every line of the race's nation), joints, animation and plugs, all under `ChrSelect\`.
+type RigLine = (
+    u32,
+    Option<u32>,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+const RIGS: [RigLine; 14] = [
+    (1, None, "upc_ka_at_wa", "upc_ka_at_wa", &["wea_ka_great_axe"]),
+    (
+        2,
+        Some(2),
+        "upc_ka_tu_rog",
+        "upc_ka_at_wa",
+        &["wea_ka_bow", "wea_ka_quiver"],
+    ),
+    (2, Some(4), "upc_ka_tu_pri", "upc_ka_at_wa", &["wea_ka_mace"]),
+    (3, None, "upc_ka_wt_ma", "upc_ka_at_wa", &["wea_ka_staff"]),
+    (4, None, "upc_el_rf_pri", "upc_el_rf_wa", &["wea_ka_mace"]),
+    (11, None, "upc_el_ba_wa", "upc_el_ba_wa", &["wea_el_great_sword"]),
+    (
+        12,
+        Some(1),
+        "upc_el_rm_wa",
+        "upc_el_rm_wa",
+        &["wea_el_long_sword"],
+    ),
+    (
+        12,
+        Some(2),
+        "upc_el_rm_rog",
+        "upc_el_rm_rog",
+        &["upc_el_rm_rog_bow", "wea_el_quiver"],
+    ),
+    (12, Some(3), "upc_el_rm_ma", "upc_el_rm_rog", &["upc_el_rm_wiz"]),
+    (12, Some(4), "upc_el_rm_pri", "upc_el_rm_rog", &["wea_el_wand"]),
+    (
+        13,
+        Some(1),
+        "upc_el_rf_wa",
+        "upc_el_rf_wa",
+        &["wea_el_long_sword_left"],
+    ),
+    (
+        13,
+        Some(2),
+        "upc_el_rf_rog",
+        "upc_el_rf_wa",
+        &["wea_el_rf_rog_bow", "wea_el_quiver"],
+    ),
+    (13, Some(3), "upc_el_rf_wiz", "upc_el_rf_wa", &["upc_el_rf_wiz"]),
+    (13, Some(4), "upc_el_rf_pri", "upc_el_rf_wa", &["wea_el_wand"]),
+];
+
+/// A pair of joints and animation (source names), one character descriptor.
+type RigPair = (&'static str, &'static str);
+
+/// The table the older rigs are written to (GST-091A).
+const RIGS_TABLE: &str = "select_rigs";
+
+fn rig_file(name: &str, extension: &str) -> String {
+    format!("chrselect/{name}.{extension}")
+}
+
+/// The source files of a rig line: its joints, its animation and its plugs.
+fn line_files(&(_, _, joints, animation, plugs): &RigLine) -> Vec<String> {
+    [rig_file(joints, "n3joint"), rig_file(animation, "n3anim")]
+        .into_iter()
+        .chain(plugs.iter().map(|plug| rig_file(plug, "n3cplug")))
+        .collect()
+}
+
+/// Whether the pinned engine declares GST-091A's `select_rigs` table.
+pub(super) fn rigs_declared() -> FormatResult<bool> {
+    Ok(cs_profile::engine::engine_tables()?.get(RIGS_TABLE).is_some())
+}
+
+/// One `select_rigs` row.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct RigRow {
+    id: u32,
+    race: u32,
+    line: u32,
+    character: String,
+    plugs: Vec<String>,
+}
+
+/// The rows the lines give, and each (joints, animation) pair a row uses. "Every" writes a row for each base class
+/// line of the race's nation (classes 101 to 104, or 201 to 204). A line one of whose files `has` lacks is reported
+/// once in `missing` and left out.
+fn rig_rows(
+    has: impl Fn(&str) -> bool,
+    missing: &mut Vec<String>,
+) -> FormatResult<(Vec<RigRow>, Vec<RigPair>)> {
+    let mut rows = Vec::new();
+    let mut pairs = Vec::new();
+    for line in &RIGS {
+        let &(race, slot, joints, animation, plugs) = line;
+        let absent: Vec<_> = line_files(line).into_iter().filter(|file| !has(file)).collect();
+        if !absent.is_empty() {
+            missing.extend(absent);
+            continue;
+        }
+        if !pairs.contains(&(joints, animation)) {
+            pairs.push((joints, animation));
+        }
+        let nation = if race < 10 { 100 } else { 200 };
+        let character = Target::Character
+            .asset_id(&rig_file(joints, "n3joint"))?
+            .to_string();
+        let plugs = plugs
+            .iter()
+            .map(|plug| Ok(Target::Plug.asset_id(&rig_file(plug, "n3cplug"))?.to_string()))
+            .collect::<FormatResult<Vec<_>>>()?;
+        for slot in slot.map_or(1..=4, |slot| slot..=slot) {
+            rows.push(RigRow {
+                id: rows.len() as u32 + 1,
+                race,
+                line: nation + slot,
+                character: character.clone(),
+                plugs: plugs.clone(),
+            });
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    Ok((rows, pairs))
+}
+
+/// MAP-194A: the older rigs' files, when they are written: those the client has of every line.
+fn rig_inputs(index: &ClientIndex) -> Vec<String> {
+    RIGS.iter()
+        .flat_map(line_files)
+        .filter_map(|file| index.lookup(&file).map(|file| file.key().to_owned()))
+        .collect()
+}
+
+/// MAP-194A (Q-2261): beside the older scenes, `select_rigs` and a character descriptor for each pair of joints and
+/// animation (each file holds exactly three clips, named by index, MAP-194). A listed file the client lacks is
+/// reported once and its line left out. Until the pinned engine declares the table, the rigs wait and are not written.
+pub(super) fn write_rigs(
+    index: &ClientIndex,
+    package: &Package,
+    report: &mut Report,
+    assets: &mut Vec<ValidatedAsset>,
+) -> FormatResult<()> {
+    if !rigs_declared()? {
+        warn_absent(
+            report,
+            "chrselect",
+            "MAP-194A (Q-2261): no select rigs: the older rigs wait for an engine that declares `select_rigs`",
+        );
+        if let Some(versions) = report.versions.as_mut() {
+            versions
+                .select_rigs_absent
+                .extend(RIGS.iter().map(|&(_, _, joints, _, _)| joints.to_owned()));
+        }
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    let (rows, pairs) = rig_rows(|file| index.lookup(file).is_some(), &mut missing)?;
+    for file in &missing {
+        warn_absent(
+            report,
+            file,
+            "MAP-194A (Q-2261): a select rig file is missing; its line is left out",
+        );
+    }
+    for (joints, animation) in pairs {
+        let joint = rig_file(joints, "n3joint");
+        let skeleton = Target::Skeleton.asset_id(&joint)?;
+        let timeline = Target::Timeline.asset_id(&joint)?;
+        let clip_id = Target::Clips.asset_id(&rig_file(animation, "n3anim"))?;
+        let clip_asset = package
+            .asset(&clip_id)
+            .ok_or_else(|| format!("MAP-194A: missing {clip_id}"))?;
+        if cs_formats::character::clips::parse(&clip_asset.bytes)?
+            .clips()
+            .len()
+            != 3
+        {
+            return Err(format!("MAP-194A: {clip_id} must hold exactly three clips").into());
+        }
+        for id in [&skeleton, &timeline] {
+            if package.asset(id).is_none() {
+                return Err(format!("MAP-194A: missing {id}").into());
+            }
+        }
+        let character = cs_formats::character::descriptor::Character::new(
+            skeleton.to_string(),
+            timeline.to_string(),
+            clip_id.to_string(),
+        );
+        assets.push(ValidatedAsset::new(descriptor_asset(
+            Target::Character.asset_id(&joint)?,
+            &character,
+        ))?);
+    }
+    #[derive(serde::Serialize)]
+    struct Rows {
+        row: Vec<RigRow>,
+    }
+    assets.push(ValidatedAsset::toml(
+        &format!("tables/{RIGS_TABLE}.toml"),
+        AssetKind::Table,
+        Role::Client,
+        &Rows { row: rows },
+    )?);
     Ok(())
 }
 
@@ -345,7 +605,9 @@ mod tests {
     #[test]
     fn map_191a_q_2260_the_scene_document() {
         let el = &NATIONS[1];
-        let scene = document(el, Vec::new()).unwrap();
+        let scene = document(el, Vec::new(), Some(MOVE_SOUND)).unwrap();
+        assert_eq!(scene["move_sound"].as_integer(), Some(2501));
+        assert!(!document(el, Vec::new(), None).unwrap().contains_key("move_sound"));
         for key in ["zone", "fog", "shadow", "opening"] {
             assert!(!scene.contains_key(key), "{key}");
         }
@@ -399,13 +661,14 @@ mod tests {
     /// `supported` says so.
     #[test]
     fn map_191a_q_2260_the_scenes_wait_only_for_the_new_keys() {
-        let files = files(|_| Ok(Vec::new())).unwrap();
+        let files = files(|_| Ok(Vec::new()), Some(MOVE_SOUND)).unwrap();
         let written: Vec<_> = files
             .iter()
             .map(|(id, doc)| {
                 let mut doc = doc.clone();
                 doc.remove("objects");
                 doc.remove("light_on");
+                doc.remove("move_sound");
                 if let Some(Value::Array(slots)) = doc.get_mut("slots") {
                     for slot in slots.iter_mut().filter_map(Value::as_table_mut) {
                         slot.remove("spot_at");
@@ -420,8 +683,66 @@ mod tests {
                 .structured_file(&format!("{SCENES_PREFIX}ka.toml"))
                 .is_some()
         );
-        // The pinned engine (c06e24c3) has none of the three keys; an engine that has them takes the scenes, and this
+        // The pinned engine (e9759769) has none of the three keys; an engine that has them takes the scenes, and this
         // check then moves with the pin.
         assert!(!supported().unwrap());
+    }
+
+    /// MAP-194A (Q-2261): the 14 lines give 26 rows: an "every" line one row per base class line of the race's nation,
+    /// the others their own line; each row names its joints' descriptor and its plugs, and a shared pair of joints and
+    /// animation (race 4's and race 13's priest) is one descriptor. A line with a missing file is reported and left out.
+    #[test]
+    fn map_194a_q_2261_select_rig_rows() {
+        let mut missing = Vec::new();
+        let (rows, pairs) = rig_rows(|_| true, &mut missing).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(rows.len(), 26);
+        assert_eq!(pairs.len(), 13);
+        let lines = |race| {
+            rows.iter()
+                .filter(|row| row.race == race)
+                .map(|row| row.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(1), [101, 102, 103, 104]);
+        assert_eq!(lines(2), [102, 104]);
+        assert_eq!(lines(4), [101, 102, 103, 104]);
+        assert_eq!(lines(13), [201, 202, 203, 204]);
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            (1..=26).collect::<Vec<_>>()
+        );
+        let rogue = rows.iter().find(|row| row.race == 12 && row.line == 202).unwrap();
+        assert_eq!(
+            rogue.character,
+            Target::Character
+                .asset_id("chrselect/upc_el_rm_rog.n3joint")
+                .unwrap()
+                .to_string()
+        );
+        assert_eq!(
+            rogue.plugs,
+            ["upc_el_rm_rog_bow", "wea_el_quiver"].map(|plug| Target::Plug
+                .asset_id(&rig_file(plug, "n3cplug"))
+                .unwrap()
+                .to_string())
+        );
+        let priest = |race| {
+            rows.iter()
+                .find(|row| row.race == race && row.line % 100 == 4)
+                .unwrap()
+        };
+        assert_eq!(priest(4).character, priest(13).character);
+
+        let (rows, _) = rig_rows(|file| file != "chrselect/wea_el_quiver.n3cplug", &mut missing).unwrap();
+        assert_eq!(missing, ["chrselect/wea_el_quiver.n3cplug"]);
+        assert_eq!(rows.len(), 24);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!((row.race, row.line), (12 | 13, 202)))
+        );
+        // The pinned engine (e9759769) has no `select_rigs`; the check moves with the pin.
+        assert!(!rigs_declared().unwrap());
     }
 }

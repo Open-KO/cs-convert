@@ -1125,7 +1125,8 @@ pub(super) fn quest_portrait_declared(engine: &cs_profile::EngineTables) -> bool
 /// Binds the NPC templates' talk (MAP-551): `talk`, `talk_arg`, `quest_text`, `dialogue_title`, and, when
 /// `portrait_declared`, the five quest-list templates' `quest_portrait` (Q-1938), column 3 of their talk row as
 /// MAP-544 reads it (absent or 0: none, the column's default). When not declared, the column is reported as
-/// waiting in place of any portrait it would hold.
+/// waiting in place of any portrait it would hold. Returns the events that open a giver's own talk after its quest
+/// list (Q-2268), for the global event set.
 #[allow(clippy::too_many_arguments)] // The talk sources, the portrait gate and the outputs.
 pub(super) fn bind_npcs(
     data: &super::ServerData,
@@ -1136,7 +1137,7 @@ pub(super) fn bind_npcs(
     strings: &mut BTreeMap<String, String>,
     report: &mut ServerReport,
     package: &mut Package,
-) -> FormatResult<()> {
+) -> FormatResult<Vec<cs_formats::events::Event>> {
     use crate::asset::ValidatedAsset;
     use cs_pack_core::AssetKind;
 
@@ -1200,6 +1201,7 @@ pub(super) fn bind_npcs(
         })
         .collect();
     let mut rows = load("npc_combat")?;
+    let mut talk_events = BTreeMap::new();
     for row in &mut rows {
         let Some(id) = row.get("id").and_then(Value::as_integer) else {
             continue;
@@ -1226,6 +1228,26 @@ pub(super) fn bind_npcs(
             && let Some(event) = entry
         {
             row.insert("talk_arg".into(), event.into());
+        }
+        if let Some((talk_arg, events)) = own_talk(id, kind, mode, row) {
+            row.insert("talk_arg".into(), talk_arg.into());
+            for event in events {
+                talk_events.entry(event.id).or_insert(event);
+            }
+        }
+        // Q-2268: any other giver whose talk opens a menu, shop or service marks its unstarted quests and never
+        // offers them.
+        if hides_quests(mode, quest_npcs.contains(&id), row) {
+            report.find(
+                super::Severity::Warning,
+                std::path::Path::new("tables/npc_combat.toml"),
+                0,
+                None,
+                format!(
+                    "MAP-551 (Q-2268): quest giver {id} (type {kind}) talks `auto` with a menu, shop or service; its \
+                     unstarted quests are marked but not offered"
+                ),
+            );
         }
         row.insert("talk".into(), mode.into());
         if let Some(guide) = guide {
@@ -1259,21 +1281,105 @@ pub(super) fn bind_npcs(
             rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
         )]),
     )?)?;
-    Ok(())
+    Ok(talk_events.into_values().collect())
 }
 
-/// The NPC's talk mode (NQS-002). MAP-755: NPC 113016 opens its familiar service directly, so
-/// it talks `auto` whenever that service is converted (MAP-760), even though it also has quests.
+/// The NPC's talk mode (NQS-002). Q-2268: a quest giver whose own talk is a menu or service lists its quests
+/// first, with an event that opens that talk ([`own_talk`]): type 34 (the grand merchant, MAP-551) and NPC 113016
+/// while its familiar service is converted (MAP-755, MAP-760). Without a quest they keep opening it directly.
 fn talk_mode(id: i64, kind: i32, entry: Option<u32>, quest_talk: bool, familiars: bool) -> &'static str {
     match (kind, entry) {
         (_, Some(_)) => "event",
-        _ if id == 113_016 && familiars => "auto",
+        _ if id == 113_016 && familiars => {
+            if quest_talk {
+                "quests"
+            } else {
+                "auto"
+            }
+        }
+        (34, _) if quest_talk => "quests",
         // MAP-643 (Q-1030): a template given a feature and no menu opens it on talk.
         _ if super::templates::npc_feature(kind).is_some() => "auto",
         (21 | 22 | 24 | 31 | 34 | 53 | 162, _) => "auto",
         (15 | 36 | 41 | 78, _) => "none",
         _ if quest_talk => "quests",
         _ => "none",
+    }
+}
+
+/// Q-2268 and Q-2269: the authored events (MAP-840) of a quest giver's own talk after its quest list, the next ids
+/// after MAP-899's: the grand merchant's talk, its menu, and the Familiar Tamer's service.
+const CHANGE_TALK_EVENT: u32 = super::id_change::ELSE_EVENT + 1;
+const CHANGE_MENU_EVENT: u32 = CHANGE_TALK_EVENT + 1;
+const FAMILIAR_SERVICE_EVENT: u32 = CHANGE_MENU_EVENT + 1;
+/// The first job change's quest (51o §3.1).
+const FIRST_JOB_QUEST: u32 = 406;
+
+/// Q-2268: for a giver that talks `quests` in place of its own menu or service, its `talk_arg` and the events that
+/// open that talk, with the row's own `menu` or `service`; the column stays on the row. Q-2269: the grand merchant's
+/// talk first offers the class window again to a base class whose first job change is done (an NPC-less offer, at
+/// no cost), and otherwise opens his menu.
+fn own_talk(id: i64, kind: i32, mode: &str, row: &Fields) -> Option<(u32, Vec<cs_formats::events::Event>)> {
+    if mode != "quests" {
+        return None;
+    }
+    if id == 113_016 {
+        let service = row.get("service")?.as_integer()?;
+        return Some((
+            FAMILIAR_SERVICE_EVENT,
+            vec![open_talk_event(FAMILIAR_SERVICE_EVENT, "service", service)],
+        ));
+    }
+    if kind != 34 {
+        return None;
+    }
+    let menu = row.get("menu")?.as_integer()?;
+    let mut offer = open_talk_event(CHANGE_TALK_EVENT, "class_change", 0);
+    offer.conditions = vec![
+        fields([
+            ("op", "class".into()),
+            (
+                "in",
+                BASE_CLASSES
+                    .map(|class| Value::from(i64::from(class)))
+                    .to_vec()
+                    .into(),
+            ),
+        ]),
+        fields([
+            ("op", "quest".into()),
+            ("quest", FIRST_JOB_QUEST.into()),
+            ("status", vec![Value::from("done")].into()),
+        ]),
+    ];
+    offer.otherwise = Some(CHANGE_MENU_EVENT);
+    Some((
+        CHANGE_TALK_EVENT,
+        vec![offer, open_talk_event(CHANGE_MENU_EVENT, "menu", menu)],
+    ))
+}
+
+/// Q-2268: whether a quest giver's talk opens its menu, shop or service and so never offers its unstarted quests
+/// (`quests.npc_first` `pending` lists them first only when one is ready to hand in).
+fn hides_quests(mode: &str, giver: bool, row: &Fields) -> bool {
+    mode == "auto"
+        && giver
+        && ["menu", "shop", "service"]
+            .iter()
+            .any(|key| row.contains_key(*key))
+}
+
+/// An event whose one action opens `window` with `arg` at the talking NPC.
+fn open_talk_event(id: u32, window: &str, arg: i64) -> cs_formats::events::Event {
+    cs_formats::events::Event {
+        id,
+        conditions: vec![],
+        actions: vec![Fields::from_iter([
+            ("op".into(), "open".into()),
+            ("window".into(), window.into()),
+            ("arg".into(), arg.into()),
+        ])],
+        otherwise: None,
     }
 }
 
@@ -2287,8 +2393,10 @@ list = "hidden""#,
     }
 
     #[test]
-    fn map_755_familiar_tamer_talks_auto_while_its_service_is_converted() {
-        assert_eq!(talk_mode(113_016, 0, None, true, true), "auto");
+    fn map_755_familiar_tamer_lists_its_quest_before_its_service_q_2268() {
+        // Q-2268: with its quest it lists the quest, and its service follows.
+        assert_eq!(talk_mode(113_016, 0, None, true, true), "quests");
+        assert_eq!(talk_mode(113_016, 0, None, false, true), "auto");
         assert_eq!(talk_mode(113_016, 0, None, true, false), "quests");
         assert_eq!(talk_mode(113_016, 0, Some(7), true, true), "event");
         assert_eq!(talk_mode(113_017, 0, None, true, true), "quests");
@@ -2651,5 +2759,86 @@ list = "hidden""#,
         source.random_rewards = RandomRewards::None;
         source.exchanges.get_mut(&12).unwrap()[1] = Cell::I32(3);
         assert_eq!(source.not_convertible(&helper, &converted)[1].1, 1);
+    }
+
+    /// Q-2268 (MAP-551, MAP-755): the grand merchant (type 34) and the Familiar Tamer, as quest givers, list their
+    /// quests with `talk_arg` = the event that opens their own menu or service, the column kept; without a quest they
+    /// open it directly. Q-2269: the grand merchant's event offers the class window to a base class with quest 406
+    /// done, and otherwise opens the menu. Any other giver that talks `auto` with a menu, shop or service is reported.
+    #[test]
+    fn map_551_q_2268_givers_list_their_quests_before_their_own_talk() {
+        let menu = fields([("menu", 5.into())]);
+        let service = fields([("service", 5.into())]);
+        assert_eq!(talk_mode(118_004, 34, None, true, true), "quests");
+        assert_eq!(talk_mode(118_004, 34, None, false, true), "auto");
+        // A held entry event keeps its priority.
+        assert_eq!(talk_mode(118_004, 34, Some(21001), true, true), "event");
+        assert!(own_talk(118_004, 34, "auto", &menu).is_none());
+        // Without the column (familiars off), nothing to open.
+        assert!(own_talk(113_016, 0, "quests", &Fields::new()).is_none());
+        assert!(own_talk(113_017, 0, "quests", &menu).is_none());
+
+        // The ids follow MAP-899's and take none of the other authored events'.
+        let ids = [CHANGE_TALK_EVENT, CHANGE_MENU_EVENT, FAMILIAR_SERVICE_EVENT];
+        assert_eq!(ids, [4_000_000_022, 4_000_000_023, 4_000_000_024]);
+        let taken = [
+            INTRO_START_EVENT,
+            GRADUATION_EVENT,
+            BEGINNER_LOGIN_EVENT,
+            super::super::id_change::ELSE_EVENT,
+        ];
+        assert!(
+            ids.iter()
+                .all(|id| !taken.contains(id) && !(JOB_CHANGE_EVENT..GRADUATION_EVENT).contains(id))
+        );
+
+        // Through the event file format: the grand merchant's talk and menu, the Familiar Tamer's service.
+        let read = |events| {
+            let set = events::asset(cs_formats::events::GLOBAL_ID, events).unwrap();
+            cs_formats::events::EventSet::from_slice(&set.bytes)
+                .unwrap()
+                .events
+        };
+        let (talk_arg, change) = own_talk(118_004, 34, "quests", &menu).unwrap();
+        assert_eq!(talk_arg, CHANGE_TALK_EVENT);
+        let change = read(change);
+        let [offer, menu_event] = &change[..] else {
+            panic!("{change:?}")
+        };
+        assert_eq!(offer.id, CHANGE_TALK_EVENT);
+        assert_eq!(offer.otherwise, Some(CHANGE_MENU_EVENT));
+        assert_eq!(offer.conditions[0]["op"].as_str(), Some("class"));
+        assert_eq!(
+            offer.conditions[0]["in"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_integer)
+                .collect::<Vec<_>>(),
+            [101, 102, 103, 104, 201, 202, 203, 204]
+        );
+        assert_eq!(offer.conditions[1]["quest"].as_integer(), Some(406));
+        assert_eq!(
+            offer.conditions[1]["status"].as_array().unwrap(),
+            &[Value::from("done")]
+        );
+        assert_eq!(offer.actions[0]["window"].as_str(), Some("class_change"));
+        assert_eq!(offer.actions[0]["arg"].as_integer(), Some(0));
+        assert_eq!(menu_event.id, CHANGE_MENU_EVENT);
+        assert!(menu_event.conditions.is_empty());
+        assert_eq!(menu_event.actions[0]["window"].as_str(), Some("menu"));
+        assert_eq!(menu_event.actions[0]["arg"].as_integer(), Some(5));
+        let (talk_arg, familiar) = own_talk(113_016, 0, "quests", &service).unwrap();
+        assert_eq!(talk_arg, FAMILIAR_SERVICE_EVENT);
+        let familiar = read(familiar);
+        assert_eq!(familiar[0].actions[0]["window"].as_str(), Some("service"));
+        assert_eq!(familiar[0].actions[0]["arg"].as_integer(), Some(5));
+
+        let shop = fields([("shop", 1.into())]);
+        assert!(hides_quests("auto", true, &shop));
+        assert!(hides_quests("auto", true, &menu));
+        assert!(!hides_quests("auto", false, &shop));
+        assert!(!hides_quests("quests", true, &menu));
+        assert!(!hides_quests("auto", true, &Fields::new()));
     }
 }

@@ -1,7 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.1.17
 
+- **Engine 0.1.17.** `cs-convert` is built against the Crescent Siege engine 0.1.17; pack and serve its packages with
+  engine 0.1.17 or later. The package version is 0.1.17: pack it as `ko1534.base@0.1.17`. The engine shows a GM
+  command's answer in the chat window, every row of it, completes the first job change, and draws create as its own
+  screen.
+- **What a 1.264 package gets on this engine.** The create screen has its own layout (`front.create.form = "screen"`,
+  `preview_area`), with its favoured stat labels and the nations' create texts. Its preview shows no character yet. The other older forms (the classic login,
+  the nation pages, the select corners), the world list's and the notices' order, the chair scenes and their rigs
+  wait for an engine that declares them; the report lists them as waiting, and none of them is written in part.
+- **The GM answer colours** (`hud.chat.gm_reply_colour`, `hud.chat.gm_refused_colour`) are left at the engine's
+  defaults: no stock source sets them.
+- **The grand merchant and the Familiar Tamer offer their quests** (MAP-551, MAP-755, Q-2268): as quest givers they
+  now list an unstarted quest first, and "Next" opens the reset menu or the familiar service; with no quest listed
+  talking opens it at once, as before. Before, their quests were marked over their heads and never offered. A base
+  class whose first job change is done gets the class window again from the grand merchant, at no cost, in place of
+  the menu (Q-2269). Any other quest giver whose talk opens a menu, shop or service is reported.
+- **1.264's front-end forms are written whole or not at all** (Q-2265): a form's values, and the roles that serve
+  only that form, are written once the engine declares every one of them; otherwise all of them wait. The login
+  anchor follows the whole form too. Roles that hold whatever the form (the stat labels, the notice windows) are
+  written as before.
+- **The chair scenes' turn sound** (MAP-191A, Q-2267): `move_sound` = 2501 when the client's sound table has that
+  row and its file, else left out. It waits with the scenes' other new keys.
+- **1.264's select rigs beside its chair scenes** (MAP-194A, Q-2261): `select_rigs` takes one row per class line from
+  the stock table of joints, animation and fixed weapons (26 rows from 14 lines), with a character descriptor for each
+  pair of joints and animation. A line whose files the client lacks is reported and left out. The rows wait with the
+  scenes until the engine declares the table.
 - **The classic login's notice texts bind the existing patterns** (MAP-198B, Q-2265): `notice_title.{k}.{n}` and
   `notice_body.{k}.{n}` take each notice window's own title and body, and are written only with `front.login.form`. An
   engine without the classic form would put several notices into one text.
@@ -10,7 +35,7 @@
   order. The turns to and from the side seats are written as camera paths of 60 keys a second. The scenes use keys the
   pinned engine does not declare yet (`objects`, `light_on` and a seat's `spot_at`). Until an engine takes them they wait:
   they are not written, the report lists them, and the chair shapes are not converted.
-- **1.264's front-end screens take the forms the stock 1.264 client draws** (MAP-198B, Q-2258 to Q-2262): an older
+- **1.264's front-end screens get their older forms** (MAP-198B, Q-2258 to Q-2262): an older
   window whose layout has the named controls turns on the classic login, the nation pages, the select window's corners
   with one information text, and create as its own screen, with their roles. A layout without them keeps the default
   form, and is reported. Values and roles the pinned engine does not declare wait in the report until it does.

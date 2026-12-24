@@ -398,22 +398,19 @@ fn window_root_layout(
     Ok(Some(layout::read(&asset.bytes)?))
 }
 
-/// MAP-198B: whether an older login window is drawn in the classic form: the pinned schema declares the form and the
-/// window's layout has the world list and account groups (`version::OLDER_FORMS`).
+/// MAP-198B: whether an older login window is drawn in the classic form: the pinned engine declares the whole form
+/// (Q-2265) and the window's layout has the world list and account groups (`version::OLDER_FORMS`).
 fn classic_login(window: &Window, context: &ConversionContext<'_>) -> FormatResult<bool> {
-    if cs_profile::engine::profile_schema()?
-        .entry("front.login.form")
-        .is_none()
-    {
+    let form = crate::version::OLDER_FORMS
+        .iter()
+        .find(|form| form.window == "login")
+        .ok_or("MAP-198B: no login form")?;
+    if !crate::profile::front::form_complete(form)? {
         return Ok(false);
     }
     let Some(layout) = window_root_layout(window, context)? else {
         return Ok(false);
     };
-    let form = crate::version::OLDER_FORMS
-        .iter()
-        .find(|form| form.window == "login")
-        .ok_or("MAP-198B: no login form")?;
     Ok(form
         .controls
         .iter()

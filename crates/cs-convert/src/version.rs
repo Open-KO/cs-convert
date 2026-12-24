@@ -1289,32 +1289,30 @@ impl FrontValue {
 }
 
 /// MAP-198B (Q-2258 to Q-2262): the form an older front-end window (MAP-198A) is drawn in when its layouts have the
-/// named controls, as the stock 1.264 client draws it: the front values that turn the form on and the roles it binds
-/// (an empty path leaves a role unbound). The roles `with_values` are written only once the pinned schema declares all
-/// of the form's values, as an engine without the form reads them otherwise (Q-2265).
+/// named controls, as the stock 1.264 client draws it: the front values that turn the form on, the roles it binds
+/// whatever the form (an empty path leaves a role unbound), and the roles that serve the form alone. A form is written
+/// whole or not at all: its values and its roles `with_form` only once the pinned engine declares every one of them,
+/// so that no engine gets half a form (Q-2265).
 #[derive(Debug)]
 pub(crate) struct OlderForm {
     pub(crate) window: &'static str,
     pub(crate) controls: &'static [&'static str],
     pub(crate) values: &'static [(&'static str, FrontValue)],
     pub(crate) roles: &'static [(&'static str, &'static str)],
-    pub(crate) with_values: &'static [(&'static str, &'static str)],
+    pub(crate) with_form: &'static [(&'static str, &'static str)],
 }
 
 pub(crate) static OLDER_FORMS: [OlderForm; 4] = [
-    // GST-052B: the classic login.
+    // GST-052B: the classic login. Q-2265: each notice window holds one pair, read with n = 1; an engine without the
+    // classic form would put several notices into one text.
     OlderForm {
         window: "login",
         controls: &["Group_ServerList", "Group_LogIn"],
         values: &[("front.login.form", FrontValue::Word("classic"))],
-        roles: &[
+        roles: &[("notice.{k}", "Group_Notice_{k}")],
+        with_form: &[
             ("world_panel", "Group_ServerList"),
             ("rights", "Text_Rights"),
-            ("notice.{k}", "Group_Notice_{k}"),
-        ],
-        // Q-2265: each notice window holds one pair, read with n = 1; an engine without the classic form would put
-        // several notices into one text.
-        with_values: &[
             ("notice_title.{k}.{n}", "Group_Notice_{k}/text_notice_name"),
             ("notice_body.{k}.{n}", "Group_Notice_{k}/text_notice"),
         ],
@@ -1324,7 +1322,8 @@ pub(crate) static OLDER_FORMS: [OlderForm; 4] = [
         window: "nation_select",
         controls: &["nation_karus", "nation_elmo"],
         values: &[("front.nation.pages", FrontValue::Switch(true))],
-        roles: &[
+        roles: &[],
+        with_form: &[
             ("page.1", "nation_karus"),
             ("page.2", "nation_elmo"),
             ("next.1", "nation_karus/btn_karus_next"),
@@ -1332,7 +1331,6 @@ pub(crate) static OLDER_FORMS: [OlderForm; 4] = [
             ("back.1", "nation_karus/btn_karus_close"),
             ("back.2", "nation_elmo/btn_elmo_close"),
         ],
-        with_values: &[],
     },
     // GST-100A and GST-092A: the select window's corners and one information text.
     OlderForm {
@@ -1343,20 +1341,17 @@ pub(crate) static OLDER_FORMS: [OlderForm; 4] = [
             ("front.select.info", FrontValue::Word("ko.text.1201")),
             ("front.select.empty_hint", FrontValue::Word("ko.text.1202")),
         ],
-        roles: &[("info", "text00")],
-        with_values: &[],
+        roles: &[],
+        with_form: &[("info", "text00")],
     },
-    // GST-114A: create as its own screen. The plain stat label is drawn beneath the favoured one and always shows.
+    // GST-114A: create as its own screen. The favoured stat labels are the layout's own whatever the form; the plain
+    // label is drawn beneath and always shows.
     OlderForm {
         window: "character_create",
         controls: &["area_character"],
         values: &[("front.create.form", FrontValue::Word("screen"))],
-        roles: &[
-            ("preview_area", "area_character"),
-            ("stat_favoured.{key}", "img_{key}"),
-            ("stat_plain.{key}", ""),
-        ],
-        with_values: &[],
+        roles: &[("stat_favoured.{key}", "img_{key}"), ("stat_plain.{key}", "")],
+        with_form: &[("preview_area", "area_character")],
     },
 ];
 

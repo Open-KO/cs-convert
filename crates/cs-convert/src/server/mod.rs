@@ -490,8 +490,9 @@ pub(crate) fn convert(
             String::new()
         });
     }
-    let quest_events = quests::write(index, data, &dialogue, &mut strings, package, report)?;
-    quests::bind_npcs(
+    let mut quest_events = quests::write(index, data, &dialogue, &mut strings, package, report)?;
+    // Q-2268: the events that open a quest giver's own talk after its list join the authored events.
+    let talk_events = quests::bind_npcs(
         data,
         index,
         &output,
@@ -501,6 +502,7 @@ pub(crate) fn convert(
         report,
         package,
     )?;
+    quest_events.extend(talk_events);
     items::write_shops(data, raw, report, package, item_table)?;
     c5::write(data, report, package)?;
     clans::write(index, raw, &output, &mut strings, report, package)?;
