@@ -289,13 +289,15 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
     match packed {
         None => {}
         Some(Ok(report)) => {
+            // `/` between its parts on every system, as in the rest of the log.
             log.push(format!(
                 "pack: release {} into {STORE}/",
-                report
-                    .release_file
-                    .strip_prefix(&out)
-                    .unwrap_or(&report.release_file)
-                    .display()
+                ko_formats::paths::slash(
+                    report
+                        .release_file
+                        .strip_prefix(&out)
+                        .unwrap_or(&report.release_file)
+                )
             ));
             state.finish(
                 &out,

@@ -743,10 +743,11 @@ mod tests {
                 "files-over-cap.json: 5 file(s) listed with size and hash only",
             ]
         );
-        // The mixed-case file is the one on disk.
+        // The mixed-case file is the one on disk: the same file, however the system spells its name.
+        let on_disk = fs::canonicalize(temp.path().join("client/UI/Mixed.Case.DXT")).unwrap();
         assert!(matches!(
             &entry(&plan, "files/client-1/ui/mixed.case.dxt").body,
-            Body::File(path) if path.ends_with("UI/Mixed.Case.DXT")
+            Body::File(path) if fs::canonicalize(path).unwrap() == on_disk
         ));
         let left: Value = serde_json::from_str(&text(&plan, "files-over-cap.json")).unwrap();
         let why = |path: &str| {
