@@ -1090,10 +1090,12 @@ fn base_flags(id: u32, race: u8, sale_kind: i32, kind: u8) -> BTreeSet<&'static 
 /// double-byte text (the stock US client shows it as Latin-1 garbage, MAP-325) is likewise mapped empty and listed in
 /// the report." The name was read as Windows-1252 (MAP-325), which maps each byte to one character, so its own bytes
 /// are tested. Names that are valid Latin text are untouched. It holds whatever tail the tables are read with
-/// (CONV-060): 51g §1.1 names no tail as Korean, and MAP-325 reads every tail's names as Windows-1252.
+/// (CONV-060): 51g §1.1 names no tail as Korean, and MAP-325 reads every tail's names as Windows-1252. MAP-325
+/// (Q-2285): the name must hold cp949 letters; one whose only double-byte characters are punctuation pairs is
+/// translated text, written with its signs.
 pub(crate) fn untranslated(name: &str) -> bool {
     ko_formats::text::encode_windows1252(name)
-        .is_some_and(|bytes| ko_formats::text::is_cp949_double_byte_text(&bytes))
+        .is_some_and(|bytes| ko_formats::text::holds_cp949_letters(&bytes))
 }
 
 /// MAP-673 (Q-1872): a server `strName` "in plain text": not empty, and text the client's code page holds (Windows-1252,
@@ -1104,8 +1106,10 @@ pub(crate) fn plain_text(name: &str) -> bool {
             .is_some_and(|bytes| !ko_formats::text::is_cp949_double_byte_text(&bytes))
 }
 
+/// An item text as written; MAP-325 (Q-2285): with its cp949 punctuation read as signs, once MAP-673 has seen its bytes.
 fn text(value: &str) -> String {
-    escape_braces(&rewrite_markup(value)).replace("<selfname>", "{selfname}")
+    escape_braces(&rewrite_markup(&ko_formats::text::western_signs(value)))
+        .replace("<selfname>", "{selfname}")
 }
 
 fn insert_text(entries: &mut BTreeMap<String, String>, id: String, value: String) -> String {
@@ -2076,6 +2080,8 @@ mod tests {
     /// Two cp949 Hangul syllables, and a Latin name that is not cp949 ("Caf", byte e9, " blade").
     const KOREAN: &[u8] = &[0xb0, 0xa1, 0xb3, 0xaa];
     const LATIN: &[u8] = &[0x43, 0x61, 0x66, 0xe9, 0x20, 0x62, 0x6c, 0x61, 0x64, 0x65];
+    /// MAP-325 (Q-2285): a Western name whose only double-byte characters are a cp949 punctuation pair.
+    const SIGNED: &[u8] = b"Synthetic\xa1\xafs blade";
 
     /// MAP-673 (Q-1872) fixture: synthetic stock tables (51g §2.6, §2.7) and, `with_server`, a synthetic server export
     /// (SVD-100), through the stock readers and `write`. Bases 1000, 2000 and 3000 of set 4 have untranslated names,
@@ -2224,6 +2230,7 @@ mod tests {
                     base(2_000, KOREAN),
                     base(3_000, KOREAN),
                     base(4_000, LATIN),
+                    base(5_000, SIGNED),
                 ],
             ),
         )
@@ -2265,6 +2272,21 @@ mod tests {
             (text.ko, names, reasons)
         };
         run(with_server.then_some(&server))
+    }
+
+    /// MAP-325 (Q-2285): a name whose only cp949 is a punctuation pair is translated text: it is written with its sign
+    /// and is not reported as untranslated (MAP-673).
+    #[test]
+    fn map_325_q_2285_a_name_with_a_punctuation_pair_is_written_with_its_sign() {
+        let (text, _, reasons) = map_673_names(false);
+        assert!(
+            text.values().any(|name| name == "Synthetic\u{2019}s blade"),
+            "the signed name is written"
+        );
+        assert!(
+            !reasons.iter().any(|reason| reason.contains("5000")),
+            "{reasons:?}"
+        );
     }
 
     fn latin() -> String {

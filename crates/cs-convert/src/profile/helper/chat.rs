@@ -1,6 +1,6 @@
 //! KOP-080's `chat_filter` and `npc_shouts` tables (MAP-217, MAP-218).
 
-use ko_formats::text::decode_windows1252;
+use ko_formats::text::decode_western;
 
 use super::*;
 use crate::index::ClientIndex;
@@ -32,7 +32,7 @@ pub(super) fn chat_filter(index: &ClientIndex, report: &mut Report) -> Vec<Table
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for (i, word) in words.iter().enumerate() {
-        let word = decode_windows1252(word).to_lowercase();
+        let word = decode_western(word).to_lowercase();
         if word.is_empty() {
             continue;
         }
@@ -73,7 +73,7 @@ pub(super) fn npc_shouts(raw: &Sources, strings: &mut Strings, report: &mut Repo
         }
         let key = format!("ko.npc_shout.{kind}");
         let text = match row.get(1) {
-            Some(Cell::String(bytes)) => crate::strings::escape_braces(&decode_windows1252(bytes)),
+            Some(Cell::String(bytes)) => crate::strings::escape_braces(&decode_western(bytes)),
             _ => String::new(),
         };
         strings.insert(key.clone(), text);

@@ -1721,10 +1721,13 @@ mod tests {
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
+        // A row's text is stored in the table's code page (Windows-1252), or as UTF-8 when that cannot hold it.
         for (id, text) in rows {
+            let text = ko_formats::text::encode_windows1252(text)
+                .unwrap_or(std::borrow::Cow::Borrowed(text.as_bytes()));
             bytes.extend(id.to_le_bytes());
             bytes.extend((text.len() as u32).to_le_bytes());
-            bytes.extend(text.bytes());
+            bytes.extend(text.iter());
         }
         let mut key = 0x0816_u16;
         for byte in &mut bytes {
@@ -3071,6 +3074,27 @@ mod tests {
             ko.get("ko.text.1201"),
             Some("Synthetic {level} / {class} / {name}")
         );
+    }
+
+    /// MAP-325 (Q-2285): a text table's cp949 punctuation pairs are written as their signs, read through the stock
+    /// table; a text holding cp949 letters keeps its Windows-1252 reading.
+    #[test]
+    fn map_325_q_2285_text_table_punctuation_is_written_as_its_signs() {
+        let (package, _) = convert_texts(
+            &[
+                (9001, "Synthetic didn\u{a1}\u{af}t\u{a1}\u{a6}"),
+                (9002, "\u{a2}\u{ba} Synthetic"),
+                (9003, "\u{b0}\u{a1}\u{a1}\u{af}"),
+            ],
+            &[],
+            false,
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let ko = strings::parse_source(LANGUAGE, "ko", &asset.bytes).unwrap();
+        assert_eq!(ko.get("ko.text.9001"), Some("Synthetic didn\u{2019}t\u{2026}"));
+        assert_eq!(ko.get("ko.text.9002"), Some("\u{25b6} Synthetic"));
+        assert_eq!(ko.get("ko.text.9003"), Some("\u{b0}\u{a1}\u{a1}\u{af}"));
     }
 
     // MAP-233 (KOP-096): each message role's text is `ko.text.<id>` with MAP-221's rewrite and the role's INP-162

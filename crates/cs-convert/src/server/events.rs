@@ -130,7 +130,7 @@ impl Dialogue {
                 let Some(bytes) = text.string_bytes() else {
                     continue;
                 };
-                let text = ko_formats::text::decode_windows1252(bytes);
+                let text = ko_formats::text::decode_western(bytes);
                 dialogue
                     .strings
                     .insert(format!("ko.quest_{prefix}.{id}"), rewrite(&text));

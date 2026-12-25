@@ -189,7 +189,7 @@ fn names(index: &ClientIndex, source: &str, report: &mut ServerReport) -> Names 
         .filter_map(|(id, row)| {
             let bytes = row.get(1)?.string_bytes()?;
             // 51g §1: the `_us` name tables hold Windows-1252 text (MAP-251 "the client table's code page").
-            Some((id, ko_formats::text::decode_windows1252(bytes).into_owned()))
+            Some((id, ko_formats::text::decode_western(bytes).into_owned()))
         })
         .collect()
 }

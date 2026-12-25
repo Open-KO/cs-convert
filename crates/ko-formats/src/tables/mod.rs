@@ -91,6 +91,11 @@ impl Row<'_> {
         Ok(text.into_owned())
     }
 
+    /// 52 MAP-325 (Q-2285): Windows-1252 text with its cp949 punctuation read as signs.
+    fn western(&mut self) -> io::Result<String> {
+        Ok(crate::text::decode_western(self.bytes()?).into_owned())
+    }
+
     fn array<T: Copy + Default, const N: usize>(
         &mut self,
         read: fn(&mut Self) -> io::Result<T>,

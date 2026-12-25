@@ -48,7 +48,7 @@ pub(crate) fn number(row: &[Cell], column: usize) -> i64 {
 pub(crate) fn stock_text(row: &[Cell], column: usize) -> String {
     row.get(column - 1)
         .and_then(Cell::string_bytes)
-        .map(ko_formats::text::decode_windows1252)
+        .map(ko_formats::text::decode_western)
         .map_or_else(String::new, |text| events::rewrite(&text))
 }
 

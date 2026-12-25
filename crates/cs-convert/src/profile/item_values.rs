@@ -189,6 +189,9 @@ pub(super) fn write(
     {
         *rows = without_worn_counts(rows)?;
     }
+    if let Some(titles) = shop_titles(package)? {
+        values.insert("iwn.shop.titles".into(), titles);
+    }
     for (key, value) in values {
         if let Some(entry) = schema.entry(&key) {
             groups
@@ -257,6 +260,45 @@ pub(super) fn write(
     Ok(groups.into_keys().collect())
 }
 
+/// MAP-411 (IWN-062, Q-2284): the shop's title pictures, the blacksmith's, the inn's and the store's.
+const SHOP_TITLES: [&str; 3] = ["img_blacksmith", "img_inn", "img_store"];
+
+/// MAP-411 (IWN-062, Q-2284): when a layout the shop window shows has the three title pictures, `iwn.shop.titles`: the
+/// stock client shows the blacksmith's for shop IDs 122000–122999 and 222000–222999, never the inn's, and the store's
+/// for every other shop. `None` when no shop layout has them (the key is left out).
+fn shop_titles(package: &Package) -> FormatResult<Option<Value>> {
+    use cs_formats::layout::{self, registry};
+    let Some(asset) = package.asset(&registry::ASSET_ID.parse()?) else {
+        return Ok(None);
+    };
+    let windows = registry::read(&asset.bytes)?;
+    let Some(shop) = windows.get("shop").and_then(|window| window.layout.as_ref()) else {
+        return Ok(None);
+    };
+    fn holds(node: &layout::LayoutNode, id: &str) -> bool {
+        node.id == id || node.children.iter().any(|child| holds(child, id))
+    }
+    for id in [1, 2].into_iter().filter_map(|nation| shop.for_nation(nation)) {
+        let Some(asset) = package.asset(&id.parse()?) else {
+            continue;
+        };
+        let root = layout::read(&asset.bytes)?.root;
+        if SHOP_TITLES.iter().all(|control| holds(&root, control)) {
+            return Ok(Some(
+                toml::from_str::<Table>(
+                    "titles = [\n\
+                 { control = \"img_blacksmith\", shops = [[122000, 122999], [222000, 222999]] },\n\
+                 { control = \"img_inn\", shops = [] },\n\
+                 { control = \"img_store\" },\n]",
+                )?
+                .remove("titles")
+                .ok_or("shop titles")?,
+            ));
+        }
+    }
+    Ok(None)
+}
+
 // MAP-795: the shared name row is also used for mall entries.
 fn write_merchant_tooltip(lines: &mut Vec<Value>) -> FormatResult<()> {
     for line in lines.iter_mut().skip(1) {
@@ -291,6 +333,83 @@ row = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MAP-411 (IWN-062, Q-2284): a package whose shop window shows `controls`' layout, through the stock layout and
+    /// registry formats.
+    fn shop_package(controls: &[&str]) -> Package {
+        use cs_formats::layout::registry;
+        let children: String = controls
+            .iter()
+            .map(|id| format!("[[root.children]]\nid = \"{id}\"\nkind = \"image\"\nrect = [0, 0, 10, 10]\n"))
+            .collect();
+        let layout = cs_formats::layout::read(
+            format!("format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 300, 400]\n{children}")
+                .as_bytes(),
+        )
+        .unwrap();
+        let windows = toml::from_str::<Table>(
+            "[shop.layout]\n1 = \"ui_us/fixture_shop.cslayout\"\n2 = \"ui_us/fixture_shop.cslayout\"\n",
+        )
+        .unwrap();
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::new(crate::asset::Asset {
+                    id: "ui_us/fixture_shop.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&layout).unwrap().into_bytes(),
+                })
+                .unwrap(),
+                ValidatedAsset::toml(registry::ASSET_ID, AssetKind::Profile, Role::Both, &windows).unwrap(),
+            ])
+            .unwrap();
+        package
+    }
+
+    /// MAP-411 (IWN-062, Q-2284): a shop layout with the three title pictures gets one title by the shop's ID: the
+    /// blacksmith's for 122000–122999 and 222000–222999, never the inn's, the store's otherwise. A layout without them
+    /// (1534's) gets no key.
+    #[test]
+    fn map_411_q_2284_one_shop_title_when_the_layout_has_the_pictures() {
+        let titles = shop_titles(&shop_package(&SHOP_TITLES)).unwrap().unwrap();
+        let rows = titles.as_array().unwrap();
+        let controls: Vec<_> = rows.iter().map(|row| row["control"].as_str().unwrap()).collect();
+        assert_eq!(controls, SHOP_TITLES);
+        assert_eq!(
+            rows[0]["shops"],
+            toml::from_str::<Table>("v = [[122000, 122999], [222000, 222999]]").unwrap()["v"]
+        );
+        assert_eq!(rows[1]["shops"].as_array().map(Vec::len), Some(0));
+        assert!(rows[2].get("shops").is_none());
+        assert_eq!(
+            shop_titles(&shop_package(&["img_blacksmith", "img_store"])).unwrap(),
+            None
+        );
+        assert_eq!(shop_titles(&Package::default()).unwrap(), None);
+    }
+
+    /// MAP-411 (IWN-062, Q-2284): the pinned engine declares `iwn.shop.titles`, so the shop's titles are written to the
+    /// item windows' profile file, and read back as the engine's own value.
+    #[test]
+    fn map_411_q_2284_shop_titles_are_written_and_read_back() {
+        let mut package = shop_package(&SHOP_TITLES);
+        write(&mut package, true, None, crate::version::ClientVersion::Ko1534).unwrap();
+        let file = cs_profile::value_file("iwn");
+        let asset = package.asset(&file.parse().unwrap()).unwrap();
+        let doc: Table = toml::from_slice(&asset.bytes).unwrap();
+        assert_eq!(
+            doc["shop"]["titles"],
+            shop_titles(&shop_package(&SHOP_TITLES)).unwrap().unwrap()
+        );
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        assert!(schema.entry("iwn.shop.titles").is_some());
+        let mut plain = shop_package(&[]);
+        write(&mut plain, true, None, crate::version::ClientVersion::Ko1534).unwrap();
+        let asset = plain.asset(&file.parse().unwrap()).unwrap();
+        let doc: Table = toml::from_slice(&asset.bytes).unwrap();
+        assert!(doc["shop"].get("titles").is_none());
+    }
 
     #[test]
     fn map_422_and_map_749_service_presentation_passes_the_engine_schema() {

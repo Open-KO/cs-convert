@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.1.18
 
+- **Engine 0.1.18.** `cs-convert` is built against the Crescent Siege engine 0.1.18; pack and serve its packages with
+  engine 0.1.18 or later. The package version is 0.1.18: pack it as `ko1534.base@0.1.18`. The engine draws the older
+  clients' front end in their own forms, widens the 1534 chat with its window, closes NPC menus when the player walks
+  away and shows one shop title.
+- **One shop title in 1.264 and 1.298** (MAP-411, IWN-062, Q-2284): when a layout the shop window shows has the
+  blacksmith's, the inn's and the store's title pictures, `iwn.shop.titles` shows the blacksmith's for shop IDs
+  122000–122999 and 222000–222999 and the store's for every other shop; the inn's is never shown. 1534's shop layout
+  has none of them, so it gets no key.
+- **Korean punctuation in client texts** (MAP-325, Q-2285): in every client table text read as Windows-1252, a byte
+  pair 0xA1 or 0xA2 then 0xA1–0xBE is the cp949 sign it is (’, …, the double quotes, ▶), read left to right and each
+  once, so "didn¡¯t" is written "didn’t". Texts holding cp949 letters keep their Windows-1252 reading. An item name
+  whose only cp949 is such a pair is no longer taken as untranslated (MAP-673): it is written with its sign.
 - **Older clients' chat keeps its size rules** (KOP-086, Q-2282): the chat that widens with its window is 1534's alone;
   an older client's chat keeps its stretch list, and its follow rules keep their left edges.
 - **1.264 gets the classic login form** (MAP-198B): a client whose UI table names a login layout it does not ship is
@@ -29,8 +41,8 @@
 - **1.264's select rigs carry their weapons** (MAP-194A, Q-2261): each rig plug now converts with the mesh and
   texture it names. Before, the front end left those files out with the rest of the select folder, so no plug was
   written and a pack refused `select_rigs` for naming a plug the package lacked.
-- **Engine pin moves to fde1d406** (0.1.17 series). That engine declares the older front-end forms, the list and
-  notice orders, the chair scenes' keys and `select_rigs`, so nothing in the front end waits any more:
+- **The older front end is written whole.** The engine declares the older front-end forms, the list and notice
+  orders, the chair scenes' keys and `select_rigs`, so nothing in the front end waits any more:
   - a 1.264 package gets the classic login (`front.login.form = "classic"`, with `world_panel`, `rights` and the
     notice texts), the nation pages (`front.nation.pages`), the select corners (`front.select.form = "corners"`,
     with `info` and `empty_hint`), the world list's population order, the chair scenes `ka` and `el` with their

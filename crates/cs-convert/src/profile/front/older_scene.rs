@@ -716,7 +716,7 @@ mod tests {
                 .structured_file(&format!("{SCENES_PREFIX}ka.toml"))
                 .is_some()
         );
-        // The pinned engine (fde1d406) declares the three keys, so it takes the scenes, the keys included.
+        // The pinned engine (aa6cd14d) declares the three keys, so it takes the scenes, the keys included.
         assert!(supported().unwrap());
         let whole: Vec<_> = files
             .iter()
@@ -810,7 +810,7 @@ mod tests {
                 .iter()
                 .any(|row| matches!((row.race, row.line), (12 | 13, 202)))
         );
-        // The pinned engine (fde1d406) declares `select_rigs`.
+        // The pinned engine (aa6cd14d) declares `select_rigs`.
         assert!(rigs_declared().unwrap());
     }
 }

@@ -28,7 +28,7 @@ impl TextTable {
         Self::project(table, &[Column::U32, Column::String], |row| {
             Ok(TextRow {
                 id: row.u32()?,
-                text: row.windows1252()?,
+                text: row.western()?,
             })
         })
     }
