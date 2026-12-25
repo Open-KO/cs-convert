@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.19
 
-- **Player body ranges** (KOP-110, ANI-042, Q-2291): `profile/anim.toml` sets `lower_range = [16, 23]` and
-  `upper_range = [1, 15]` for every client version, so players swing, flinch and guard on the upper body while moving.
+- **Engine 0.1.19.** `cs-convert` is built against the Crescent Siege engine 0.1.19; pack and serve its packages with
+  engine 0.1.19 or later. The package version is 0.1.19: pack it as `ko1534.base@0.1.19`. The engine ends a player's
+  own skill action on movement or an auto-attack switch, ends the strike pause on a new movement mode or an attack
+  command, and plays upper-body clips over the lower body.
+- **Player body ranges** (KOP-110, ANI-042, Q-2291, Q-2293): `profile/anim.toml` sets `lower_range = [16, 23]`,
+  `upper_range = [1, 15]` and `upper_closing = "hold"` for every client version, so players swing, flinch and guard
+  on the upper body while moving, and an upper-body clip holds its end frame as it closes.
 - **Warp gate names and notices in English** (52 `[[warp]]`, Q-2288, Q-2290): a warp name whose stored bytes match the
   warp text table (whole, or with a stray half character) takes its English name from the client's own texts, compared
   and written without their outer spaces, and a notice outside ASCII becomes "You will be transported to {name}.",

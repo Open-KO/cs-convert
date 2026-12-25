@@ -612,7 +612,7 @@ pub(crate) fn apply_look(
 
 /// `profile/anim.toml`, the same for every client version: the preview binding, and KOP-110's player lower and upper
 /// body joint ranges (ANI-042, Q-2291), without which no player swings, flinches or guards on the upper body while
-/// moving.
+/// moving, with an upper-body clip holding its end frame as it closes (Q-2293).
 fn animation() -> FormatResult<Table> {
     Ok(Table::from_iter([
         (
@@ -621,6 +621,7 @@ fn animation() -> FormatResult<Table> {
         ),
         ("lower_range".into(), Value::try_from([16, 23])?),
         ("upper_range".into(), Value::try_from([1, 15])?),
+        ("upper_closing".into(), Value::from("hold")),
     ]))
 }
 
@@ -2423,9 +2424,10 @@ mod tests {
     }
 
     /// KOP-110 (ANI-042, Q-2291): the written `profile/anim.toml`, which every client version gets, sets the player
-    /// lower body to joints 16 to 23 and the upper body to 1 to 15, and the pinned loader takes both from the file.
+    /// lower body to joints 16 to 23 and the upper body to 1 to 15, and an upper-body clip's closing to `hold`
+    /// (Q-2293); the pinned loader takes all three from the file.
     #[test]
-    fn kop_110_q_2291_anim_profile_writes_the_player_body_ranges() {
+    fn kop_110_q_2291_q_2293_anim_profile_writes_the_player_body_ranges() {
         let asset = profile_asset("profile/anim.toml", &animation().unwrap()).unwrap();
         let profile = crate::profile::load_written(
             &["anim"],
@@ -2452,6 +2454,9 @@ mod tests {
             &profile,
             cs_profile::engine::animation::BINDINGS
         ));
+        let closing = cs_profile::engine::animation::UPPER_CLOSING;
+        assert_eq!(profile.str(closing), Some("hold"));
+        assert!(crate::profile::is_written(&profile, closing));
     }
 
     /// GST-100 (Q-2275): every client version draws the select bar twice; the pinned schema declares the key.
