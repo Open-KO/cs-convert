@@ -394,11 +394,7 @@ forbidden = " \n~`!@#$%^&*()-+=|\\<>,.?/{[}]\"'"
         Role::Both,
         &name_filter,
     )?);
-    let animation = Table::from_iter([(
-        "bindings".into(),
-        Value::try_from(["player preview - 0 index:0"])?,
-    )]);
-    assets.push(profile_asset("profile/anim.toml", &animation)?);
+    assets.push(profile_asset("profile/anim.toml", &animation()?)?);
 
     check_looks(package, report, context.index.version())?;
     report_deviations(report);
@@ -612,6 +608,20 @@ pub(crate) fn apply_look(
     check_controls(&screens, &splash, package, report)?;
     package.replace(profile_asset(SCREENS_FILE, &screens)?)?;
     Ok(())
+}
+
+/// `profile/anim.toml`, the same for every client version: the preview binding, and KOP-110's player lower and upper
+/// body joint ranges (ANI-042, Q-2291), without which no player swings, flinches or guards on the upper body while
+/// moving.
+fn animation() -> FormatResult<Table> {
+    Ok(Table::from_iter([
+        (
+            "bindings".into(),
+            Value::try_from(["player preview - 0 index:0"])?,
+        ),
+        ("lower_range".into(), Value::try_from([16, 23])?),
+        ("upper_range".into(), Value::try_from([1, 15])?),
+    ]))
 }
 
 fn profile_asset(id: &str, doc: &Table) -> FormatResult<ValidatedAsset> {
@@ -2410,6 +2420,38 @@ mod tests {
         version_values(&mut values, ClientVersion::Ko1534).unwrap();
         assert!(values["login"].get("centre_panels").is_none());
         assert!(waiting(ClientVersion::Ko1534).unwrap().is_empty());
+    }
+
+    /// KOP-110 (ANI-042, Q-2291): the written `profile/anim.toml`, which every client version gets, sets the player
+    /// lower body to joints 16 to 23 and the upper body to 1 to 15, and the pinned loader takes both from the file.
+    #[test]
+    fn kop_110_q_2291_anim_profile_writes_the_player_body_ranges() {
+        let asset = profile_asset("profile/anim.toml", &animation().unwrap()).unwrap();
+        let profile = crate::profile::load_written(
+            &["anim"],
+            &[("profile/anim.toml".to_owned(), asset.asset().bytes.clone())],
+        );
+        let range = |key| match profile.get(key) {
+            Some(cs_profile::ProfileValue::List(items)) => items
+                .iter()
+                .map(|item| match item {
+                    cs_profile::ProfileValue::Int(value) => *value,
+                    other => panic!("{key}: {other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{key}: {other:?}"),
+        };
+        for (key, want) in [
+            (cs_profile::engine::animation::LOWER, [16, 23]),
+            (cs_profile::engine::animation::UPPER, [1, 15]),
+        ] {
+            assert_eq!(range(key), want, "{key}");
+            assert!(crate::profile::is_written(&profile, key), "{key}");
+        }
+        assert!(crate::profile::is_written(
+            &profile,
+            cs_profile::engine::animation::BINDINGS
+        ));
     }
 
     /// GST-100 (Q-2275): every client version draws the select bar twice; the pinned schema declares the key.

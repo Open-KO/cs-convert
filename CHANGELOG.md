@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Player body ranges** (KOP-110, ANI-042, Q-2291): `profile/anim.toml` sets `lower_range = [16, 23]` and
+  `upper_range = [1, 15]` for every client version, so players swing, flinch and guard on the upper body while moving.
 - **Warp gate names and notices in English** (52 `[[warp]]`, Q-2288, Q-2290): a warp name whose stored bytes match the
   warp text table (whole, or with a stray half character) takes its English name from the client's own texts, compared
   and written without their outer spaces, and a notice outside ASCII becomes "You will be transported to {name}.",
