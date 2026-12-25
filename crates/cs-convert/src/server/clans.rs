@@ -2244,6 +2244,7 @@ mod tests {
         let zones = super::super::zones::ZonesOutput {
             assets: Vec::new(),
             strings: BTreeMap::new(),
+            warp_texts: Vec::new(),
             zone_servers: BTreeMap::new(),
             frontier_zone: None,
             home_areas: BTreeMap::new(),

@@ -576,7 +576,7 @@ fn run_until(
             .get(LayoutFormat::KIND)
             .is_some_and(|kind| kind.converted > 0);
         if emit_layouts {
-            profile::fonts::write(&mut package)?;
+            profile::fonts::write(&mut package, context.index.version())?;
             layout::report_textures(&context, &package, &mut report);
         }
         let emit_windows = report

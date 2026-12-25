@@ -173,6 +173,10 @@ pub struct Warp {
     pub id: i16,
     pub name: String,
     pub announcement: String,
+    /// The name field's bytes before its first zero, as stored (52 `[[warp]]`, Q-2288).
+    pub name_bytes: Vec<u8>,
+    /// The announcement field's bytes before its first zero, as stored.
+    pub announcement_bytes: Vec<u8>,
     pub price: u32,
     pub destination_zone: i16,
     pub x: f32,
@@ -572,8 +576,9 @@ pub fn read_smd(bytes: &[u8]) -> Result<Smd, SmdError> {
     let mut warp_text_warnings = Vec::new();
     for warp_index in 0..warp_count {
         let id = r.i16("warp id")?;
-        let name = r.nul_terminated_cp949(WARP_NAME_BYTES, warp_index, "name", &mut warp_text_warnings)?;
-        let announcement = r.nul_terminated_cp949(
+        let (name, name_bytes) =
+            r.nul_terminated_cp949(WARP_NAME_BYTES, warp_index, "name", &mut warp_text_warnings)?;
+        let (announcement, announcement_bytes) = r.nul_terminated_cp949(
             WARP_ANNOUNCEMENT_BYTES,
             warp_index,
             "announcement",
@@ -593,6 +598,8 @@ pub fn read_smd(bytes: &[u8]) -> Result<Smd, SmdError> {
             id,
             name,
             announcement,
+            name_bytes,
+            announcement_bytes,
             price,
             destination_zone,
             x,
@@ -712,7 +719,7 @@ impl<'a> Cursor<'a> {
         warp_index: usize,
         field: &'static str,
         warnings: &mut Vec<WarpTextWarning>,
-    ) -> Result<String, SmdError> {
+    ) -> Result<(String, Vec<u8>), SmdError> {
         let bytes = self.take(len, field)?;
         let Some(end) = bytes.iter().position(|&b| b == 0) else {
             return Err(SmdError::CheckFailed(SmdCheckError::UnterminatedText {
@@ -720,12 +727,13 @@ impl<'a> Cursor<'a> {
                 field,
             }));
         };
-        match decode_cp949(&bytes[..end]) {
-            Ok(text) => Ok(text.into_owned()),
+        let raw = bytes[..end].to_vec();
+        match decode_cp949(&raw) {
+            Ok(text) => Ok((text.into_owned(), raw)),
             // SVD-116: default of Q-892 for warp text.
             Err(_) => {
                 warnings.push(WarpTextWarning { warp_index, field });
-                Ok(String::new())
+                Ok((String::new(), raw))
             }
         }
     }

@@ -286,6 +286,9 @@ fn svd_116_synthetic_smd_round_trips_every_block() {
     assert_eq!(parsed.warps[0].group(), 11);
     assert_eq!(parsed.warps[0].name, "Test Keep");
     assert_eq!(parsed.warps[0].announcement, "Warp 갂");
+    // Q-2288: each text's bytes before its zero are kept as stored.
+    assert_eq!(parsed.warps[0].name_bytes, b"Test Keep");
+    assert_eq!(parsed.warps[0].announcement_bytes, b"Warp \x81\x41");
     assert_eq!(parsed.warps[0].price, 500);
     assert_eq!(parsed.warps[0].destination_zone, 21);
     assert_eq!(parsed.warps[0].destination(), [300.0, 12.5, 400.0]);
@@ -863,6 +866,9 @@ fn smd_undecodable_warp_text_uses_empty_fields() {
     let parsed = read_smd(&bytes).unwrap();
     assert!(parsed.warps[0].name.is_empty());
     assert!(parsed.warps[0].announcement.is_empty());
+    // Q-2288: the stored bytes of a text cp949 cannot read are kept for the warp text table.
+    assert_eq!(parsed.warps[0].name_bytes, [0x81]);
+    assert_eq!(parsed.warps[0].announcement_bytes, [0x81]);
     assert_eq!(
         parsed.warp_text_warnings,
         [

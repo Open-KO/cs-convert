@@ -2556,6 +2556,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let zones = ZonesOutput {
             assets: Vec::new(),
             strings: BTreeMap::new(),
+            warp_texts: Vec::new(),
             zone_servers: BTreeMap::new(),
             frontier_zone: None,
             home_areas: BTreeMap::new(),
@@ -2764,6 +2765,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let zones = ZonesOutput {
             assets: Vec::new(),
             strings: BTreeMap::new(),
+            warp_texts: Vec::new(),
             zone_servers,
             frontier_zone: Some(710),
             home_areas: BTreeMap::new(),

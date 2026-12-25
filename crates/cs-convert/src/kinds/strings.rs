@@ -353,6 +353,19 @@ pub(crate) fn write(
     for (prefix, strings) in fixed_strings {
         package.add(vec![namespace(&prefix, Role::Client, &strings, report)?])?;
     }
+    // 52 `[[warp]]` (Q-2288): the warps' English names are the client's own texts, now all in `entries`.
+    if let Some(server) = &mut report.server {
+        let pending = std::mem::take(&mut server.warp_texts);
+        crate::server::warp_texts::resolve(&mut entries, &pending, |file, reason| {
+            server.find(
+                ko_formats::server_export::Severity::Warning,
+                file,
+                0,
+                None,
+                reason,
+            )
+        });
+    }
     if report.server.is_some() {
         // The gatekeeper notices name the nations by texts 11901 and 11902 (51j §11.6); absent, they are empty.
         // KOP-216 (Q-1667): the manner-point message and the graduation box.

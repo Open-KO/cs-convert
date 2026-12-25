@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Warp gate names and notices in English** (52 `[[warp]]`, Q-2288, Q-2290): a warp name whose stored bytes match the
+  warp text table (whole, or with a stray half character) takes its English name from the client's own texts, compared
+  and written without their outer spaces, and a notice outside ASCII becomes "You will be transported to {name}.",
+  with the fee for a price above 0. The table holds only hashes. A name outside ASCII that matches nothing, or whose
+  English name the client's texts lack, is kept and reported with its zone and warp. On the 1534 client every warp
+  name and notice is now English: 81 names and 81 notices changed, in zones 10, 20, 300, 610 to 640, 710 and 720.
+- **1.264 and 1.298 text sized by the em** (KOP-030, Q-2287): those clients read a text's point size as the em and
+  feed a line by the font's own cell, so their font roles take `size_basis = "em"` and `line_feed = "cell"`, with
+  plain shaping and the cell clip as before. Their text was about 12% too small. A 1534 package is unchanged.
+
 ## 0.1.18
 
 - **Engine 0.1.18.** `cs-convert` is built against the Crescent Siege engine 0.1.18; pack and serve its packages with

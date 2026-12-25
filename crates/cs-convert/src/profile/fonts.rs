@@ -61,7 +61,7 @@ struct FontRole {
     mode: &'static str,
 }
 
-pub(crate) fn write(package: &mut Package) -> FormatResult<()> {
+pub(crate) fn write(package: &mut Package, version: crate::version::ClientVersion) -> FormatResult<()> {
     let mut assets = Vec::new();
     for &(folder, file, bytes) in FILES {
         let kind = if file == "ofl.txt" {
@@ -76,6 +76,13 @@ pub(crate) fn write(package: &mut Package) -> FormatResult<()> {
             bytes: bytes.to_vec(),
         })?);
     }
+    // KOP-030 (Q-2287): the 1.264 and 1.298 programs ask for the point size as the em, and feed a line by the font's
+    // own cell; shaping and the cell clip stay.
+    let (size_basis, line_feed) = if crate::version::sizes_text_by_em(version) {
+        ("em", "cell")
+    } else {
+        ("cell", "size")
+    };
     let ui = FontRole {
         regular: format!("{LIBERATION}/regular.ttf"),
         bold: format!("{LIBERATION}/bold.ttf"),
@@ -83,8 +90,8 @@ pub(crate) fn write(package: &mut Package) -> FormatResult<()> {
         bold_italic: Some(format!("{LIBERATION}/bolditalic.ttf")),
         fallback: &["hangul"],
         size: 10,
-        size_basis: "cell",
-        line_feed: "size",
+        size_basis,
+        line_feed,
         shaping: "plain",
         clip_to_cell: true,
         mode: "smooth",
@@ -146,7 +153,7 @@ mod tests {
     #[test]
     fn kop_030_cell_roles_feed_lines_by_size_q_1368() {
         let mut package = Package::default();
-        write(&mut package).unwrap();
+        write(&mut package, crate::version::ClientVersion::Ko1534).unwrap();
         let asset = package.asset(&roles::ASSET_ID.parse().unwrap()).unwrap();
         let fonts = roles::read(&asset.bytes).unwrap();
         for name in [
@@ -169,6 +176,59 @@ mod tests {
         assert_eq!(banner.size_basis.line_feed(), LineFeed::Cell);
     }
 
+    /// KOP-030 (Q-2287): for 1.264 and 1.298 the cell roles size their text by the em and feed a line by the font's
+    /// cell, keeping plain shaping and the cell clip; `banner` is as for 1534, and only the size settings differ from
+    /// 1534's roles. Read back through the font-role reader.
+    #[test]
+    fn kop_030_q_2287_older_clients_size_text_by_the_em() {
+        use crate::version::ClientVersion;
+        let roles_of = |version: ClientVersion| {
+            let mut package = Package::default();
+            write(&mut package, version).unwrap();
+            let bytes = package
+                .asset(&roles::ASSET_ID.parse().unwrap())
+                .unwrap()
+                .bytes
+                .clone();
+            (bytes.clone(), roles::read(&bytes).unwrap())
+        };
+        let (ours, own) = roles_of(ClientVersion::Ko1534);
+        for version in [ClientVersion::Ko1264, ClientVersion::Ko1298] {
+            let (bytes, fonts) = roles_of(version);
+            assert_ne!(bytes, ours, "{version:?}");
+            for name in [
+                "ui",
+                "ui_bold",
+                "chat",
+                "name_plate",
+                "damage",
+                "title",
+                "balloon",
+                "notice",
+                "hangul",
+            ] {
+                let role = fonts.role(name).unwrap();
+                assert!(!role.size_basis.is_cell(), "{version:?} {name}");
+                assert_eq!(role.size_basis.line_feed(), LineFeed::Cell, "{version:?} {name}");
+                assert_eq!(role.shaping, roles::Shaping::Plain, "{version:?} {name}");
+                assert!(role.clip_to_cell, "{version:?} {name}");
+                assert_eq!(role.size, own.role(name).unwrap().size, "{version:?} {name}");
+            }
+            let banner = fonts.role("banner").unwrap();
+            assert!(!banner.size_basis.is_cell());
+            assert_eq!(banner.size_basis.line_feed(), LineFeed::Cell);
+            assert_eq!(banner.size, 33.0);
+        }
+        // 1534's roles are what they were: the cell basis with the pixel-size line feed.
+        assert_eq!(
+            String::from_utf8(ours)
+                .unwrap()
+                .matches("size_basis = \"cell\"")
+                .count(),
+            9
+        );
+    }
+
     /// KOP-030 and KOP-088 (STR-026): `ui` and the HUD roles `name_plate`, `balloon`, `notice` and `damage` take the
     /// Arial-metric OFL family's four faces, `smooth`, plain shaping and clipped cells, with the Korean family as
     /// fallback role `hangul`; `banner`, the event-notice face, is the same family bold at 33 pt on the em basis.
@@ -176,7 +236,7 @@ mod tests {
     #[test]
     fn kop_030_kop_088_faces_fallback_and_banner() {
         let mut package = Package::default();
-        write(&mut package).unwrap();
+        write(&mut package, crate::version::ClientVersion::Ko1534).unwrap();
         let asset = package.asset(&roles::ASSET_ID.parse().unwrap()).unwrap();
         let fonts = roles::read(&asset.bytes).unwrap();
         let face = |face: Option<&roles::Face>| face.map(|face| face.asset.clone());

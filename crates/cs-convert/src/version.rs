@@ -1084,6 +1084,12 @@ pub(crate) fn loads_windows_by_nation(version: ClientVersion) -> bool {
     )
 }
 
+/// KOP-030 (Q-2287): whether the version's program asks for a text's point size as a negative height, so the size is
+/// the em and a line feed the font's own cell height (51f §2.3), rather than 1534's cell reading.
+pub(crate) fn sizes_text_by_em(version: ClientVersion) -> bool {
+    matches!(version, ClientVersion::Ko1298 | ClientVersion::Ko1264)
+}
+
 /// The registry windows a version draws from another UI-table column than the window's 1534 column, each with it.
 pub(crate) fn window_columns(version: ClientVersion) -> &'static [(&'static str, usize)] {
     match version {

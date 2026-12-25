@@ -20,6 +20,7 @@ mod templates;
 pub(crate) use templates::menu_tests::export as test_export;
 pub(crate) mod values;
 pub(crate) mod war;
+pub(crate) mod warp_texts;
 pub(crate) mod zones;
 
 use std::{
@@ -145,6 +146,7 @@ impl ServerData {
 
     pub(crate) fn report(&self) -> ServerReport {
         let mut report = ServerReport {
+            warp_texts: Vec::new(),
             exported: self.export.manifest.exported.clone(),
             hostility: self.hostility,
             quest_random_rewards: self.quest_random_rewards,
@@ -294,6 +296,9 @@ impl ServerData {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ServerReport {
+    /// 52 `[[warp]]` (Q-2288): the warps whose texts the strings writer resolves into English.
+    #[serde(skip)]
+    pub(crate) warp_texts: Vec<warp_texts::PendingWarp>,
     exported: Option<String>,
     hostility: NpcHostility,
     quest_random_rewards: quests::RandomRewards,
@@ -530,6 +535,7 @@ pub(crate) fn convert(
         report.find(severity, &failure.file, 1, None, failure.reason.clone());
     }
     strings.extend(output.strings);
+    report.warp_texts.extend(output.warp_texts.iter().cloned());
     for row in &mut zone_table.row {
         war::zone_columns(row, data.neutral_town);
         if let Ok(id) = u16::try_from(row.id)

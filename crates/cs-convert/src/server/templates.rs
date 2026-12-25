@@ -2227,6 +2227,7 @@ mod map_tests {
         let output = ZonesOutput {
             assets: vec![walk],
             strings: Default::default(),
+            warp_texts: Vec::new(),
             zone_servers,
             frontier_zone: None,
             home_areas: Default::default(),

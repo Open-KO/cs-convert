@@ -200,6 +200,8 @@ pub struct ZonesOutput {
     /// MAP-560 (Q-2192, Q-2197): with `EVENT_TRIGGER` read, the NPC types its rows name and each NPC template's entry
     /// event, the first its placements' trigger rows give in spawn order; `None` when the table was not read.
     pub talk_triggers: Option<TalkTriggers>,
+    /// 52 `[[warp]]` (Q-2288): the warps whose name or notice is not English, in conversion order.
+    pub(crate) warp_texts: Vec<super::warp_texts::PendingWarp>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -465,6 +467,7 @@ pub(crate) fn convert(
 ) -> FormatResult<ZonesOutput> {
     let mut report = ZonesReport::default();
     let mut strings = BTreeMap::new();
+    let mut warp_texts = Vec::new();
 
     let zone_info_table = export
         .tables
@@ -1083,6 +1086,25 @@ pub(crate) fn convert(
             &mut strings,
             &mut report,
         )?;
+        // 52 `[[warp]]` (Q-2288): each written warp's stored texts, from the first record of its ID.
+        for doc in &warps {
+            if let Some(warp) = smd
+                .warps
+                .iter()
+                .find(|warp| u32::try_from(warp.id).ok() == Some(doc.id))
+            {
+                warp_texts.extend(super::warp_texts::PendingWarp::of(
+                    cs_zone,
+                    doc.id,
+                    (doc.name.as_deref().unwrap_or_default(), &warp.name_bytes),
+                    (
+                        doc.notice.as_deref().unwrap_or_default(),
+                        &warp.announcement_bytes,
+                    ),
+                    warp.price,
+                ));
+            }
+        }
 
         // Tile-event warps from EVENT (MAP-144).
         let mut active_events = BTreeSet::new();
@@ -1183,6 +1205,7 @@ pub(crate) fn convert(
     Ok(ZonesOutput {
         assets: assets_by_id.into_values().collect(),
         strings,
+        warp_texts,
         zone_servers,
         frontier_zone,
         home_areas,
