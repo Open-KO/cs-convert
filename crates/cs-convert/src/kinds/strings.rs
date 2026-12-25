@@ -226,6 +226,9 @@ pub(crate) fn write(
                     // the seeker's name, level and class (MAP-569).
                     (_, 6123) => Some(&["low", "high"]),
                     (_, 3422) => Some(&["name", "level", "class"]),
+                    // MAP-198B (GST-092A): the select screen's information text, `front.select.info`, names the
+                    // character's level, class and name, in that order.
+                    (_, 1201) => Some(&["level", "class", "name"]),
                     // MAP-410 (MAP-221, IWN-051, Q-1565): the tooltip rows' directives become the item columns and
                     // prices 51m §3.4.3 and §3.5 fill them with; `TOOLTIP_TEXTS` adds the row formats.
                     (_, 4507) => Some(&["reach"]),
@@ -3050,6 +3053,23 @@ mod tests {
         assert_eq!(
             rewrite_placeholders("%s (%d) %u", Some(&["place", "code"])),
             ("{place} ({code}) ".into(), 3),
+        );
+    }
+
+    /// MAP-198B (GST-092A): text 1201, the select screen's information text, names its fields level, class and name.
+    #[test]
+    fn map_198b_the_select_information_text_names_its_fields() {
+        let (package, _) = convert_texts(
+            &[(1201, "Synthetic %d / %s / %s")],
+            &[],
+            false,
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let ko = strings::parse_source(LANGUAGE, "ko", &asset.bytes).unwrap();
+        assert_eq!(
+            ko.get("ko.text.1201"),
+            Some("Synthetic {level} / {class} / {name}")
         );
     }
 

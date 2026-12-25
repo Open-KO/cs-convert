@@ -2412,6 +2412,32 @@ mod tests {
         assert!(waiting(ClientVersion::Ko1534).unwrap().is_empty());
     }
 
+    /// GST-100 (Q-2275): every client version draws the select bar twice; the pinned schema declares the key.
+    #[test]
+    fn gst_100_q_2275_every_version_draws_the_select_bar_twice() {
+        use crate::version::ClientVersion;
+
+        assert!(
+            cs_profile::engine::profile_schema()
+                .unwrap()
+                .entry("front.select.draws")
+                .is_some()
+        );
+        for version in [
+            ClientVersion::Ko1534,
+            ClientVersion::Ko1298,
+            ClientVersion::Ko1264,
+        ] {
+            let mut values: Table = toml::from_str(include_str!("front/values.toml")).unwrap();
+            version_values(&mut values, version).unwrap();
+            assert_eq!(values["select"]["draws"].as_integer(), Some(2), "{version:?}");
+            assert!(
+                !waiting(version).unwrap().contains_key("front.select.draws"),
+                "{version:?}"
+            );
+        }
+    }
+
     /// CONV-062 (Q-2263): the 1.298 creation panels come in from the sides opposite to 1534's, class from the left and
     /// race from the right, with the default margins and pacing, and the pinned loader takes the written groups. A 1534
     /// client keeps the profile default (no groups written).

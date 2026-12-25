@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **Older clients' chat keeps its size rules** (KOP-086, Q-2282): the chat that widens with its window is 1534's alone;
+  an older client's chat keeps its stretch list, and its follow rules keep their left edges.
+- **1.264 gets the classic login form** (MAP-198B): a client whose UI table names a login layout it does not ship is
+  served by the older login layout, so its spare portal marks stay hidden there too.
+- **1534's chat widens with its window** (KOP-086, Q-2282): `hud.chat.stretch` is empty, and the background, the size
+  line, the chat and mouse areas, the output, the entry and its frame take the size handle's right edge
+  (`right = true`; the entry and its frame with `edge = "none"`), as the stock client places them.
+- **Every client version draws the select bar twice** (GST-100, Q-2275): `front.select.draws = 2`, as the stock
+  1.298 and 1534 clients do. The engine's create preview defaults now match the recorded size, so nothing is written
+  for it.
+- **NPC menus close when the player walks away** (MAP-210, Q-2281): the four NPC menus and the NPC lists (arena,
+  castle guard and admin, cloaks, treasury) close the other windows when they open and close when the player moves;
+  the exit menu closes the others; the loot, class, clan, sale board, symbol, siege, tax, election, introduction,
+  map vote, report check, vote board and clan point windows close when the player moves. Storage and trade are
+  unchanged.
+- **1.264's select scenes have the stock fog** (MAP-191A, Q-2277): scenes `ka` and `el` take
+  `fog = { colour = 0xFFFFFFFF, start = 10, end = 100 }`, which the stock select view draws.
+- **The select screen's information text names its fields** (MAP-197, MAP-198B): text 1201, bound as
+  `front.select.info`, has `{level}`, `{class}` and `{name}` in place of its printf fields. Before, 1.264's select
+  screen showed the printf fields as text. Every package rewrites it; 1.298 and 1534 do not bind it.
+- **The older login's portal marks and premium line are hidden only with the classic login** (MAP-198B, Q-2265):
+  a client whose login window has a layout of its own (1.298) keeps its unused older login layout as it is.
+- A stock test converts the 1534, 1.298 and 1.264 clients and checks that no front-end text the profile binds keeps a
+  printf field.
+- **1.264's select rigs carry their weapons** (MAP-194A, Q-2261): each rig plug now converts with the mesh and
+  texture it names. Before, the front end left those files out with the rest of the select folder, so no plug was
+  written and a pack refused `select_rigs` for naming a plug the package lacked.
+- **Engine pin moves to fde1d406** (0.1.17 series). That engine declares the older front-end forms, the list and
+  notice orders, the chair scenes' keys and `select_rigs`, so nothing in the front end waits any more:
+  - a 1.264 package gets the classic login (`front.login.form = "classic"`, with `world_panel`, `rights` and the
+    notice texts), the nation pages (`front.nation.pages`), the select corners (`front.select.form = "corners"`,
+    with `info` and `empty_hint`), the world list's population order, the chair scenes `ka` and `el` with their
+    camera paths and turn sound, and `tables/select_rigs.toml`;
+  - a 1.298 package gets the population order and `front.notice.first_last = true`;
+  - a 1534 package is unchanged: its select scenes are its zones', which take no `move_sound`.
 - **The helper's guide page arrows turn its pages** (MAP-542, Q-2271): `nqp.windows.helper.ids` names `btn_up` and
   `btn_down` as `group_questguide/btn_up` and `group_questguide/btn_down`. By name the help menu's pair of the same
   names was found, so the guide's own arrows did nothing.

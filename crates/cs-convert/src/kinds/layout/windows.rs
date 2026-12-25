@@ -663,9 +663,43 @@ fn client_styles(name: &str) -> Vec<WindowStyle> {
         "party" | "resurrection" | "catapult" | "quest_complete" | "quest_tracker" | "fortune"
         | "war_timer" | "familiar_state" | "familiar_items" | "familiar_skills" => vec![KeepOnHideAll],
         "quest_popup" | "repair_tip" => vec![AlwaysOnTop, NeverFocus],
-        "count_dialog" | "vote_board" => vec![AlwaysOnTop],
+        "count_dialog" => vec![AlwaysOnTop],
+        // MAP-210 (Q-2281): the vote board also closes when the player moves.
+        "vote_board" => vec![AlwaysOnTop, HideOnMove],
         // MAP-541 (Q-1493): the stock client sets style 0x20 on the quest viewer.
         "quest_viewer" => vec![HideOnMove],
+        // MAP-210 (Q-2281): the NPC menus and the NPC lists close the other windows when they open, and close
+        // when the player moves.
+        "npc_menu" | "npc_menu_inn" | "npc_menu_anvil" | "npc_menu_change" | "arena_list"
+        | "castle_guard" | "castle_admin" | "cloak_list" | "treasury" => vec![HidesOthers, HideOnMove],
+        "exit_menu" => vec![HidesOthers],
+        // MAP-210 (Q-2281): these close when the player moves.
+        "loot"
+        | "class_change"
+        | "clan_name"
+        | "sale_board"
+        | "sale_board_select"
+        | "symbol_source"
+        | "symbol_preview"
+        | "symbol_preview_char"
+        | "siege_applicants"
+        | "siege_defenders"
+        | "siege_schedule"
+        | "castle_tariff"
+        | "tax_rate"
+        | "election"
+        | "election_nominate"
+        | "election_list"
+        | "election_board"
+        | "election_plan"
+        | "introduction"
+        | "map_vote"
+        | "report_check"
+        | "clan_points"
+        | "clan_points_menu"
+        | "clan_points_method"
+        | "clan_donations"
+        | "clan_transfer" => vec![HideOnMove],
         _ => vec![],
     };
     // MAP-122: the stock hot-key bar, state bar, chat, message, party and familiar hot-key windows pass Escape on.
@@ -1000,7 +1034,7 @@ mod tests {
         assert_eq!(styles("quest_popup"), [AlwaysOnTop, NeverFocus]);
         assert_eq!(styles("repair_tip"), [AlwaysOnTop, NeverFocus]);
         assert_eq!(styles("count_dialog"), [AlwaysOnTop]);
-        assert_eq!(styles("vote_board"), [AlwaysOnTop]);
+        assert_eq!(styles("vote_board"), [AlwaysOnTop, HideOnMove]);
         assert_eq!(styles("npc_dialogue"), [HidesOthers, HideOnMove]);
         // TST-044 (Q-1493): MAP-541 row 165.
         assert_eq!(styles("quest_viewer"), [HideOnMove]);
@@ -1019,6 +1053,119 @@ mod tests {
         assert_eq!(window_name(97), Some("catapult"));
         // MAP-541 row 213 (Q-1807): the quest list's track box template.
         assert_eq!(window_name(213), Some("check_button"));
+    }
+
+    /// MAP-210 (Q-2281): the NPC menus and lists hide the other windows and close on moving, the exit menu hides the
+    /// others, and the listed windows close on moving; each name is a registered window's. The anvil menu and the
+    /// class window keep `ignores_escape`, and storage and trade stay as they were.
+    #[test]
+    fn map_210_q_2281_menus_close_when_the_player_moves() {
+        use WindowStyle::*;
+        let registered: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
+        let both = [
+            "npc_menu",
+            "npc_menu_inn",
+            "npc_menu_anvil",
+            "npc_menu_change",
+            "arena_list",
+            "castle_guard",
+            "castle_admin",
+            "cloak_list",
+            "treasury",
+        ];
+        let on_move = [
+            "loot",
+            "class_change",
+            "clan_name",
+            "sale_board",
+            "sale_board_select",
+            "symbol_source",
+            "symbol_preview",
+            "symbol_preview_char",
+            "siege_applicants",
+            "siege_defenders",
+            "siege_schedule",
+            "castle_tariff",
+            "tax_rate",
+            "election",
+            "election_nominate",
+            "election_list",
+            "election_board",
+            "election_plan",
+            "introduction",
+            "map_vote",
+            "report_check",
+            "vote_board",
+            "clan_points",
+            "clan_points_menu",
+            "clan_points_method",
+            "clan_donations",
+            "clan_transfer",
+        ];
+        for name in both {
+            assert!(registered.contains(name), "{name}");
+            let styles = styles(name);
+            assert!(
+                styles.contains(&HidesOthers) && styles.contains(&HideOnMove),
+                "{name}"
+            );
+        }
+        for name in on_move {
+            assert!(registered.contains(name), "{name}");
+            assert!(styles(name).contains(&HideOnMove), "{name}");
+        }
+        assert!(registered.contains("exit_menu"));
+        assert!(styles("exit_menu").contains(&HidesOthers));
+        assert!(!styles("exit_menu").contains(&HideOnMove));
+        assert!(styles("npc_menu_anvil").contains(&IgnoresEscape));
+        assert!(styles("class_change").contains(&IgnoresEscape));
+        assert_eq!(styles("storage"), [DockRight, HideOnMove]);
+        assert_eq!(styles("trade"), [DockRight, HideOnMove]);
+    }
+
+    /// MAP-198B (Q-2265): an older login layout is drawn in the classic form, and loses its portal marks and premium
+    /// line, only when the UI table gives the login window no layout of its own and the layout has both of the form's
+    /// groups. 1.298's table names its own login layout (column 119), so its older one keeps them.
+    #[test]
+    fn map_198b_q_2265_only_the_classic_login_hides_its_portal_marks() {
+        let layout = |groups: &[&str]| {
+            let children: Vec<_> = groups
+                .iter()
+                .map(|id| format!("{{ kind = \"window\", id = \"{id}\", rect = [0, 0, 10, 10] }}"))
+                .collect();
+            layout::read(
+                format!(
+                    "format = 1\ndesign_size = [1024, 768]\nroot = {{ kind = \"window\", id = \"root\", rect = [0, \
+                     0, 1024, 768], children = [{}] }}\n",
+                    children.join(", ")
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+            .root
+        };
+        let client = |login: Option<&str>, shipped: bool| {
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(folder.path().join("data")).unwrap();
+            let paths: Vec<_> = login.map(|path| (119, path)).into_iter().collect();
+            std::fs::write(folder.path().join(UI_TABLE), ui_table_bytes(&paths)).unwrap();
+            if let Some(path) = login.filter(|_| shipped) {
+                let file = folder.path().join(path.replace('\\', "/"));
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"layout").unwrap();
+            }
+            let index = ClientIndex::build(folder.path()).unwrap();
+            (folder, index)
+        };
+        let classic = layout(&["Group_ServerList", "Group_LogIn"]);
+        let (_older, older) = client(None, false);
+        assert!(super::super::classic_login_layout(&older, &classic).unwrap());
+        assert!(!super::super::classic_login_layout(&older, &layout(&["Group_LogIn"])).unwrap());
+        let (_own, own) = client(Some("UI_us\\ka_login_intro_us.uif"), true);
+        assert!(!super::super::classic_login_layout(&own, &classic).unwrap());
+        // A table naming a login layout the client does not ship still gets the classic form (1.264).
+        let (_named, named) = client(Some("UI_us\\ka_login_intro_us.uif"), false);
+        assert!(super::super::classic_login_layout(&named, &classic).unwrap());
     }
 
     /// A stock UI resource table (51g §1, §2.4) with both nations' rows naming `paths` (one-based column, path),
@@ -2744,8 +2891,9 @@ mod tests {
         cs_formats::layout::registry::read(&bytes).unwrap();
         let more: Table = toml::from_slice(&bytes).unwrap();
         for (name, place, styles) in [
-            ("sale_board", "'centre_on_show'", &[][..]),
-            ("sale_board_select", "'centre_on_show'", &[]),
+            // MAP-210 (Q-2281): both close when the player moves.
+            ("sale_board", "'centre_on_show'", &["hide_on_move"][..]),
+            ("sale_board_select", "'centre_on_show'", &["hide_on_move"]),
             ("sale_board_edit", "'centre_on_show'", &["exclusive_mouse"]),
             ("sale_board_memo", "'centre_on_show'", &[]),
             ("end_screen", "'centre'", &[]),

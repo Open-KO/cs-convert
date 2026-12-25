@@ -220,6 +220,7 @@ fn document(nation: &Nation, lights: Vec<Value>, move_sound: Option<i64>) -> For
     let scene = format!(
         "backdrop = 0xff000000\n\
          camera = {{ fov = 0.96, near = 0.1, far = 100.0 }}\n\
+         fog = {{ colour = 0xffffffff, start = 10, end = 100 }}\n\
          environment_lights = false\n\
          start_region = [0.36, 0.44, 0.64, 0.86]\n\
          light_on = \"hover\"\n\
@@ -485,12 +486,40 @@ fn rig_rows(
     Ok((rows, pairs))
 }
 
-/// MAP-194A: the older rigs' files, when they are written: those the client has of every line.
+/// MAP-194A: the older rigs' files, when they are written: those the client has of every line, and the mesh and
+/// texture each plug names, which the front end would otherwise leave out with the rest of the select folder.
 fn rig_inputs(index: &ClientIndex) -> Vec<String> {
-    RIGS.iter()
+    use crate::plugin::Format;
+
+    let mut files: Vec<String> = RIGS
+        .iter()
         .flat_map(line_files)
         .filter_map(|file| index.lookup(&file).map(|file| file.key().to_owned()))
-        .collect()
+        .collect();
+    let plugs: Vec<_> = files
+        .iter()
+        .filter(|key| key.ends_with(".n3cplug"))
+        .cloned()
+        .collect();
+    for plug in plugs {
+        // A plug that does not read stays a root, and its conversion reports it.
+        let Ok(parsed) = index
+            .open(&plug)
+            .map_err(Into::into)
+            .and_then(|input| crate::plug::PlugFormat.read_named(&plug, input))
+        else {
+            continue;
+        };
+        files.extend(
+            parsed
+                .references
+                .iter()
+                .filter_map(|reference| index.lookup(reference).map(|file| file.key().to_owned())),
+        );
+    }
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// MAP-194A (Q-2261): beside the older scenes, `select_rigs` and a character descriptor for each pair of joints and
@@ -608,7 +637,11 @@ mod tests {
         let scene = document(el, Vec::new(), Some(MOVE_SOUND)).unwrap();
         assert_eq!(scene["move_sound"].as_integer(), Some(2501));
         assert!(!document(el, Vec::new(), None).unwrap().contains_key("move_sound"));
-        for key in ["zone", "fog", "shadow", "opening"] {
+        // Q-2277: white fog from 10 to 100.
+        assert_eq!(scene["fog"]["colour"].as_integer(), Some(0xffff_ffff));
+        assert_eq!(scene["fog"]["start"].as_integer(), Some(10));
+        assert_eq!(scene["fog"]["end"].as_integer(), Some(100));
+        for key in ["zone", "shadow", "opening"] {
             assert!(!scene.contains_key(key), "{key}");
         }
         assert_eq!(scene["backdrop"].as_integer(), Some(0xff00_0000));
@@ -683,9 +716,44 @@ mod tests {
                 .structured_file(&format!("{SCENES_PREFIX}ka.toml"))
                 .is_some()
         );
-        // The pinned engine (e9759769) has none of the three keys; an engine that has them takes the scenes, and this
-        // check then moves with the pin.
-        assert!(!supported().unwrap());
+        // The pinned engine (fde1d406) declares the three keys, so it takes the scenes, the keys included.
+        assert!(supported().unwrap());
+        let whole: Vec<_> = files
+            .iter()
+            .map(|(id, doc)| (id.clone(), toml::to_string(doc).unwrap().into_bytes()))
+            .collect();
+        let profile = crate::profile::load_written(&[], &whole);
+        assert!(
+            profile
+                .structured_file(&format!("{SCENES_PREFIX}ka.toml"))
+                .is_some()
+        );
+    }
+
+    /// MAP-194A (Q-2261): a rig plug's mesh and texture are inputs with the plug, so the plug converts and the row
+    /// that names it resolves.
+    #[test]
+    fn map_194a_q_2261_a_rig_plug_brings_its_mesh_and_texture() {
+        use crate::test_support::{Client, character_fixture as fixture};
+
+        let client = Client::new();
+        client
+            .file(
+                "ChrSelect/wea_ka_great_axe.n3cplug",
+                fixture::plug("ChrSelect\\wea_ka_great_axe.n3pmesh", true),
+            )
+            .file("ChrSelect/wea_ka_great_axe.n3pmesh", fixture::progressive())
+            .file("Demo/Base.DXT", fixture::dxt());
+        let inputs = rig_inputs(&client.index());
+        assert!(
+            inputs.contains(&"chrselect/wea_ka_great_axe.n3cplug".to_owned()),
+            "{inputs:?}"
+        );
+        assert!(
+            inputs.contains(&"chrselect/wea_ka_great_axe.n3pmesh".to_owned()),
+            "{inputs:?}"
+        );
+        assert!(inputs.contains(&"demo/base.dxt".to_owned()), "{inputs:?}");
     }
 
     /// MAP-194A (Q-2261): the 14 lines give 26 rows: an "every" line one row per base class line of the race's nation,
@@ -742,7 +810,7 @@ mod tests {
                 .iter()
                 .any(|row| matches!((row.race, row.line), (12 | 13, 202)))
         );
-        // The pinned engine (e9759769) has no `select_rigs`; the check moves with the pin.
-        assert!(!rigs_declared().unwrap());
+        // The pinned engine (fde1d406) declares `select_rigs`.
+        assert!(rigs_declared().unwrap());
     }
 }

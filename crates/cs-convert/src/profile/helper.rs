@@ -722,10 +722,11 @@ pub(crate) mod tests {
 
     /// KOP-086 (HUD-108, Q-1886): the chat window's and information box's follow rules, in order, each re-placing a
     /// control from an edge of another, read back through the pinned engine's loader. The scroll button and bar nested in
-    /// `scroll` are named by path (Q-1968).
+    /// `scroll` are named by path (Q-1968). Q-2282: five of the chat's rules also take the handle's right edge, and the
+    /// entry and its frame follow it with `edge = "none"`.
     #[test]
     fn kop_086_follow_rules_q_1886() {
-        type Rule = (String, String, String, i64, bool);
+        type Rule = (String, String, String, i64, bool, bool);
         let (_, profile) = written_hud_profile();
         let rules = |value: &Value| -> Vec<Rule> {
             value
@@ -736,42 +737,53 @@ pub(crate) mod tests {
                     let text = |field: &str| rule[field].as_str().unwrap().to_owned();
                     let offset = rule.get("offset").and_then(Value::as_integer).unwrap_or(0);
                     let keep = rule.get("keep_height").and_then(Value::as_bool).unwrap_or(false);
-                    (text("control"), text("to"), text("edge"), offset, keep)
+                    let right = rule.get("right").and_then(Value::as_bool).unwrap_or(false);
+                    (text("control"), text("to"), text("edge"), offset, keep, right)
                 })
                 .collect()
         };
-        let expected = |rules: &[(&str, &str, &str, i64, bool)]| -> Vec<Rule> {
+        let expected = |rules: &[(&str, &str, &str, i64, bool, bool)]| -> Vec<Rule> {
             rules
                 .iter()
-                .map(|&(control, to, edge, offset, keep)| {
-                    (control.to_owned(), to.to_owned(), edge.to_owned(), offset, keep)
+                .map(|&(control, to, edge, offset, keep, right)| {
+                    (
+                        control.to_owned(),
+                        to.to_owned(),
+                        edge.to_owned(),
+                        offset,
+                        keep,
+                        right,
+                    )
                 })
                 .collect()
         };
         let chat = expected(&[
-            ("img_scroll2", "img_sizechange", "top", 1, true),
-            ("img_scroll3", "img_sizechange", "bottom", 0, false),
-            ("btn_filter", "img_sizechange", "top", 3, true),
-            ("scroll/btn_scroll_Up", "btn_filter", "bottom", 3, true),
-            ("scroll", "btn_filter", "bottom", -3, false),
-            ("scroll/scroll_bar", "img_scroll2", "bottom", -4, false),
-            ("img_background", "img_sizechange", "top", 0, false),
-            ("img_sizeline", "img_sizechange", "top", 0, true),
-            ("base_chat", "img_sizechange", "top", 0, false),
-            ("base_area", "img_sizechange", "top", 0, false),
-            ("text0", "img_sizechange", "bottom", 0, false),
+            ("img_scroll2", "img_sizechange", "top", 1, true, false),
+            ("img_scroll3", "img_sizechange", "bottom", 0, false, false),
+            ("btn_filter", "img_sizechange", "top", 3, true, false),
+            ("scroll/btn_scroll_Up", "btn_filter", "bottom", 3, true, false),
+            ("scroll", "btn_filter", "bottom", -3, false, false),
+            ("scroll/scroll_bar", "img_scroll2", "bottom", -4, false, false),
+            ("img_background", "img_sizechange", "top", 0, false, true),
+            ("img_sizeline", "img_sizechange", "top", 0, true, true),
+            ("base_chat", "img_sizechange", "top", 0, false, true),
+            ("base_area", "img_sizechange", "top", 0, false, true),
+            ("text0", "img_sizechange", "bottom", 0, false, true),
+            // Q-2282: the entry's frame and the entry widen with the window, their tops and bottoms kept.
+            ("img_edit_bg", "img_sizechange", "none", 0, false, true),
+            ("edit0", "img_sizechange", "none", 0, false, true),
         ]);
         let info = expected(&[
-            ("img_scroll2", "img_sizechange", "top", 1, true),
-            ("img_scroll3", "img_sizechange", "bottom", 0, false),
-            ("scroll/btn_scroll_Up", "img_sizechange", "top", 3, true),
-            ("scroll", "img_sizechange", "top", 0, false),
-            ("scroll/scroll_bar", "img_scroll2", "bottom", -1, false),
-            ("img_background", "img_sizechange", "top", 0, false),
-            ("img_sizeline", "img_sizechange", "top", 0, true),
-            ("base_msgwnd", "img_sizechange", "top", 0, false),
-            ("base_area", "img_sizechange", "top", 0, false),
-            ("text_message", "img_sizechange", "bottom", 0, false),
+            ("img_scroll2", "img_sizechange", "top", 1, true, false),
+            ("img_scroll3", "img_sizechange", "bottom", 0, false, false),
+            ("scroll/btn_scroll_Up", "img_sizechange", "top", 3, true, false),
+            ("scroll", "img_sizechange", "top", 0, false, false),
+            ("scroll/scroll_bar", "img_scroll2", "bottom", -1, false, false),
+            ("img_background", "img_sizechange", "top", 0, false, false),
+            ("img_sizeline", "img_sizechange", "top", 0, true, false),
+            ("base_msgwnd", "img_sizechange", "top", 0, false, false),
+            ("base_area", "img_sizechange", "top", 0, false, false),
+            ("text_message", "img_sizechange", "bottom", 0, false, false),
         ]);
         for (group, expected) in [("chat", chat), ("info", info)] {
             let key = format!("hud.{group}.follow");
@@ -1238,7 +1250,7 @@ pub(crate) mod tests {
   { output_only = true, fade = true },
   { hidden = true },
 ]
-"hud.chat.stretch" = ["text0", "img_background", "scroll", "img_scrollback", "img_sizeline"]
+"hud.chat.stretch" = []
 "hud.whisper.max" = 64
 "hud.cmd.multi_word" = true
 "#).unwrap();

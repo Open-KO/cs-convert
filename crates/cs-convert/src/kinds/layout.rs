@@ -149,6 +149,15 @@ impl Format for LayoutFormat {
             hide_prompt_cancel(&mut root);
         }
         hide_never_drawn(source, context.index.version(), &mut root);
+        let (login, hidden) = CLASSIC_LOGIN_HIDDEN;
+        if crate::version::names_layout(
+            context.index.version(),
+            login,
+            source.rsplit('/').next().unwrap_or(source),
+        ) && classic_login_layout(context.index, &root)?
+        {
+            hide_ids(&mut root, hidden);
+        }
         let mut layout = Layout {
             format: layout::FORMAT_VERSION,
             design_size: [1024, 768],
@@ -407,25 +416,47 @@ const START_HIDDEN: &[(&str, &[&str])] = &[
         &["Progress_HP_slow", "Progress_HP_drop", "Progress_HP_lasting"],
     ),
     ("co_item_seal_us.uif", &["img_name0", "img_name1", "str_finname"]),
-    ("co_login_us.uif", &["Img_Daum", "Img_MGame", "premium"]),
 ];
 
-fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: &mut LayoutNode) {
-    fn hide(node: &mut LayoutNode, ids: &[&str]) {
-        if ids.iter().any(|id| node.id.eq_ignore_ascii_case(id)) {
-            node.hidden = true;
-        }
-        for child in &mut node.children {
-            hide(child, ids);
-        }
+/// MAP-198B: the older login's portal marks and premium line, hidden only where the login is drawn in the classic
+/// form (Q-2265); a client whose login window has its own layout (1.298's) keeps the older one as it is.
+const CLASSIC_LOGIN_HIDDEN: (&str, &[&str]) = ("co_login_us.uif", &["Img_Daum", "Img_MGame", "premium"]);
+
+/// MAP-198B: whether `root`, an older login layout, is drawn in the classic form: the pinned engine declares the whole
+/// form, the client ships no layout the UI table names for the login window, so the older one serves it (MAP-198A),
+/// and the layout has the form's controls (`version::OLDER_FORMS`).
+fn classic_login_layout(index: &crate::index::ClientIndex, root: &LayoutNode) -> FormatResult<bool> {
+    let form = crate::version::OLDER_FORMS
+        .iter()
+        .find(|form| form.window == "login")
+        .ok_or("MAP-198B: no login form")?;
+    Ok(crate::profile::front::form_complete(form)?
+        && window_layouts(index, |name| name == "login")
+            .iter()
+            .all(|path| index.lookup(path).is_none())
+        && form
+            .controls
+            .iter()
+            .all(|control| root.find_path(control.split('/')).is_some()))
+}
+
+fn hide_ids(node: &mut LayoutNode, ids: &[&str]) {
+    if ids.iter().any(|id| node.id.eq_ignore_ascii_case(id)) {
+        node.hidden = true;
     }
+    for child in &mut node.children {
+        hide_ids(child, ids);
+    }
+}
+
+fn hide_never_drawn(source: &str, version: crate::version::ClientVersion, root: &mut LayoutNode) {
     let file = source.rsplit('/').next().unwrap_or(source);
     for (_, ids) in START_HIDDEN
         .iter()
         .chain(crate::version::start_hidden(version))
         .filter(|(name, _)| crate::version::names_layout(version, name, file))
     {
-        hide(root, ids);
+        hide_ids(root, ids);
     }
 }
 
@@ -1059,7 +1090,8 @@ pub(crate) mod tests {
                 "{file}"
             );
         }
-        assert_eq!(total, 19);
+        // The older login's three hidden with the classic form are not among them (MAP-198B, Q-2265).
+        assert_eq!(total, 16);
     }
 
     /// A converted inventory layout whose `area_samma` holds the destroy panel: `img_Destroy`, the texts `texts` (an

@@ -226,9 +226,13 @@ views = [
   { output_only = true, fade = true },
   { hidden = true },
 ]
-stretch = ["text0", "img_background", "scroll", "img_scrollback", "img_sizeline"]
+# KOP-086 (Q-2282): nothing stretches; the follow rules place every control the stock client resizes, and the scroll
+# bar grows taller, never wider.
+stretch = []
 # KOP-086 (HUD-108, Q-1886): the stock window re-places these controls from the size handle at start, with the saved
-# size, and after each resize. A control nested in another is named by its path (Q-1968).
+# size, and after each resize. A control nested in another is named by its path (Q-1968). Q-2282: the background, the
+# size line, the chat and mouse areas, the output, the entry and its frame take the handle's right edge, so they widen
+# with the window.
 follow = [
   { control = "img_scroll2", to = "img_sizechange", edge = "top", offset = 1, keep_height = true },
   { control = "img_scroll3", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
@@ -236,11 +240,13 @@ follow = [
   { control = "scroll/btn_scroll_Up", to = "btn_filter", edge = "bottom", offset = 3, keep_height = true },
   { control = "scroll", to = "btn_filter", edge = "bottom", offset = -3, keep_height = false },
   { control = "scroll/scroll_bar", to = "img_scroll2", edge = "bottom", offset = -4, keep_height = false },
-  { control = "img_background", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
-  { control = "img_sizeline", to = "img_sizechange", edge = "top", offset = 0, keep_height = true },
-  { control = "base_chat", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
-  { control = "base_area", to = "img_sizechange", edge = "top", offset = 0, keep_height = false },
-  { control = "text0", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false },
+  { control = "img_background", to = "img_sizechange", edge = "top", offset = 0, keep_height = false, right = true },
+  { control = "img_sizeline", to = "img_sizechange", edge = "top", offset = 0, keep_height = true, right = true },
+  { control = "base_chat", to = "img_sizechange", edge = "top", offset = 0, keep_height = false, right = true },
+  { control = "base_area", to = "img_sizechange", edge = "top", offset = 0, keep_height = false, right = true },
+  { control = "text0", to = "img_sizechange", edge = "bottom", offset = 0, keep_height = false, right = true },
+  { control = "img_edit_bg", to = "img_sizechange", edge = "none", right = true },
+  { control = "edit0", to = "img_sizechange", edge = "none", right = true },
 ]
 # KOP-086 (MAP-210, Q-1396): the entry and its frame are drawn only while typing.
 entry_controls = ["edit0", "img_edit1"]

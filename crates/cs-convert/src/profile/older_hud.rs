@@ -916,6 +916,9 @@ fn apply_version(
             }
         }
     }
+    if ours.contains("chat") {
+        older_chat_sizing(package, &mut files)?;
+    }
     settings_off(package, &mut files, &ours, &mut changes.settings_off)?;
     // The version's own buttons bound by their stock meaning (HUD-033, MAP-797). A row the pinned engine does not
     // accept yet waits: its interim row is bound, or the button stays inert, until an engine that accepts it.
@@ -1336,6 +1339,37 @@ fn has_control(root: &cs_formats::layout::LayoutNode, name: &str) -> bool {
     } else {
         descendant(root, name)
     }
+}
+
+/// KOP-086 (Q-2282): the chat widening with its window is 1534's alone. An older client's chat keeps the stretch list
+/// it had before, and its follow rules keep their left edges: no `right`, and no rule that moves only an edge.
+const OLDER_CHAT_STRETCH: [&str; 5] = [
+    "text0",
+    "img_background",
+    "scroll",
+    "img_scrollback",
+    "img_sizeline",
+];
+
+fn older_chat_sizing(package: &Package, files: &mut Files) -> FormatResult<()> {
+    let Some(chat) = files
+        .get(package, "profile/hud.toml")?
+        .and_then(|doc| doc.get_mut("chat"))
+        .and_then(Value::as_table_mut)
+    else {
+        return Ok(());
+    };
+    chat.insert(
+        "stretch".into(),
+        Value::Array(OLDER_CHAT_STRETCH.map(|name| Value::String(name.into())).into()),
+    );
+    if let Some(Value::Array(rows)) = chat.get_mut("follow") {
+        rows.retain(|row| row.get("edge").and_then(Value::as_str) != Some("none"));
+        for row in rows.iter_mut().filter_map(Value::as_table_mut) {
+            row.remove("right");
+        }
+    }
+    Ok(())
 }
 
 /// CONV-062 (Q-1840): settings that name controls of a window, which the client looks up at run time without
@@ -2976,6 +3010,57 @@ titles = [
             VersionHud::of(ClientVersion::Ko1264).unwrap().stat_labels,
             KO1298_STAT_LABELS
         );
+    }
+
+    /// KOP-086 (Q-2282): an older client's chat keeps its stretch list and its follow rules' left edges; the 1534
+    /// rules that widen the chat with its window are not carried over.
+    #[test]
+    fn kop_086_q_2282_an_older_chat_does_not_widen() {
+        let mut package = package_with_state_bar();
+        let chat = cs_formats::layout::read(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 500, 140]\n\
+             [[root.children]]\nid = \"text0\"\nkind = \"static\"\nrect = [0, 0, 500, 100]\n\
+             [[root.children]]\nid = \"img_background\"\nkind = \"image\"\nrect = [0, 0, 500, 120]\n\
+             [[root.children]]\nid = \"img_sizechange\"\nkind = \"image\"\nrect = [490, 0, 500, 10]\n\
+             [[root.children]]\nid = \"edit0\"\nkind = \"image\"\nrect = [0, 120, 500, 140]\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        let hud = toml::from_str::<Table>(
+            "[chat]\nstretch = []\n\
+             [[chat.follow]]\ncontrol = \"text0\"\nto = \"img_sizechange\"\nedge = \"bottom\"\nright = true\n\
+             [[chat.follow]]\ncontrol = \"edit0\"\nto = \"img_sizechange\"\nedge = \"none\"\nright = true\n",
+        )
+        .unwrap();
+        package
+            .replace(ValidatedAsset::toml("profile/hud.toml", AssetKind::Profile, Role::Both, &hud).unwrap())
+            .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::new(Asset {
+                    id: "ui_us/fixture_chat.cslayout".parse().unwrap(),
+                    kind: AssetKind::Layout,
+                    role: Role::Client,
+                    bytes: cs_formats::layout::write(&chat).unwrap().into_bytes(),
+                })
+                .unwrap(),
+            ])
+            .unwrap();
+        let mut report = report(Some(ClientVersion::Ko1298));
+        apply(&mut package, &mut report).unwrap();
+
+        let hud = doc(&package, "profile/hud.toml");
+        let stretch: Vec<_> = hud["chat"]["stretch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(stretch, ["text0", "img_background"]);
+        let follow = hud["chat"]["follow"].as_array().unwrap();
+        assert_eq!(follow.len(), 1);
+        assert_eq!(follow[0]["control"].as_str(), Some("text0"));
+        assert!(follow[0].get("right").is_none());
     }
 
     #[test]

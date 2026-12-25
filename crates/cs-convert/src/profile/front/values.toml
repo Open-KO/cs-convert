@@ -20,6 +20,8 @@ default = "ko.text.11413"
 [select]
 level = "ko.front.level"
 delete = "disabled"
+# GST-100 (Q-2275): the stock clients draw the select bar twice.
+draws = 2
 
 [create]
 checks = ["name_charset", "name_empty", "race_unset", "class_unset", "points_left", "name_forbidden"]
