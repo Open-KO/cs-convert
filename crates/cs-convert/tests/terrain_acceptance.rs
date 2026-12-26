@@ -71,6 +71,170 @@ fn t_conv_02_arch_121_terrain_records_and_refusals() {
     assert!(water::read_ponds(&ints([0, 0, -1])).unwrap().bodies.is_empty());
 }
 
+/// CONV-065: a 2613-era terrain of version 0 may hold one byte per 4 × 4 tiles after its grass mask, and otherwise
+/// has the 1534 layout. Both read to the same terrain, the cells kept as stored; a 1534 terrain reads with none; a cut
+/// or a trailing byte still fails, and a terrain one cell short is refused.
+#[test]
+fn conv_065_a_2613_terrain_holds_cell_bytes_after_its_grass_mask() {
+    let plain = gtd::read(&terrain_fixture()).unwrap().data.unwrap();
+    assert!(plain.cells.is_empty());
+    for cells in [[0; 4], [1, 2, 3, 4]] {
+        let fixture = terrain_fixture_with_cells(Some(cells));
+        let file = gtd::read(&fixture).unwrap();
+        assert_eq!(file.name, "Synthetic");
+        let data = file.data.unwrap();
+        assert_eq!(data.cells, cells);
+        assert_eq!(data.grass_list_name, plain.grass_list_name);
+        assert_eq!(data.source_names, plain.source_names);
+        assert_eq!(data.tile_refs.len(), plain.tile_refs.len());
+        assert_eq!(data.embedded_light_maps.len(), plain.embedded_light_maps.len());
+        assert_eq!(data.rivers.bodies.len(), plain.rivers.bodies.len());
+        assert_eq!(data.ponds.bodies.len(), plain.ponds.bodies.len());
+        assert_eq!(data.samples.len(), plain.samples.len());
+        for prefix in 0..fixture.len() {
+            assert!(gtd::read(&fixture[..prefix]).is_err(), "GTD prefix {prefix}");
+        }
+        let mut trailing = fixture.clone();
+        trailing.push(0);
+        assert!(gtd::read(&trailing).is_err());
+    }
+    let mut short = terrain_fixture_with_cells(Some([0; 4]));
+    let grass = short.len() - terrain_fixture().len()
+        + terrain_fixture()
+            .windows(10)
+            .position(|w| w == b"test_grass")
+            .unwrap();
+    short.remove(grass - 1);
+    assert!(gtd::read(&short).is_err());
+}
+
+/// CONV-065: a 2613-era water section of version 1 stores, after each river's texture name and after each pond's
+/// triangle count, a second texture name and 20 `f32`; version 0 sections have neither. A cut fails, and a version 1
+/// section without them is refused.
+#[test]
+fn conv_065_a_2613_water_section_holds_a_second_texture_and_parameters() {
+    let extras = |bytes: &mut Vec<u8>| {
+        bytes.extend(ints([6]));
+        bytes.extend(b"n.dxt\0");
+        bytes.extend((0..20).flat_map(|i| (i as f32 / 4.0).to_le_bytes()));
+    };
+    let mut river = name([0x1608, 0x0816, 0x6081]);
+    river.extend(ints([1, 1, 8]));
+    river.extend(water_vertices(4, 8));
+    river.extend(ints([18, 0]));
+    extras(&mut river);
+    let section = water::read_rivers(&river).unwrap();
+    assert_eq!(section.version, 1);
+    let body = &section.bodies[0];
+    assert_eq!(body.second_texture_name, "n.dxt");
+    assert_eq!(body.parameters.len(), 20);
+    assert_eq!(body.parameters[19], 4.75);
+    for prefix in 0..river.len() {
+        assert!(
+            water::read_rivers(&river[..prefix]).is_err(),
+            "river prefix {prefix}"
+        );
+    }
+    let mut bare = name([0x1608, 0x0816, 0x6081]);
+    bare.extend(ints([1, 1, 8]));
+    bare.extend(water_vertices(4, 8));
+    bare.extend(ints([18, 0]));
+    assert!(water::read_rivers(&bare).is_err());
+
+    let mut pond = name([0x6081, 0x1608, 0x0816]);
+    pond.extend(ints([1, 2, 9, 3, 0]));
+    pond.extend(water_vertices(3, 9));
+    pond.extend(1.0_f32.to_le_bytes());
+    pond.extend(ints([8]));
+    extras(&mut pond);
+    pond.extend(ints([0]));
+    let section = water::read_ponds(&pond).unwrap();
+    let body = section.bodies[0].as_ref().unwrap();
+    assert_eq!(body.second_texture_name, "n.dxt");
+    assert_eq!(body.parameters.len(), 20);
+    assert!(section.bodies[1].is_none());
+    for prefix in 0..pond.len() {
+        assert!(
+            water::read_ponds(&pond[..prefix]).is_err(),
+            "pond prefix {prefix}"
+        );
+    }
+
+    let current = water::read_rivers(&river_fixture()).unwrap();
+    assert!(current.bodies[0].second_texture_name.is_empty() && current.bodies[0].parameters.is_empty());
+    let current = water::read_ponds(&pond_fixture()).unwrap();
+    let body = current.bodies[0].as_ref().unwrap();
+    assert!(body.second_texture_name.is_empty() && body.parameters.is_empty());
+}
+
+/// 51c §2.8 (Q-2297): a later client's version 1 terrain stores its samples per side and its tile source count XOR the
+/// constant, and its version 2 water sections their counts; it reads as the plain terrain does. The version alone
+/// does not mask, a masked count out of range is refused, never guessed, and a cut fails.
+#[test]
+fn q_2297_a_version_1_terrain_reads_its_masked_counts() {
+    const MASK: u32 = 0x1F4F_4D90;
+    let mask_at = |bytes: &mut Vec<u8>, at: usize| {
+        let value = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) ^ MASK;
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    let plain = terrain_fixture_with_cells(Some([0; 4]));
+    let (version, side) = (4 + 9, 4 + 9 + 4);
+    let sources = side + 4 + 81 * 8 + 8 + 81 + 4 + 260 + 4;
+    assert_eq!(&plain[sources - 4..sources + 4], &ints([1, 1])[..]);
+    let mut masked = plain.clone();
+    masked[version..version + 4].copy_from_slice(&1_i32.to_le_bytes());
+    mask_at(&mut masked, side);
+    mask_at(&mut masked, sources);
+    let read = gtd::read(&masked).unwrap();
+    let data = read.data.unwrap();
+    let expected = gtd::read(&plain).unwrap().data.unwrap();
+    assert_eq!(read.version, 1);
+    assert_eq!(
+        (data.samples_per_side, data.source_names.clone()),
+        (9, expected.source_names)
+    );
+    assert_eq!(data.cells, [0; 4]);
+    for prefix in 0..masked.len() {
+        assert!(gtd::read(&masked[..prefix]).is_err(), "prefix {prefix}");
+    }
+    // A version 1 terrain with plain counts reads plain; version 0 never unmasks.
+    let mut version_1 = plain.clone();
+    version_1[version..version + 4].copy_from_slice(&1_i32.to_le_bytes());
+    assert_eq!(gtd::read(&version_1).unwrap().data.unwrap().samples_per_side, 9);
+    let mut version_0 = masked.clone();
+    version_0[version..version + 4].copy_from_slice(&0_i32.to_le_bytes());
+    assert!(gtd::read(&version_0).is_err());
+    // An unmasked side of 10 is not a terrain side: refused.
+    let mut damaged = masked;
+    damaged[side..side + 4].copy_from_slice(&(10 ^ MASK).to_le_bytes());
+    assert!(matches!(gtd::read(&damaged), Err(Error::Invalid { .. })));
+
+    // Version 2 water sections: masked counts, then version 1's bodies.
+    let extras = |bytes: &mut Vec<u8>| {
+        bytes.extend(ints([6]));
+        bytes.extend(b"n.dxt\0");
+        bytes.extend((0..20).flat_map(|i| (i as f32).to_le_bytes()));
+    };
+    let mut river = name([0x1608, 0x0816, 0x6081]);
+    river.extend(ints([2]));
+    river.extend((1 ^ MASK).to_le_bytes());
+    river.extend(ints([8]));
+    river.extend(water_vertices(4, 8));
+    river.extend(ints([18, 0]));
+    extras(&mut river);
+    let section = water::read_rivers(&river).unwrap();
+    assert_eq!((section.version, section.bodies.len()), (2, 1));
+    assert_eq!(section.bodies[0].second_texture_name, "n.dxt");
+    let mut plain_count = river.clone();
+    let count = 4 + 9 + 4;
+    plain_count[count..count + 4].copy_from_slice(&1_i32.to_le_bytes());
+    assert!(water::read_rivers(&plain_count).is_err());
+    let mut pond = name([0x6081, 0x1608, 0x0816]);
+    pond.extend(ints([2]));
+    pond.extend(MASK.to_le_bytes());
+    assert!(water::read_ponds(&pond).unwrap().bodies.is_empty());
+}
+
 /// CONV-061: the 1.097 client's terrain is 51c §2.6's version 1 body with no version and no name: it reads with an
 /// empty name as version 1, the current reader refuses it, and a short or overlong file fails.
 #[test]
@@ -417,6 +581,11 @@ fn name([mut key, multiplier, addend]: [u16; 3]) -> Vec<u8> {
 }
 
 fn terrain_fixture() -> Vec<u8> {
+    terrain_fixture_with_cells(None)
+}
+
+/// The synthetic terrain, with a 2613-era terrain's cell bytes after its grass mask when `cells` is given.
+fn terrain_fixture_with_cells(cells: Option<[u8; 4]>) -> Vec<u8> {
     let mut bytes = name([0x0816, 0x6081, 0x1608]);
     bytes.extend(ints([0, 9]));
     for x in 0..9 {
@@ -428,6 +597,9 @@ fn terrain_fixture() -> Vec<u8> {
     bytes.extend(32.0_f32.to_le_bytes());
     bytes.extend(1536.0_f32.sqrt().to_le_bytes());
     bytes.extend([0; 81]);
+    if let Some(cells) = cells {
+        bytes.extend(cells);
+    }
     bytes.extend(padded(b"test_grass"));
     bytes.extend(ints([1, 1]));
     bytes.extend(padded(b"dtex\\synthetic.gtt"));

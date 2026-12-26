@@ -411,15 +411,20 @@ pub(crate) fn write(
         }
     }
     // The profile requires this namespace when opening either release role (SKC-090). Spec 53 binds
-    // `skills.class.offer` to text 1303. A text table that lacks it gives the empty text, reported (MAP-499A, Q-960);
-    // without a text table (partial client data) the string is its own ID, so no wording stands in either way.
-    let offer = if texts.is_some() {
-        write_absent_text(1303, "strings/skills", &mut entries, report);
-        entries["ko.text.1303"].clone()
-    } else {
-        "skills.class.offer".into()
-    };
-    let mut skill_strings = BTreeMap::from([("skills.class.offer".to_owned(), offer)]);
+    // `skills.class.offer`, `.too_low` and `.none` to texts 1303, 1302 and 1301 (Q-2299). A text table that lacks one
+    // gives the empty text, reported (MAP-499A, Q-960); without a text table (partial client data) each string is its
+    // own ID, so no wording stands in either way.
+    let mut skill_strings = BTreeMap::new();
+    for (key, id) in [("offer", 1303), ("too_low", 1302), ("none", 1301)] {
+        let name = format!("skills.class.{key}");
+        let text = if texts.is_some() {
+            write_absent_text(id, "strings/skills", &mut entries, report);
+            entries[&format!("ko.text.{id}")].clone()
+        } else {
+            name.clone()
+        };
+        skill_strings.insert(name, text);
+    }
     // SKC-052: the own skill-use line ("Using %s", text 4402, `{name}`) is the optional string
     // `skills.messages.using`, not a profile row; without it the client prints nothing (spec 53).
     if texts.is_some() {

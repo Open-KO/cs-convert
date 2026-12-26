@@ -44,6 +44,10 @@ pub struct RunOptions {
     /// CONV-050 (Q-1829): the studio's gate on the run's pool and its cancel flag; never set by `convert`.
     #[serde(skip)]
     pub(crate) sharing: crate::sharing::Sharing,
+    /// CONV-072 (Q-2300): the converted look whose windows a base detected as a later version takes before the steps
+    /// that read them; never set by the studio.
+    #[serde(skip)]
+    pub(crate) look_seed: Option<std::sync::Arc<crate::look::Seed>>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -242,6 +246,9 @@ pub struct Report {
     pub(crate) front_omitted: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) helper_omitted: BTreeSet<String>,
+    /// CONV-072 (Q-2300): the steps that read the window registry and skipped themselves, as the package had none.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) skipped_without_registry: BTreeSet<&'static str>,
     // CONV-030 / MAP-450–459: settings and controls profile results.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) helper_hidden_groups: Vec<String>,
@@ -319,6 +326,7 @@ impl Report {
             raw_tables: BTreeMap::new(),
             front_omitted: BTreeSet::new(),
             helper_omitted: BTreeSet::new(),
+            skipped_without_registry: BTreeSet::new(),
             helper_hidden_groups: Vec::new(),
             helper_rows: BTreeMap::new(),
             tables_waiting: BTreeMap::new(),

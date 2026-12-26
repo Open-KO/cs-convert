@@ -8,6 +8,28 @@ use crate::{
 
 use super::{Layout, binary::*};
 
+/// 51d §3.3 (Q-2297): a later client's version 1 placement stores its object count XOR this (51c §2.8's constant);
+/// its version 2 extra collision stores the last check name's length so.
+const MASK: u32 = crate::terrain::LATER_COUNT_MASK;
+
+/// A masked reading of a file whose version has no masked counts: the plain reading's fault stands.
+fn not_masked() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "no masked counts in this version")
+}
+
+/// The plain reading, else, for a version that may mask counts, the masked one (whose fault then stands).
+fn plain_then_masked<T>(read: impl Fn(u32) -> io::Result<T>) -> io::Result<T> {
+    read(0).or_else(|plain| {
+        read(MASK).map_err(|masked| {
+            if masked.kind() == io::ErrorKind::Unsupported {
+                plain
+            } else {
+                masked
+            }
+        })
+    })
+}
+
 #[derive(Debug, PartialEq)]
 pub struct CheckNames {
     pub first: String,
@@ -116,16 +138,17 @@ impl ObjectPlacement {
     }
 
     pub fn read_layout(bytes: &[u8], layout: Layout) -> io::Result<Self> {
-        Self::read(bytes, layout, true)
+        plain_then_masked(|mask| Self::read(bytes, layout, true, mask))
     }
 
     /// One headerless placement: 51d §3.4's legacy layout without its marker and map name, which the 1.097 client
     /// ships. It reads as a legacy placement with an empty map name.
     pub fn read_headerless(bytes: &[u8]) -> io::Result<Self> {
-        Self::read(bytes, Layout::Legacy, false)
+        Self::read(bytes, Layout::Legacy, false, 0)
     }
 
-    fn read(bytes: &[u8], layout: Layout, headed: bool) -> io::Result<Self> {
+    /// `mask`: 0, or `MASK` for a current-layout version 1 file's object count.
+    fn read(bytes: &[u8], layout: Layout, headed: bool, mask: u32) -> io::Result<Self> {
         let mut r = reader(bytes)?;
         let (first, version) = match layout {
             Layout::Current => (check_name(&mut r, 0)?, r.i32()?),
@@ -137,6 +160,9 @@ impl ObjectPlacement {
                 (r.string(255)?, 0)
             }
         };
+        if mask != 0 && (layout != Layout::Current || version != 1) {
+            return Err(not_masked());
+        }
         let mut second = None;
         let (grid, objects) = if version >= 0 {
             let grid = grid(&mut r, |r, cell_type, vertices| {
@@ -155,7 +181,7 @@ impl ObjectPlacement {
                     faces: sub_cells(r, vertices)?,
                 })
             })?;
-            let count = r.count()?;
+            let count = masked_count(&mut r, mask)?;
             let mut index = 0;
             let objects = records(&mut r, count, 92, |r| {
                 if layout == Layout::Current && index == count / 2 {
@@ -191,7 +217,7 @@ impl ObjectPlacement {
                 names: CheckNames {
                     first,
                     second,
-                    last: check_name(&mut r, 2)?,
+                    last: masked_check_name(&mut r, 2, mask)?,
                 },
             },
             Layout::Legacy => MapHeader::Legacy { name: first },
@@ -217,6 +243,11 @@ impl ExtraCollision {
     }
 
     pub fn read_layout(bytes: &[u8], layout: Layout) -> io::Result<Self> {
+        plain_then_masked(|mask| Self::read(bytes, layout, mask))
+    }
+
+    /// `mask`: 0, or `MASK` for a current-layout version 2 file's last check name length.
+    fn read(bytes: &[u8], layout: Layout, mask: u32) -> io::Result<Self> {
         let mut r = reader(bytes)?;
         let (first, version) = match layout {
             Layout::Current => (check_name(&mut r, 0)?, field(&mut r, i16::from_le_bytes)?),
@@ -247,6 +278,9 @@ impl ExtraCollision {
         let second = (layout == Layout::Current)
             .then(|| check_name(&mut r, 1))
             .transpose()?;
+        if mask != 0 && (layout != Layout::Current || version != 2) {
+            return Err(not_masked());
+        }
         let ordinary_face_count = (version >= 1).then(|| r.count()).transpose()?;
         let header = match layout {
             Layout::Current => MapHeader::Current {
@@ -254,7 +288,7 @@ impl ExtraCollision {
                 names: CheckNames {
                     first,
                     second,
-                    last: check_name(&mut r, 2)?,
+                    last: masked_check_name(&mut r, 2, mask)?,
                 },
             },
             Layout::Legacy => MapHeader::Legacy { name: first },
@@ -335,8 +369,20 @@ pub(super) fn layout_error(current: io::Error, legacy: io::Error) -> io::Error {
     )
 }
 
+fn masked_count(r: &mut Reader<'_>, mask: u32) -> io::Result<usize> {
+    (r.u32()? ^ mask)
+        .cast_signed()
+        .try_into()
+        .map_err(|_| invalid("negative stock element count"))
+}
+
 fn check_name(r: &mut Reader<'_>, kind: usize) -> io::Result<String> {
-    let len = r.i32()?.max(0) as usize;
+    masked_check_name(r, kind, 0)
+}
+
+/// A check name whose length is stored XOR `mask` (0 for a plain one).
+fn masked_check_name(r: &mut Reader<'_>, kind: usize, mask: u32) -> io::Result<String> {
+    let len = (r.u32()? ^ mask).cast_signed().max(0) as usize;
     if len > 255 {
         return Err(invalid("zone check name exceeds the reader length limit"));
     }

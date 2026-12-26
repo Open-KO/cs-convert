@@ -2818,9 +2818,18 @@ list = "hidden""#,
                 .collect::<Vec<_>>(),
             [101, 102, 103, 104, 201, 202, 203, 204]
         );
-        assert_eq!(offer.conditions[1]["quest"].as_integer(), Some(406));
+        // Q-2299: only a base class gets the class window; its promotions and masters get the reset menu.
+        for class in crate::items::class_ids().map(i64::from) {
+            let base = class % 100 <= 4;
+            assert_eq!(
+                events::class_conditions_hold(&offer.conditions, class),
+                base,
+                "{class}"
+            );
+        }
+        assert_eq!(offer.conditions[2]["quest"].as_integer(), Some(406));
         assert_eq!(
-            offer.conditions[1]["status"].as_array().unwrap(),
+            offer.conditions[2]["status"].as_array().unwrap(),
             &[Value::from("done")]
         );
         assert_eq!(offer.actions[0]["window"].as_str(), Some("class_change"));

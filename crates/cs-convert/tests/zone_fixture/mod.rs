@@ -47,6 +47,14 @@ impl Bytes {
         Self::encipher(&mut self.0[offset..], key, multiplier, addend);
     }
 
+    /// A check name whose length is stored XOR `mask`.
+    fn masked_check(&mut self, kind: usize, mask: u32) {
+        let length = self.0.len();
+        self.check(kind);
+        let stored = u32::from_le_bytes(self.0[length..length + 4].try_into().unwrap()) ^ mask;
+        self.0[length..length + 4].copy_from_slice(&stored.to_le_bytes());
+    }
+
     fn transform(&mut self, animated: bool) {
         self.string("synthetic transform");
         self.float(&[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]);
@@ -57,6 +65,14 @@ impl Bytes {
         } else {
             self.words(&[0, 0, 0]);
         }
+    }
+
+    /// An object whose shape has no part and no collision or climb mesh: it draws and blocks nothing.
+    fn empty_object(&mut self, event_id: i32) {
+        self.words(&[0x1000]);
+        self.transform(false);
+        self.words(&[0, 0, 0]);
+        self.words(&[0, event_id, 5, 23, 1]);
     }
 
     fn object(&mut self, event_id: i32, event_kind: i32) {
@@ -78,10 +94,15 @@ impl Bytes {
 
     /// The grid with its one cell listing the given objects.
     fn grid_listing(&mut self, extra: bool, listed: &[u16]) {
+        self.grid_typed(extra, if extra { 2 } else { 1 }, listed);
+    }
+
+    /// The grid with its one cell of `cell_type` listing the given objects.
+    fn grid_typed(&mut self, extra: bool, cell_type: i32, listed: &[u16]) {
         self.float(&[16.0, 16.0]);
         self.words(&[1]);
         self.float(&[0.0, 2.0, 0.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0]);
-        self.words(&[if extra { 2 } else { 1 }]);
+        self.words(&[cell_type]);
         if extra {
             self.zeros(2);
         } else {
@@ -121,34 +142,87 @@ pub fn placement_with_event_kind(layout: Layout, event_kind: i32) -> Vec<u8> {
     placement_listing(layout, event_kind, &[0, 1])
 }
 
+/// The masking constant of 51c §2.8 and 51d §3.3 (Q-2297).
+pub const LATER_COUNT_MASK: u32 = 0x1F4F_4D90;
+
 /// A placement whose grid lists only the given objects of its two: an object no cell lists has no home cell.
 pub fn placement_listing(layout: Layout, event_kind: i32, listed: &[u16]) -> Vec<u8> {
+    placement_masked(layout, event_kind, listed, 0)
+}
+
+/// 51d §3.3 (Q-2297): a later client's version 1 placement, its object count and its last check name's length
+/// stored XOR the constant.
+pub fn later_placement() -> Vec<u8> {
+    placement_masked(Layout::Current, 1, &[0, 1], LATER_COUNT_MASK)
+}
+
+/// 51d §3.5 (Q-2303): a 26xx client's placement, its one cell of type 4 and its second object a shape that draws and
+/// blocks nothing.
+pub fn later_cell_placement() -> Vec<u8> {
+    later_cells(false)
+}
+
+/// [`later_cell_placement`] with the object that draws nothing first, so the other is the zone's object 0.
+pub fn later_cell_placement_empty_first() -> Vec<u8> {
+    later_cells(true)
+}
+
+fn later_cells(empty_first: bool) -> Vec<u8> {
+    let mut f = Bytes::default();
+    f.check(0);
+    f.words(&[0]);
+    f.grid_typed(false, 4, &[0, 1]);
+    f.words(&[2]);
+    if empty_first {
+        f.empty_object(16);
+        f.check(1);
+        f.object(15, 1);
+    } else {
+        f.object(15, 1);
+        f.check(1);
+        f.empty_object(16);
+    }
+    f.check(2);
+    f.0
+}
+
+fn placement_masked(layout: Layout, event_kind: i32, listed: &[u16], mask: u32) -> Vec<u8> {
     let mut f = Bytes::default();
     if layout == Layout::Current {
         f.check(0);
-        f.words(&[0]);
+        f.words(&[i32::from(mask != 0)]);
     } else {
         f.words(&[1]);
         f.string("sample");
     }
     f.grid_listing(false, listed);
-    f.words(&[2]);
+    f.words(&[(2 ^ mask).cast_signed()]);
     f.object(15, event_kind);
     if layout == Layout::Current {
         f.check(1);
     }
     f.object(16, 1);
     if layout == Layout::Current {
-        f.check(2);
+        f.masked_check(2, mask);
     }
     f.0
 }
 
 pub fn extra(layout: Layout) -> Vec<u8> {
+    extra_masked(layout, 0)
+}
+
+/// 51d §4 (Q-2297): a later client's version 2 extra collision, its last check name's length stored XOR the
+/// constant.
+pub fn later_extra() -> Vec<u8> {
+    extra_masked(Layout::Current, LATER_COUNT_MASK)
+}
+
+fn extra_masked(layout: Layout, mask: u32) -> Vec<u8> {
     let mut f = Bytes::default();
     if layout == Layout::Current {
         f.check(0);
-        f.0.extend(1_i16.to_le_bytes());
+        f.0.extend(if mask == 0 { 1_i16 } else { 2 }.to_le_bytes());
     } else {
         f.0.extend(1_i16.to_le_bytes());
         f.string("sample");
@@ -160,7 +234,7 @@ pub fn extra(layout: Layout) -> Vec<u8> {
     }
     f.words(&[1]);
     if layout == Layout::Current {
-        f.check(2);
+        f.masked_check(2, mask);
     }
     f.0
 }
@@ -466,6 +540,11 @@ pub fn conversion_flags() -> Vec<u8> {
 }
 
 pub fn conversion_extra() -> Vec<u8> {
+    conversion_extra_typed(2)
+}
+
+/// [`conversion_extra`] with its one cell of `cell_type`, which the conversion takes over the placement's.
+pub fn conversion_extra_typed(cell_type: i32) -> Vec<u8> {
     let mut f = Bytes::default();
     f.check(0);
     f.0.extend(1_i16.to_le_bytes());
@@ -473,7 +552,7 @@ pub fn conversion_extra() -> Vec<u8> {
     f.float(&[16.0, 16.0]);
     f.words(&[1]);
     f.float(&[2.0, -1.0, 0.0, 2.0, -1.0, 4.0, 2.0, 3.0, 0.0]);
-    f.words(&[2]);
+    f.words(&[cell_type]);
     f.zeros(2);
     f.words(&[1, 0, 1, 2]);
     f.zeros(15 * 4);

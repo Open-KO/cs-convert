@@ -24,6 +24,28 @@ pub(crate) struct Layers {
     pub(crate) hud: bool,
 }
 
+/// CONV-072: a look source's own conversion, with the layers it supplies and the version it was read as.
+pub(crate) struct Seed {
+    pub(crate) package: Package,
+    pub(crate) report: crate::report::Report,
+    pub(crate) version: ClientVersion,
+    pub(crate) layers: Layers,
+    /// Q-2300: a ko1534 look over a base detected as a later version.
+    pub(crate) stopgap: bool,
+    /// The front end's windows (MAP-198); every other window is the HUD's.
+    pub(crate) front: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for Seed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seed")
+            .field("version", &self.version)
+            .field("layers", &self.layers)
+            .field("stopgap", &self.stopgap)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Where a window's entry came from (CONV-075).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +79,15 @@ pub(crate) struct LookReport {
     pub(crate) hud: Option<crate::profile::older_hud::HudReport>,
 }
 
+/// Replaces the base's asset of that ID, or adds it when the base has none.
+fn put(base: &mut Package, asset: ValidatedAsset) -> FormatResult<()> {
+    if base.peek(&asset.asset().id.to_string()).is_some() {
+        base.replace(asset)
+    } else {
+        base.add(vec![asset])
+    }
+}
+
 /// CONV-073: merges the look's windows of the chosen `layers` into `base`. `look` is the look source's own
 /// conversion; `front` names the front end's windows (MAP-198), every other window being the HUD's. Each look window
 /// takes the look's registry entry, and the layouts and images that entry names, directly or through a layout. A
@@ -70,17 +101,15 @@ pub(crate) fn merge(
     layers: Layers,
     front: &BTreeSet<String>,
 ) -> FormatResult<LookReport> {
-    let registry_asset = base
+    let look_registry_asset = look
         .peek(REGISTRY)
-        .ok_or("CONV-073: the base package has no window registry")?;
-    let (kind, role) = (registry_asset.kind, registry_asset.role);
-    let mut registry: Table = toml::from_slice(&registry_asset.bytes)?;
-    let look_registry: Table = toml::from_slice(
-        &look
-            .peek(REGISTRY)
-            .ok_or("CONV-073: the look's package has no window registry")?
-            .bytes,
-    )?;
+        .ok_or("CONV-073: the look's package has no window registry")?;
+    let look_registry: Table = toml::from_slice(&look_registry_asset.bytes)?;
+    // Q-2300: a base detected as a later version registers no windows of its own; the look's are its windows.
+    let (kind, role, mut registry) = match base.peek(REGISTRY) {
+        Some(asset) => (asset.kind, asset.role, toml::from_slice(&asset.bytes)?),
+        None => (look_registry_asset.kind, look_registry_asset.role, Table::new()),
+    };
     let chosen = |window: &str| {
         if front.contains(window) {
             layers.front_end
@@ -185,13 +214,16 @@ pub(crate) fn merge(
         };
         report.windows.insert(window.clone(), source);
     }
-    base.replace(ValidatedAsset::toml(REGISTRY, kind, role, &registry)?)?;
+    put(base, ValidatedAsset::toml(REGISTRY, kind, role, &registry)?)?;
     if let Some(cursors) = look_cursors {
         let mut cursors = Value::Table(cursors);
         rewrite(&mut cursors, &renamed);
         let asset = look.peek(CURSORS).ok_or("listed")?;
         let table = cursors.as_table().ok_or("a table")?;
-        base.replace(ValidatedAsset::toml(CURSORS, asset.kind, asset.role, table)?)?;
+        put(
+            base,
+            ValidatedAsset::toml(CURSORS, asset.kind, asset.role, table)?,
+        )?;
         report.cursors = Source::Look;
     }
 
@@ -516,5 +548,53 @@ mod tests {
         assert_eq!(report.cursors, Source::Base);
         assert!(text(&merged, CURSORS).contains("\"program/cursors/1.ktx2\""));
         assert!(merged.peek("ui/cursorka01.ktx2").is_none());
+    }
+
+    /// CONV-072 (Q-2300): a base detected as a later version registers no windows; a ko1534 look's windows, their
+    /// layouts, images and cursors are its windows, the registry and the cursors added; a look image whose base file
+    /// of that ID differs still takes the prefix, and the layout naming it follows.
+    #[test]
+    fn q_2300_a_look_dresses_a_base_without_windows() {
+        let cursors = |image: &str| {
+            let table: Table = toml::from_str(&format!(
+                "[shared.normal]\nshape = \"arrow\"\nimage = \"{image}\"\n"
+            ))
+            .unwrap();
+            ValidatedAsset::toml(CURSORS, AssetKind::Profile, Role::Client, &table).unwrap()
+        };
+        let mut base = Package::default();
+        base.add(vec![texture("ui_us/chat.ktx2", 21)]).unwrap();
+        let look = package(
+            "[chat]\nlayout = \"ui_us/chat.cslayout\"\n[login]\nlayout = \"ui_us/login.cslayout\"\n",
+            vec![
+                layout("ui_us/chat.cslayout", "ui_us/chat.ktx2", 200),
+                texture("ui_us/chat.ktx2", 20),
+                layout("ui_us/login.cslayout", "ui_us/login.ktx2", 100),
+                texture("ui_us/login.ktx2", 10),
+                texture("ui/cursor.ktx2", 6),
+                cursors("ui/cursor.ktx2"),
+            ],
+        );
+        let version = crate::version::ClientVersion::Ko1534;
+        let both = Layers {
+            front_end: true,
+            hud: true,
+        };
+        let front = BTreeSet::from(["login".to_owned()]);
+        let report = merge(&mut base, &look, version, both, &front).unwrap();
+        assert_eq!(
+            report.windows,
+            BTreeMap::from([("chat".into(), Source::Look), ("login".into(), Source::Look)])
+        );
+        assert!(report.kept.is_empty());
+        assert_eq!(report.cursors, Source::Look);
+        let registry = text(&base, REGISTRY);
+        assert!(registry.contains("\"ui_us/login.cslayout\""), "{registry}");
+        assert!(registry.contains("\"ui_us/chat.cslayout\""), "{registry}");
+        // The base has no layout of that ID, so the layout keeps it; its image follows the prefixed file.
+        assert!(text(&base, "ui_us/chat.cslayout").contains("\"ko1534/ui_us/chat.ktx2\""));
+        assert!(base.peek("ui_us/login.ktx2").is_some());
+        assert!(base.peek("ko1534/ui_us/chat.ktx2").is_some());
+        assert!(text(&base, CURSORS).contains("\"ui/cursor.ktx2\""));
     }
 }

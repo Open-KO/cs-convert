@@ -90,6 +90,17 @@ impl Package {
         Ok(())
     }
 
+    /// Replaces each asset the package holds an asset of that ID for, and adds the rest together.
+    pub(crate) fn put_all(&mut self, assets: Vec<ValidatedAsset>) -> FormatResult<()> {
+        let (held, new): (Vec<_>, Vec<_>) = assets
+            .into_iter()
+            .partition(|asset| self.assets.contains_key(asset.asset().id.as_str()));
+        for asset in held {
+            self.replace(asset)?;
+        }
+        self.add(new)
+    }
+
     /// Accept all assets from a source together after checking path collisions.
     pub(crate) fn add(&mut self, assets: Vec<ValidatedAsset>) -> FormatResult<()> {
         let rules = FolderRules::default();
@@ -315,6 +326,42 @@ fn merge_table(target: &mut toml::Table, source: &toml::Table, id: &str) -> Form
 #[cfg(test)]
 mod merge_tests {
     use super::*;
+
+    /// Q-2300: `put_all` replaces the assets the package holds and adds the rest together; an asset that changes its
+    /// classification or clashes with another is still refused.
+    #[test]
+    fn q_2300_put_all_replaces_held_assets_and_adds_the_rest() {
+        use cs_pack_core::Role;
+        let table = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+        let asset = |id: &str, role, text: &str| {
+            ValidatedAsset::toml(id, AssetKind::Profile, role, &table(text)).unwrap()
+        };
+        let mut package = Package::default();
+        package
+            .add(vec![asset("profile/a.toml", Role::Client, "v = 1")])
+            .unwrap();
+        package
+            .put_all(vec![
+                asset("profile/a.toml", Role::Client, "v = 2"),
+                asset("profile/b.toml", Role::Client, "v = 3"),
+            ])
+            .unwrap();
+        assert_eq!(package.peek("profile/a.toml").unwrap().bytes, b"v = 2\n");
+        assert!(package.peek("profile/b.toml").is_some());
+        assert!(
+            package
+                .put_all(vec![asset("profile/a.toml", Role::Server, "v = 4")])
+                .is_err()
+        );
+        assert!(
+            package
+                .put_all(vec![
+                    asset("profile/c.toml", Role::Client, "v = 5"),
+                    asset("profile/c.toml", Role::Client, "v = 6"),
+                ])
+                .is_err()
+        );
+    }
 
     /// TST-044 (Q-1532, PKG-034): a `profile/world/` file declared `both` or `client` is refused.
     #[test]

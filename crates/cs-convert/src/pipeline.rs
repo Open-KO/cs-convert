@@ -358,6 +358,11 @@ fn run_until(
                 })
                 .map(|file| file.key().to_owned()),
         );
+        // 51d §3.5 (Q-2303): a shape file that draws and blocks nothing converts to nothing. It is left out, with a
+        // warning, when nothing refers to it, and an error when something does.
+        if !walk_only {
+            report_empty_shapes(&inputs, &discovery.parsed, &reachable, &mut report);
+        }
         // The walk alone converts no file of its own; the table steps below still run, as they settle which tables
         // the run reads.
         if !walk_only {
@@ -370,6 +375,21 @@ fn run_until(
                 &mut report,
                 &mut package,
             );
+        }
+        // CONV-072 (Q-2300): a base detected as a later version registers no windows of its own; it takes the look's
+        // here, before the profile and server steps that read them.
+        if let Some(seed) = report.options.look_seed.clone()
+            && package
+                .asset(&cs_formats::layout::registry::ASSET_ID.parse()?)
+                .is_none()
+        {
+            report.look = Some(crate::look::merge(
+                &mut package,
+                &seed.package,
+                seed.version,
+                seed.layers,
+                &seed.front,
+            )?);
         }
     }
     let mut sound_ids = None;
@@ -498,6 +518,19 @@ fn run_until(
         )?;
         // MAP-450–459 / KOP-090–097: settings and controls profile output. The setup window's bindings page needs the
         // controls (KOP-144); the settings defaults alone do not.
+        // CONV-072 (Q-2300): a whole client's package with no window registry says which steps skip themselves.
+        if report.full_client
+            && package
+                .asset(&cs_formats::layout::registry::ASSET_ID.parse()?)
+                .is_none()
+        {
+            report.skipped_without_registry.extend(profile::REGISTRY_STEPS);
+            if server.is_some() {
+                report
+                    .skipped_without_registry
+                    .extend(profile::SERVER_REGISTRY_STEPS);
+            }
+        }
         let settings = profile::settings::write(&mut package, &mut report)?;
         if report.full_client || settings.setup {
             profile::controls::write(
@@ -575,7 +608,8 @@ fn run_until(
             .kinds
             .get(LayoutFormat::KIND)
             .is_some_and(|kind| kind.converted > 0);
-        if emit_layouts {
+        // Q-2300: a later base converts no layouts of its own; the look's windows bring theirs.
+        if emit_layouts || report.look.is_some() {
             profile::fonts::write(&mut package, context.index.version())?;
             layout::report_textures(&context, &package, &mut report);
         }
@@ -591,7 +625,12 @@ fn run_until(
         if report.options.only.contains(UiTableFormat::KIND) && !emit_windows {
             layout::report_no_registry(index, &mut report);
         }
-        if emit_front {
+        // CONV-073 (Q-2300): the cursors follow the HUD layer; a later base that took the look's keeps them.
+        let look_cursors = report
+            .look
+            .as_ref()
+            .is_some_and(|look| look.cursors == crate::look::Source::Look);
+        if emit_front && !look_cursors {
             profile::cursors::write(index, &mut report, &mut package)?;
             if report.stopped_early {
                 return Ok((package, finish_report(report)));
@@ -820,6 +859,48 @@ fn known_defect(
         class: WarningClass::KnownDefect,
         reason: format!("{reason}: {error}"),
     })
+}
+
+fn report_empty_shapes(
+    inputs: &Inputs<'_>,
+    parsed: &BTreeMap<String, ErasedParsed>,
+    reachable: &BTreeSet<&str>,
+    report: &mut Report,
+) {
+    let empty: Vec<&str> = parsed
+        .iter()
+        .filter(|(key, data)| {
+            data.available
+                && inputs.get(key.as_str()).is_some_and(|format| {
+                    format.kind() == crate::shape::ShapeFormat::KIND
+                        && selected(&report.options, crate::shape::ShapeFormat::KIND)
+                })
+                && data
+                    .data
+                    .downcast_ref::<ko_formats::n3shape::Shape>()
+                    .is_some_and(crate::shape::draws_nothing)
+        })
+        .map(|(key, _)| key.as_str())
+        .collect();
+    for key in empty {
+        if reachable.contains(key) {
+            report.fail(
+                crate::shape::ShapeFormat::KIND,
+                key,
+                ErrorStage::Convert,
+                "Q-2303: the shape has no drawable part and no collision or climb mesh, and another file refers to it"
+                    .into(),
+            );
+        } else {
+            report.warnings.insert(Warning {
+                file: key.to_owned(),
+                class: WarningClass::KnownDefect,
+                reason: "Q-2303: the shape has no drawable part and no collision or climb mesh, and nothing refers to \
+                         it: left out"
+                    .into(),
+            });
+        }
+    }
 }
 
 fn reachable_assets<'a>(
@@ -1164,6 +1245,29 @@ mod tests {
         shape::{ProgressivePartMeshes, ShapeFormat},
         texture::TextureFormat,
     };
+
+    /// CONV-072 (Q-2300): a whole client's run whose package has no window registry names, in the report, each step
+    /// that skipped itself for want of one; a run that has the registry names none.
+    #[test]
+    fn q_2300_steps_without_a_window_registry_are_reported() {
+        let client = crate::test_support::Client::new();
+        client.file("fixture/collision.n3vmesh", collision_bytes());
+        let (package, report) = crate::test_support::convert(&client);
+        assert!(
+            package
+                .asset(&cs_formats::layout::registry::ASSET_ID.parse().unwrap())
+                .is_none()
+        );
+        assert!(report.full_client);
+        assert_eq!(
+            report.skipped_without_registry,
+            crate::profile::REGISTRY_STEPS
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["skipped_without_registry"].as_array().unwrap().len(), 4);
+    }
 
     fn collision_bytes() -> Vec<u8> {
         let mut bytes = Vec::from(0i32.to_le_bytes());

@@ -11,6 +11,10 @@ use std::{error, fmt};
 use crate::textures::dxt;
 
 pub const TILES_PER_PATCH: usize = 8;
+
+/// 51c §2.8, 51d §3.3 (Q-2297): the constant a later client's version 1 terrain and placement files store some of
+/// their counts XOR with (2613).
+pub(crate) const LATER_COUNT_MASK: u32 = 0x1F4F_4D90;
 pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PATCHES_PER_SIDE: usize = 512;
 

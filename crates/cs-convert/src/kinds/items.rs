@@ -30,6 +30,7 @@ use crate::{
 
 #[path = "items/creation.rs"]
 mod creation;
+pub(crate) use creation::{class_ids, class_line};
 
 const BASE_FILE: &str = "data/item_org_us.tbl";
 /// MAP-322 (Q-2009): the `items` column for the weight the server counts toward carried weight.

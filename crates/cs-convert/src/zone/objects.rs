@@ -44,6 +44,11 @@ pub(super) struct Objects {
     pub scale_fallbacks: usize,
     /// Placed objects in no cell of the grid, left out (Q-2127).
     pub homeless: usize,
+    /// The indices of placed objects whose shape has no drawable part and no collision or climb mesh, left out
+    /// (51d §3.5, Q-2303).
+    pub empty: Vec<usize>,
+    /// Each stock object's index among [`Self::objects`], `None` for one left out; the object effects refer to it.
+    pub kept: Vec<Option<u32>>,
 }
 
 pub(super) fn convert(
@@ -59,12 +64,23 @@ pub(super) fn convert(
     let mut material_fallbacks = 0;
     let mut scale_fallbacks = 0;
     let mut homeless = 0;
+    let mut empty = Vec::new();
+    let mut kept = Vec::with_capacity(placement.data.objects.len());
     for (index, stock) in placement.data.objects.iter().enumerate() {
+        kept.push(None);
         // 51d §3.5 (Q-2127): the stock client never draws an object in no cell of its grid, so it is left out.
         let Some(home_cell) = homes.get(index).copied().flatten() else {
             homeless += 1;
             continue;
         };
+        // 51d §3.5 (Q-2303): a shape with no drawable part and no collision or climb mesh draws and blocks nothing.
+        if stock.shape.parts.is_empty()
+            && stock.shape.collision_mesh.is_empty()
+            && stock.shape.climb_mesh.is_empty()
+        {
+            empty.push(index);
+            continue;
+        }
         let transform = &stock.shape.transform;
         let animated = transform.position_track.is_some()
             || transform.rotation_track.is_some()
@@ -141,6 +157,7 @@ pub(super) fn convert(
                 transform.scale,
             )
         };
+        kept[index] = Some(u32::try_from(objects.len())?);
         objects.push(Object {
             shape,
             position,
@@ -167,6 +184,8 @@ pub(super) fn convert(
         material_fallbacks,
         scale_fallbacks,
         homeless,
+        empty,
+        kept,
     })
 }
 

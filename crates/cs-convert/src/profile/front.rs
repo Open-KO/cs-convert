@@ -367,7 +367,20 @@ pub(crate) fn write(
             .map(|asset| (asset.asset().id.as_str(), asset.asset().bytes.as_slice())),
     );
     way_in(&screens, &older_front, &values, scenes_start)?;
-    check_controls(&screens, &splash, package, report)?;
+    // CONV-072 (Q-2300): a base detected as a later version registers no windows of its own; its controls are
+    // checked once a look supplies them (`check_look_controls`).
+    let windowless_later = package.asset(&registry::ASSET_ID.parse()?).is_none()
+        && report
+            .versions
+            .as_ref()
+            .is_some_and(crate::version::VersionReport::later_without_rules);
+    if windowless_later {
+        report
+            .skipped_without_registry
+            .insert("MAP-198: the front end's control check");
+    } else {
+        check_controls(&screens, &splash, package, report)?;
+    }
     assets.push(profile_asset(SCREENS_FILE, &screens)?);
 
     let names: Table = toml::from_str(
@@ -567,6 +580,14 @@ fn read_source<T, E: std::fmt::Display>(
 ) -> FormatResult<T> {
     let input = index.open(path)?;
     read(input).map_err(|error| format!("{path}: {error}").into())
+}
+
+/// CONV-072 (Q-2300): the front end's controls checked against the windows a look brought to a base detected as a
+/// later version, which registered none of its own when its front end was written.
+pub(crate) fn check_look_controls(package: &Package, report: &mut Report) -> FormatResult<()> {
+    let read = |id: &str| -> FormatResult<Table> { Ok(toml::from_slice(&required(package, id)?.bytes)?) };
+    let (screens, splash) = (read(SCREENS_FILE)?, read(SPLASH_FILE)?);
+    check_controls(&screens, &splash, package, report)
 }
 
 /// CONV-073 (Q-2104): a front-end look over a base package whose registry holds the look's front-end windows: the
@@ -806,6 +827,10 @@ fn older_forms(
     older: &BTreeSet<&'static str>,
     mut report: Option<&mut Report>,
 ) -> FormatResult<Vec<&'static crate::version::OlderForm>> {
+    // No older window, no form: a base detected as a later version has no registry yet (Q-2300).
+    if older.is_empty() {
+        return Ok(Vec::new());
+    }
     let registry = registry::read(&required(package, registry::ASSET_ID)?.bytes)?;
     let mut forms = Vec::new();
     for form in &crate::version::OLDER_FORMS {
@@ -2712,6 +2737,21 @@ mod tests {
                 .iter()
                 .all(|variant| variant["window"].as_str() != Some("loading_moon"))
         );
+    }
+
+    /// CONV-072 (Q-2300): a base detected as a later version has no window registry when its front end is written:
+    /// with no older window there is no form to read it for, and the controls wait for the look's windows, whose
+    /// check still needs a registry.
+    #[test]
+    fn q_2300_a_windowless_base_writes_its_front_end_for_the_look() {
+        let package = Package::default();
+        assert!(older_forms(&package, &BTreeSet::new(), None).unwrap().is_empty());
+        assert!(older_forms(&package, &BTreeSet::from(["character_create"]), None).is_err());
+        let mut report = Report::new(Default::default(), Default::default(), Default::default());
+        let error = check_look_controls(&package, &mut report)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("MAP-190: missing converted"), "{error}");
     }
 
     /// MAP-204 (CONV-030): the ten deliberate front-end deviations are reported, each under MAP-204 with the profile

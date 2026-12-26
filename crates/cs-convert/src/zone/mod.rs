@@ -510,7 +510,17 @@ impl Sources {
             mut zone,
             homes,
             added_faces,
+            fourth_type_cells,
         } = grid::convert(grid, world.extra.as_ref(), terrain.to_string(), world.extent)?;
+        if fourth_type_cells != 0 {
+            warn(
+                report,
+                &files.placement,
+                format!(
+                    "Q-2303: {fourth_type_cells} cells of type 4 convert as ordinary cells, its meaning unknown"
+                ),
+            );
+        }
         if added_faces != 0 {
             warn(
                 report,
@@ -528,9 +538,14 @@ impl Sources {
         let objects = cached.or(new.as_ref()).ok_or("missing converted placement")?;
         zone.shapes.clone_from(&objects.shapes);
         zone.objects.clone_from(&objects.objects);
-        world
-            .content
-            .convert(row.full_zone_id, &mut zone, context, package, report)?;
+        world.content.convert(
+            row.full_zone_id,
+            &mut zone,
+            &objects.kept,
+            context,
+            package,
+            report,
+        )?;
         let asset_bytes = zone.to_bytes()?;
         let asset = ValidatedAsset::new(Asset {
             id: format!("{name}{WORLD_SUFFIX}").parse()?,
@@ -562,6 +577,18 @@ impl Sources {
                     format!(
                         "{} objects keep nonpositive scale on their own shape root",
                         objects.scale_fallbacks
+                    ),
+                );
+            }
+            if !objects.empty.is_empty() {
+                let indices: Vec<String> = objects.empty.iter().map(usize::to_string).collect();
+                warn(
+                    report,
+                    &files.placement,
+                    format!(
+                        "Q-2303: placed objects {} have no drawable part and no collision or climb mesh and are left \
+                         out",
+                        indices.join(", ")
                     ),
                 );
             }
@@ -948,6 +975,139 @@ mod tests {
                 "{file}: {missing:?}"
             );
         }
+    }
+
+    /// 51d §3.5 (Q-2303): an object effect follows its object to the object's index among those the zone keeps; an
+    /// effect whose object is left out fails its zone, until that is settled.
+    #[test]
+    fn q_2303_an_object_effect_follows_its_object_and_fails_without_it() {
+        let run = |placement: Vec<u8>| {
+            let client = Client::new();
+            for (file, bytes) in [
+                ("data/Zones.tbl", zone_table(&[(21, "sample", "")])),
+                ("fixture/sample.gtd", zone_fixture::conversion_terrain()),
+                ("fixture/sample.opd", placement),
+                ("fixture/sample.opdext", zone_fixture::conversion_extra_typed(4)),
+                ("fixture/sample.opdsub", zone_fixture::effects(Layout::Current)),
+                ("fixture/flame.fxb", zone_fixture::empty_bundle()),
+                ("fixture/sample.n3sky", zone_fixture::sky()),
+                ("fixture/conversion.flag", zone_fixture::conversion_flags()),
+            ] {
+                client.file(file, bytes);
+            }
+            convert(&client)
+        };
+        // The effect is the stock object 1's; with object 0 left out, that object is the zone's object 0.
+        let (package, report) = run(zone_fixture::later_cell_placement_empty_first());
+        let zone = Zone::from_slice(
+            &package
+                .asset(&"zones/sample.cszone".parse().unwrap())
+                .unwrap_or_else(|| panic!("{:?}", report.errors))
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(zone.objects.len(), 1);
+        assert_eq!(zone.objects[0].event_id, 15);
+        assert_eq!(
+            zone.object_effects
+                .iter()
+                .map(|effect| effect.object)
+                .collect::<Vec<_>>(),
+            [0]
+        );
+        // The effect of an object left out has nowhere to be drawn: until that is settled, its zone fails.
+        let (package, report) = run(zone_fixture::later_cell_placement());
+        assert!(package.asset(&"zones/sample.cszone".parse().unwrap()).is_none());
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.file == "fixture/sample.opd"
+                    && error
+                        .reason
+                        .contains("Q-2303: object effect 1 belongs to placed object 1, which is left out")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    /// 51d §3.5 (Q-2303): a 26xx placement's type 4 cell converts as an ordinary cell, counted once for the file; its
+    /// object whose shape draws and blocks nothing is left out, named by index, and the rest converts. A standalone
+    /// shape file like that is left out with a warning when nothing refers to it, and fails when something does.
+    #[test]
+    fn q_2303_type_4_cells_and_shapes_that_draw_nothing() {
+        let placement = zone_fixture::later_cell_placement();
+        let empty_shape = {
+            let placed = ko_formats::zones::ObjectPlacement::from_slice(&placement).unwrap();
+            assert!(placed.objects[1].shape.parts.is_empty());
+            placement[placed.objects[1].shape_bytes.clone()].to_vec()
+        };
+        let client = Client::new();
+        for (file, bytes) in [
+            ("data/Zones.tbl", zone_table(&[(21, "sample", "")])),
+            ("fixture/sample.gtd", zone_fixture::conversion_terrain()),
+            ("fixture/sample.opd", placement),
+            ("fixture/sample.opdext", zone_fixture::conversion_extra_typed(4)),
+            ("fixture/sample.n3sky", zone_fixture::sky()),
+            ("fixture/conversion.flag", zone_fixture::conversion_flags()),
+            ("object/unplaced.n3shape", empty_shape.clone()),
+            // A file the converter opens by a fixed name: something refers to it.
+            ("misc/itembox.n3shape", empty_shape),
+        ] {
+            client.file(file, bytes);
+        }
+        // As with `--all`: a file nothing refers to is read too.
+        let options = crate::report::RunOptions {
+            all: true,
+            ..Default::default()
+        };
+        let (package, report) = crate::test_support::convert_with(&client, options);
+        let warnings = |file: &str| -> Vec<&str> {
+            report
+                .warnings
+                .iter()
+                .filter(|warning| warning.file == file && warning.reason.contains("Q-2303"))
+                .map(|warning| warning.reason.as_str())
+                .collect()
+        };
+        assert_eq!(
+            warnings("fixture/sample.opd"),
+            [
+                "Q-2303: 1 cells of type 4 convert as ordinary cells, its meaning unknown",
+                "Q-2303: placed objects 1 have no drawable part and no collision or climb mesh and are left out",
+            ]
+        );
+        let table: toml::Table = toml::from_slice(
+            &package
+                .asset(&"tables/zones.toml".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let zone = table["row"][0]["zone"].as_str().unwrap();
+        let zone = Zone::from_slice(&package.asset(&zone.parse().unwrap()).unwrap().bytes).unwrap();
+        assert_eq!(zone.objects.len(), 1);
+        assert_eq!(zone.objects[0].event_id, 15);
+        assert!(
+            zone.grid
+                .cell_types
+                .iter()
+                .all(|kind| *kind == cs_formats::zone::CellType::Normal)
+        );
+        assert_eq!(
+            warnings("object/unplaced.n3shape"),
+            [
+                "Q-2303: the shape has no drawable part and no collision or climb mesh, and nothing refers to it: left out"
+            ]
+        );
+        assert!(!package.ids().any(|id| id.as_str().contains("unplaced")));
+        let failed: Vec<_> = report
+            .errors
+            .iter()
+            .filter(|error| error.reason.contains("Q-2303"))
+            .map(|error| error.file.as_str())
+            .collect();
+        assert_eq!(failed, ["misc/itembox.n3shape"]);
     }
 
     /// MAP-054, MAP-131, MAP-132, MAP-135, MAP-137 to MAP-140, MAP-142, MAP-143 and MAP-306: synthetic stock zone files

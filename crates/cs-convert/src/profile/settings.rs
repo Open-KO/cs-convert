@@ -112,7 +112,8 @@ pub(crate) fn write(package: &mut Package, report: &mut Report) -> FormatResult<
         Role::Client,
         &doc,
     )?);
-    package.add(generated)?;
+    // Q-2300: a base detected as a later version already holds the look's copies of these layouts.
+    package.put_all(generated)?;
     if !written.helper && !written.setup {
         return Ok(written);
     }

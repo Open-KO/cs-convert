@@ -245,7 +245,7 @@ pub(super) fn write(
                 nation,
                 name: text_ref(name),
                 help: None,
-                line: Some(prefix + u32::try_from(index / 2 + 1)?),
+                line: class_line(prefix + u32::try_from(index + 5)?),
                 create_slot: None,
                 favoured: favoured[index / 2],
             });
@@ -292,6 +292,21 @@ pub(super) fn write(
         )?);
     }
     Ok(assets)
+}
+
+/// The classes the converted class table holds: for each nation n, n × 100 + 1 – 4 the base classes and
+/// n × 100 + 5 – 12 their promotions.
+pub(crate) fn class_ids() -> impl Iterator<Item = u32> {
+    [100, 200]
+        .into_iter()
+        .flat_map(|prefix| (1..=12).map(move |slot| prefix + slot))
+}
+
+/// The `line` of a converted class: a promotion (n × 100 + 5 – 12) belongs to its base class, two promotions to each;
+/// a base class has none.
+pub(crate) fn class_line(id: u32) -> Option<u32> {
+    let slot = id % 100;
+    (5..=12).contains(&slot).then(|| id - slot + (slot - 5) / 2 + 1)
 }
 
 /// Whether the converted looks table has row `id`.

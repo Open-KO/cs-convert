@@ -1,6 +1,7 @@
 use super::{Error, MAX_FILE_BYTES};
 use crate::{text::decode_cp949, textures::dxt};
 
+#[derive(Clone)]
 pub(super) struct Fields<'a> {
     bytes: &'a [u8],
     offset: usize,
@@ -70,6 +71,15 @@ impl<'a> Fields<'a> {
 
     pub(super) fn count(&mut self, field: &'static str) -> Result<usize, Error> {
         usize::try_from(self.i32(field)?).map_err(|_| self.invalid(field, "negative count"))
+    }
+
+    /// A count stored XOR `mask` (0 for a plain one); unmasked, it must be a valid count.
+    pub(super) fn masked_count(&mut self, field: &'static str, mask: u32) -> Result<usize, Error> {
+        let count = self.u32(field)? ^ mask;
+        i32::try_from(count)
+            .ok()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| self.invalid(field, "negative count"))
     }
 
     pub(super) fn floats<const N: usize>(&mut self, field: &'static str) -> Result<[f32; N], Error> {

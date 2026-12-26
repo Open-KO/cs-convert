@@ -264,6 +264,8 @@ pub struct ClientIndex {
     tail: String,
     /// Whether `tail` was given (`--client-tail`) rather than taken from the client's `UIs` tables.
     tail_given: bool,
+    /// CONV-060 (Q-2298): a later client's untailed table stands in for a tailed one it lacks.
+    stand_ins: bool,
 }
 
 /// CONV-060 (Q-1853): the language tail a client source is read with, for the report.
@@ -299,6 +301,7 @@ impl ClientIndex {
             packs: Vec::new(),
             tail: STOCK_TAIL.to_owned(),
             tail_given: false,
+            stand_ins: false,
         };
 
         let mut directories = vec![(index.root.clone(), String::new())];
@@ -391,16 +394,59 @@ impl ClientIndex {
 
     /// The client's file a tailed table's stock name (`data/<name>_us.tbl`) stands for under the tail read; any other
     /// key as it is.
+    /// In a later client (`set_later`), a table missing under the tail is the untailed file, when there is one
+    /// (Q-2298).
     fn tailed<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
-        match tailed_stem(key) {
-            Some(stem) if self.tail != STOCK_TAIL => format!("data/{stem}{}.tbl", self.tail).into(),
-            _ => key.into(),
+        let Some(stem) = tailed_stem(key) else {
+            return key.into();
+        };
+        let own: std::borrow::Cow<'a, str> = if self.tail == STOCK_TAIL {
+            key.into()
+        } else {
+            format!("data/{stem}{}.tbl", self.tail).into()
+        };
+        if self.stand_ins && !self.files.contains_key(own.as_ref()) {
+            let untailed = format!("data/{stem}.tbl");
+            if self.files.contains_key(&untailed) {
+                return untailed.into();
+            }
         }
+        own
+    }
+
+    /// CONV-060 (Q-2298): in a later client, each untailed table that stands in for a tailed one the client lacks,
+    /// with the stock name it stands in for. Not every one names a table the converter reads.
+    pub(crate) fn stand_ins(&self) -> BTreeMap<String, String> {
+        if !self.stand_ins {
+            return BTreeMap::new();
+        }
+        self.files
+            .keys()
+            .filter_map(|key| Some((key.clone(), self.stand_in_for(key)?)))
+            .collect()
+    }
+
+    /// The stock name `key` stands in for, when it is an untailed table of a later client whose tailed form is absent.
+    fn stand_in_for(&self, key: &str) -> Option<String> {
+        if !self.stand_ins {
+            return None;
+        }
+        let stem = key.strip_prefix("data/")?.strip_suffix(".tbl")?;
+        let tailed =
+            (!self.tail.is_empty() && stem.ends_with(self.tail.as_str())) || stem.ends_with(STOCK_TAIL);
+        (!stem.is_empty()
+            && !stem.contains('/')
+            && !tailed
+            && !self.files.contains_key(&format!("data/{stem}{}.tbl", self.tail)))
+        .then(|| format!("data/{stem}{STOCK_TAIL}.tbl"))
     }
 
     /// The stock name (`data/<name>_us.tbl`) of a client file that is a tailed table under the tail read, when that
     /// is not its own key; the format readers know tailed tables by their stock names.
     pub(crate) fn stock_name(&self, key: &str) -> Option<String> {
+        if let Some(stock) = self.stand_in_for(key) {
+            return Some(stock);
+        }
         if self.tail == STOCK_TAIL {
             return None;
         }
@@ -525,15 +571,17 @@ impl ClientIndex {
     /// the file does not have the version's layout.
     pub fn set_version(&mut self, version: ClientVersion) {
         self.version = version;
+        self.stand_ins = false;
         self.adapted.clear();
         self.adapt_tables(&version.to_string(), version.tables());
     }
 
-    /// CONV-070: reads a later client's tables in its layouts, for the character studio: each table of `layouts` is
-    /// rewritten into the 1534 layout, as `set_version` rewrites a version's. The client is still read as `ko1534`
-    /// (CONV-065); `convert` and `build` never call this.
+    /// CONV-070 (Q-2295): reads a later client's tables in its layouts: each table of `layouts` is rewritten into the
+    /// 1534 layout, as `set_version` rewrites a version's. The client is still read as `ko1534` (CONV-065), and its
+    /// untailed tables stand in for tailed ones it lacks (Q-2298).
     pub fn set_later(&mut self, layouts: crate::version::LaterLayouts) {
         self.version = ClientVersion::Ko1534;
+        self.stand_ins = true;
         self.adapted.clear();
         self.adapt_tables(&format!("{layouts} client"), layouts.tables());
     }
@@ -652,8 +700,11 @@ impl ClientIndex {
         self.adapted
             .iter()
             .map(|(key, adapted)| {
-                let stock = self.stock_name(key).unwrap_or_else(|| key.clone());
-                let names = crate::raw_table::column_names(&stock).unwrap_or_default();
+                let names = self
+                    .stock_name(key)
+                    .and_then(|stock| crate::raw_table::column_names(&stock))
+                    .or_else(|| crate::raw_table::column_names(key))
+                    .unwrap_or_default();
                 let absent = adapted
                     .absent
                     .iter()
@@ -1112,6 +1163,60 @@ mod tests {
         let mut text = String::new();
         file.read_to_string(&mut text).unwrap();
         text
+    }
+
+    // CONV-060 (Q-2298): in a later client an untailed table stands in for a tailed one it lacks, under the stock tail
+    // and another; where both exist the tailed one is read, and another client never reads a stand-in.
+    #[test]
+    fn q_2298_a_later_client_s_untailed_table_stands_in() {
+        for (tail, quest) in [
+            ("_us", "Data/Quest_image_us.tbl"),
+            ("_st", "Data/Quest_image_st.tbl"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            files(
+                temp.path(),
+                &[
+                    (&format!("Data/UIs{tail}.tbl"), "uis"),
+                    ("Data/Connect_image.tbl", "untailed portraits"),
+                    ("Data/Quest_image.tbl", "untailed pictures"),
+                    (quest, "tailed pictures"),
+                    ("Data/Zones.tbl", "zones"),
+                ],
+            );
+            let mut index = ClientIndex::build(temp.path()).unwrap();
+            assert_eq!(index.tail(), tail);
+            assert!(index.lookup("data/connect_image_us.tbl").is_none(), "{tail}");
+            assert!(index.stand_ins().is_empty());
+            assert_eq!(index.stock_name("data/connect_image.tbl"), None);
+            index.set_later(crate::version::LaterLayouts::Ko2613);
+            assert_eq!(
+                read(index.open("data/connect_image_us.tbl").unwrap()),
+                "untailed portraits"
+            );
+            assert_eq!(
+                read(index.open("data/quest_image_us.tbl").unwrap()),
+                "tailed pictures"
+            );
+            assert_eq!(index.lookup("data/zones.tbl").unwrap().key(), "data/zones.tbl");
+            assert_eq!(
+                index.stock_name("data/connect_image.tbl").as_deref(),
+                Some("data/connect_image_us.tbl")
+            );
+            assert_eq!(index.stock_name("data/quest_image.tbl"), None);
+            let stand_ins = index.stand_ins();
+            assert_eq!(
+                stand_ins.get("data/connect_image.tbl").map(String::as_str),
+                Some("data/connect_image_us.tbl")
+            );
+            assert!(!stand_ins.contains_key("data/quest_image.tbl"), "{stand_ins:?}");
+            assert!(
+                !stand_ins.keys().any(|key| key.ends_with(&format!("{tail}.tbl"))),
+                "{stand_ins:?}"
+            );
+            index.set_version(ClientVersion::Ko1534);
+            assert!(index.lookup("data/connect_image_us.tbl").is_none());
+        }
     }
 
     // CONV-060 (Q-1853), 51g §1.1: the tail is the client's own, from its `UIs` tables, with CONV-060's precedence

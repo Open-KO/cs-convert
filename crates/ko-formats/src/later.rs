@@ -132,9 +132,9 @@ pub fn decrypt_texture(bytes: &[u8], key: &TextureKey) -> Result<Vec<u8>, dxt::E
     Ok(out)
 }
 
-/// Files that embed whole textures one after another (51a's records inside 51c's tile sets and light maps): the
-/// extensions whose version 7 textures `decrypt_embedded` rewrites.
-pub const EMBEDDING_EXTENSIONS: [&str; 2] = ["gtt", "tlt"];
+/// Files that embed whole textures one after another (51a's records inside 51c's tile sets, colour maps and light
+/// maps): the extensions whose version 7 textures `decrypt_embedded` rewrites.
+pub const EMBEDDING_EXTENSIONS: [&str; 3] = ["gtt", "tct", "tlt"];
 
 /// A file that embeds textures, with each embedded version 7 texture rewritten in place as version 3 (51a §1.11);
 /// `None` when it embeds none. An embedded texture is recognised by its header: a name length of 0, or of 1 to 255
@@ -616,6 +616,26 @@ mod tests {
         expected.extend_from_slice(&v3);
         assert_eq!(decrypt_embedded(&file, &key), Some(expected));
         assert_eq!(decrypt_embedded(&v3, &key), None);
+    }
+
+    #[test]
+    fn a_colour_map_of_version_7_textures_reads_once_decrypted() {
+        assert!(EMBEDDING_EXTENSIONS.contains(&"tct"));
+        let key = TextureKey::derive(b"synthetic texture passphrase");
+        let mut v3 = 0i32.to_le_bytes().to_vec();
+        v3.extend_from_slice(b"NTF\x03");
+        for value in [4u32, 4, 21, 0] {
+            v3.extend_from_slice(&value.to_le_bytes());
+        }
+        v3.extend((0..4 * 4 * 4).map(|i| i as u8));
+        let mut stored = v3.clone();
+        stored[7] = 7;
+        let mut v7 = decrypt_texture(&stored, &key).unwrap();
+        v7[7] = 7;
+        assert!(crate::terrain::tct::read(&v7.repeat(4)).is_err());
+        let plain = decrypt_embedded(&v7.repeat(4), &key).unwrap();
+        assert_eq!(plain, v3.repeat(4));
+        assert_eq!(crate::terrain::tct::read(&plain).unwrap().records.len(), 4);
     }
 
     #[test]

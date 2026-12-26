@@ -78,6 +78,11 @@ impl ShapeFormat {
     }
 }
 
+/// 51d §3.5 (Q-2303): a shape with no drawable part and no collision or climb mesh draws and blocks nothing.
+pub(crate) fn draws_nothing(shape: &Shape) -> bool {
+    shape.parts.is_empty() && shape.collision_mesh.is_empty() && shape.climb_mesh.is_empty()
+}
+
 impl Format for ShapeFormat {
     type Data = Shape;
     const KIND: &'static str = "n3shape";
@@ -133,6 +138,13 @@ impl Format for ShapeFormat {
         data: &Self::Data,
         context: &ConversionContext<'_>,
     ) -> FormatResult<Converted> {
+        // 51d §3.5 (Q-2303): a shape that draws and blocks nothing is left out; the pipeline reports it.
+        if draws_nothing(data) {
+            return Ok(Converted {
+                assets: Vec::new(),
+                deviations: Vec::new(),
+            });
+        }
         let mut material_fallbacks = 0;
         let bytes = write_shape(
             data,

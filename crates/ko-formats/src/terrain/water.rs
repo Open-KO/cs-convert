@@ -6,6 +6,8 @@ const RIVER_KEY: [u16; 3] = [0x1608, 0x0816, 0x6081];
 const POND_KEY: [u16; 3] = [0x6081, 0x1608, 0x0816];
 const VERTEX_BYTES: usize = 44;
 const MAX_BODIES: usize = 65_536;
+/// A version 1 water section (2613-era) stores this many `f32` after each body's second texture name.
+const WATER_PARAMETERS: usize = 20;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
@@ -21,6 +23,11 @@ pub struct River {
     pub vertices: Vec<Vertex>,
     pub index_count: usize,
     pub texture_name: String,
+    /// A version 1 section's (2613-era) second texture name, after the first; empty in version 0.
+    pub second_texture_name: String,
+    /// A version 1 section's (2613-era) 20 `f32` after the second texture name; empty in version 0. Nothing reads
+    /// them yet.
+    pub parameters: Vec<f32>,
 }
 
 impl River {
@@ -43,6 +50,11 @@ pub struct Pond {
     /// Q-2117 (51c §2.6): a pond of the headerless form, which takes that form's fixed raises in place of the
     /// wave-height raises of 51c §9.5.
     pub fixed_raises: bool,
+    /// A version 1 section's (2613-era) second texture name, after the triangle count; empty in version 0.
+    pub second_texture_name: String,
+    /// A version 1 section's (2613-era) 20 `f32` after the second texture name; empty in version 0. Nothing reads
+    /// them yet.
+    pub parameters: Vec<f32>,
 }
 
 impl Pond {
@@ -87,13 +99,19 @@ pub fn read_ponds(bytes: &[u8]) -> Result<PondSection, Error> {
     Ok(section)
 }
 
+/// The mask a section of `version` stores its count XOR with: a version 2 section (in a version 1 terrain of 51c
+/// §2.8) masks it with that section's constant; other versions store it plain.
+fn count_mask(version: i32) -> u32 {
+    if version == 2 { super::LATER_COUNT_MASK } else { 0 }
+}
+
 pub(super) fn rivers(fields: &mut Fields<'_>) -> Result<RiverSection, Error> {
     let name = fields.encrypted_name(RIVER_KEY, "river section name")?;
     let version = fields.i32("river version")?;
     let count = if version < 0 {
         0
     } else {
-        fields.count("river count")?
+        fields.masked_count("river count", count_mask(version))?
     };
     river_bodies(fields, name, version, count)
 }
@@ -122,11 +140,21 @@ fn river_bodies(
         if index_count != 18 * (count / 4 - 1) {
             return Err(fields.invalid("river index count", "does not match row count"));
         }
-        let texture_name = texture_name(fields)?;
+        let first_name = read_texture_name(fields)?;
+        let (second_texture_name, parameters) = if version >= 1 {
+            (
+                read_texture_name(fields)?,
+                fields.floats::<WATER_PARAMETERS>("river parameters")?.to_vec(),
+            )
+        } else {
+            (String::new(), Vec::new())
+        };
         bodies.push(River {
             vertices,
             index_count,
-            texture_name,
+            texture_name: first_name,
+            second_texture_name,
+            parameters,
         });
     }
     Ok(RiverSection {
@@ -142,7 +170,9 @@ pub(super) fn ponds(fields: &mut Fields<'_>) -> Result<PondSection, Error> {
     let count = if version < 0 {
         0
     } else {
-        fields.i32("pond count")?.max(0) as usize
+        (fields.u32("pond count")? ^ count_mask(version))
+            .cast_signed()
+            .max(0) as usize
     };
     pond_bodies(fields, name, version, count, Form::Waved)
 }
@@ -199,7 +229,7 @@ fn pond_bodies(
                 fields.floats::<2>("pond scale")?;
                 String::new()
             } else {
-                texture_name(fields)?
+                read_texture_name(fields)?
             };
         let vertices = vertices(fields, count, if has_wave_height { 8 } else { 4 })?;
         let wave_height = if has_wave_height {
@@ -211,6 +241,14 @@ fn pond_bodies(
         if triangle_count != 2 * (row_width - 1) * (count / row_width - 1) {
             return Err(fields.invalid("pond triangle count", "does not match grid dimensions"));
         }
+        let (second_texture_name, parameters) = if version >= 1 {
+            (
+                read_texture_name(fields)?,
+                fields.floats::<WATER_PARAMETERS>("pond parameters")?.to_vec(),
+            )
+        } else {
+            (String::new(), Vec::new())
+        };
         bodies.push(Some(Pond {
             row_width,
             texture_name,
@@ -218,6 +256,8 @@ fn pond_bodies(
             wave_height,
             triangle_count,
             fixed_raises: form == Form::Headerless,
+            second_texture_name,
+            parameters,
         }));
     }
     Ok(PondSection {
@@ -255,7 +295,7 @@ fn vertices(fields: &mut Fields<'_>, count: usize, tail: usize) -> Result<Vec<Ve
     Ok(vertices)
 }
 
-fn texture_name(fields: &mut Fields<'_>) -> Result<String, Error> {
+fn read_texture_name(fields: &mut Fields<'_>) -> Result<String, Error> {
     let size = fields.i32("water texture name length")?.max(0) as usize;
     if size == 0 {
         return Ok(String::new());

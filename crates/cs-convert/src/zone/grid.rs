@@ -12,6 +12,8 @@ pub(super) struct PlacementGrid {
     pub zone: Zone,
     pub homes: Vec<Option<[u16; 2]>>,
     pub added_faces: usize,
+    /// 51d §3.5 (Q-2303): the cells of type 4, a 26xx client's, converted as ordinary cells.
+    pub fourth_type_cells: usize,
 }
 
 pub(super) fn convert(
@@ -36,6 +38,7 @@ pub(super) fn convert(
     let mut lists = Vec::new();
     let mut extra_lists = Vec::new();
     let mut homes: Vec<Option<[u16; 2]>> = Vec::new();
+    let mut fourth_type_cells = 0;
 
     for z in 0..rows {
         for x in 0..columns {
@@ -50,6 +53,10 @@ pub(super) fn convert(
             let kind = match kind {
                 0 => CellType::Absent,
                 1 | 3 => CellType::Normal,
+                4 => {
+                    fourth_type_cells += 1;
+                    CellType::Normal
+                }
                 2 => CellType::NoCamera,
                 _ => return Err("unknown main cell type".into()),
             };
@@ -118,6 +125,7 @@ pub(super) fn convert(
         zone,
         homes,
         added_faces: added,
+        fourth_type_cells,
     })
 }
 

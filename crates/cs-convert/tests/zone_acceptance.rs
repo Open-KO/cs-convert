@@ -237,3 +237,62 @@ fn t_conv_03_map_104_parsed_grid_drives_reference_queries() {
     // Only the face's front is picked.
     assert_eq!(world.pick_ground([1.0, 0.0, 1.0], [0.0, 1.0, 0.0]), None);
 }
+
+/// 51d §3.3, §4 (Q-2297): a later client's version 1 placement stores its object count and its last check name's
+/// length XOR 51c §2.8's constant, and its version 2 extra collision that name's length; both read as the plain
+/// files do. A version 1 placement with plain counts still reads, a masked count out of range is refused, and a cut
+/// fails.
+#[test]
+fn q_2297_masked_placement_counts_read() {
+    let later = fixture::later_placement();
+    let placement = ObjectPlacement::from_slice(&later).unwrap();
+    let plain = ObjectPlacement::from_slice(&fixture::placement(Layout::Current)).unwrap();
+    assert_eq!(placement.objects, plain.objects);
+    assert_eq!(placement.grid, plain.grid);
+    let MapHeader::Current { version, names } = &placement.header else {
+        panic!("current layout")
+    };
+    assert_eq!(*version, 1);
+    assert!(names.matches("sample"));
+    for prefix in 0..later.len() {
+        assert!(
+            ObjectPlacement::from_slice(&later[..prefix]).is_err(),
+            "prefix {prefix}"
+        );
+    }
+    // The version alone does not mask: version 1 with plain counts reads plain.
+    let mut unmasked = fixture::placement(Layout::Current);
+    unmasked[10..14].copy_from_slice(&1_i32.to_le_bytes());
+    assert_eq!(
+        ObjectPlacement::from_slice(&unmasked).unwrap().objects,
+        plain.objects
+    );
+    // A masked last name length that unmasks past the reader's limit is refused.
+    let mut damaged = later.clone();
+    let last = damaged.len() - 10;
+    damaged[last..last + 4].copy_from_slice(&(256 ^ fixture::LATER_COUNT_MASK).to_le_bytes());
+    assert!(ObjectPlacement::from_slice(&damaged).is_err());
+
+    let later = fixture::later_extra();
+    let extra = ExtraCollision::from_slice(&later).unwrap();
+    let plain = ExtraCollision::from_slice(&fixture::extra(Layout::Current)).unwrap();
+    assert_eq!(
+        (extra.grid, extra.ordinary_face_count),
+        (plain.grid, plain.ordinary_face_count)
+    );
+    let MapHeader::Current { version, names } = &extra.header else {
+        panic!("current layout")
+    };
+    assert_eq!(*version, 2);
+    assert!(names.matches("sample"));
+    for prefix in 0..later.len() {
+        assert!(
+            ExtraCollision::from_slice(&later[..prefix]).is_err(),
+            "prefix {prefix}"
+        );
+    }
+    // Version 1 never masks: the same bytes at version 1 are refused.
+    let mut wrong = later;
+    wrong[10..12].copy_from_slice(&1_i16.to_le_bytes());
+    assert!(ExtraCollision::from_slice(&wrong).is_err());
+}

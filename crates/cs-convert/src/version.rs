@@ -825,8 +825,10 @@ const KO2145_TABLES: &[VersionTable] = &[
         named: &[(SKELETAL_PLUG, 39)],
         key_times: 1,
     },
+    ZONES_2145,
     LATER_EXTENSIONS,
     LATER_LOOKS,
+    LATER_NPC_LOOKS,
     LATER_CREATION,
     LATER_EFFECTS,
 ];
@@ -836,8 +838,8 @@ const KO2145_TABLES: &[VersionTable] = &[
 pub const SKELETAL_PLUG: &str = "skeletal_plug";
 
 /// CONV-070: the 2613 layouts, which the Steam client's tables also have (`docs/versions/ko2613.md`,
-/// `docs/versions/usko-steam.md`). Column numbers are from 0. As 2145's but for the base table, which has one more
-/// column.
+/// `docs/versions/usko-steam.md`). Column numbers are from 0. As 2145's but for the base table and the zone
+/// table, which each have one more column.
 const KO2613_TABLES: &[VersionTable] = &[
     // 51g §2.6: as 2145's; the version's 3, 26, 27, 38 and 40 are left out and its 39 is the skeletal-plug flag.
     VersionTable {
@@ -851,11 +853,35 @@ const KO2613_TABLES: &[VersionTable] = &[
         named: &[(SKELETAL_PLUG, 39)],
         key_times: 1,
     },
+    ZONES_2613,
     LATER_EXTENSIONS,
     LATER_LOOKS,
+    LATER_NPC_LOOKS,
     LATER_CREATION,
     LATER_EFFECTS,
 ];
+
+/// 51g §2.5 (Q-2295): 1534's zone table with the high-dynamic-range sky after the sky (the version's 9) and the
+/// navigation mesh at the end (26); both are left out.
+const ZONES_2145: VersionTable = VersionTable {
+    file: "data/zones.tbl",
+    layout: "u32 9×s i32 i32 s s i32 s f32 s 4×u32 s i32 s s s",
+    target: None,
+    same: 0..9,
+    moved: &[],
+    derived: &[],
+    shifted: &[(9..25, 10)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.5 (Q-2295): 2145's zone table with one more integer (the version's 27), whose meaning is unknown; it is
+/// left out.
+const ZONES_2613: VersionTable = VersionTable {
+    file: "data/zones.tbl",
+    layout: "u32 9×s i32 i32 s s i32 s f32 s 4×u32 s i32 s s s i32",
+    ..ZONES_2145
+};
 
 /// 51g §2.7: the version's 16 is new; 1534's designer note (3) and grade addend (29) do not align, and the
 /// version's 3, 16, 30, 54 and 55 are left out. The attribute (7) and 51g §1.5.1's grade (the version's 44) are
@@ -881,6 +907,20 @@ const LATER_LOOKS: VersionTable = VersionTable {
     moved: &[],
     derived: &[],
     shifted: &[(2..23, 2), (25..27, 25), (28..38, 28)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.10 (Q-2298): 2145's, 2613's and the Steam client's NPC looks are 1534's 38 columns and a flag of unknown
+/// meaning (the version's 38), which is left out.
+const LATER_NPC_LOOKS: VersionTable = VersionTable {
+    file: "data/npc_looks.tbl",
+    layout: "u32 16×s 18×i32 4×u8",
+    target: None,
+    same: 0..38,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
     named: &[],
     key_times: 1,
 };
@@ -1864,8 +1904,8 @@ pub(crate) struct VersionReport {
     /// CONV-065: for a client no fingerprint matches, the formats found, each with its file count.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) formats: BTreeMap<String, usize>,
-    /// CONV-070: for the character studio's run on a later client, the layouts its tables were read in and, per table,
-    /// the 1534 columns it lacks and its own columns left out.
+    /// CONV-070: for a run on a later client, the layouts its tables were read in and, per table, the 1534 columns it
+    /// lacks and its own columns left out (Q-2295).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) later: Option<LaterReport>,
     /// Override warnings, moved into the report's warnings.
@@ -1892,6 +1932,10 @@ pub(crate) fn later_without_rules(id: &str) -> bool {
 pub(crate) struct LookVersions {
     pub(crate) front_end: ClientVersion,
     pub(crate) hud: ClientVersion,
+    /// CONV-072 (Q-2300): the windows are ko1534's over a base detected as a later version, a stopgap until later
+    /// clients have layouts of their own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopgap: bool,
 }
 
 /// CONV-070: what the character studio's run on a later client reports of its layouts.
@@ -1899,6 +1943,10 @@ pub(crate) struct LookVersions {
 pub(crate) struct LaterReport {
     pub(crate) layouts: LaterLayouts,
     pub(crate) tables: BTreeMap<String, crate::index::AdaptedColumns>,
+    /// CONV-060 (Q-2298): each untailed table read in place of a tailed one the client lacks, with the stock name it
+    /// stands in for.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) stand_ins: BTreeMap<String, String>,
 }
 
 #[cfg(test)]
@@ -2890,6 +2938,103 @@ mod tests {
             Some(&BTreeMap::from([(1, 40)]))
         );
         assert_eq!(index.later_column("data/item_org_us.tbl", "unknown"), None);
+    }
+
+    /// 51g §2.5 (Q-2295): 2145's and 2613's zone tables read in the 1534 layout: the sky stays the version's 9, the
+    /// version's 11 to 26 are 1534's 10 to 25, and the high-dynamic-range sky, the navigation mesh and 2613's last
+    /// integer are left out.
+    #[test]
+    fn q_2295_later_zone_tables_read_in_the_1534_layout() {
+        for (layouts, left_out) in [
+            (LaterLayouts::Ko2145, vec![10, 27]),
+            (LaterLayouts::Ko2613, vec![10, 27, 28]),
+        ] {
+            let client = later_client(layouts);
+            let mut index = ClientIndex::build(client.path()).unwrap();
+            assert_eq!(LaterLayouts::detect(&index), Some(layouts));
+            index.set_later(layouts);
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut index.open("data/zones.tbl").unwrap(), &mut bytes).unwrap();
+            let zones = ko_formats::zones::ZonesTable::from_slice(&bytes).unwrap();
+            let zone = &zones.rows[0];
+            assert_eq!(
+                (zone.full_zone_id, zone.sky_file.as_str()),
+                (1, "c9"),
+                "{layouts}"
+            );
+            assert_eq!(
+                (zone.show_enemy_players, zone.light_file.as_str()),
+                (11, "c13"),
+                "{layouts}"
+            );
+            let columns = &index.adapted_columns()["data/zones.tbl"];
+            assert_eq!(columns.left_out, left_out, "{layouts}");
+            assert!(columns.absent.is_empty(), "{layouts}");
+            // Q-2298: the NPC looks' flag after 1534's 38 columns is left out.
+            let looks = &index.adapted_columns()["data/npc_looks.tbl"];
+            assert_eq!(
+                (looks.left_out.as_slice(), looks.absent.len()),
+                (&[39][..], 0),
+                "{layouts}"
+            );
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut index.open("data/npc_looks.tbl").unwrap(), &mut bytes).unwrap();
+            let table = Table::from_slice(&bytes).unwrap();
+            assert_eq!(table.columns.len(), 38);
+            assert_eq!(table.rows[&1][37], Cell::U8(38), "{layouts}");
+        }
+    }
+
+    /// CONV-070 (Q-2295): `convert` reads a later client's tables in their layouts and reports them, unless a version
+    /// is given by hand.
+    #[test]
+    fn q_2295_convert_reads_a_later_clients_tables_in_their_layouts() {
+        for given in [None, Some("ko1534")] {
+            let client = later_client(LaterLayouts::Ko2613);
+            let portraits = [Column::U32, Column::U32, Column::U32];
+            std::fs::write(
+                client.path().join("data/Connect_image.tbl"),
+                crate::test_support::later_tbl(&portraits, &[vec![Cell::U32(1), Cell::U32(2), Cell::U32(3)]]),
+            )
+            .unwrap();
+            std::fs::write(client.path().join("data/unread.tbl"), b"").unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("out");
+            let args = ["cs-convert", "convert", "--client"]
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .chain([
+                    client.path().as_os_str().to_owned(),
+                    "--out".into(),
+                    out.clone().into_os_string(),
+                    "--jobs".into(),
+                    "1".into(),
+                ])
+                .chain(
+                    given
+                        .into_iter()
+                        .flat_map(|version| ["--client-version".into(), version.into()]),
+                );
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            crate::cli::run(&crate::test_support::registry(), args, &mut stdout, &mut stderr);
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+            let later = &report["versions"]["later"];
+            if given.is_some() {
+                assert!(later.is_null(), "{later}");
+            } else {
+                assert_eq!(later["layouts"], "Ko2613", "{}", report["versions"]);
+                assert_eq!(
+                    later["tables"]["data/zones.tbl"]["left_out"],
+                    serde_json::json!([10, 27, 28])
+                );
+                // Q-2298: the untailed portraits stand in, named once; a table nothing reads is not named.
+                assert_eq!(
+                    later["stand_ins"],
+                    serde_json::json!({"data/connect_image.tbl": "data/connect_image_us.tbl"})
+                );
+            }
+        }
     }
 
     /// CONV-070: the header alone picks a later layout only where it differs from 1534's, and later layouts with one

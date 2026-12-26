@@ -71,6 +71,7 @@ impl Content {
         &self,
         row_id: u32,
         zone: &mut Zone,
+        kept: &[Option<u32>],
         context: &ConversionContext<'_>,
         package: &Package,
         report: &mut Report,
@@ -80,7 +81,7 @@ impl Content {
             zone.areas = event_areas(file, areas, row_id, legacy, report);
         }
         if let Some((file, input)) = &self.effects {
-            zone.object_effects = object_effects(file, input, context, package, report)?;
+            zone.object_effects = object_effects(file, input, kept, context, package, report)?;
         }
         if let Some((file, input)) = &self.sounds {
             (zone.sound_sets, zone.sound_areas) = sounds(file, input, context, package, report)?;
@@ -204,14 +205,27 @@ impl Content {
 fn object_effects(
     file: &str,
     input: &ObjectEffects,
+    kept: &[Option<u32>],
     context: &ConversionContext<'_>,
     package: &Package,
     report: &mut Report,
 ) -> FormatResult<Vec<ObjectEffect>> {
     let mut effects = Vec::new();
-    for (object, entry) in input.entries.iter().enumerate() {
+    for (index, entry) in input.entries.iter().enumerate() {
         let Some(entry) = entry else {
             continue;
+        };
+        // An effect follows its object to the object's index in the zone. One whose object is left out has nowhere
+        // to be drawn; until that is settled, its zone fails (Q-2303).
+        let object = match kept.get(index) {
+            Some(Some(object)) => *object,
+            Some(None) => {
+                return Err(format!(
+                    "Q-2303: object effect {index} belongs to placed object {index}, which is left out"
+                )
+                .into());
+            }
+            None => return Err(format!("object effect {index} has no placed object").into()),
         };
         let path = &entry.effect_file;
         let Some(key) = resolve(context.index, path) else {
@@ -234,7 +248,7 @@ fn object_effects(
             continue;
         }
         effects.push(ObjectEffect {
-            object: u32::try_from(object)?,
+            object,
             effect: effect.to_string(),
             offset: coordinates::point(entry.offset),
             scale: if entry.scale <= 0.0 { 1.0 } else { entry.scale },

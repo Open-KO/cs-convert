@@ -1,7 +1,7 @@
 //! Current-layout terrain (.gtd), including its embedded water sections.
 
 use super::{
-    Error, MAX_PATCHES_PER_SIDE, TILES_PER_PATCH,
+    Error, LATER_COUNT_MASK, MAX_PATCHES_PER_SIDE, TILES_PER_PATCH,
     binary::Fields,
     water::{self, PondSection, RiverSection},
 };
@@ -61,6 +61,9 @@ pub struct TerrainData {
     pub samples: Vec<Sample>,
     pub patch_bounds: Vec<PatchBound>,
     pub grass_mask: Vec<u8>,
+    /// A 2613-era terrain's cell bytes after the grass mask: one per 4 × 4 tiles, x-outer like the samples. Empty in
+    /// the 1534 layout. Every stock 2613 terrain has them all zero, and nothing reads them.
+    pub cells: Vec<u8>,
     pub grass_list_name: String,
     pub tile_count: usize,
     pub source_names: Vec<String>,
@@ -95,13 +98,52 @@ pub fn read(bytes: &[u8]) -> Result<Terrain, Error> {
     }
     let name = fields.encrypted_name(NAME_KEY, "terrain name")?;
     let version = fields.i32("terrain version")?;
-    let data = if version >= 0 {
-        Some(read_data(&mut fields)?)
-    } else {
-        None
+    if version < 0 {
+        fields.finish("terrain")?;
+        return Ok(Terrain {
+            name,
+            version,
+            data: None,
+        });
+    }
+    // A 2613-era terrain of the same version may hold the cell bytes after the grass mask. The 1534 layout is read
+    // first; the cell layout is taken only when it reads the whole file and the 1534 layout does not. A version 1
+    // file whose plain counts read neither way is 51c §2.8's, with two masked counts (Q-2297).
+    let mut readings = vec![(Cells::None, 0), (Cells::Quarter, 0)];
+    if version == 1 {
+        readings.extend([
+            (Cells::None, LATER_COUNT_MASK),
+            (Cells::Quarter, LATER_COUNT_MASK),
+        ]);
+    }
+    let mut fault: Option<Error> = None;
+    let mut read = None;
+    for (cells, mask) in readings {
+        let mut attempt = fields.clone();
+        match read_body(&mut attempt, Water::Current, cells, mask)
+            .and_then(|data| attempt.finish("terrain").map(|()| data))
+        {
+            Ok(data) => {
+                read = Some(data);
+                break;
+            }
+            // The reading that got furthest names the fault; the first of those that got as far.
+            Err(error) => {
+                if fault.as_ref().is_none_or(|fault| reach(&error) > reach(fault)) {
+                    fault = Some(error);
+                }
+            }
+        }
+    }
+    let data = match read {
+        Some(data) => data,
+        None => return Err(fault.expect("at least one reading")),
     };
-    fields.finish("terrain")?;
-    Ok(Terrain { name, version, data })
+    Ok(Terrain {
+        name,
+        version,
+        data: Some(data),
+    })
 }
 
 /// Read one old-layout GTD (51c §2.6): an `i32` version (1 or 2) and a plain name, then the current layout's body
@@ -121,7 +163,7 @@ pub fn read_old(bytes: &[u8]) -> Result<Terrain, Error> {
     let name = decode_cp949(name.strip_suffix(&[0]).unwrap_or(name))
         .map_err(|_| fields.invalid("old terrain name", "not CP949 text"))?
         .into_owned();
-    let data = read_body(&mut fields, Water::Old { version })?;
+    let data = read_body(&mut fields, Water::Old { version }, Cells::None, 0)?;
     fields.finish("old terrain")?;
     Ok(Terrain {
         name,
@@ -135,7 +177,7 @@ pub fn read_old(bytes: &[u8]) -> Result<Terrain, Error> {
 pub fn read_headerless(bytes: &[u8]) -> Result<Terrain, Error> {
     let mut fields = Fields::new(bytes)?;
     let version = 1;
-    let data = read_body(&mut fields, Water::Headerless)?;
+    let data = read_body(&mut fields, Water::Headerless, Cells::None, 0)?;
     fields.finish("headerless terrain")?;
     Ok(Terrain {
         name: String::new(),
@@ -154,6 +196,22 @@ enum Water {
     },
     /// 51c §2.6's headerless form (1.097): the version 1 sections, its ponds also in the scale form (Q-2118).
     Headerless,
+}
+
+/// How far into the file a reading got before `error`.
+fn reach(error: &Error) -> usize {
+    match error {
+        Error::Invalid { offset, .. } | Error::Texture { offset, .. } => *offset,
+        Error::OldLayout { .. } => 0,
+    }
+}
+
+/// Whether a terrain holds the cell bytes after its grass mask.
+#[derive(Clone, Copy)]
+enum Cells {
+    None,
+    /// One byte per 4 × 4 tiles: `((samples_per_side - 1) / 4)²`.
+    Quarter,
 }
 
 fn grid_size(side: usize) -> Option<usize> {
@@ -183,12 +241,9 @@ fn old_header(bytes: &[u8]) -> Option<(i32, usize)> {
     (fields.remaining() >= minimum).then_some((version, side))
 }
 
-fn read_data(fields: &mut Fields<'_>) -> Result<TerrainData, Error> {
-    read_body(fields, Water::Current)
-}
-
-fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error> {
-    let samples_per_side = fields.count("samples per side")?;
+/// `mask`: 0, or 51c §2.8's constant, which the samples per side and the tile source count are stored XOR with.
+fn read_body(fields: &mut Fields<'_>, water: Water, cells: Cells, mask: u32) -> Result<TerrainData, Error> {
+    let samples_per_side = fields.masked_count("samples per side", mask)?;
     let patches = grid_size(samples_per_side)
         .ok_or_else(|| fields.invalid("samples per side", "expected 8k + 1 within grid limit"))?;
     let sample_count = samples_per_side * samples_per_side;
@@ -211,6 +266,13 @@ fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error
         });
     }
     let grass_mask = fields.take(sample_count, "grass mask")?.to_vec();
+    let cells = match cells {
+        Cells::None => Vec::new(),
+        Cells::Quarter => {
+            let side = (samples_per_side - 1) / 4;
+            fields.take(side * side, "terrain cells")?.to_vec()
+        }
+    };
     let grass_list_name = fields.fixed_name(260, "grass list name")?;
     let tile_count = fields.count("tile count")?;
     if tile_count > usize::from(NO_TILE) {
@@ -219,7 +281,7 @@ fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error
     let source_count = if tile_count == 0 {
         0
     } else {
-        fields.count("tile source count")?
+        fields.masked_count("tile source count", mask)?
     };
     let (source_names, tile_refs) = tile_table(fields, tile_count, source_count)?;
     let count = fields.count("embedded light-map count")?;
@@ -250,6 +312,7 @@ fn read_body(fields: &mut Fields<'_>, water: Water) -> Result<TerrainData, Error
         samples,
         patch_bounds,
         grass_mask,
+        cells,
         grass_list_name,
         tile_count,
         source_names,

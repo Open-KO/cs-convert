@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+- **26xx cell type 4 and shapes that draw nothing** (51d §3.5, Q-2303): a later client's main cell of type 4
+  converts as an ordinary cell, counted in one warning per file. A placed object whose shape has no drawable part and
+  no collision or climb mesh is left out, with a warning naming its index, and the rest of the placement converts; a
+  standalone shape file like that is left out with a warning when nothing refers to it, and fails when something
+  does. 2613's last 10 placements now convert.
+- **An object effect follows its object** (MAP-135): a zone's object effects name their object by its index among
+  the objects the zone keeps, so an object left out before them (one in no cell, or one that draws nothing) no longer
+  shifts them onto the wrong object or past the end. An effect whose own object is left out fails its zone, until
+  that is settled.
+- **A later base takes the look's windows first** (CONV-072, Q-2300): with a ko1534 look over a base detected as a
+  later version, the look is converted before the base, and its windows are merged into the base right after the
+  base's own files, so the controls, settings, helper, item values, clan and front-end steps see them as they do for
+  the 1534 client. The look's cursors stay. Every other look still merges at the end, as before.
+- **Steps skipped without a window registry are reported** (CONV-072, Q-2300): a whole client's package with no window
+  registry lists, under `skipped_without_registry` in `report.json`, each step that skipped itself for want of one;
+  the fonts profile is written for a later base that takes a look's windows.
+- **A later base's front end** (CONV-072, Q-2300): a base detected as a later version registers no windows of its
+  own, so its front-end profile was not written. It is now written, and its controls are checked against the look's
+  windows once they are merged. A 2613 package with the 1534 look for both layers has its front end.
+- **A 1534 look over a later base** (CONV-072, Q-2300): until later clients have layouts of their own, `--hud-client`
+  and `--front-end-client` take a ko1534 client over a base detected as a later version, so that its zones can be
+  walked in. The base registers no windows of its own, so the look's become its windows; the report's `versions.look`
+  says both layers are ko1534's and marks `stopgap`. A 2613 package with the 1534 look and the 1534 server export
+  passes `cs-server check-content`.
+- **Exact class lists** (52, Q-2299): the stock server compares class codes exactly, but a converted `class`
+  condition also took a class whose line it lists. Every class list written is now exact: a list is followed by the
+  exclusion of the promotions it doesn't name, and a negated one becomes an `any` that takes them back. A promoted
+  character who talks to the grand merchant now gets the reset menu, never an empty class window. 9 events change in
+  1534's conversion and 8 in 1.264's and 1.298's. The class window's `skills.class.too_low` and `.none` (texts 1302
+  and 1301) are written beside `.offer`.
+- **2613 version 1 terrains and their objects** (51c §2.8, 51d §3.3, Q-2297): a later client's version 1 terrain
+  stores its samples per side and tile source count XOR one constant, and its version 2 water sections their counts;
+  its version 1 placement stores the object count and the last check name's length so, and its version 2 extra
+  collision that name's length. Each is read plain first, so every file that read before reads the same; a masked
+  count out of range is refused. All 9 such terrains and the 12 zones' objects now read.
+- **Later clients' untailed tables** (CONV-060, Q-2298): a later client's table missing under its tail is read from
+  the untailed file (`Connect_image.tbl` from 1861 on, the Steam client's `Quest_image.tbl`), so its portraits
+  convert; the report names each stand-in once, under `versions.later.stand_ins`.
+- **2145, 2613 and Steam NPC looks** (51g §2.10, Q-2298): 1534's 38 columns and a flag of unknown meaning, which is
+  left out and listed in the report.
+- **Later clients' tables in `convert`** (CONV-070, Q-2295): for a client detected as a later version, with no
+  `--client-version`, `convert`, `build` and `import` read every table with a settled later layout in that layout, as
+  the studio does; the rest of the conversion still follows `ko1534`. 1534 and earlier convert as before.
+- **2145 and 2613 zone tables** (51g §2.5): the high-dynamic-range sky, the navigation mesh and 2613's unknown
+  integer are left out and listed in the report.
+- **2613-era terrains** (CONV-065): a version 0 terrain may hold one byte per 4 × 4 tiles after its grass mask, and
+  a version 1 river or pond section a second texture name and 20 parameters per body. The reader takes the 1534
+  layout first and the cell layout only when it alone reads the whole file. All 41 of the 2613 client's version 0
+  terrains now read, up from 6; 1.264, 1.298 and 1534 convert as before.
+
 ## 0.1.19
 
 - **Engine 0.1.19.** `cs-convert` is built against the Crescent Siege engine 0.1.19; pack and serve its packages with

@@ -282,15 +282,17 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
 }
 
 /// 51e §1.11: whether the run reads a client of 2145 or later, whose parts' lives are not clamped to ten seconds: the
-/// character studio's run on such a client (CONV-070). Every other run reads the client as 1534 does.
+/// character studio's run on such a client (CONV-070). Every other run reads the client as 1534 does, a later client's
+/// `convert` too: only its tables take their later layouts there (Q-2295).
 fn unclamped_parts(context: &ConversionContext<'_>) -> bool {
     use crate::version::LaterLayouts;
-    context
-        .options
-        .versions
-        .as_ref()
-        .and_then(|versions| versions.later.as_ref())
-        .is_some_and(|later| matches!(later.layouts, LaterLayouts::Ko2145 | LaterLayouts::Ko2613))
+    context.options.scope.is_some()
+        && context
+            .options
+            .versions
+            .as_ref()
+            .and_then(|versions| versions.later.as_ref())
+            .is_some_and(|later| matches!(later.layouts, LaterLayouts::Ko2145 | LaterLayouts::Ko2613))
 }
 
 fn flags(low: bool, high: bool) -> u8 {
@@ -958,7 +960,7 @@ mod tests {
     /// warning giving their count and whether any is not 0, and the bundle draws as without them (Q-1879). Particle
     /// type 11 and billboard type 9 draw as type 10 and type 8: a grid of 1, 1, 1 silently, another named with its
     /// values and not applied, and inspect shows it (Q-1895). A part's life is clamped to ten seconds unless the run
-    /// reads a client of 2145 or later.
+    /// is the character studio's on a client of 2145 or later.
     #[test]
     fn map_150_later_bundles_convert() {
         use cs_formats::effect;
@@ -1003,17 +1005,19 @@ mod tests {
             part.grid = grid;
             client.file(&format!("fx/{name}_grid.fxb"), part.bytes());
         }
-        let run = |versions| {
+        let run_in = |versions, scope| {
             convert_with(
                 &client,
                 RunOptions {
                     all: true,
                     only: ["fxb".to_owned()].into(),
                     versions,
+                    scope,
                     ..RunOptions::default()
                 },
             )
         };
+        let run = |versions| run_in(versions, None);
         let (package, report) = run(None);
         let effect = |package: &crate::writer::Package, id: &str| {
             effect::read(
@@ -1149,15 +1153,23 @@ mod tests {
         }
         assert!(report.errors.is_empty(), "{:?}", report.errors);
 
-        // A run that reads a 2145 client keeps the part's life too.
-        let later = VersionReport {
+        // The character studio's run on a 2145 client keeps the part's life too; `convert` on that client reads its
+        // tables in their layouts but clamps the life as 1534 does (Q-2295).
+        let later = || VersionReport {
             later: Some(LaterReport {
                 layouts: LaterLayouts::Ko2145,
                 tables: Default::default(),
+                stand_ins: Default::default(),
             }),
             ..VersionReport::default()
         };
-        let (package, _) = run(Some(later));
+        let scope = crate::pipeline::Scope {
+            entries: ["fx/long.fxb".to_owned()].into(),
+            ..Default::default()
+        };
+        let (package, _) = run_in(Some(later()), Some(scope));
         assert_eq!(effect(&package, "fx/long.cseffect").parts[0].common.life, 12.0);
+        let (package, _) = run(Some(later()));
+        assert_eq!(effect(&package, "fx/long.cseffect").parts[0].common.life, 10.0);
     }
 }

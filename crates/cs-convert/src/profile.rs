@@ -33,6 +33,21 @@ pub(crate) mod skills;
 mod stats;
 pub(crate) mod war_zones;
 
+/// CONV-072 (Q-2300): the steps of a whole client's conversion that read the window registry and skip themselves
+/// without one, as the report names them.
+pub(crate) const REGISTRY_STEPS: [&str; 4] = [
+    "KOP-140: the settings, the in-world options page and the setup window",
+    "KOP-090: the controls and key bindings",
+    "MAP-411: the shop window titles",
+    "the helper's window values and the sale board check",
+];
+
+/// The same, for the steps a server export adds.
+pub(crate) const SERVER_REGISTRY_STEPS: [&str; 2] = [
+    "the server profile's layout ID checks",
+    "the clan windows' report",
+];
+
 /// Q-2025: whether the pinned engine's `repair_price` is signed, which it is from the change whose `items` declare
 /// `server_durability` (Q-2024).
 pub(crate) fn signed_repair_declared() -> FormatResult<bool> {

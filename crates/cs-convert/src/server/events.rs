@@ -16,7 +16,10 @@ use toml::{Table as Fields, Value};
 
 use crate::{asset::Asset, plugin::FormatResult};
 
-pub(super) fn asset(id: &str, events: Vec<Event>) -> FormatResult<Asset> {
+pub(super) fn asset(id: &str, mut events: Vec<Event>) -> FormatResult<Asset> {
+    for event in &mut events {
+        event.conditions = exact_class_lists(std::mem::take(&mut event.conditions), true);
+    }
     Ok(Asset {
         id: id.parse()?,
         kind: AssetKind::Events,
@@ -28,6 +31,153 @@ pub(super) fn asset(id: &str, events: Vec<Event>) -> FormatResult<Asset> {
         .to_toml()?
         .into_bytes(),
     })
+}
+
+/// The classes of a `class` condition's `in` list.
+fn class_list(condition: &Fields) -> Option<BTreeSet<i64>> {
+    if condition.get("op")?.as_str()? != "class" {
+        return None;
+    }
+    condition
+        .get("in")?
+        .as_array()?
+        .iter()
+        .map(Value::as_integer)
+        .collect()
+}
+
+fn negated(condition: &Fields) -> bool {
+    condition.get("not").and_then(Value::as_bool) == Some(true)
+}
+
+/// 52's exact class lists (Q-2299): the classes not in `list` that the `class` condition still takes because their
+/// `line` is listed.
+fn wider(list: &BTreeSet<i64>) -> Vec<i64> {
+    crate::items::class_ids()
+        .filter(|&class| !list.contains(&i64::from(class)))
+        .filter(|&class| crate::items::class_line(class).is_some_and(|line| list.contains(&i64::from(line))))
+        .map(i64::from)
+        .collect()
+}
+
+fn class_condition(classes: &[i64], not: bool) -> Fields {
+    let mut fields = op("class", [("in", classes.to_vec().into())]);
+    if not {
+        fields.insert("not".into(), true.into());
+    }
+    fields
+}
+
+/// Whether `condition` is the `any` that 52's rule makes of a class list: `[class { in = L, not = true }, class { in =
+/// W }]` with W the classes L's lines let in.
+fn is_exact_any(condition: &Fields) -> bool {
+    let Some(items) = (condition.get("op").and_then(Value::as_str) == Some("any"))
+        .then(|| condition.get("any").and_then(Value::as_array))
+        .flatten()
+    else {
+        return false;
+    };
+    let tables: Vec<_> = items.iter().filter_map(Value::as_table).collect();
+    let [first, second] = tables[..] else {
+        return false;
+    };
+    match (class_list(first), class_list(second)) {
+        (Some(list), Some(rest)) if negated(first) && !negated(second) => {
+            let wider = wider(&list);
+            !wider.is_empty() && rest.into_iter().eq(wider)
+        }
+        _ => false,
+    }
+}
+
+/// 52's exact class lists (Q-2299): the stock server compares class codes exactly, but specs/48's `class` also holds
+/// for a class whose `line` is listed. For each list L, with W the classes outside L whose line is in L: `class { in =
+/// L }` is followed by `class { in = W, not = true }` (inside an `any`, the two are one `not any` of their negations);
+/// `class { in = L, not = true }` becomes `any` of itself and `class { in = W }`. Lists that W leaves empty and forms
+/// already exact stay as they are, so rewriting written events again changes nothing.
+fn exact_class_lists(conditions: Vec<Fields>, top: bool) -> Vec<Fields> {
+    let mut exact = Vec::with_capacity(conditions.len());
+    let mut conditions = conditions.into_iter().peekable();
+    while let Some(mut condition) = conditions.next() {
+        if is_exact_any(&condition) {
+            exact.push(condition);
+            continue;
+        }
+        if condition.get("op").and_then(Value::as_str) == Some("any") {
+            if let Some(Value::Array(items)) = condition.remove("any") {
+                let (tables, others): (Vec<_>, Vec<_>) = items.into_iter().partition(Value::is_table);
+                let tables = tables.into_iter().filter_map(|item| match item {
+                    Value::Table(table) => Some(table),
+                    _ => None,
+                });
+                let rewritten = exact_class_lists(tables.collect(), false)
+                    .into_iter()
+                    .map(Value::Table);
+                condition.insert("any".into(), rewritten.chain(others).collect::<Vec<_>>().into());
+            }
+            exact.push(condition);
+            continue;
+        }
+        let Some(list) = class_list(&condition) else {
+            exact.push(condition);
+            continue;
+        };
+        let wider = wider(&list);
+        if wider.is_empty() {
+            exact.push(condition);
+        } else if negated(&condition) {
+            let mut any = op("any", []);
+            let parts = vec![
+                Value::Table(condition),
+                Value::Table(class_condition(&wider, false)),
+            ];
+            any.insert("any".into(), parts.into());
+            exact.push(any);
+        } else if top {
+            let exclusion = class_condition(&wider, true);
+            if conditions.peek() == Some(&exclusion) {
+                conditions.next();
+            }
+            exact.extend([condition, exclusion]);
+        } else {
+            let mut negation = condition;
+            negation.insert("not".into(), true.into());
+            let mut any = op("any", []);
+            let parts = vec![
+                Value::Table(negation),
+                Value::Table(class_condition(&wider, false)),
+            ];
+            any.insert("any".into(), parts.into());
+            any.insert("not".into(), true.into());
+            exact.push(any);
+        }
+    }
+    exact
+}
+
+/// specs/48's reading of the `class`, `any` and `not` conditions for a character of `class` (a class also holds when
+/// its `line` is listed); every other condition holds.
+#[cfg(test)]
+pub(super) fn class_conditions_hold(conditions: &[Fields], class: i64) -> bool {
+    let holds = |condition: &Fields| {
+        let held = match condition.get("op").and_then(Value::as_str) {
+            Some("class") => class_list(condition).unwrap().iter().any(|&listed| {
+                listed == class
+                    || u32::try_from(class)
+                        .ok()
+                        .and_then(crate::items::class_line)
+                        .is_some_and(|line| i64::from(line) == listed)
+            }),
+            Some("any") => condition["any"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| class_conditions_hold(std::slice::from_ref(item.as_table().unwrap()), class)),
+            _ => return true,
+        };
+        held != negated(condition)
+    };
+    conditions.iter().all(holds)
 }
 
 #[derive(Default)]
@@ -1698,6 +1848,92 @@ fn coupon_rule(serials: &BTreeSet<String>) -> FormatResult<Asset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn written(conditions: Vec<Fields>) -> Vec<Fields> {
+        let event = Event {
+            id: 1,
+            conditions,
+            actions: vec![op("run", [("event", 2.into())])],
+            otherwise: None,
+        };
+        let bytes = asset("events/21.csevt", vec![event]).unwrap().bytes;
+        EventSet::from_slice(&bytes).unwrap().events.remove(0).conditions
+    }
+
+    fn classes(list: &[i64], not: bool) -> Fields {
+        class_condition(list, not)
+    }
+
+    /// 52's exact class lists (Q-2299): a written class list holds for exactly its classes, negated or inside an `any`,
+    /// through the event file format; a list its lines leave nothing to add to is kept as it was; and writing the
+    /// written events again changes nothing.
+    #[test]
+    fn q_2299_class_lists_are_exact() {
+        let every: Vec<i64> = crate::items::class_ids().map(i64::from).collect();
+        let lists: [&[i64]; 6] = [
+            &[101, 102, 103, 104, 201, 202, 203, 204],
+            &[101, 105],
+            &[102, 107, 108],
+            &[105, 205],
+            &[106, 211],
+            &[203],
+        ];
+        for list in lists {
+            for not in [false, true] {
+                let once = written(vec![classes(list, not)]);
+                for &class in &every {
+                    assert_eq!(
+                        class_conditions_hold(&once, class),
+                        list.contains(&class) != not,
+                        "{list:?} {not} {class}"
+                    );
+                }
+                assert_eq!(written(once.clone()), once, "{list:?} {not}");
+                // Inside an `any`, beside a condition that never holds.
+                let mut any = op("any", []);
+                let parts = vec![Value::Table(op("never", [])), Value::Table(classes(list, not))];
+                any.insert("any".into(), parts.into());
+                let nested = written(vec![any]);
+                let parts = nested[0]["any"].as_array().unwrap();
+                let inner = parts
+                    .iter()
+                    .filter_map(Value::as_table)
+                    .find(|part| part["op"].as_str() != Some("never"));
+                for &class in &every {
+                    assert_eq!(
+                        class_conditions_hold(std::slice::from_ref(inner.unwrap()), class),
+                        list.contains(&class) != not,
+                        "any {list:?} {not} {class}"
+                    );
+                }
+                assert_eq!(written(nested.clone()), nested, "any {list:?} {not}");
+            }
+        }
+        // The forms: the base classes are followed by the exclusion of their promotions; a base and its first
+        // promotion refuse the master; promotions alone stay one condition.
+        let bases = written(vec![classes(lists[0], false)]);
+        assert_eq!(bases.len(), 2);
+        assert_eq!(
+            bases[1],
+            classes(
+                &[
+                    105, 106, 107, 108, 109, 110, 111, 112, 205, 206, 207, 208, 209, 210, 211, 212
+                ],
+                true
+            )
+        );
+        assert_eq!(
+            written(vec![classes(&[101, 105], false)])[1],
+            classes(&[106], true)
+        );
+        assert_eq!(
+            written(vec![classes(&[105, 205], false)]),
+            [classes(&[105, 205], false)]
+        );
+        let negated = written(vec![classes(&[101], true)]);
+        assert_eq!(negated.len(), 1);
+        assert_eq!(negated[0]["op"].as_str(), Some("any"));
+    }
 
     // KOP-020 (Q-1219): a stray stock brace stays text; the name markers become placeholders after escaping.
     #[test]

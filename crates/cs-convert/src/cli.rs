@@ -497,22 +497,18 @@ fn look_source(
     )))
 }
 
-/// CONV-072 to CONV-075: converts the look source alone and merges its windows into the base's package. Only a
-/// ko1298 look over a ko1534 base is offered; a look of unknown version is refused, any other mix is not yet
-/// supported. The base's version stays the package's.
-fn apply_look(
+/// CONV-072 to CONV-075: converts the look source alone. Only a ko1298 look over a ko1534 base is offered, and a
+/// ko1534 look over a base detected as a later version (Q-2300); a look of unknown version is refused, any other mix
+/// is not yet supported. `base` is the base's versions, as the run settles them.
+fn convert_look(
     registry: &Registry,
     jobs: Option<NonZeroUsize>,
     root: &Path,
     layers: crate::look::Layers,
-    package: &mut writer::Package,
-    report: &mut crate::report::Report,
-) -> Result<(), CommandError> {
+    base: Option<&crate::version::VersionReport>,
+) -> Result<crate::look::Seed, CommandError> {
     use crate::version::ClientVersion;
-    let base = report
-        .versions
-        .as_ref()
-        .map_or(ClientVersion::Ko1534, |versions| versions.client);
+    let base_version = base.map_or(ClientVersion::Ko1534, |versions| versions.client);
     let mut index = client_index(root)?;
     let versions = crate::version::settle(&mut index, None, None, None);
     let detected = versions
@@ -532,10 +528,14 @@ fn apply_look(
             .into(),
         ));
     }
-    if (base, version) != (ClientVersion::Ko1534, ClientVersion::Ko1298) {
+    // Q-2300: until later clients have layouts of their own, a ko1534 look dresses a base detected as a later
+    // version, so that its zones can be walked in.
+    let stopgap = version == ClientVersion::Ko1534
+        && base.is_some_and(crate::version::VersionReport::later_without_rules);
+    if (base_version, version) != (ClientVersion::Ko1534, ClientVersion::Ko1298) && !stopgap {
         return Err((
             2,
-            format!("a {version} look over a {base} base is not yet supported (CONV-072)").into(),
+            format!("a {version} look over a {base_version} base is not yet supported (CONV-072)").into(),
         ));
     }
     let options = RunOptions {
@@ -555,9 +555,41 @@ fn apply_look(
             .into(),
         ));
     }
-    let front = crate::profile::front::windows().map_err(|error| (1, error))?;
-    let mut merged =
-        crate::look::merge(package, &look, version, layers, &front).map_err(|error| (1, error))?;
+    Ok(crate::look::Seed {
+        package: look,
+        report: look_report,
+        version,
+        layers,
+        stopgap,
+        front: crate::profile::front::windows().map_err(|error| (1, error))?,
+    })
+}
+
+/// CONV-072 to CONV-075: merges the converted look's windows into the base's package, unless the run already did
+/// (Q-2300's later base), and applies the look's front-end and HUD entries. The base's version stays the package's.
+fn apply_look(
+    seed: &crate::look::Seed,
+    package: &mut writer::Package,
+    report: &mut crate::report::Report,
+) -> Result<(), CommandError> {
+    use crate::version::ClientVersion;
+    let crate::look::Seed {
+        package: look,
+        report: look_report,
+        version,
+        layers,
+        stopgap,
+        front,
+    } = seed;
+    let (version, layers, stopgap) = (*version, *layers, *stopgap);
+    let base = report
+        .versions
+        .as_ref()
+        .map_or(ClientVersion::Ko1534, |versions| versions.client);
+    let mut merged = match report.look.take() {
+        Some(merged) if stopgap => merged,
+        _ => crate::look::merge(package, look, version, layers, front).map_err(|error| (1, error))?,
+    };
     // The look's own entries are recorded in the report's versions section, beside the version each layer took.
     report
         .versions
@@ -568,6 +600,8 @@ fn apply_look(
         });
     if layers.front_end {
         crate::profile::front::apply_look(package, report, version).map_err(conversion_error)?;
+    } else if stopgap {
+        crate::profile::front::check_look_controls(package, report).map_err(conversion_error)?;
     }
     // The cursors follow the HUD layer: a look whose cursors stand in for its program's says so (Q-2058).
     if merged.cursors == crate::look::Source::Look {
@@ -605,6 +639,7 @@ fn apply_look(
     versions.look = Some(crate::version::LookVersions {
         front_end: if layers.front_end { version } else { base },
         hud: if layers.hud { version } else { base },
+        stopgap,
     });
     report.look = Some(merged);
     Ok(())
@@ -733,12 +768,11 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
     } else {
         None
     };
-    // CONV-070: the character studio's runs (a scope) read a later client's tables in its own layouts; `convert` and
-    // `build` never do, and a later client converts there as `ko1534` (CONV-065).
+    // CONV-070 (Q-2295): a client detected as a later version, with no version given by hand, has every table with
+    // a settled later layout read in that layout; the rest of the conversion follows `ko1534` (CONV-065).
     let versions = match versions {
         Some(mut versions)
-            if args.scope.is_some()
-                && args.client_version.is_none()
+            if args.client_version.is_none()
                 && crate::version::converted_as_assumed(&versions.client_detected) =>
         {
             if let Some(layouts) = crate::version::LaterLayouts::detect(&index) {
@@ -746,13 +780,21 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                 versions.later = Some(crate::version::LaterReport {
                     layouts,
                     tables: index.adapted_columns(),
+                    stand_ins: index
+                        .stand_ins()
+                        .into_iter()
+                        .filter(|(_, stock)| {
+                            registry.for_file(stock).is_some()
+                                || crate::raw_table::column_names(stock).is_some()
+                        })
+                        .collect(),
                 });
             }
             Some(versions)
         }
         versions => versions,
     };
-    let options = RunOptions {
+    let mut options = RunOptions {
         all: args.all,
         strict: args.strict,
         only,
@@ -765,17 +807,24 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
         scope: args.scope,
         versions,
         sharing: args.sharing,
+        look_seed: None,
     };
     let look = look_source(
         registry,
         args.front_end_client.as_deref(),
         args.hud_client.as_deref(),
         &out,
-    )?;
+    )?
+    .map(|(root, layers)| convert_look(registry, args.jobs, &root, layers, options.versions.as_ref()))
+    .transpose()?
+    .map(std::sync::Arc::new);
+    // Q-2300: a base detected as a later version registers no windows of its own; the run takes the look's before
+    // the steps that read them.
+    options.look_seed = look.clone().filter(|seed| seed.stopgap);
     let (mut package, mut report) =
         pipeline::run(&index, registry, args.jobs, options, server).map_err(conversion_error)?;
-    if let Some((root, layers)) = look {
-        apply_look(registry, args.jobs, &root, layers, &mut package, &mut report)?;
+    if let Some(seed) = look {
+        apply_look(&seed, &mut package, &mut report)?;
     }
     writer::write(&out, package, &report).map_err(|error| (1, error))?;
     Ok(Converted {
