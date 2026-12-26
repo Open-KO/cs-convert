@@ -28,6 +28,10 @@ pub(crate) const QUEST_HELPER: &str = "data/Quest_Helper_us.tbl";
 
 pub(crate) fn read(index: &ClientIndex, name: &str) -> FormatResult<BTreeMap<u32, Vec<Cell>>> {
     let path = format!("data/{name}_us.tbl");
+    // CONV-070 (Q-2315): a later client's quest tables give nothing to convert from.
+    if index.raw_only(&path) {
+        return Ok(BTreeMap::new());
+    }
     match index.open(&path) {
         Ok(input) => Ok(Table::read(input)?.rows),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -222,6 +226,9 @@ pub(super) fn write(
         &mut events,
     )?;
     report.id_change = Some(id_change);
+    // MAP-899A (Q-2301): NPC 16085's other power-up quests, after MAP-899's.
+    let power_ups = super::power_ups::bind(&quests, dialogue, strings, report, &mut scripts, &mut events);
+    report.power_ups = power_ups;
     scripts.sort_by_key(|row| row.get("quest").and_then(Value::as_integer));
     for (name, role, rows) in [
         ("quests", Role::Both, quests),
@@ -1311,7 +1318,7 @@ fn talk_mode(id: i64, kind: i32, entry: Option<u32>, quest_talk: bool, familiars
 /// after MAP-899's: the grand merchant's talk, its menu, and the Familiar Tamer's service.
 const CHANGE_TALK_EVENT: u32 = super::id_change::ELSE_EVENT + 1;
 const CHANGE_MENU_EVENT: u32 = CHANGE_TALK_EVENT + 1;
-const FAMILIAR_SERVICE_EVENT: u32 = CHANGE_MENU_EVENT + 1;
+pub(super) const FAMILIAR_SERVICE_EVENT: u32 = CHANGE_MENU_EVENT + 1;
 /// The first job change's quest (51o §3.1).
 const FIRST_JOB_QUEST: u32 = 406;
 

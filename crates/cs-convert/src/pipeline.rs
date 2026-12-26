@@ -358,10 +358,11 @@ fn run_until(
                 })
                 .map(|file| file.key().to_owned()),
         );
-        // 51d §3.5 (Q-2303): a shape file that draws and blocks nothing converts to nothing. It is left out, with a
+        // 51d §3.5 (Q-2303, Q-2311): a shape file with no drawable part converts to nothing. It is left out, with a
         // warning, when nothing refers to it, and an error when something does.
         if !walk_only {
             report_empty_shapes(&inputs, &discovery.parsed, &reachable, &mut report);
+            report_plug_tails(&discovery.parsed, &mut report);
         }
         // The walk alone converts no file of its own; the table steps below still run, as they settle which tables
         // the run reads.
@@ -888,19 +889,45 @@ fn report_empty_shapes(
                 crate::shape::ShapeFormat::KIND,
                 key,
                 ErrorStage::Convert,
-                "Q-2303: the shape has no drawable part and no collision or climb mesh, and another file refers to it"
-                    .into(),
+                "Q-2303, Q-2311: the shape has no drawable part, and another file refers to it".into(),
             );
         } else {
             report.warnings.insert(Warning {
                 file: key.to_owned(),
                 class: WarningClass::KnownDefect,
-                reason: "Q-2303: the shape has no drawable part and no collision or climb mesh, and nothing refers to \
-                         it: left out"
+                reason: "Q-2303, Q-2311: the shape has no drawable part, and nothing refers to it: left out"
                     .into(),
             });
         }
     }
+}
+
+/// 51b §5.7 (Q-2315): how many plugs hold a later client's tail, and how many of those hold placements other than their
+/// own; only the plug's own placement is used.
+fn report_plug_tails(parsed: &BTreeMap<String, ErasedParsed>, report: &mut Report) {
+    let tails: Vec<&ko_formats::characters::n3cplug::Tail> = parsed
+        .values()
+        .filter(|data| data.available)
+        .filter_map(|data| {
+            data.data
+                .downcast_ref::<ko_formats::characters::n3cplug::Plug>()?
+                .tail
+                .as_ref()
+        })
+        .collect();
+    if tails.is_empty() {
+        return;
+    }
+    let alternatives = tails.iter().filter(|tail| tail.has_alternatives()).count();
+    report.warnings.insert(Warning {
+        file: "*.n3cplug".into(),
+        class: WarningClass::KnownDefect,
+        reason: format!(
+            "51b §5.7 (Q-2315): {} plugs hold a later tail, {alternatives} of them with other placements; only each \
+             plug's own placement is used",
+            tails.len()
+        ),
+    });
 }
 
 fn reachable_assets<'a>(
@@ -1279,6 +1306,50 @@ mod tests {
         );
         bytes.extend(0i32.to_le_bytes());
         bytes
+    }
+
+    /// A standalone shape with a collision mesh, no climb mesh and no part.
+    fn collision_only_shape_bytes(collision: &str) -> Vec<u8> {
+        let mut bytes = Vec::from(0i32.to_le_bytes());
+        bytes.extend(
+            [0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        bytes.extend([0i32; 3].into_iter().flat_map(i32::to_le_bytes));
+        bytes.extend((collision.len() as i32).to_le_bytes());
+        bytes.extend(collision.bytes());
+        bytes.extend([0i32, 0].into_iter().flat_map(i32::to_le_bytes));
+        bytes
+    }
+
+    /// 51d §3.5 (Q-2311): a standalone shape with a collision mesh and no part is left out as Q-2303's empty shapes
+    /// are, with a warning when nothing refers to it; the collision mesh it names is converted only if something
+    /// else needs it.
+    #[test]
+    fn q_2311_a_collision_only_shape_is_left_out() {
+        let client = crate::test_support::Client::new();
+        client.file("fixture/collision.n3vmesh", collision_bytes());
+        client.file(
+            "object/collider.n3shape",
+            collision_only_shape_bytes("fixture\\collision.n3vmesh"),
+        );
+        let options = crate::report::RunOptions {
+            all: true,
+            ..Default::default()
+        };
+        let (package, report) = crate::test_support::convert_with(&client, options);
+        assert!(
+            !report
+                .errors
+                .iter()
+                .any(|error| error.file == "object/collider.n3shape"),
+            "{:?}",
+            report.errors
+        );
+        assert!(report.warnings.iter().any(|warning| warning.file == "object/collider.n3shape"
+            && warning.reason == "Q-2303, Q-2311: the shape has no drawable part, and nothing refers to it: left out"));
+        assert!(!package.ids().any(|id| id.as_str().contains("collider")));
     }
 
     fn shape_bytes(collision: &str) -> Vec<u8> {

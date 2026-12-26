@@ -22,6 +22,10 @@ use crate::{
 
 pub(crate) const ZONES_TABLE: &str = "data/zones.tbl";
 const STARS_MAX: u16 = 200;
+/// MAP-180 (Q-2310): the environment a zones row takes when its own sky is absent or refused.
+pub(crate) const FALLBACK_ENVIRONMENT: &str = "misc/sky/elmorad.csenv";
+/// MAP-182 (Q-2310): the largest sun part size param2 (in thousandths of the viewport) taken as a size.
+const SIZE_MAX: u32 = 1000;
 
 /// Discover sky roots independently of whether the zone asset kind is selected.
 pub(crate) fn zone_roots(index: &ClientIndex) -> FormatResult<Vec<String>> {
@@ -65,14 +69,25 @@ impl Format for SkyFormat {
         })
     }
 
-    fn conversion_warnings(&self, _: &str, _: &Sky, context: &ConversionContext<'_>) -> Vec<String> {
-        if PETAL_TEXTURES
+    fn conversion_warnings(&self, _: &str, data: &Sky, context: &ConversionContext<'_>) -> Vec<String> {
+        let mut warnings: Vec<String> = sorted_changes(data)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, change)| oversized(change))
+            .map(|(index, change)| {
+                format!(
+                    "MAP-182 (Q-2310): change {index} (kind {}) holds {:#010X} in its size: size 0",
+                    change.kind, change.param2
+                )
+            })
+            .collect();
+        if !PETAL_TEXTURES
             .into_iter()
             .all(|path| texture::referenced_asset_id(context, path, None).is_ok_and(|id| id.is_some()))
         {
-            return Vec::new();
+            warnings.push("CONV-062: the petal textures are absent; the weather has no petals".into());
         }
-        vec!["CONV-062: the petal textures are absent; the weather has no petals".into()]
+        warnings
     }
 
     fn convert(&self, source: &str, data: &Sky, context: &ConversionContext<'_>) -> FormatResult<Converted> {
@@ -133,9 +148,7 @@ pub(crate) fn environment(
         cloud_scroll_step: 0.05,
         stars_max: STARS_MAX,
     };
-    let mut stored_changes: Vec<_> = data.changes.iter().collect();
-    stored_changes.sort_by_key(|change| change.when);
-    let changes = stored_changes
+    let changes = sorted_changes(data)
         .into_iter()
         .map(schedule_change)
         .collect::<FormatResult<Vec<_>>>()?;
@@ -207,10 +220,27 @@ fn rgba(argb: u32) -> Colour {
     Colour([r, g, b, a])
 }
 
+/// The changes by time, file order kept among equal times (MAP-182).
+fn sorted_changes(data: &Sky) -> Vec<&SkyChange> {
+    let mut changes: Vec<_> = data.changes.iter().collect();
+    changes.sort_by_key(|change| change.when);
+    changes
+}
+
+/// MAP-182 (Q-2310): a sun part whose size field holds more than the whole viewport, a colour written there by
+/// mistake in some later files; the stock client stops drawing such a part.
+fn oversized(change: &SkyChange) -> bool {
+    matches!(change.kind, 4..=6) && change.param2 > SIZE_MAX
+}
+
 fn schedule_change(change: &SkyChange) -> FormatResult<Change> {
     let colour = rgba(change.param1);
     let ambient = rgba(change.param2);
-    let size = change.param2 as f32 / 1000.0;
+    let size = if oversized(change) {
+        0.0
+    } else {
+        change.param2 as f32 / SIZE_MAX as f32
+    };
     let target = match change.kind {
         0 => Target::SkyColour { colour },
         1 => Target::FogColour { colour },
@@ -389,6 +419,11 @@ mod tests {
 
     /// A stock `.n3sky` (51d §16): the ten texture names, then the changes (kind, when, param1, param2, duration).
     fn sky() -> Vec<u8> {
+        sky_with(|_| {})
+    }
+
+    /// [`sky`] with its changes as `edit` leaves them.
+    fn sky_with(edit: impl FnOnce(&mut [(u32, u32, u32, u32, f32); 14])) -> Vec<u8> {
         let string = |bytes: &mut Vec<u8>, text: &str| {
             bytes.extend((text.len() as u32).to_le_bytes());
             bytes.extend(text.bytes());
@@ -397,7 +432,7 @@ mod tests {
         for path in TEXTURES {
             string(&mut bytes, path);
         }
-        let changes: [(u32, u32, u32, u32, f32); 14] = [
+        let mut changes: [(u32, u32, u32, u32, f32); 14] = [
             (3, 70_000, 99, 0, 0.0),
             (0, 1_000, 0x7150_3020, 0, 9.0),
             (1, 1_000, 0xdd10_30f0, 0, 4.0),
@@ -413,6 +448,7 @@ mod tests {
             (12, 1_000, 0xffee_1110, 0xff22_3344, 6.0),
             (0, 22_000, 0x71a0_9360, 0, 10.0),
         ];
+        edit(&mut changes);
         bytes.extend((changes.len() as u32).to_le_bytes());
         for (index, (kind, when, p1, p2, duration)) in changes.into_iter().enumerate() {
             string(&mut bytes, &format!("synthetic {index}"));
@@ -420,6 +456,63 @@ mod tests {
             bytes.extend(duration.to_le_bytes());
         }
         bytes
+    }
+
+    /// MAP-182 (Q-2310): a sun part whose size field holds a colour (a param2 above 1000) gets size 0 and a warning
+    /// naming the change; a size of exactly 1000 is the whole viewport and stays.
+    #[test]
+    fn q_2310_a_colour_in_a_sun_size_gives_size_0() {
+        let client = Client::new();
+        client.file("data/zones.tbl", zone_table());
+        client.file(
+            SKY,
+            sky_with(|changes| {
+                changes[5].3 = 0xFF80_3D46;
+                changes[6].3 = 1_000;
+            }),
+        );
+        for (index, path) in TEXTURES.into_iter().enumerate() {
+            client.file(
+                path,
+                if index < 3 {
+                    zone_fixture::bmp()
+                } else {
+                    zone_fixture::tga()
+                },
+            );
+        }
+        client.file(SNOW_TEXTURE, zone_fixture::tga());
+        let (package, report) = convert(&client);
+        let id = "misc/sky/sample.csenv";
+        let bytes = &package
+            .asset(&id.parse().unwrap())
+            .unwrap_or_else(|| panic!("{:?}", report.errors))
+            .bytes;
+        let env = environment::parse(id, bytes, environment::DEFAULT_DAY_LENGTH).unwrap();
+        assert_eq!(
+            env.changes[4].target,
+            Target::SunGlow {
+                colour: Colour([0x74, 0x32, 0x20, 0xff]),
+                size: 0.0
+            }
+        );
+        assert_eq!(
+            env.changes[5].target,
+            Target::SunFlare {
+                colour: Colour([0x23, 0x45, 0x67, 0xff]),
+                size: 1.0
+            }
+        );
+        let warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.file == SKY && warning.reason.starts_with("MAP-182"))
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(
+            warnings,
+            ["MAP-182 (Q-2310): change 4 (kind 5) holds 0xFF803D46 in its size: size 0"]
+        );
     }
 
     /// MAP-180 to MAP-185: a synthetic zone table and `.n3sky` through the stock readers and a whole conversion run

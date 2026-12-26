@@ -717,11 +717,21 @@ impl LaterLayouts {
     }
 
     /// The later layouts a client's tables have: the first set each of whose tables with a layout of its own (not
-    /// 1534's) has it in the client, where the client holds it, with at least one held. `None` for a client of
-    /// another version.
+    /// 1534's) has it in the client, where the client holds it, with at least one held. A file the set gives more
+    /// than one layout (Q-2315: the quest helper's two widths) has any one of them. `None` for a client of another
+    /// version.
     pub fn detect(index: &ClientIndex) -> Option<Self> {
         Self::ALL.into_iter().find(|layouts| {
             let mut held = false;
+            let layouts_of = |file: &str| -> Vec<Vec<Column>> {
+                layouts
+                    .tables()
+                    .iter()
+                    .filter(|table| table.files().iter().any(|own| own.as_str() == file))
+                    .filter_map(|table| table.adaptation().ok())
+                    .map(|adaptation| adaptation.source)
+                    .collect()
+            };
             let all = layouts.tables().iter().all(|table| {
                 let Ok(adaptation) = table.adaptation() else {
                     return false;
@@ -733,7 +743,9 @@ impl LaterLayouts {
                     None => true,
                     Some(found) => {
                         held = true;
-                        found.is_ok_and(|found| found == adaptation.source)
+                        found.is_ok_and(|found| {
+                            found == adaptation.source || layouts_of(file).contains(&found)
+                        })
                     }
                 })
             });
@@ -859,6 +871,20 @@ const KO2613_TABLES: &[VersionTable] = &[
     LATER_NPC_LOOKS,
     LATER_CREATION,
     LATER_EFFECTS,
+    SKILLS_2613,
+    SKILL_DETAILS_1_2613,
+    SKILL_DETAILS_4_2613,
+    CLOAKS_2613,
+    EXCHANGES_2613,
+    KILL_GROUPS_2613,
+    SETS_2613,
+    QUEST_HELPER_2613,
+    QUEST_HELPER_2613_WIDE,
+    QUEST_GUIDE_2613,
+    MAP_FINDER_2613,
+    NPC_SHOUTS_2613,
+    MOBS_2613,
+    DISGUISES_2613,
 ];
 
 /// 51g §2.5 (Q-2295): 1534's zone table with the high-dynamic-range sky after the sky (the version's 9) and the
@@ -949,6 +975,219 @@ const LATER_EFFECTS: VersionTable = VersionTable {
     moved: &[],
     derived: &[],
     shifted: &[(2..5, 2)],
+    named: &[],
+    key_times: 1,
+};
+
+/// CONV-070 (Q-2315): a later client's quest tables, by stock name. They are converted as `tables/ko/` only, and nothing
+/// is written from them: their numbers are the later server's, not 1534's.
+pub(crate) const LATER_QUEST_TABLES: [&str; 6] = [
+    "data/quest_helper_us.tbl",
+    "data/quest_guide_us.tbl",
+    "data/quest_monster_exchange_us.tbl",
+    "data/item_exchange_us.tbl",
+    "data/npcmopmap_info_us.tbl",
+    "data/npc_shout_us.tbl",
+];
+
+/// 51g §2.35A (Q-2315): the version's 20 (0–100), 26 (always 0), 36 (0–5), 37 (10, 5 or 2) and 38 (0–9) are added,
+/// of unknown meaning, and left out.
+const SKILLS_2613: VersionTable = VersionTable {
+    file: "data/skill_magic_main_us.tbl",
+    layout: "u32 3×s 15×i32 i16 2×u32 2×i32 f32 u8 f32 i32 2×u32 2×i32 u32 i32 u32 2×u8 i32",
+    target: None,
+    same: 0..19,
+    moved: &[],
+    derived: &[],
+    shifted: &[(19..24, 20), (24..33, 26)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the unused column (1534's 11) is the version's 13; the version's 11 (always 150) and 12 (0, or
+/// 171) are added and left out.
+const SKILL_DETAILS_1_2613: VersionTable = VersionTable {
+    file: "data/skill_magic_1.tbl",
+    layout: "u32 13×i32",
+    target: Some("u32 11×i32"),
+    same: 0..11,
+    moved: &[(11, 13)],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the version's 26 (0–100) is added and left out.
+const SKILL_DETAILS_4_2613: VersionTable = VersionTable {
+    file: "data/skill_magic_4.tbl",
+    layout: "u32 26×i32",
+    target: Some("u32 25×i32"),
+    same: 0..26,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the clan points (5) are an `i32`; the version's 7 (text), 8 (1–3) and 9 (0 or 1) are added
+/// and left out.
+const CLOAKS_2613: VersionTable = VersionTable {
+    file: "data/cloak.tbl",
+    layout: "u32 s 2×u32 u8 i32 u8 s 2×u8",
+    target: None,
+    same: 0..7,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the version's 2 (0 but in 3 rows) is added and left out.
+const EXCHANGES_2613: VersionTable = VersionTable {
+    file: "data/item_exchange_us.tbl",
+    layout: "u32 u8 2×u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 u32 i32 4×u32",
+    target: None,
+    same: 0..2,
+    moved: &[],
+    derived: &[],
+    shifted: &[(2..26, 3)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): after each monster of a group a value 0–3, never set without its monster, is added and left
+/// out; group g's monster k is the version's 1 + 9g + 2k and its count 9 + 9g (from 0).
+const KILL_GROUPS_2613: VersionTable = VersionTable {
+    file: "data/quest_monster_exchange_us.tbl",
+    layout: "u32 36×i32",
+    target: None,
+    same: 0..2,
+    moved: &[
+        (2, 3),
+        (3, 5),
+        (4, 7),
+        (5, 9),
+        (6, 10),
+        (7, 12),
+        (8, 14),
+        (9, 16),
+        (10, 18),
+        (11, 19),
+        (12, 21),
+        (13, 23),
+        (14, 25),
+        (15, 27),
+        (16, 28),
+        (17, 30),
+        (18, 32),
+        (19, 34),
+        (20, 36),
+    ],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the version's 23 (0–5000), 24 (0–10), 25 (0–30) and 26 (0–3) are added and left out.
+const SETS_2613: VersionTable = VersionTable {
+    file: "data/set_item_us.tbl",
+    layout: "u32 s 25×i16 13×u8",
+    target: None,
+    same: 0..23,
+    moved: &[],
+    derived: &[],
+    shifted: &[(23..36, 27)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the experience (3) is an `i64`; the version's 4 (0–1357) and 19 (0 or 1) are added and left
+/// out.
+const QUEST_HELPER_2613: VersionTable = VersionTable {
+    file: "data/quest_helper_us.tbl",
+    layout: "u32 2×u8 i64 u32 4×u8 2×i32 u8 2×i32 2×u32 s 2×i32 u8",
+    target: None,
+    same: 0..4,
+    moved: &[],
+    derived: &[],
+    shifted: &[(4..18, 5)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the quest helper in 21 columns (the Steam client's, read in place of the tailed table it lacks,
+/// Q-2298; a second table of 2613's) has one more `i32` (the version's 5), added and left out.
+const QUEST_HELPER_2613_WIDE: VersionTable = VersionTable {
+    layout: "u32 2×u8 i64 u32 i32 4×u8 2×i32 u8 2×i32 2×u32 s 2×i32 u8",
+    shifted: &[(4..18, 6)],
+    ..QUEST_HELPER_2613
+};
+
+/// 51g §2.35A (Q-2315): the version's 1 (0 or 1) is added and left out.
+const QUEST_GUIDE_2613: VersionTable = VersionTable {
+    file: "data/quest_guide_us.tbl",
+    layout: "u32 u8 2×i32 3×s",
+    target: None,
+    same: 0..1,
+    moved: &[],
+    derived: &[],
+    shifted: &[(1..6, 2)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the version's 3 (0–120000), 8 (0–2) and 9 (text) are added and left out.
+const MAP_FINDER_2613: VersionTable = VersionTable {
+    file: "data/npcmopmap_info_us.tbl",
+    layout: "4×u32 2×i32 s 2×u8 s",
+    target: None,
+    same: 0..3,
+    moved: &[],
+    derived: &[],
+    shifted: &[(3..7, 4)],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the text is the version's 5; its 1 to 4 are added and left out.
+const NPC_SHOUTS_2613: VersionTable = VersionTable {
+    file: "data/npc_shout_us.tbl",
+    layout: "u32 i32 u32 i16 u8 s",
+    target: None,
+    same: 0..1,
+    moved: &[(1, 5)],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the unique flag (3) is a `u8`; the version's 4 (0–4) and 5 (1–200) are added and left out.
+const MOBS_2613: VersionTable = VersionTable {
+    file: "data/mob_us.tbl",
+    layout: "u32 s u32 2×u8 i32",
+    target: None,
+    same: 0..4,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
+/// 51g §2.35A (Q-2315): the version's 7 (0, 2 or 3) is added and left out.
+const DISGUISES_2613: VersionTable = VersionTable {
+    file: "data/disguisering_us.tbl",
+    layout: "u32 s i32 2×u32 u8 s u8",
+    target: None,
+    same: 0..7,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
     named: &[],
     key_times: 1,
 };
@@ -2796,7 +3035,15 @@ mod tests {
             assert_eq!(LaterLayouts::detect(&index), Some(layouts));
             index.set_later(layouts);
             assert_eq!(index.version(), ClientVersion::Ko1534);
-            for table in layouts.tables() {
+            for (at, table) in layouts.tables().iter().enumerate() {
+                // Q-2315: a file with two layouts holds the last one `later_client` wrote; the other is tested in
+                // `conv_070_the_quest_helper_reads_in_either_width`.
+                if layouts.tables()[at + 1..]
+                    .iter()
+                    .any(|other| other.file == table.file)
+                {
+                    continue;
+                }
                 let adaptation = table.adaptation().unwrap();
                 for file in [table.files().first().unwrap(), table.files().last().unwrap()] {
                     let read = Table::read(index.open(file).unwrap())
@@ -2807,6 +3054,9 @@ mod tests {
                             Fill::Column(from) | Fill::Convert(from) => {
                                 match (adaptation.target[to], later_cell(adaptation.source[*from], *from)) {
                                     (Column::I32, Cell::U32(value)) => Cell::I32(value as i32),
+                                    (Column::U32, Cell::I32(value)) => Cell::U32(value as u32),
+                                    (Column::U32, Cell::U8(value)) => Cell::U32(value.into()),
+                                    (Column::I32, Cell::I64(value)) => Cell::I32(value as i32),
                                     (_, cell) => cell,
                                 }
                             }
@@ -2894,6 +3144,81 @@ mod tests {
 
     /// CONV-070: a later column that does not align is left out, never read as a 1534 column, and the index names
     /// it with the 1534 columns the table lacks.
+    /// CONV-070 (Q-2315): a later client's quest tables are read for their `tables/ko/` tables only; a 1534 client's
+    /// are not.
+    #[test]
+    fn conv_070_the_later_quest_tables_are_raw_only() {
+        let client = later_client(LaterLayouts::Ko2613);
+        let mut index = ClientIndex::build(client.path()).unwrap();
+        for file in LATER_QUEST_TABLES {
+            assert!(!index.raw_only(file), "{file}");
+        }
+        index.set_later(LaterLayouts::Ko2613);
+        for file in LATER_QUEST_TABLES {
+            assert!(index.raw_only(file), "{file}");
+            assert!(
+                index.raw_only(&file.to_uppercase().replace("DATA/", "Data\\")),
+                "{file}"
+            );
+        }
+        assert!(!index.raw_only("data/skill_magic_main_us.tbl"));
+        assert!(
+            crate::server::quests::read(&index, "Quest_Helper")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// CONV-070 (Q-2315): 2613 is told, and its quest helper read, whichever of its two widths the client holds; a
+    /// width neither layout has tells no later layouts.
+    #[test]
+    fn conv_070_the_quest_helper_reads_in_either_width() {
+        for (table, own) in [(QUEST_HELPER_2613, 5), (QUEST_HELPER_2613_WIDE, 6)] {
+            let client = later_client(LaterLayouts::Ko2613);
+            let source = crate::studio::expand::layout(table.layout).unwrap();
+            let row = source
+                .iter()
+                .enumerate()
+                .map(|(index, column)| later_cell(*column, index))
+                .collect();
+            std::fs::write(
+                client.path().join(table.file),
+                crate::test_support::later_tbl(&source, &[row]),
+            )
+            .unwrap();
+            let mut index = ClientIndex::build(client.path()).unwrap();
+            assert_eq!(
+                LaterLayouts::detect(&index),
+                Some(LaterLayouts::Ko2613),
+                "{}",
+                table.layout
+            );
+            index.set_later(LaterLayouts::Ko2613);
+            let read = Table::read(index.open(table.file).unwrap()).unwrap();
+            assert_eq!(read.columns, table.adaptation().unwrap().target);
+            // 1534's fifth column (from 0, 4) is the version's fifth or sixth (5 or 6 from 0).
+            assert_eq!(read.rows[&1][4], later_cell(source[own], own), "{}", table.layout);
+        }
+        let client = later_client(LaterLayouts::Ko2613);
+        let odd =
+            crate::studio::expand::layout("u32 2×u8 i64 u32 i32 i32 4×u8 2×i32 u8 2×i32 2×u32 s 2×i32 u8")
+                .unwrap();
+        let row = odd
+            .iter()
+            .enumerate()
+            .map(|(index, column)| later_cell(*column, index))
+            .collect();
+        std::fs::write(
+            client.path().join(QUEST_HELPER_2613.file),
+            crate::test_support::later_tbl(&odd, &[row]),
+        )
+        .unwrap();
+        assert_eq!(
+            LaterLayouts::detect(&ClientIndex::build(client.path()).unwrap()),
+            None
+        );
+    }
+
     #[test]
     fn conv_070_an_unaligned_column_is_reported_not_used() {
         use ko_formats::tables::items::ItemBaseTable;

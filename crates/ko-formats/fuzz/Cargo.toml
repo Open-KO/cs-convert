@@ -100,6 +100,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vorbis_read"
+path = "fuzz_targets/vorbis_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "n3anim_read"
 path = "fuzz_targets/n3anim_read.rs"
 test = false

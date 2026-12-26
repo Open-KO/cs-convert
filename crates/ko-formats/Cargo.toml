@@ -19,4 +19,6 @@ mssql-bak = { path = "../mssql-bak" }
 toml = "1.2.3"
 object = { version = "0.40.0", default-features = false, features = ["pe", "read_core", "std"] }
 symphonia-bundle-mp3 = { version = "=0.6.1", default-features = false, features = ["mp3"] }
+symphonia-codec-vorbis = "=0.6.1"
 symphonia-core = "=0.6.1"
+symphonia-format-ogg = "=0.6.1"

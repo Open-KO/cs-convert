@@ -113,6 +113,25 @@ pub(crate) fn write(
                     reason: format!("MAP-641: rewrote bare percent placeholders in row {}", row.id),
                 });
             }
+            // Q-2321: a printf code the reader does not know stays as text, with a warning naming the string (the
+            // date template's codes are a date formatter's).
+            let unknown = if row.id == DATE_TEMPLATE {
+                Vec::new()
+            } else {
+                unknown_printf_codes(&text)
+            };
+            if !unknown.is_empty() {
+                report.warnings.insert(Warning {
+                    file: STOCK.into(),
+                    class: WarningClass::KnownDefect,
+                    reason: format!(
+                        "Q-2321: ko.text.{} holds the printf code(s) {}, which the reader does not know; they stay as \
+                         text",
+                        row.id,
+                        unknown.join(", ")
+                    ),
+                });
+            }
             let text = if row.id == DATE_TEMPLATE {
                 escape_braces(&text)
             } else if let Some((expected, names)) =
@@ -1111,6 +1130,33 @@ pub fn rewrite_placeholders(mut text: &str, arguments: Option<&[&str]>) -> (Stri
     (output, count)
 }
 
+/// Q-2321: the printf size prefixes a conversion may carry, longest first; each is ignored.
+const PRINTF_SIZE_PREFIXES: [&str; 4] = ["I64", "ll", "l", "h"];
+
+/// Q-2321: the printf codes in `text` that C would take as a conversion but the reader does not know (no STR-010
+/// placeholder), such as `%c` or `%e`.
+pub(crate) fn unknown_printf_codes(mut text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    while let Some(start) = text.find('%') {
+        let from = &text[start..];
+        if let Some(rest) = from.strip_prefix("%%") {
+            text = rest;
+            continue;
+        }
+        match (
+            printf_conversion(&from[1..]),
+            crate::program_text::printf_length(from),
+        ) {
+            (None, Some(length)) => {
+                found.push(&from[..length]);
+                text = &from[length..];
+            }
+            _ => text = &from[1..],
+        }
+    }
+    found
+}
+
 /// A printf directive's length after the `%` and the STR-010 format suffix it maps to. `%0Nd` and `%0Nu` (zero
 /// flag, width N 1–9, Q-1570) and `%.Nd` and `%.Nu` (precision N 1–9 alone, the same zero padding in printf,
 /// Q-1575) become `:int:0N` (MAP-221, STR-010); `%.Nf` becomes `:float:N` (MAP-221). Every other flag, width and
@@ -1131,6 +1177,13 @@ pub(crate) fn printf_conversion(text: &str) -> Option<(usize, String)> {
             digits.parse::<u8>().ok()?
         };
         precision = Some((digits, value));
+    }
+    // Q-2321 (51g §2.3): a size prefix is ignored, so a later client's `%I64d` (a 64-bit integer) reads as `%d`.
+    if let Some(prefix) = PRINTF_SIZE_PREFIXES
+        .iter()
+        .find(|prefix| tail.starts_with(**prefix))
+    {
+        tail = &tail[prefix.len()..];
     }
     let format = match *tail.as_bytes().first()? {
         b'd' | b'u'
@@ -3074,6 +3127,62 @@ mod tests {
         assert_eq!(
             rewrite_placeholders("%s (%d) %u", Some(&["place", "code"])),
             ("{place} ({code}) ".into(), 3),
+        );
+    }
+
+    /// Q-2321: a printf size prefix (`I64`, `ll`, `l`, `h`) is ignored, so `%I64d` reads as `%d`.
+    #[test]
+    fn q_2321_printf_size_prefixes_are_ignored() {
+        assert_eq!(
+            rewrite_placeholders(
+                "%I64d %lld %ld %hd %lu %I64u %.2I64d %05ld",
+                Some(&["a", "b", "c", "d", "e", "f", "g", "h"])
+            ),
+            ("{a} {b} {c} {d} {e} {f} {g:int:02} {h:int:05}".into(), 8),
+        );
+        assert_eq!(
+            printf_placeholders("Earned %I64d Experience Points"),
+            vec!["I64d"]
+        );
+        // A prefix alone, or one before no conversion the reader knows, is no placeholder.
+        assert_eq!(
+            rewrite_placeholders("%I64 %l %hc", Some(&[])),
+            ("%I64 %l %hc".into(), 0)
+        );
+        assert_eq!(
+            unknown_printf_codes("%I64d %c %5.2e %% %Y 100% sure %hc"),
+            vec!["%c", "%5.2e", "%hc"]
+        );
+    }
+
+    /// Q-2321: through the text table, a later client's `%I64d` is its binding's placeholder, and a code the reader
+    /// does not know stays as text with a warning naming the string.
+    #[test]
+    fn q_2321_a_64_bit_code_binds_and_an_unknown_code_is_reported() {
+        let (package, report) = convert_texts(
+            &[
+                (14008, "Earned %I64d Experience Points"),
+                (14011, "Lost %I64d"),
+                (9001, "Synthetic %c"),
+            ],
+            &[],
+            false,
+            Package::default(),
+        );
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let ko = strings::parse_source(LANGUAGE, "ko", &asset.bytes).unwrap();
+        assert_eq!(ko.get("ko.text.14008"), Some("Earned {value} Experience Points"));
+        assert_eq!(ko.get("ko.text.14011"), Some("Lost {value}"));
+        let unknown: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("Q-2321"))
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(unknown.len(), 1, "{unknown:?}");
+        assert!(
+            unknown[0].contains("ko.text.9001") && unknown[0].contains("%c"),
+            "{unknown:?}"
         );
     }
 

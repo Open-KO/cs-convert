@@ -6,6 +6,8 @@ end
 
 return {skill_client_check = function(character, skill, target, point, stage)
     local id = skill.id
+    -- CONV-070 (Q-2317): a later client's skill holding a value of unknown meaning can't be used; refused first.
+    if lookup("ko/later_unusable", id) then return refuse("not_allowed") end
     local main = lookup("ko/skill_magic_main", id)
     local form = lookup("ko/skill_magic_6", id)
     if stage == "pre" then

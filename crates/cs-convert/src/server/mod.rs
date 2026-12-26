@@ -11,6 +11,7 @@ mod exchanges;
 mod helper;
 pub(crate) mod id_change;
 mod items;
+pub(crate) mod power_ups;
 pub(crate) use items::{item_table, resolves_item_number};
 pub(crate) mod quests;
 pub(crate) mod tables;
@@ -262,6 +263,7 @@ impl ServerData {
             rates_templates: None,
             level_curve: None,
             id_change: None,
+            power_ups: Vec::new(),
         };
         for finding in &self.export.findings {
             if finding.reason.starts_with("optional table absent") {
@@ -356,6 +358,9 @@ pub(crate) struct ServerReport {
     /// MAP-899 (Q-1933): the ID change's NPC and choice as bound, or why nothing was written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) id_change: Option<id_change::IdChange>,
+    /// MAP-899A (Q-2301): NPC 16085's power-up quests as bound, or why one was not.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) power_ups: Vec<power_ups::PowerUpQuest>,
 }
 
 #[derive(Debug, Serialize)]

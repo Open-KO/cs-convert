@@ -78,6 +78,20 @@ fn q_2300_a_ko1534_look_over_the_2613_client() {
     ] {
         assert!(package.join(file).is_file(), "{file}");
     }
+    // MAP-180 (Q-2310): no zones row names an asset the package lacks.
+    let dangling = report["dangling_references"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert!(
+        dangling
+            .iter()
+            .all(|reference| reference["named_by"] != "tables/zones.toml"),
+        "{} zones rows dangle",
+        dangling
+            .iter()
+            .filter(|reference| reference["named_by"] == "tables/zones.toml")
+            .count()
+    );
     // Nothing skipped itself for want of a window registry.
     assert!(
         report.get("skipped_without_registry").is_none(),
@@ -138,58 +152,16 @@ fn files(package: &Path) -> BTreeSet<String> {
 const UNSETTLED: &str = "the 2613 table's layout is not settled (Q-2295)";
 /// A table the 2613 client does not have.
 const ABSENT: &str = "the 2613 client has no such table";
-/// Written from the skill tables, whose 2613 layouts are not settled (Q-2295).
-const SKILLS: &str = "written from the skill tables, unsettled in 2613 (Q-2295)";
-/// Written from `set_item`, whose 2613 layout is not settled (Q-2295).
-const SETS: &str = "written from set_item, unsettled in 2613 (Q-2295)";
-/// Written from `npcmopmap_info`, whose 2613 layout is not settled (Q-2295).
-const FINDS: &str = "written from npcmopmap_info, unsettled in 2613 (Q-2295)";
+/// Written from a later client's quest tables, which are converted as `tables/ko/` only (Q-2315).
+const QUESTS: &str = "written from the quest tables, tables/ko only in 2613 (Q-2315)";
 
 /// The profile and table files a 1534 conversion holds and the 2613 one with the 1534 look does not, each with why.
-const LEFT_OUT: [(&str, &str); 45] = [
-    ("profile/tables/ko/cast_strike.schema.toml", SKILLS),
-    ("profile/tables/ko/cloak.schema.toml", UNSETTLED),
-    ("profile/tables/ko/disguisering.schema.toml", UNSETTLED),
+const LEFT_OUT: [(&str, &str); 7] = [
     ("profile/tables/ko/exchange_quest.schema.toml", ABSENT),
-    ("profile/tables/ko/item_exchange.schema.toml", UNSETTLED),
-    ("profile/tables/ko/mob.schema.toml", UNSETTLED),
-    ("profile/tables/ko/npc_shout.schema.toml", UNSETTLED),
-    ("profile/tables/ko/npcmopmap_info.schema.toml", UNSETTLED),
     ("profile/tables/ko/quest_content.schema.toml", ABSENT),
-    ("profile/tables/ko/quest_guide.schema.toml", UNSETTLED),
-    ("profile/tables/ko/quest_helper.schema.toml", UNSETTLED),
-    ("profile/tables/ko/quest_monster_exchange.schema.toml", UNSETTLED),
-    ("profile/tables/ko/set_bonuses.schema.toml", SETS),
-    ("profile/tables/ko/set_item.schema.toml", UNSETTLED),
-    ("profile/tables/ko/skill_magic_1.schema.toml", UNSETTLED),
-    ("profile/tables/ko/skill_magic_4.schema.toml", UNSETTLED),
-    ("profile/tables/ko/skill_magic_main.schema.toml", UNSETTLED),
     ("profile/tables/ko/uis.schema.toml", UNSETTLED),
-    ("profile/tables/skill_effects.schema.toml", SKILLS),
-    ("tables/class_changes.toml", SKILLS),
-    ("tables/form_choices.toml", SKILLS),
-    ("tables/ko/cast_strike.toml", SKILLS),
-    ("tables/ko/cloak.toml", UNSETTLED),
-    ("tables/ko/disguisering.toml", UNSETTLED),
     ("tables/ko/exchange_quest.toml", ABSENT),
-    ("tables/ko/item_exchange.toml", UNSETTLED),
-    ("tables/ko/mob.toml", UNSETTLED),
-    ("tables/ko/npc_shout.toml", UNSETTLED),
-    ("tables/ko/npcmopmap_info.toml", UNSETTLED),
     ("tables/ko/quest_content.toml", ABSENT),
-    ("tables/ko/quest_guide.toml", UNSETTLED),
-    ("tables/ko/quest_helper.toml", UNSETTLED),
-    ("tables/ko/quest_monster_exchange.toml", UNSETTLED),
-    ("tables/ko/set_bonuses.toml", SETS),
-    ("tables/ko/set_item.toml", UNSETTLED),
-    ("tables/ko/skill_magic_1.toml", UNSETTLED),
-    ("tables/ko/skill_magic_4.toml", UNSETTLED),
-    ("tables/ko/skill_magic_main.toml", UNSETTLED),
     ("tables/ko/uis.toml", UNSETTLED),
-    ("tables/skill_effects.toml", SKILLS),
-    ("tables/skill_pages.toml", SKILLS),
-    ("tables/skill_trees.toml", SKILLS),
-    ("tables/skills.toml", SKILLS),
-    ("tables/statuses.toml", SKILLS),
-    ("tables/world_map_finds.toml", FINDS),
+    ("tables/world_map_finds.toml", QUESTS),
 ];

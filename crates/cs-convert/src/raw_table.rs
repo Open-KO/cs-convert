@@ -32,6 +32,9 @@ pub(crate) const SET_BONUSES: &str = "ko/set_bonuses";
 pub(crate) const CLIENT_VERSION: &str = "ko/client";
 /// CONV-070 (51b §5.6): the later client's hand items that load a skeletal plug, for the character studio.
 pub(crate) const SKELETAL_PLUGS: &str = "ko/skeletal_plugs";
+/// CONV-070 (Q-2317): a later client's skills that can't be used, each with the first column and value of unknown
+/// meaning it holds; both skill check rules refuse them.
+pub(crate) const LATER_UNUSABLE: &str = "ko/later_unusable";
 /// CONV-066 (51e §4): the weapon effects each hand item number's rows name, for the character studio's run only.
 pub(crate) const WEAPON_EFFECTS: &str = "ko/weapon_effects";
 /// 51g §2.6: the base table's stock name.
@@ -137,6 +140,8 @@ pub(crate) struct Sources {
     version: crate::version::ClientVersion,
     /// CONV-070 (51b §5.6): the base table's hand items flagged as skeletal plugs, in a later client's layout.
     skeletal: Vec<SkeletalPlug>,
+    /// CONV-070 (Q-2315): a later client's quest tables, written as `ko/` tables and given to nothing else.
+    raw_only: BTreeSet<&'static str>,
 }
 
 impl Sources {
@@ -177,6 +182,9 @@ impl Sources {
                 });
                 match loaded {
                     Ok(table) => {
+                        if index.raw_only(&file) {
+                            sources.raw_only.insert(spec.name);
+                        }
                         if let Some(adapted) = index.adapted(&file)
                             && !adapted.absent.is_empty()
                         {
@@ -196,6 +204,17 @@ impl Sources {
                     }
                 }
             }
+        }
+        if !sources.raw_only.is_empty() {
+            report.warnings.insert(crate::report::Warning {
+                file: "data".into(),
+                class: crate::report::WarningClass::KnownDefect,
+                reason: format!(
+                    "CONV-070 (Q-2315): the later client's quest tables ({}) are converted as tables/ko only; nothing \
+                     is written from them, as their numbers are the later server's, not 1534's",
+                    sources.raw_only.iter().copied().collect::<Vec<_>>().join(", ")
+                ),
+            });
         }
         sources.skeletal = skeletal_plugs(index, sources.table(BASE));
         let variants = skeletal_variants(
@@ -219,6 +238,9 @@ impl Sources {
     }
 
     pub(crate) fn table(&self, name: &str) -> Option<&Table> {
+        if self.raw_only.contains(name) {
+            return None;
+        }
         Some(&self.tables.get(name)?.first()?.1)
     }
 
@@ -571,6 +593,34 @@ fn type_name(ty: Column) -> &'static str {
 #[derive(Serialize)]
 struct Definitions {
     column: Vec<Definition>,
+}
+
+/// CONV-070 (Q-2317): `ko/later_unusable`, one row per skill that can't be used: the skill, and the first column
+/// (by name) and value of unknown meaning it holds.
+pub(crate) fn write_later_unusable(
+    package: &mut Package,
+    unusable: &BTreeMap<u32, Vec<(&'static str, i64)>>,
+) -> FormatResult<()> {
+    let rows = unusable
+        .iter()
+        .filter_map(|(skill, values)| {
+            let (column, value) = values.first()?;
+            Some(toml::Value::Table(toml::Table::from_iter([
+                ("skill".to_owned(), i64::from(*skill).into()),
+                ("column".to_owned(), (*column).into()),
+                ("value".to_owned(), (*value).into()),
+            ])))
+        })
+        .collect();
+    package.add(client_table(
+        LATER_UNUSABLE,
+        vec![
+            Definition::scalar("skill", "u32", true),
+            Definition::scalar("column", "string", false),
+            Definition::scalar("value", "i32", false),
+        ],
+        rows,
+    )?)
 }
 
 /// 51b §5.6: the hand items (wear position 0 to 4, column 13) of the base table `base` whose skeletal-plug flag

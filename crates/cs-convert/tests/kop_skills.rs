@@ -417,6 +417,18 @@ fn tables() -> Tables {
             ]),
         )],
     );
+    // CONV-070 (Q-2317): a later client's skill that can't be used.
+    tables.add(
+        "ko/later_unusable",
+        [(
+            11,
+            Value::record([
+                ("skill", int(11)),
+                ("column", text("class_page")),
+                ("value", int(3200)),
+            ]),
+        )],
+    );
     tables.add(
         "ko/skill_magic_7",
         [(7, numbers([("skill_id", 7), ("radius", 10)]))],
@@ -1697,6 +1709,44 @@ fn server_and_client_checks_and_tooltip() {
         "ko.text.4321",
     ]) {
         assert_eq!(line.field("string"), Some(text(message)));
+    }
+}
+
+#[test]
+fn conv_070_a_later_skill_of_unknown_meaning_is_refused_first() {
+    // CONV-070 (Q-2317): a skill `ko/later_unusable` lists is refused `not_allowed` with no text by both rules,
+    // before any other check (here a protected target, which would refuse `bad_target`) and at every client stage.
+    let mut host = host_for(Side::Server);
+    let player = caster(equipment([]));
+    let protected = view([("kind", text("player")), ("protected", Value::Bool(true))]);
+    for target in [Value::Nil, protected.clone()] {
+        let result = call(
+            &mut host,
+            "skill_check",
+            &[player.clone(), skill(11), target, Value::Nil],
+        );
+        assert_eq!(result.field("kind"), Some(Value::enum_name("not_allowed")));
+        assert!(matches!(result.field("detail"), None | Some(Value::Nil)));
+    }
+    let other = call(
+        &mut host,
+        "skill_check",
+        &[player.clone(), skill(8), protected, Value::Nil],
+    );
+    assert_eq!(other.field("kind"), Some(Value::enum_name("bad_target")));
+    let mut host = host_for(Side::Client);
+    for stage in ["pre", "first", "stones", "gem", "last"] {
+        let result = call(
+            &mut host,
+            "skill_client_check",
+            &[player.clone(), skill(11), Value::Nil, Value::Nil, text(stage)],
+        );
+        assert_eq!(
+            result.field("kind"),
+            Some(Value::enum_name("not_allowed")),
+            "{stage}"
+        );
+        assert!(matches!(result.field("text"), None | Some(Value::Nil)), "{stage}");
     }
 }
 

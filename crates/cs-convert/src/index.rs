@@ -636,6 +636,14 @@ impl ClientIndex {
                     .map(Arc::from)
                     .map_err(|error| error.to_string())
             });
+            // Q-2315: a file with more than one layout keeps the first that matches it.
+            if self
+                .adapted
+                .get(file.key())
+                .is_some_and(|table| table.bytes.is_ok())
+            {
+                continue;
+            }
             self.adapted.insert(
                 file.key().to_owned(),
                 AdaptedTable {
@@ -649,27 +657,34 @@ impl ClientIndex {
         }
     }
 
+    /// CONV-070 (Q-2315): whether `reference` is one of a later client's quest tables, read in its layout for its
+    /// `tables/ko/` table only: nothing else is written from it.
+    pub(crate) fn raw_only(&self, reference: &str) -> bool {
+        self.stand_ins
+            && relative_key(&fold(reference))
+                .is_some_and(|key| crate::version::LATER_QUEST_TABLES.contains(&key.as_str()))
+    }
+
     /// CONV-070: the values, by row key, of a later table's column that 1534 lacks and the spec names (such as
     /// `version::SKELETAL_PLUG` in `Item_Org`), when `set_later` read the table in a layout that has it.
     pub fn later_column(&self, reference: &str, name: &str) -> Option<&BTreeMap<u32, i64>> {
         self.adapted(reference)?.named.get(name).map(|(_, values)| values)
     }
 
-    /// CONV-063: the audio files another file of the same asset ID supersedes. Of a `.mp3` and a `.wav` of one
-    /// stem, the one the sound table names (51g §7.2) is converted and the other is superseded; when the table names
-    /// neither or both, neither is, and both fail as CONV-020 says.
+    /// CONV-063: the audio files another file of the same asset ID supersedes. Of the `.mp3`, `.wav` and `.ogg` of
+    /// one stem, the one the sound table names (51g §7.2) is converted and the others are superseded. When the
+    /// table names none or several: with an `.ogg` among them, the `.ogg` is converted (Q-2326); else none is
+    /// superseded, and all fail as CONV-020 says.
     pub(crate) fn superseded(&self) -> &BTreeSet<String> {
         self.superseded.get_or_init(|| {
-            let pairs: Vec<(&str, &str)> = self
-                .files
-                .keys()
-                .filter_map(|key| {
-                    let stem = key.strip_suffix(".mp3")?;
-                    let wav = self.files.get_key_value(&format!("{stem}.wav"))?.0;
-                    Some((key.as_str(), wav.as_str()))
-                })
-                .collect();
-            if pairs.is_empty() {
+            let mut stems = BTreeMap::<&str, Vec<&str>>::new();
+            for key in self.files.keys() {
+                if let Some((stem, "mp3" | "wav" | "ogg")) = key.rsplit_once('.') {
+                    stems.entry(stem).or_default().push(key);
+                }
+            }
+            stems.retain(|_, keys| keys.len() > 1);
+            if stems.is_empty() {
                 return BTreeSet::new();
             }
             let named: BTreeSet<&str> = self
@@ -683,14 +698,18 @@ impl ClientIndex {
                         .collect()
                 })
                 .unwrap_or_default();
-            pairs
-                .into_iter()
-                .filter_map(|(mp3, wav)| match (named.contains(mp3), named.contains(wav)) {
-                    (true, false) => Some(wav.to_owned()),
-                    (false, true) => Some(mp3.to_owned()),
-                    _ => None,
-                })
-                .collect()
+            let mut superseded = BTreeSet::new();
+            for keys in stems.into_values() {
+                let mut chosen = keys.iter().filter(|key| named.contains(**key));
+                let winner = match (chosen.next(), chosen.next()) {
+                    (Some(&only), None) => Some(only),
+                    _ => keys.iter().copied().find(|key| key.ends_with(".ogg")),
+                };
+                if let Some(winner) = winner {
+                    superseded.extend(keys.into_iter().filter(|&key| key != winner).map(str::to_owned));
+                }
+            }
+            superseded
         })
     }
 

@@ -1895,9 +1895,23 @@ fn t_svd_07_row_errors_and_structural_refusals() {
             "MAP-422: ko_upgrade outcome 2 npc_effect 10100 is not a converted effect; omitted",
         ]
     );
+    // MAP-899A (Q-2301): the fixture has none of the ID change NPC's power-up quests, so each is reported (sorted).
+    let power_ups: Vec<_> = findings
+        .iter()
+        .filter_map(|finding| {
+            finding["reason"]
+                .as_str()
+                .filter(|reason| reason.starts_with("MAP-899A"))
+        })
+        .collect();
+    assert_eq!(
+        power_ups,
+        [427, 450, 451].map(|quest| format!("MAP-899A: no quest {quest}; it keeps the built-in offer"))
+    );
     assert_eq!(
         findings.len(),
         export.findings.len()
+            + power_ups.len()
             + 6
             + name_findings.len()
             + 2

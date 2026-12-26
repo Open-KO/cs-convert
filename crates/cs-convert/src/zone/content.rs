@@ -219,11 +219,17 @@ fn object_effects(
         // to be drawn; until that is settled, its zone fails (Q-2303).
         let object = match kept.get(index) {
             Some(Some(object)) => *object,
+            // 51d §3.5 (Q-2311): an effect whose own object is left out goes with it.
             Some(None) => {
-                return Err(format!(
-                    "Q-2303: object effect {index} belongs to placed object {index}, which is left out"
-                )
-                .into());
+                super::warn(
+                    report,
+                    file,
+                    format!(
+                        "Q-2311: placed object {index} is left out, and so is its object effect {:?}",
+                        entry.effect_file
+                    ),
+                );
+                continue;
             }
             None => return Err(format!("object effect {index} has no placed object").into()),
         };

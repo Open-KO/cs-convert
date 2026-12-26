@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- **Ogg Vorbis sounds** (Q-2326, 51g §7.1): a later client's Vorbis `.ogg` files, all of 2613's sounds, are now
+  decoded to PCM and staged as WAV, as an MP3 is. Before, the converter refused them as an unsupported format, and
+  none of 2613's 778 sound rows had a sound (290 of them name a file the client lacks).
+  - The Ogg pages and their CRCs (RFC 3533) and each stream's Vorbis identification header are checked first.
+  - A chained file is decoded stream by stream and joined when every stream has one rate and channel count.
+  - Two departures 2613's files show are kept, each with a warning: zero padding after the last page (177 files), and
+    pages that carry on a stream after its last-page flag (2 files).
+  - A file that declares more than it holds gives what it holds, with a warning when it is more than 256 frames
+    short.
+  - Any other Ogg stream, such as Ogg Opus, is refused with its reason.
+  - Of an `.ogg` and an `.mp3` or `.wav` of one stem, the one the sound table names wins; when it names neither or
+    both, the `.ogg` does (CONV-063).
+- **Printf size prefixes** (Q-2321, 51g §2.3): a size prefix in a text's printf code (`I64`, `ll`, `l`, `h`) is ignored,
+  so a later client's `%I64d` (a 64-bit integer, in 7 of 2613's texts, among them the experience messages) becomes
+  its placeholder as `%d` does. A printf code the reader does not know stays as text, with a warning naming the
+  string.
+- **Engine pin moves to 7f34c0f7.** This takes in the effect format's negative `camera_pull` (Q-2314).
+- **2613's skill, item, quest and NPC tables** (CONV-070, 51g §2.35A, Q-2315): a client detected as 2613 or Steam
+  now reads thirteen more tables in their later layouts, and an added column is never converted.
+  - The three skill tables are mapped as 1534's.
+  - A skill with a value of unknown meaning (`target_kind` 8 and 35–39, `first_detail_type` 10, `weapon_family` 254,
+    49 `buff_type` and 94 `class_page` values) keeps its row, name, icon and place in the skill window. It can't be
+    used unless the server's row gives that value. `ko/later_unusable` lists these skills (skill, column, value), and
+    `skill_check` and `skill_client_check` refuse them `not_allowed`, with no text, before any other check (Q-2317).
+    The report counts them by column and value. A 1534 or earlier package gets no such table.
+  - A skill aimed at the ground or around the caster whose status effect has radius 0, with no server radius for
+    it, reaches no target. It loses that effect, with a warning, and is listed in `ko/later_unusable` with column
+    `radius`, value 0 (Q-2318). In 1534 the server's radius (48) replaces the client's 0.
+  - The items, `Mob` and `DisguiseRing` are read as 1534's.
+  - The quest tables (`Quest_Helper`, `Quest_Guide`, `Quest_Monster_Exchange`, `Item_Exchange`, `NpcMopMap_Info`
+    and `NPC_Shout`) are written as `tables/ko/` tables only, and nothing else is written from them. One report line
+    says so.
+  - The quest helper reads in either of its widths (20 or 21 columns), and either one tells the client.
+- **The later plugs' tail** (51b §5.7, Q-2315): the tail after a plug's trail and effect mesh is read and checked:
+  version 1 to 3, eight placements from version 2, a second set of at most 64 in version 3, finite values, nothing
+  after it. Only the plug's own placement is used. The report counts the plugs with a tail and those with other
+  placements (135 and 66 in 2613). These plugs were counted as unknown files before; they now convert.
+- **The other power-up items of the ID change's NPC** (MAP-899A, Q-2301): quests 427 (redistribution), 451
+  (mid-grade redistribution) and 450 (clan name) get an `offer_event`, as MAP-899 writes 426's, from the client's own
+  talk and menu rows. Each condition is tested in order, with its own refusal in the talk window (a close choice
+  only); then 427 and 451 ask which to redistribute, stats or skills, and the choice resets and takes one item, a
+  refused reset taking none; 450 renames the clan. A quest or talk row the input lacks is reported and gets nothing.
+- **A colour in a sun part's size** (MAP-182, Q-2310): a sun disc, glow or flare change whose size field holds more
+  than 1000 (a colour some later files hold there by mistake) gets size 0, as the stock client stops drawing such a
+  part, with a warning naming the change. Such a sky was refused before.
+- **A zone row whose sky is missing** (MAP-180, Q-2310): in a whole client's conversion, a zones row whose sky is
+  absent or refused takes the spec's fallback environment, or else the first converted environment by asset ID, with
+  an error naming the row and its sky; no row names an environment the package lacks, so its zone opens.
 - **26xx cell type 4 and shapes that draw nothing** (51d §3.5, Q-2303): a later client's main cell of type 4
   converts as an ordinary cell, counted in one warning per file. A placed object whose shape has no drawable part and
   no collision or climb mesh is left out, with a warning naming its index, and the rest of the placement converts; a
@@ -9,8 +57,11 @@
   does. 2613's last 10 placements now convert.
 - **An object effect follows its object** (MAP-135): a zone's object effects name their object by its index among
   the objects the zone keeps, so an object left out before them (one in no cell, or one that draws nothing) no longer
-  shifts them onto the wrong object or past the end. An effect whose own object is left out fails its zone, until
-  that is settled.
+  shifts them onto the wrong object or past the end. An effect whose own object is left out is left out with it,
+  with a warning naming both, and the zone still converts (Q-2311).
+- **A standalone shape with only a collision mesh** (51d §3.5, Q-2311): a shape file with no drawable part is left
+  out as Q-2303's empty shapes are, whether or not it names a collision or climb mesh: a warning when nothing refers
+  to it, an error when something does.
 - **A later base takes the look's windows first** (CONV-072, Q-2300): with a ko1534 look over a base detected as a
   later version, the look is converted before the base, and its windows are merged into the base right after the
   base's own files, so the controls, settings, helper, item values, clan and front-end steps see them as they do for

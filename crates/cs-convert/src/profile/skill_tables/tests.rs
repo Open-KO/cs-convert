@@ -2537,3 +2537,95 @@ fn compiled_items(package: &mut Package, rows: &[(u32, u16)]) {
         ])
         .unwrap();
 }
+
+/// A server row of `table` with the integer columns `columns`.
+fn export_table(table: &str, columns: &[(&str, i32)]) -> server_export::Table {
+    server_export::Table {
+        file: format!("{table}.csv").into(),
+        columns: columns
+            .iter()
+            .map(|&(name, _)| server_export::Column {
+                name: name.to_owned().into(),
+                storage: server_export::Storage::Int32,
+                default: None,
+            })
+            .collect(),
+        rows: vec![server_export::Row {
+            line: 2,
+            cells: columns
+                .iter()
+                .map(|&(_, value)| server_export::Cell::Integer(value))
+                .collect(),
+        }],
+        input_rows: 1,
+        identical_duplicates: 0,
+        distinct_keys: 1,
+        magic_type3_shifted: false,
+        dropped_rows: Vec::new(),
+        rejected_rows: Vec::new(),
+    }
+}
+
+#[test]
+fn conv_070_a_later_value_of_unknown_meaning_counts_unless_the_server_gives_it() {
+    // CONV-070, 51g §2.35A (Q-2315): main columns 15, 17, 20 and 27 (from 1), and type-4 column 2.
+    let mut main: Vec<_> = (0..33).map(|_| Cell::I32(0)).collect();
+    main[14] = Cell::I32(37);
+    main[16] = Cell::I32(3200);
+    main[19] = Cell::I32(254);
+    main[26] = Cell::I32(10);
+    let mut buff: Vec<_> = (0..26).map(|_| Cell::I32(0)).collect();
+    buff[1] = Cell::I32(170);
+    assert_eq!(
+        later_unknown_values(Some(&main), None, Some((Some(&buff), None))),
+        vec![
+            ("target_kind", 37),
+            ("class_page", 3200),
+            ("weapon_family", 254),
+            ("first_detail_type", 10),
+            ("buff_type", 170),
+        ]
+    );
+    // The server's row gives the moral, the page and the type, whatever their value; the weapon family is the
+    // client's alone. A buff type of a skill that uses no type 4 is not looked at.
+    let magic = export_table("MAGIC", &[("Moral", 37), ("Skill", 3200), ("Type1", 10)]);
+    let magic = Some((&magic, &magic.rows[0]));
+    let type4 = export_table("MAGIC_TYPE4", &[("BuffType", 170)]);
+    assert_eq!(
+        later_unknown_values(
+            Some(&main),
+            magic,
+            Some((Some(&buff), Some((&type4, &type4.rows[0]))))
+        ),
+        vec![("weapon_family", 254)]
+    );
+    assert_eq!(
+        later_unknown_values(Some(&main), magic, None),
+        vec![("weapon_family", 254)]
+    );
+    // 1534's values are known: 8 is new, 7 is not; 1129 is 1534's last page, 1130 the first new one.
+    for (at, known, new) in [(14, 7, 8), (16, 1129, 1130), (19, 9, 254), (26, 9, 10)] {
+        let mut row: Vec<_> = (0..33).map(|_| Cell::I32(0)).collect();
+        row[at] = Cell::I32(known);
+        assert!(
+            later_unknown_values(Some(&row), None, None).is_empty(),
+            "{at} {known}"
+        );
+        row[at] = Cell::I32(new);
+        assert_eq!(
+            later_unknown_values(Some(&row), None, None).len(),
+            1,
+            "{at} {new}"
+        );
+    }
+    for (value, unknown) in [
+        (36, false),
+        (37, true),
+        (40, false),
+        (55, false),
+        (161, false),
+        (195, true),
+    ] {
+        assert_eq!(later_value_unknown("buff_type", value), unknown, "{value}");
+    }
+}

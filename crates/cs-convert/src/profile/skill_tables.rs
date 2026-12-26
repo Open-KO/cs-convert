@@ -160,6 +160,42 @@ fn put(row: &mut Table, key: &str, value: impl Into<Value>) {
     row.insert(key.into(), value.into());
 }
 
+/// CONV-070 (Q-2315): the report's count of a later client's skills that can't be used, by column and value.
+fn report_unusable(unusable: &BTreeMap<u32, Vec<(&'static str, i64)>>, report: &mut Report) {
+    if unusable.is_empty() {
+        return;
+    }
+    let mut by_column = BTreeMap::<&str, BTreeMap<i64, usize>>::new();
+    for &(column, value) in unusable.values().flatten() {
+        *by_column.entry(column).or_default().entry(value).or_default() += 1;
+    }
+    warning(
+        report,
+        MAIN,
+        format!(
+            "CONV-070 (Q-2315, Q-2318): {} skills hold a value of unknown meaning, or an area of radius 0, that the \
+             server's row does not give; they keep their row, name and icon, and can't be used",
+            unusable.len()
+        ),
+    );
+    for (column, values) in by_column {
+        let counts: Vec<String> = values
+            .iter()
+            .map(|(value, count)| format!("{value} ({count})"))
+            .collect();
+        let what = if column == "radius" {
+            "CONV-070 (Q-2318): an area status effect of radius 0, with no server radius".to_owned()
+        } else {
+            format!("CONV-070 (Q-2315): {column} of unknown meaning")
+        };
+        warning(
+            report,
+            MAIN,
+            format!("{what}, by value (skills): {}", counts.join(", ")),
+        );
+    }
+}
+
 fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
     Value::Array(items.into_iter().map(Into::into).collect())
 }
@@ -230,6 +266,52 @@ pub(crate) fn package_rows(package: &Package, table: &str) -> FormatResult<Vec<T
         row: Vec<Table>,
     }
     Ok(toml::from_slice::<Rows>(&asset.bytes)?.row)
+}
+
+/// CONV-070, 51g §2.35A (Q-2315): whether `value` of the skill column `column` is one a later client added, whose
+/// meaning is unknown.
+fn later_value_unknown(column: &str, value: i64) -> bool {
+    match column {
+        "target_kind" => matches!(value, 8 | 35..=39),
+        "class_page" => matches!(value, 1130..=1159 | 2130..=2159 | 3000..=3640 | 4106..=9215),
+        "first_detail_type" => value == 10,
+        "weapon_family" => value == 254,
+        "buff_type" => matches!(
+            value,
+            37 | 39 | 41 | 43..=50 | 52..=54 | 150..=160 | 162..=172 | 179..=183 | 185..=191 | 195
+        ),
+        _ => false,
+    }
+}
+
+/// CONV-070 (Q-2315): the values of unknown meaning (51g §2.35A) a later client's skill holds that the server's row
+/// does not give, by column: the skill keeps its row, name and icon, and can't be used.
+fn later_unknown_values(
+    client: Option<&[Cell]>,
+    main: Option<ExportRow<'_>>,
+    buff: Option<(Option<&[Cell]>, Option<ExportRow<'_>>)>,
+) -> Vec<(&'static str, i64)> {
+    fn client_only(
+        column: &'static str,
+        field: Option<&str>,
+        cells: Option<&[Cell]>,
+        at: usize,
+        export: Option<ExportRow<'_>>,
+    ) -> Option<(&'static str, i64)> {
+        let value = number(cells, at)?;
+        let given = field.and_then(|field| export.and_then(|row| export_number(row, field)));
+        (given.is_none() && later_value_unknown(column, value)).then_some((column, value))
+    }
+    [
+        client_only("target_kind", Some("Moral"), client, 15, main),
+        client_only("class_page", Some("Skill"), client, 17, main),
+        client_only("weapon_family", None, client, 20, main),
+        client_only("first_detail_type", Some("Type1"), client, 27, main),
+        buff.and_then(|(cells, export)| client_only("buff_type", Some("BuffType"), cells, 2, export)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// MAP-487: the item kinds a weapon family selects from. The package holds items only as the compiled
@@ -548,6 +630,13 @@ pub(crate) fn write(
     let mut bindings = BTreeSet::new();
     let mut order = BTreeMap::new();
     let mut continuance = BTreeSet::new();
+    // CONV-070 (Q-2315): a later client's skills that can't be used, with the values of unknown meaning they hold.
+    let later = report
+        .options
+        .versions
+        .as_ref()
+        .is_some_and(|versions| versions.later.is_some());
+    let mut unusable = BTreeMap::<u32, Vec<(&'static str, i64)>>::new();
     // CONV-001, MAP-515 (Q-158): `--ko-scroll-resurrection stock` writes no effect row for type-5 kind 4.
     let stock_scroll_resurrection = matches!(
         context.options.ko_scroll_resurrection,
@@ -1117,6 +1206,13 @@ pub(crate) fn write(
             );
         }
         let mut kept = Vec::new();
+        // CONV-070 (Q-2318): a later client's area-aimed skill whose status effect has radius 0, with no server
+        // radius for it, loses that effect and can't be used.
+        let server_radius = export
+            .get(&(4, id))
+            .and_then(|row| export_number(*row, "Radius"))
+            .is_some();
+        let mut no_radius = false;
         for (mut effect, file) in mapped {
             put(&mut effect, "skill", id);
             put(&mut effect, "order", i64::try_from(kept.len())?);
@@ -1151,6 +1247,20 @@ pub(crate) fn write(
                 if let Some(versions) = report.versions.as_mut() {
                     versions.effects_dropped.insert(format!("{id} {}", kept.len()));
                 }
+            } else if later
+                && !server_radius
+                && effect.get("kind").and_then(Value::as_str) == Some("status")
+                && untargeted(&row, &effect)
+            {
+                warning(
+                    report,
+                    &file,
+                    format!(
+                        "CONV-070 (Q-2318): skill {id} effect omitted: its area status effect has radius 0 and no \
+                         server radius, so it reaches no target; the skill can't be used"
+                    ),
+                );
+                no_radius = true;
             } else if accepted(&effect_schema, "skill_effects", &effect, report, &file, id)? {
                 kept.push(effect);
             }
@@ -1196,11 +1306,28 @@ pub(crate) fn write(
             }
             status_keys.extend(kept.iter().filter_map(|row| row.get("status")?.as_integer()));
             bindings.extend(action_binding);
+            if later {
+                let buff = (first == 4 || second == 4).then(|| {
+                    let detail = detail(4);
+                    (detail.client, detail.export)
+                });
+                let mut unknown = later_unknown_values(client, main, buff);
+                if no_radius {
+                    unknown.push(("radius", 0));
+                }
+                if !unknown.is_empty() {
+                    unusable.insert(id, unknown);
+                }
+            }
             skills.push(row);
             effect_rows.extend(kept);
         }
     }
 
+    report_unusable(&unusable, report);
+    if later {
+        crate::raw_table::write_later_unusable(package, &unusable)?;
+    }
     for (name, rows) in [
         ("skills", skills),
         ("skill_effects", effect_rows),

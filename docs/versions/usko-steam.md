@@ -57,6 +57,56 @@ in the layout above. A base, extension or effect table in no known layout stops 
 table and its first column no known layout has (`CONV-070: data/item_org_us.tbl: column 42 (type 2) cannot be
 settled: …`).
 
+### The skill, item, quest and NPC tables (Q-2315)
+
+51g §2.35A settles thirteen more tables. `convert` reads them in these layouts for a client it detects as a later
+one (CONV-070); a column left out is never converted.
+
+| Table | Columns | 1534 columns | Reading |
+| --- | --- | --- | --- |
+| `Skill_Magic_Main_st.tbl` | 38 | 33 | 1–19 are 1534's; 21–25 are 1534's 20–24; 27–35 are 1534's 25–33. 20, 26 and 36–38 are left out. |
+| `Skill_Magic_1.tbl` | 14 | 12 | 1–11 are 1534's; 14 is 1534's 12. 12 and 13 are left out. |
+| `Skill_Magic_4.tbl` | 27 | 26 | 1–26 are 1534's; 27 is left out. |
+| `Cloak.tbl` | 10 | 7 | 1–7 are 1534's; 6 is an `i32` here and a `u32` in 1534, and is converted. 8–10 are left out. |
+| `Item_Exchange_st.tbl` | 27 | 26 | 1–2 are 1534's; 4–27 are 1534's 3–26. 3 is left out. |
+| `Quest_Monster_Exchange_st.tbl` | 37 | 21 | 1–2 are 1534's; 1534's 3–21 are 4, 6, 8, 10, 11, 13, 15, 17, 19, 20, 22, 24, 26, 28, 29, 31, 33, 35 and 37. The rest are left out. |
+| `Set_Item_st.tbl` | 40 | 36 | 1–23 are 1534's; 28–40 are 1534's 24–36. 24–27 are left out. |
+| `Quest_Helper_st.tbl` | 20 or 21 | 18 | 1–4 are 1534's; 1534's 5–18 are 6–19 (20 columns) or 7–20 (21 columns). 5, the 21-column table's 6, and the last are left out. |
+| `Quest_Guide_st.tbl` | 7 | 6 | 1 is 1534's; 3–7 are 1534's 2–6. 2 is left out. |
+| `NpcMopMap_Info_st.tbl` | 10 | 7 | 1–3 are 1534's; 5–8 are 1534's 4–7. 4, 9 and 10 are left out. |
+| `NPC_Shout_st.tbl` | 6 | 2 | 1 is 1534's; 6 is 1534's 2. 2–5 are left out. |
+| `Mob_st.tbl` | 6 | 4 | 1–4 are 1534's; 4 is a `u8` here and a `u32` in 1534, and is converted. 5 and 6 are left out. |
+| `DisguiseRing_st.tbl` | 8 | 7 | 1–7 are 1534's; 8 is left out. |
+
+What is made from them (CONV-070):
+
+- **Skills.** All three skill tables are mapped as 1534's. Some values are new in these columns, and their meaning is
+  unknown: `target_kind` 8 and 35–39, `first_detail_type` 10, `weapon_family` 254, 49 `buff_type` values and 94
+  `class_page` values. A skill holding one keeps its row, name and icon, and can't be used, unless the server's row
+  gives that value (MAP-481). The report counts these skills by column and value. `ko/later_unusable` lists them
+  (skill, column, value), and both skill check rules refuse them first (Q-2317). A skill aimed at the ground or
+  around the caster whose status effect has radius 0, with no server radius for it, loses that effect and is listed
+  too, with column `radius` (Q-2318).
+- **Items, `Mob` and `DisguiseRing`** are read as 1534's.
+- **The quest tables** are `Quest_Helper`, `Quest_Guide`, `Quest_Monster_Exchange`, `Item_Exchange`,
+  `NpcMopMap_Info` and `NPC_Shout`. They are written as `tables/ko/` tables only, and nothing else is written from
+  them, because their numbers are the later server's, not 1534's. One line in the report says so.
+
+`LaterLayouts::detect` takes either of the quest helper's widths.
+
+### The plugs' tail (51b §5.7)
+
+134 of this client's plugs hold a tail; its tables have the 2613 headers, and its quest helper is the 21-column `Quest_Helper.tbl`, read in place of the tailed table it lacks (Q-2298). The tail follows everything of 51b §5.2 and §5.4, and is read and checked:
+
+- the version is 1, 2 or 3;
+- version 2 and later hold eight placements;
+- version 3 holds a second set of at most 64;
+- every value is finite;
+- nothing may follow the tail.
+
+Only the plug's own placement is used. The report counts the plugs that hold a tail, and how many of them have
+placements other than their own.
+
 ## Evidence
 
 #### `Item_Org_st.tbl`

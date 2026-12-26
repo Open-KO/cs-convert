@@ -158,7 +158,7 @@ fn asset_ids(key: &str) -> Vec<String> {
         Some("gtd") => Target::Terrain,
         Some("uif") => Target::Layout,
         Some("n3fxplug") => Target::EffectPlug,
-        Some("wav" | "mp3") => {
+        Some("wav" | "mp3" | "ogg") => {
             let Ok(staged) = with_extension(&escape_path(key), "wav") else {
                 return Vec::new();
             };

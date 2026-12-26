@@ -168,7 +168,7 @@ fn engine_placeholder(text: &str) -> Option<usize> {
 }
 
 /// The byte length of the printf conversion that `text` starts with (at its `%`).
-fn printf_length(text: &str) -> Option<usize> {
+pub(crate) fn printf_length(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let number = |at: &mut usize| {
         if bytes.get(*at) == Some(&b'*') {

@@ -883,3 +883,381 @@ fn smd_undecodable_warp_text_uses_empty_fields() {
         ]
     );
 }
+
+/// A 2 x 2 collision cell grid (n = 6, unit 4 m, extent 20 m): cells (1, 0) and (1, 1) present, (1, 1) with one face.
+fn two_by_two_smd() -> Vec<u8> {
+    let n = 6usize;
+    let mut buf = Vec::new();
+    push_i32(&mut buf, n as i32);
+    push_f32(&mut buf, 4.0);
+    for _ in 0..(n * n) {
+        push_f32(&mut buf, 0.0);
+    }
+    push_f32(&mut buf, 20.0);
+    push_f32(&mut buf, 20.0);
+    push_i32(&mut buf, 1);
+    for _ in 0..9 {
+        push_f32(&mut buf, 1.0);
+    }
+    for (flag, faces) in [(0, false), (1, false), (0, false), (2, true)] {
+        push_i32(&mut buf, flag);
+        if flag == 0 {
+            continue;
+        }
+        push_i32(&mut buf, 0);
+        for sub in 0..16 {
+            if faces && sub == 0 {
+                push_i32(&mut buf, 1);
+                for index in 0..3 {
+                    push_u32(&mut buf, index);
+                }
+            } else {
+                push_i32(&mut buf, 0);
+            }
+        }
+    }
+    push_i32(&mut buf, 0);
+    for _ in 0..(n * n) {
+        push_i16(&mut buf, 1);
+    }
+    push_i32(&mut buf, 0);
+    push_i32(&mut buf, 0);
+    buf
+}
+
+#[test]
+fn svd_116_a_cell_outside_the_grid_on_either_axis_is_none() {
+    let parsed = read_smd(&two_by_two_smd()).unwrap();
+    assert_eq!(parsed.collision.cell(1, 1).unwrap().present_flag, 2);
+    for (x, z) in [(2, 0), (0, 2), (2, 1), (1, 2), (2, 2)] {
+        assert!(parsed.collision.cell(x, z).is_none(), "({x}, {z})");
+    }
+}
+
+#[test]
+fn svd_116_an_out_of_range_face_names_its_cell_and_sub_cell() {
+    let mut parsed = read_smd(&two_by_two_smd()).unwrap();
+    parsed.collision.cells[1].as_deref_mut().unwrap().sub_cells[5].push([0, 1, 99]);
+    parsed.collision.cells[3].as_deref_mut().unwrap().sub_cells[14].push([7, 1, 2]);
+    assert_eq!(
+        check_smd(&parsed),
+        [
+            SmdCheckError::FaceIndexOutOfRange {
+                cell_x: 1,
+                cell_z: 0,
+                sub_x: 1,
+                sub_z: 1,
+                index: 99,
+                vertex_count: 3,
+            },
+            SmdCheckError::FaceIndexOutOfRange {
+                cell_x: 1,
+                cell_z: 1,
+                sub_x: 2,
+                sub_z: 3,
+                index: 7,
+                vertex_count: 3,
+            },
+        ]
+    );
+}
+
+#[test]
+fn svd_116_smd_and_evt_size_limits_are_64_and_16_mib() {
+    assert_eq!(smd::MAX_BYTES, 64 * 1024 * 1024);
+    assert_eq!(smd::MAX_BYTES, 67_108_864);
+    let mut at_limit = vec![0; smd::MAX_BYTES];
+    assert_eq!(
+        read_smd(&at_limit),
+        Err(SmdError::InvalidGridSize { grid_size: 0 })
+    );
+    at_limit.push(0);
+    assert_eq!(
+        read_smd(&at_limit),
+        Err(SmdError::InputTooLarge {
+            len: 67_108_865,
+            limit: 67_108_864,
+        })
+    );
+
+    assert_eq!(evt::MAX_BYTES, 16_777_216);
+    // Comment lines of 4000 bytes up to the limit.
+    let mut script = vec![b'x'; evt::MAX_BYTES];
+    for start in (0..script.len()).step_by(4000) {
+        script[start] = b';';
+        if let Some(end) = script.get_mut(start + 3999) {
+            *end = b'\n';
+        }
+    }
+    let parsed = read_evt(&script).unwrap();
+    assert_eq!(parsed.comment_count, evt::MAX_BYTES.div_ceil(4000));
+    script.push(b'x');
+    assert_eq!(
+        read_evt(&script),
+        Err(EvtError::InputTooLarge {
+            len: 16_777_217,
+            limit: 16_777_216,
+        })
+    );
+}
+
+#[test]
+fn svd_116_a_one_by_one_grid_reads_and_a_zero_grid_does_not() {
+    let mut buf = Vec::new();
+    push_i32(&mut buf, 1);
+    push_f32(&mut buf, 4.0);
+    push_f32(&mut buf, 7.5);
+    push_f32(&mut buf, 0.0);
+    push_f32(&mut buf, 0.0);
+    push_i32(&mut buf, 0); // collision faces; no cells for a 0 m extent
+    push_i32(&mut buf, 0); // objects
+    push_i16(&mut buf, 3); // the one tile
+    push_i32(&mut buf, 0); // respawn areas
+    push_i32(&mut buf, 0); // warps
+    let parsed = read_smd(&buf).unwrap();
+    assert_eq!(
+        (parsed.grid_size, parsed.heights.as_slice()),
+        (1, [7.5].as_slice())
+    );
+    assert_eq!((parsed.collision.columns, parsed.collision.rows), (0, 0));
+    assert_eq!(parsed.tile(0, 0), Some(3));
+
+    buf[..4].copy_from_slice(&0_i32.to_le_bytes());
+    assert_eq!(read_smd(&buf), Err(SmdError::InvalidGridSize { grid_size: 0 }));
+}
+
+#[test]
+fn svd_116_a_count_past_the_remaining_bytes_is_refused_before_reading() {
+    let mut buf = Vec::new();
+    push_i32(&mut buf, 4);
+    push_f32(&mut buf, 4.0);
+    buf.extend([0; 20]);
+    assert_eq!(
+        read_smd(&buf),
+        Err(SmdError::CountExceedsRemaining {
+            offset: 8,
+            field: "heights",
+            count: 16,
+            remaining: 20,
+        })
+    );
+}
+
+#[test]
+fn svd_116_the_collision_cell_grid_is_at_most_4096_cells_a_side() {
+    // 51k §2.2.3 requires width and length to equal the grid's extent, so the two axes always hold as many cells.
+    let sized = |unit: f32, width: f32, length: f32| {
+        let mut buf = Vec::new();
+        push_i32(&mut buf, 2);
+        push_f32(&mut buf, unit);
+        for _ in 0..4 {
+            push_f32(&mut buf, 0.0);
+        }
+        push_f32(&mut buf, width);
+        push_f32(&mut buf, length);
+        push_i32(&mut buf, 0);
+        read_smd(&buf)
+    };
+    let grid = |unit: f32| sized(unit, unit, unit);
+    // 4097 cells a side: refused as too large a grid.
+    assert!(matches!(
+        grid(65_552.0),
+        Err(SmdError::CountExceedsRemaining {
+            field: "collision cell grid",
+            count: usize::MAX,
+            ..
+        })
+    ));
+    // 4096 a side is a grid, refused only because its 4096 x 4096 cells are not there.
+    assert!(matches!(
+        grid(65_536.0),
+        Err(SmdError::CountExceedsRemaining {
+            field: "collision cell grid",
+            count: 16_777_216,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn svd_116_non_finite_collision_vertices_are_kept_and_counted() {
+    let (mut bytes, offsets) = build_synthetic_smd();
+    let vertex = |index: usize, axis: usize| offsets.collision_faces + 4 + index * 12 + axis * 4;
+    bytes[vertex(1, 1)..][..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    bytes[vertex(3, 0)..][..4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    bytes[vertex(3, 2)..][..4].copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+    let parsed = read_smd(&bytes).unwrap();
+    assert_eq!(parsed.non_finite_collision_vertices, 2);
+    assert!(parsed.collision.vertices[1][1].is_nan());
+    assert_eq!(
+        parsed.collision.vertices[3],
+        [f32::INFINITY, 3.0, f32::NEG_INFINITY]
+    );
+    let (clean, _) = build_synthetic_smd();
+    assert_eq!(read_smd(&clean).unwrap().non_finite_collision_vertices, 0);
+}
+
+#[test]
+fn svd_116_smd_errors_and_warnings_say_what_failed() {
+    use std::error::Error as _;
+
+    let (mut bytes, offsets) = build_synthetic_smd();
+    bytes[offsets.warp0_name..][..3].copy_from_slice(&[0x81, 0x20, 0]);
+    let parsed = read_smd(&bytes).unwrap();
+    assert_eq!(
+        parsed.warp_text_warnings[0].to_string(),
+        "warp record 0 field 'name': invalid CP949 text; using empty text"
+    );
+
+    let check = SmdCheckError::FaceIndexOutOfRange {
+        cell_x: 1,
+        cell_z: 2,
+        sub_x: 3,
+        sub_z: 0,
+        index: 9,
+        vertex_count: 6,
+    };
+    assert_eq!(
+        check.to_string(),
+        "collision face vertex index 9 out of range (vertex count 6) in cell (1, 2) sub-cell (3, 0)"
+    );
+    for (check, text) in [
+        (
+            SmdCheckError::ExtentMismatch {
+                width: 16.0,
+                length: 12.0,
+                expected: 12.0,
+            },
+            "map extent (16, 12) does not equal (n - 1) * unit (12)",
+        ),
+        (
+            SmdCheckError::UnterminatedText {
+                warp_index: 1,
+                field: "name",
+            },
+            "warp record 1 field 'name' is not NUL-terminated",
+        ),
+        (
+            SmdCheckError::TrailingBytes { count: 3, offset: 40 },
+            "3 trailing bytes at offset 40",
+        ),
+    ] {
+        assert_eq!(check.to_string(), text);
+    }
+    let failed = SmdError::CheckFailed(check.clone());
+    assert_eq!(failed.to_string(), format!("SMD check failed: {check}"));
+    assert_eq!(
+        failed
+            .source()
+            .and_then(|source| source.downcast_ref::<SmdCheckError>()),
+        Some(&check)
+    );
+    for (error, text) in [
+        (
+            SmdError::InputTooLarge { len: 9, limit: 8 },
+            "SMD input size 9 exceeds limit 8",
+        ),
+        (
+            SmdError::Truncated {
+                offset: 4,
+                field: "grid unit",
+            },
+            "truncated grid unit at byte 4",
+        ),
+        (
+            SmdError::InvalidGridSize { grid_size: 0 },
+            "invalid SMD grid size 0",
+        ),
+        (
+            SmdError::InvalidGridUnit { grid_unit: -1.0 },
+            "invalid SMD grid unit -1",
+        ),
+        (
+            SmdError::NonFiniteFloat {
+                offset: 8,
+                field: "height",
+            },
+            "non-finite float in height at byte 8",
+        ),
+        (
+            SmdError::NegativeCount {
+                offset: 12,
+                field: "objects",
+                value: -2,
+            },
+            "negative objects (-2) at byte 12",
+        ),
+        (
+            SmdError::CountExceedsRemaining {
+                offset: 8,
+                field: "heights",
+                count: 16,
+                remaining: 20,
+            },
+            "heights count 16 exceeds remaining 20 bytes at byte 8",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+        assert!(error.source().is_none(), "{text}");
+    }
+}
+
+#[test]
+fn svd_116_evt_errors_say_what_failed() {
+    use std::error::Error as _;
+
+    for (check, text) in [
+        (
+            EvtCheckError::NestedEvent {
+                line: 2,
+                open_event: 10,
+                new_event: 20,
+            },
+            "line 2: EVENT 20 started while EVENT 10 is still open",
+        ),
+        (
+            EvtCheckError::DuplicateEvent { line: 5, event_id: 7 },
+            "line 5: duplicate EVENT number 7",
+        ),
+        (
+            EvtCheckError::LineOutsideEvent { line: 1, kind: "A" },
+            "line 1: A line outside an event",
+        ),
+    ] {
+        assert_eq!(check.to_string(), text);
+    }
+    let check = EvtCheckError::DuplicateEvent { line: 5, event_id: 7 };
+    let failed = EvtError::CheckFailed(check.clone());
+    assert_eq!(
+        failed.to_string(),
+        "EVT check failed: line 5: duplicate EVENT number 7"
+    );
+    assert_eq!(
+        failed
+            .source()
+            .and_then(|source| source.downcast_ref::<EvtCheckError>()),
+        Some(&check)
+    );
+    for (error, text) in [
+        (
+            EvtError::InputTooLarge { len: 9, limit: 8 },
+            "EVT input size 9 exceeds limit 8",
+        ),
+        (EvtError::InvalidCp949, "invalid CP949 text in EVT file"),
+        (
+            EvtError::LineTooLong { line: 3, limit: 4096 },
+            "line 3: stored line exceeds 4096 bytes",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+        assert!(error.source().is_none(), "{text}");
+    }
+}
+
+#[test]
+fn svd_116_a_last_line_of_one_byte_is_not_read() {
+    let parsed = read_evt(b"; first\n/").unwrap();
+    assert_eq!(parsed.comment_count, 1);
+    let parsed = read_evt(b"; first\n//").unwrap();
+    assert_eq!(parsed.comment_count, 2);
+}

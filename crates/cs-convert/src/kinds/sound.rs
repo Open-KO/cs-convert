@@ -1,4 +1,5 @@
-//! MAP-170 sound and music sources for the packer's Opus encoder.
+//! MAP-170 sound and music sources for the packer's Opus encoder: stock WAV and MP3 sounds, and a later client's Ogg
+//! Vorbis sounds (Q-2326, 51g §7.1), are staged as PCM WAV.
 
 use crate::index::DataFile;
 
@@ -19,7 +20,8 @@ pub(crate) const ESCAPED: &str = "replaced characters outside [a-z0-9_.-] with _
 
 pub(crate) struct SoundSource {
     metadata: Value,
-    wav: Vec<u8>,
+    /// The staged PCM WAV.
+    bytes: Vec<u8>,
 }
 
 pub(crate) struct SoundFileFormat;
@@ -28,7 +30,7 @@ impl Format for SoundFileFormat {
     type Data = SoundSource;
 
     const KIND: &'static str = "audio";
-    const EXTENSIONS: &'static [&'static str] = &["mp3", "wav"];
+    const EXTENSIONS: &'static [&'static str] = &["mp3", "wav", "ogg"];
 
     /// CONV-012 (Q-1567): sounds from the sound table (its reader names them). The zones' music rows and the UI
     /// sound columns are followed from the zone and layout sources; a full-client run adds the sounds the converter
@@ -48,7 +50,7 @@ impl Format for SoundFileFormat {
     fn read_named(&self, source: &str, file: DataFile) -> FormatResult<Parsed<Self::Data>> {
         let bytes = read_sound_bytes(file)?;
         let mut known_defects = Vec::new();
-        let (format, metadata, wav) = match Sound::from_slice(&bytes)? {
+        let (format, metadata, staged) = match Sound::from_slice(&bytes)? {
             Sound::Wav(wav) => (
                 "wav",
                 json!({
@@ -96,6 +98,51 @@ impl Format for SoundFileFormat {
                     )?,
                 )
             }
+            Sound::Vorbis(vorbis) => {
+                // Q-2326 (51g §7.1): decoded and staged as PCM WAV, as an MP3 is; a file that declares more than it
+                // holds gives what it holds, with a warning past 256 frames.
+                if vorbis.padding != 0 {
+                    known_defects.push(format!(
+                        "Q-2326: {} zero byte(s) of padding follow the last Ogg page",
+                        vorbis.padding
+                    ));
+                }
+                if vorbis.repeated_last_pages != 0 {
+                    known_defects.push(format!(
+                        "Q-2326: {} page(s) carry on the stream after its last-page flag",
+                        vorbis.repeated_last_pages
+                    ));
+                }
+                let shortfall = vorbis.shortfall();
+                if shortfall > VORBIS_SHORTFALL_WARNING {
+                    known_defects.push(format!(
+                        "Q-2326: the Vorbis stream holds {shortfall} frame(s) fewer than its last page declares"
+                    ));
+                }
+                (
+                    "ogg",
+                    json!({
+                        "format": "ogg",
+                        "encoding": "vorbis",
+                        "channels": vorbis.channels,
+                        "sample_rate": vorbis.sample_rate,
+                        "nominal_bitrate": vorbis.nominal_bitrate,
+                        "streams": vorbis.streams,
+                        "pages": vorbis.pages,
+                        "declared_frames": vorbis.declared_frames,
+                        "frames": vorbis.frame_count(),
+                    }),
+                    pcm_wav(
+                        vorbis.channels,
+                        vorbis.sample_rate,
+                        vorbis.frame_count(),
+                        vorbis
+                            .samples
+                            .into_iter()
+                            .map(|sample| (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16),
+                    )?,
+                )
+            }
         };
         if let Some(suffix) = extension(source)
             && suffix != format
@@ -105,7 +152,10 @@ impl Format for SoundFileFormat {
             ));
         }
         Ok(Parsed {
-            data: SoundSource { metadata, wav },
+            data: SoundSource {
+                metadata,
+                bytes: staged,
+            },
             references: Vec::new(),
             known_defects,
         })
@@ -139,7 +189,7 @@ impl Format for SoundFileFormat {
                 id: mapping.id,
                 kind: if music { AssetKind::Music } else { AssetKind::Sound },
                 role: Role::Client,
-                bytes: data.wav.clone(),
+                bytes: data.bytes.clone(),
             }],
             ..Converted::default()
         };
@@ -175,6 +225,9 @@ impl MappedSound {
         })
     }
 }
+
+/// Q-2326: a Vorbis file short of its declared length by more than this many frames is reported.
+const VORBIS_SHORTFALL_WARNING: u64 = 256;
 
 fn pcm_wav(
     channels: u16,

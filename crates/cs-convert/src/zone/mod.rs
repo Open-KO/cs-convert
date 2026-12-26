@@ -10,7 +10,7 @@ use std::{
     io::Read,
 };
 
-use cs_pack_core::{AssetKind, Role};
+use cs_pack_core::{AssetId, AssetKind, Role};
 use ko_formats::{
     audio::SoundTable,
     terrain::{self, gtd},
@@ -25,7 +25,8 @@ use crate::{
     index::{ClientIndex, FileClass, extension, fold},
     plugin::{ConversionContext, FormatResult},
     report::{
-        Deviation, ErrorStage, MissingReason, MissingReference, Report, Warning, WarningClass, ZoneCounts,
+        Deviation, ErrorStage, FileError, MissingReason, MissingReference, Report, Warning, WarningClass,
+        ZoneCounts,
     },
     writer::Package,
 };
@@ -388,14 +389,38 @@ impl Sources {
                 return Ok(false);
             }
             let id = row.full_zone_id;
-            let Some(environment) =
-                resolve(context.index, &row.sky_file).filter(|key| extension(key) == Some("n3sky"))
-            else {
+            let sky = resolve(context.index, &row.sky_file).filter(|key| extension(key) == Some("n3sky"));
+            let environment = sky.map(|key| Target::Environment.asset_id(key));
+            // MAP-180 (Q-2310): a whole client's row whose sky is absent or refused takes another converted
+            // environment, so that it never names one the package lacks and its zone opens.
+            let converted = |environment: &Option<FormatResult<AssetId>>| matches!(environment, Some(Ok(asset)) if package.asset(asset).is_some());
+            let environment = if report.full_client && !converted(&environment) {
+                if sky.is_none() {
+                    missing(report, STOCK_TABLE, &row.sky_file, MissingReason::NotIndexed);
+                }
+                match fallback_environment(package) {
+                    Some(fallback) => {
+                        report.errors.insert(FileError {
+                            file: sky.unwrap_or(STOCK_TABLE).to_owned(),
+                            stage: ErrorStage::Convert,
+                            reason: format!(
+                                "MAP-180 (Q-2310): zone row {id} takes {fallback}, as its sky {:?} is absent or refused",
+                                row.sky_file.trim_end()
+                            ),
+                        });
+                        Some(Ok(fallback))
+                    }
+                    None => environment,
+                }
+            } else {
+                environment
+            };
+            let Some(environment) = environment else {
                 missing(report, STOCK_TABLE, &row.sky_file, MissingReason::NotIndexed);
                 omit_row(report, id, "required sky file absent");
                 continue;
             };
-            let environment = match Target::Environment.asset_id(environment) {
+            let environment = match environment {
                 Ok(asset) => asset,
                 Err(error) => {
                     omit_row(report, id, &error.to_string());
@@ -743,6 +768,20 @@ fn missing(report: &mut Report, file: &str, reference: &str, reason: MissingReas
     }
 }
 
+/// MAP-180 (Q-2310): the fallback environment if the package holds it, else its first environment by asset ID.
+fn fallback_environment(package: &Package) -> Option<AssetId> {
+    let environment = |id: &AssetId| {
+        package
+            .asset(id)
+            .is_some_and(|asset| asset.kind == AssetKind::Environment)
+    };
+    crate::sky::FALLBACK_ENVIRONMENT
+        .parse()
+        .ok()
+        .filter(environment)
+        .or_else(|| package.ids().filter(|id| environment(id)).min().cloned())
+}
+
 fn omit_row(report: &mut Report, id: u32, reason: &str) {
     warn(report, STOCK_TABLE, format!("zone row {id} omitted: {reason}"));
 }
@@ -796,9 +835,18 @@ mod tests {
 
     /// A stock `Zones.tbl` (51g §2.5) whose rows name the fixture's files: (id, check name, light file).
     fn zone_table(rows: &[(u32, &str, &str)]) -> Vec<u8> {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|&(id, check, light)| (id, check, light, "fixture/sample.n3sky"))
+            .collect();
+        zone_table_skies(&rows)
+    }
+
+    /// [`zone_table`] with each row's sky file.
+    fn zone_table_skies(rows: &[(u32, &str, &str, &str)]) -> Vec<u8> {
         let rows: Vec<Vec<Cell>> = rows
             .iter()
-            .map(|&(id, check, light)| {
+            .map(|&(id, check, light, sky)| {
                 let mut row = vec![Cell::U32(id)];
                 for field in [
                     "fixture/sample.gtd",
@@ -808,7 +856,7 @@ mod tests {
                     "fixture/sample.opd",
                     "fixture/sample.opdext",
                     "fixture/minimap.dxt",
-                    "fixture/sample.n3sky",
+                    sky,
                 ] {
                     row.push(text(field));
                 }
@@ -840,6 +888,106 @@ mod tests {
     }
 
     const WAV: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/wav_read/pcm16-stereo.wav");
+
+    /// MAP-180 (Q-2310): a row whose sky is refused, and one whose sky is absent, take the fallback environment with
+    /// an error naming the row, so that no hosted row names an environment the package lacks.
+    #[test]
+    fn q_2310_a_row_without_its_sky_takes_the_fallback_environment() {
+        let client = Client::new();
+        for (file, bytes) in [
+            (
+                "data/Zones.tbl",
+                zone_table_skies(&[
+                    (21, "sample", "", "fixture/broken.n3sky"),
+                    (22, "sample", "", "fixture/absent.n3sky"),
+                    (
+                        23,
+                        "other",
+                        "",
+                        crate::sky::FALLBACK_ENVIRONMENT
+                            .replace(".csenv", ".n3sky")
+                            .as_str(),
+                    ),
+                ]),
+            ),
+            ("fixture/sample.gtd", zone_fixture::conversion_terrain()),
+            (
+                "fixture/sample.opd",
+                zone_fixture::later_cell_placement_empty_first(),
+            ),
+            ("fixture/sample.opdext", zone_fixture::conversion_extra()),
+            ("fixture/broken.n3sky", b"not a sky".to_vec()),
+            (
+                &crate::sky::FALLBACK_ENVIRONMENT.replace(".csenv", ".n3sky"),
+                zone_fixture::sky(),
+            ),
+            (ko_formats::zones::SNOW_TEXTURE, zone_fixture::tga()),
+            ("fixture/conversion.flag", zone_fixture::conversion_flags()),
+        ] {
+            client.file(file, bytes);
+        }
+        for i in 0..10 {
+            client.file(&format!("fixture/texture-{i}.tga"), zone_fixture::tga());
+        }
+        let (package, report) = convert(&client);
+        assert!(
+            package
+                .asset(&crate::sky::FALLBACK_ENVIRONMENT.parse().unwrap())
+                .is_some(),
+            "{:?}",
+            report.errors
+        );
+        let table: toml::Table = toml::from_slice(
+            &package
+                .asset(&"tables/zones.toml".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let rows: Vec<_> = table["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_integer().unwrap(),
+                    row["environment"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (21, crate::sky::FALLBACK_ENVIRONMENT),
+                (22, crate::sky::FALLBACK_ENVIRONMENT)
+            ]
+        );
+        for (file, id, sky) in [
+            ("fixture/broken.n3sky", 21, "fixture/broken.n3sky"),
+            ("data/zones.tbl", 22, "fixture/absent.n3sky"),
+        ] {
+            let reason = format!(
+                "MAP-180 (Q-2310): zone row {id} takes {}, as its sky {sky:?} is absent or refused",
+                crate::sky::FALLBACK_ENVIRONMENT
+            );
+            assert!(
+                report
+                    .errors
+                    .iter()
+                    .any(|error| error.file == file && error.reason == reason),
+                "{reason}: {:?}",
+                report.errors
+            );
+        }
+        assert!(
+            !report
+                .dangling_references
+                .iter()
+                .any(|reference| reference.named_by.as_deref() == Some("tables/zones.toml")),
+            "{:?}",
+            report.dangling_references
+        );
+    }
 
     /// CONV-061 (Q-2114): a 1.097 zone row, keyed by its number and with no check name, converts from a headerless
     /// terrain and placement, under its full ID. CONV-060 (Q-2127): the placement's second object is in no cell of
@@ -977,10 +1125,11 @@ mod tests {
         }
     }
 
-    /// 51d §3.5 (Q-2303): an object effect follows its object to the object's index among those the zone keeps; an
-    /// effect whose object is left out fails its zone, until that is settled.
+    /// 51d §3.5 (Q-2303, Q-2311): an object effect follows its object to the object's index among those the zone
+    /// keeps; an effect whose own object is left out is left out with it, with a warning naming both, and the zone
+    /// still converts.
     #[test]
-    fn q_2303_an_object_effect_follows_its_object_and_fails_without_it() {
+    fn q_2311_an_object_effect_follows_its_object_or_goes_with_it() {
         let run = |placement: Vec<u8>| {
             let client = Client::new();
             for (file, bytes) in [
@@ -1015,19 +1164,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0]
         );
-        // The effect of an object left out has nowhere to be drawn: until that is settled, its zone fails.
+        // Q-2311: the effect of an object left out goes with it.
         let (package, report) = run(zone_fixture::later_cell_placement());
-        assert!(package.asset(&"zones/sample.cszone".parse().unwrap()).is_none());
+        let zone = Zone::from_slice(
+            &package
+                .asset(&"zones/sample.cszone".parse().unwrap())
+                .unwrap_or_else(|| panic!("{:?}", report.errors))
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(zone.objects.len(), 1);
+        assert!(zone.object_effects.is_empty());
         assert!(
-            report
-                .errors
-                .iter()
-                .any(|error| error.file == "fixture/sample.opd"
-                    && error
-                        .reason
-                        .contains("Q-2303: object effect 1 belongs to placed object 1, which is left out")),
+            report.warnings.iter().any(|warning| warning.file == "fixture/sample.opdsub"
+                && warning.reason
+                    == "Q-2311: placed object 1 is left out, and so is its object effect \"fixture/flame.fxb\""),
             "{:?}",
-            report.errors
+            report.warnings
         );
     }
 
@@ -1096,9 +1249,7 @@ mod tests {
         );
         assert_eq!(
             warnings("object/unplaced.n3shape"),
-            [
-                "Q-2303: the shape has no drawable part and no collision or climb mesh, and nothing refers to it: left out"
-            ]
+            ["Q-2303, Q-2311: the shape has no drawable part, and nothing refers to it: left out"]
         );
         assert!(!package.ids().any(|id| id.as_str().contains("unplaced")));
         let failed: Vec<_> = report

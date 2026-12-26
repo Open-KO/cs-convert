@@ -112,7 +112,7 @@ pub(crate) fn escape_path(path: &str) -> String {
 pub(crate) fn naming_class(extension: &str) -> &str {
     match extension {
         "dxt" | "tga" | "bmp" => "ktx2",
-        "wav" | "mp3" => "opus",
+        "wav" | "mp3" | "ogg" => "opus",
         other => other,
     }
 }

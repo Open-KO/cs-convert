@@ -13,7 +13,7 @@ use super::{sound::SoundFileFormat, sound_table::SoundTableFormat};
 
 pub(super) fn inspect(key: &str, path: &Path) -> FormatResult<Option<Value>> {
     let value = match extension(key) {
-        Some("mp3" | "wav") => {
+        Some("mp3" | "wav" | "ogg") => {
             let format = SoundFileFormat;
             format.inspect(&format.read_named(key, open_data_file(path)?.into())?.data)?
         }
@@ -60,6 +60,8 @@ pub(crate) mod tests {
     const MPEG1: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/mp3_read/tone-mpeg1.mp3");
     const MPEG2: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/mp3_read/tone-mpeg2-tagged.mp3");
     const TABLE: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/sound_tbl_read/rows.tbl");
+    const VORBIS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/vorbis_read/tone-22050.ogg");
+    const OPUS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seeds/vorbis_read/opus-head.ogg");
 
     /// A stock sound table with these rows (id, path, kind), enciphered as the client stores it.
     pub(crate) fn table_bytes(rows: &[(u32, &str, i32)]) -> Vec<u8> {
@@ -168,6 +170,172 @@ pub(crate) mod tests {
             descriptor["kinds"]["music"][0].as_str(),
             Some("snd/synth_score.wav")
         );
+    }
+
+    /// Q-2326 (51g §7.1): a later client's Ogg Vorbis file is decoded and staged as PCM WAV, as an MP3 is: a chained
+    /// file is joined, one that declares more than it holds gives what it holds with a warning, and any other Ogg
+    /// stream is refused with its reason. Of a `.wav` and an `.ogg` of one stem the table both names, the `.ogg` wins
+    /// (CONV-063).
+    #[test]
+    fn q_2326_a_vorbis_sound_is_decoded_and_staged_as_wav() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("data")).unwrap();
+        fs::create_dir(root.join("snd")).unwrap();
+        fs::write(
+            root.join(SOUND_TABLE),
+            table_bytes(&[
+                (1, "Snd\\Click 2.ogg", 0),
+                (2, "snd/tune.ogg", 2),
+                (3, "snd/opus.ogg", 0),
+                (4, "snd/riff.ogg", 0),
+                (5, "snd/vorbis.wav", 0),
+                (6, "snd/pair.wav", 0),
+                (7, "snd/pair.ogg", 0),
+                (8, "snd/chain.ogg", 0),
+                (9, "snd/short.ogg", 0),
+            ]),
+        )
+        .unwrap();
+        // The last page's granule position raised by 1000 frames, its CRC refilled (RFC 3533 §6).
+        let mut short = VORBIS.to_vec();
+        let last = (0..short.len() - 4)
+            .rev()
+            .find(|&at| &short[at..at + 4] == b"OggS")
+            .unwrap();
+        let granule = u64::from_le_bytes(short[last + 6..last + 14].try_into().unwrap());
+        short[last + 6..last + 14].copy_from_slice(&(granule + 1000).to_le_bytes());
+        short[last + 22..last + 26].fill(0);
+        let mut crc = 0_u32;
+        for &byte in &short[last..] {
+            crc ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 {
+                    (crc << 1) ^ 0x04c1_1db7
+                } else {
+                    crc << 1
+                };
+            }
+        }
+        short[last + 22..last + 26].copy_from_slice(&crc.to_le_bytes());
+        fs::write(root.join("snd/Click 2.ogg"), VORBIS).unwrap();
+        fs::write(root.join("snd/tune.ogg"), VORBIS).unwrap();
+        fs::write(root.join("snd/opus.ogg"), OPUS).unwrap();
+        fs::write(root.join("snd/riff.ogg"), PCM8).unwrap();
+        fs::write(root.join("snd/vorbis.wav"), VORBIS).unwrap();
+        fs::write(root.join("snd/pair.wav"), PCM8).unwrap();
+        fs::write(root.join("snd/pair.ogg"), VORBIS).unwrap();
+        fs::write(root.join("snd/chain.ogg"), [VORBIS, VORBIS].concat()).unwrap();
+        fs::write(root.join("snd/short.ogg"), &short).unwrap();
+        let index = ClientIndex::build(root).unwrap();
+        let mut registry = Registry::default();
+        register_audio(&mut registry).unwrap();
+        let options = RunOptions {
+            only: BTreeSet::from([SoundTableFormat::KIND.to_owned()]),
+            ..RunOptions::default()
+        };
+        let (package, report) = pipeline::run(&index, &registry, None, options, None).unwrap();
+
+        let frames = |id: &str| {
+            let asset = package.asset(&id.parse().unwrap()).unwrap();
+            (asset.kind, Wav::from_slice(&asset.bytes).unwrap().frame_count())
+        };
+        assert_eq!(frames("snd/click_2.wav"), (AssetKind::Sound, 2205));
+        assert_eq!(frames("snd/tune.wav"), (AssetKind::Music, 2205));
+        assert_eq!(frames("snd/chain.wav"), (AssetKind::Sound, 4410));
+        assert_eq!(frames("snd/short.wav"), (AssetKind::Sound, 2560));
+        assert_eq!(frames("snd/vorbis.wav"), (AssetKind::Sound, 2205));
+        assert_eq!(frames("snd/riff.wav"), (AssetKind::Sound, 3));
+        // CONV-063: the `.ogg` of the pair wins.
+        assert_eq!(frames("snd/pair.wav"), (AssetKind::Sound, 2205));
+        let tone = package.asset(&"snd/click_2.wav".parse().unwrap()).unwrap();
+        assert!(
+            Wav::from_slice(&tone.bytes)
+                .unwrap()
+                .samples_i16()
+                .any(|sample| sample.unsigned_abs() > 1000)
+        );
+
+        let errors: Vec<_> = report
+            .errors
+            .iter()
+            .map(|error| (error.file.as_str(), error.reason.as_str()))
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "snd/opus.ogg");
+        assert!(
+            errors[0].1.contains("an Ogg Opus stream, not Vorbis"),
+            "{errors:?}"
+        );
+        let warnings: BTreeSet<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        for expected in [
+            "Q-2326: the Vorbis stream holds 645 frame(s) fewer than its last page declares",
+            "sound filename extension .ogg contains wav data",
+            "sound filename extension .wav contains ogg data",
+        ] {
+            assert!(
+                warnings.iter().any(|warning| warning.contains(expected)),
+                "{expected}: {warnings:?}"
+            );
+        }
+
+        let table_source = package.asset(&"tables/sound.toml".parse().unwrap()).unwrap();
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        let schema = tables.get("sound").unwrap();
+        let compiled = table::compile_with_schema(
+            schema,
+            table_source.id.as_str(),
+            &table_source.bytes,
+            &NoResolver,
+            &SourceOptions::default(),
+        )
+        .unwrap();
+        let table = table::Table::from_bytes_expecting(&compiled.bytes, schema).unwrap();
+        for (id, asset) in [
+            (1, Some("snd/click_2.opus")),
+            (2, Some("snd/tune.opus")),
+            (3, None),
+            (4, Some("snd/riff.opus")),
+            (5, Some("snd/vorbis.opus")),
+            (6, Some("snd/pair.opus")),
+            (7, Some("snd/pair.opus")),
+            (8, Some("snd/chain.opus")),
+            (9, Some("snd/short.opus")),
+        ] {
+            let expected = asset.map_or(table::Value::Null, table::Value::Asset);
+            assert_eq!(table.get(id).unwrap().get("asset"), Some(expected), "row {id}");
+        }
+        let out = root.join("out");
+        crate::writer::write(&out, package, &report).unwrap();
+        let descriptor = fs::read_to_string(out.join("ko1534.base/package.toml")).unwrap();
+        let descriptor: toml::Value = toml::from_str(&descriptor).unwrap();
+        assert_eq!(descriptor["kinds"]["music"][0].as_str(), Some("snd/tune.wav"));
+    }
+
+    /// Q-2326 (CONV-063): of an `.mp3` and an `.ogg` of one stem the sound table names neither of, the `.ogg` is
+    /// converted; of an `.mp3` and a `.wav` alone, neither is superseded.
+    #[test]
+    fn q_2326_an_unnamed_pair_with_an_ogg_takes_the_ogg() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("data")).unwrap();
+        fs::create_dir(root.join("snd")).unwrap();
+        fs::write(root.join(SOUND_TABLE), table_bytes(&[(1, "snd/other.wav", 0)])).unwrap();
+        for (name, bytes) in [
+            ("snd/intro.mp3", MPEG2),
+            ("snd/intro.ogg", VORBIS),
+            ("snd/old.mp3", MPEG2),
+            ("snd/old.wav", PCM8),
+            ("snd/other.wav", PCM8),
+        ] {
+            fs::write(root.join(name), bytes).unwrap();
+        }
+        let index = ClientIndex::build(root).unwrap();
+        assert_eq!(index.superseded(), &BTreeSet::from(["snd/intro.mp3".to_owned()]));
     }
 
     // CONV-020 (Q-1212): a WAV and an MP3 of one stem give one asset ID, so both fail, each naming the other.
@@ -454,6 +622,8 @@ pub(crate) mod tests {
                     id3v2 += mp3.id3v2_tags;
                     incomplete_frames += usize::from(mp3.incomplete_frame_bytes != 0);
                 }
+                // Q-2326: Ogg Vorbis is a later client's; the stock tree has none.
+                Ok(Sound::Vorbis(_)) => mismatched_extensions += 1,
                 Err(_) => read_errors += 1,
             }
         }

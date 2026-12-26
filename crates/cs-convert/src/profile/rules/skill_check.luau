@@ -3,6 +3,8 @@ local function refuse(kind, text)
 end
 
 return {skill_check = function(caster, skill, target, point)
+    -- CONV-070 (Q-2317): a later client's skill holding a value of unknown meaning can't be used; refused first.
+    if lookup("ko/later_unusable", skill.id) then return refuse("not_allowed") end
     -- KOP-176. Reject explicitly named protected players, including helpful targets.
     if target and target.kind == "player" and target.protected then return refuse("bad_target") end
     if caster.kind ~= "player" then return {kind = "ok"} end

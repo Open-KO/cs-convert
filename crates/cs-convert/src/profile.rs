@@ -431,6 +431,7 @@ pub(crate) fn write(
         crate::raw_table::SET_BONUSES,
         crate::raw_table::SKELETAL_PLUGS,
         crate::raw_table::WEAPON_EFFECTS,
+        crate::raw_table::LATER_UNUSABLE,
     ] {
         if package
             .asset(&cs_profile::schema_file_id(generated).parse()?)

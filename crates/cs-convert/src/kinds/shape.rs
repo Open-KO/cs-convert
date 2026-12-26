@@ -78,9 +78,10 @@ impl ShapeFormat {
     }
 }
 
-/// 51d §3.5 (Q-2303): a shape with no drawable part and no collision or climb mesh draws and blocks nothing.
+/// 51d §3.5: a standalone shape file with no drawable part has nothing to draw, with a collision or climb mesh or
+/// without (Q-2303, Q-2311); a placement carries its own copy of the shapes it places.
 pub(crate) fn draws_nothing(shape: &Shape) -> bool {
-    shape.parts.is_empty() && shape.collision_mesh.is_empty() && shape.climb_mesh.is_empty()
+    shape.parts.is_empty()
 }
 
 impl Format for ShapeFormat {
@@ -138,7 +139,7 @@ impl Format for ShapeFormat {
         data: &Self::Data,
         context: &ConversionContext<'_>,
     ) -> FormatResult<Converted> {
-        // 51d §3.5 (Q-2303): a shape that draws and blocks nothing is left out; the pipeline reports it.
+        // 51d §3.5 (Q-2303, Q-2311): a shape file with nothing to draw is left out; the pipeline reports it.
         if draws_nothing(data) {
             return Ok(Converted {
                 assets: Vec::new(),
