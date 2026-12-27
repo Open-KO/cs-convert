@@ -887,6 +887,21 @@ const KO2613_TABLES: &[VersionTable] = &[
     DISGUISES_2613,
 ];
 
+/// Q-2135, Q-2332 (`docs/versions/later-uis-columns.tsv`): 2613's window table, with 1534's 225 window columns in
+/// place and the version's 226 to 375 left out. It is not one of the version's tables: a later base registers no
+/// windows of its own (CONV-072, Q-2300), and only MAP-198D reads it, for the windows it takes from the client.
+pub(crate) const UIS_2613: VersionTable = VersionTable {
+    file: "data/uis_us.tbl",
+    layout: "u32 375×s",
+    target: None,
+    same: 0..226,
+    moved: &[],
+    derived: &[],
+    shifted: &[],
+    named: &[],
+    key_times: 1,
+};
+
 /// 51g §2.5 (Q-2295): 1534's zone table with the high-dynamic-range sky after the sky (the version's 9) and the
 /// navigation mesh at the end (26); both are left out.
 const ZONES_2145: VersionTable = VersionTable {
@@ -3217,6 +3232,20 @@ mod tests {
             LaterLayouts::detect(&ClientIndex::build(client.path()).unwrap()),
             None
         );
+    }
+
+    /// Q-2332: 2613's window table keeps 1534's 225 window columns in place and leaves out its own 226 to 375.
+    #[test]
+    fn q_2332_the_later_window_table_keeps_1534_s_columns() {
+        let adaptation = UIS_2613.adaptation().unwrap();
+        assert_eq!(adaptation.source.len(), 376);
+        assert_eq!(adaptation.target.len(), ko_formats::tables::uis::COLUMN_COUNT);
+        assert!(adaptation.absent.is_empty());
+        assert_eq!(adaptation.left_out, (226..376).collect::<Vec<_>>());
+        for column in [119, 121, 122, 130] {
+            assert_eq!(adaptation.fill[column], Fill::Column(column));
+        }
+        assert!(!KO2613_TABLES.iter().any(|table| table.file == "data/uis_us.tbl"));
     }
 
     #[test]

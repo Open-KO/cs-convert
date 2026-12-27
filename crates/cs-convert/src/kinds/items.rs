@@ -383,6 +383,21 @@ fn digits(resource: u32) -> Option<String> {
     })
 }
 
+/// MAP-322: an icon resource's digit groups. A later client's nine-digit number has a two-digit first group (Q-2350).
+fn icon_digits(resource: u32, later: bool) -> Option<String> {
+    digits(resource).or_else(|| {
+        (later && resource < RESOURCE_LIMIT * 10).then(|| {
+            format!(
+                "{:02}_{:04}_{:02}_{}",
+                resource / 10_000_000,
+                resource / 1000 % 10_000,
+                resource / 10 % 100,
+                resource % 10,
+            )
+        })
+    })
+}
+
 struct Conversion<'a, 'b> {
     context: &'a ConversionContext<'a>,
     package: &'b Package,
@@ -1489,7 +1504,12 @@ impl Conversion<'_, '_> {
         if resource == 0 {
             return Ok(None);
         }
-        let Some(digits) = digits(resource) else {
+        let later = self
+            .report
+            .versions
+            .as_ref()
+            .is_some_and(crate::version::VersionReport::later_without_rules);
+        let Some(digits) = icon_digits(resource, later) else {
             self.warn(
                 file,
                 format!("MAP-322: icon resource {resource} has too many digits"),
@@ -1733,6 +1753,16 @@ fn strip_unweaponed_visuals(variants: &mut [Variant], weapon_sets: &BTreeSet<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MAP-322 (Q-2350): an icon number of a later client may have nine digits, the first group two of them; any
+    /// other client's stays at eight, and a tenth digit is too many for either.
+    #[test]
+    fn map_322_a_later_clients_nine_digit_icon_number() {
+        assert_eq!(icon_digits(211_335_200, true).as_deref(), Some("21_1335_20_0"));
+        assert_eq!(icon_digits(211_335_200, false), None);
+        assert_eq!(icon_digits(20_100_100, true).as_deref(), Some("2_0100_10_0"));
+        assert_eq!(icon_digits(1_000_000_000, true), None);
+    }
 
     /// MAP-332: the model files the dressed assets come from are those 51g §2.6 names: resource R as
     /// `A_BBBB_CC_D`, `Item\A_BBBB_CC_D.n3cplug` for hand items, and for body parts R plus the race offset, with

@@ -77,6 +77,32 @@ pub(crate) struct LookReport {
     /// The look's HUD changes (CONV-062's, to the look's windows): each control mapped and each turned off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hud: Option<crate::profile::older_hud::HudReport>,
+    /// MAP-198E (Q-2344): each in-game window of a later base, with the layout it draws and, for one that keeps the
+    /// look's, why.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) later_windows: BTreeMap<String, LaterWindow>,
+}
+
+/// MAP-198E: what one in-game window of a later base draws.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct LaterWindow {
+    /// `base` when it draws the base's own layout, `look` when it keeps the look's.
+    pub(crate) layout: Source,
+    /// Why the base's layout does not serve it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kept: Option<String>,
+    /// The bound paths the base's layout lacks, left out with an empty `ids` value (MAP-198E rule 2).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) left_out: Vec<String>,
+    /// The named controls of the base's layout CS can't drive, left out with what is in them (MAP-198E item 5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) removed: Vec<String>,
+    /// The named images of the base's layout CS can't drive, which stay (MAP-198E item 5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) images: Vec<String>,
+    /// Whether it draws the base's layout by an entry of its own (MAP-198F).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) entry: bool,
 }
 
 /// Replaces the base's asset of that ID, or adds it when the base has none.

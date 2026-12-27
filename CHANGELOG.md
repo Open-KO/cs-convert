@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- **A later client's own in-game windows** (MAP-198E, Q-2344, Q-2345): a 2613 package draws 2613's own layout for
+  each in-game window it can serve, checked against the engine's bindings with the package's profile, and keeps the
+  1534 look's for the rest.
+  - A window with at most six missing controls, and at least half its bindings resolving, leaves those out with
+    empty `ids` values, which a second profile load confirms; one warning each.
+  - `status` and its tab pages change only together, as do the world map and its width variants.
+  - The inventory's destroy panel moves into the drop area, its three lines joined into one text.
+  - Chat, the task bar, party, shop and storage stay the look's until their own entries.
+  - The report's `look.later_windows` lists each in-game window, the layout it draws, and why one keeps the look's.
+  - Only pictures and handles a window can do without are left out; a window missing a list, a row, a text the
+    game writes, a filter, a money field or a button with a use keeps the look's (Q-2350).
+  - Named groups, buttons, entries and progress bars that nothing binds and the look's layout lacks are left out;
+    such named images, and groups of nothing but images, stay and are listed, and those the spec names go
+    (Q-2351, Q-2353).
+  - An unbound sample text with Hangul gets the English string its entry names, as a package string; a window with
+    one that no entry names keeps the look's (Q-2351). A text inside a bound entry is the engine's, as is one under a
+    bound button in the dialogue, prompt and story windows (Q-2353).
+- **The later HP bar and hot-key bar by entries of their own** (MAP-198F, Q-2354): a 2613 package draws both with
+  2613's layouts, each only if its layout has every control the entry names; items 5 and 6 of MAP-198E follow.
+  - The HP bar's level and name text becomes `text_id` and `text_level` (the level in the last 28 pixels, aligned
+    right), its area an empty group, and the third row and the controls CS has no value for are left out, the bar
+    shorter by the row; the minimap, zone and position bindings it lacks are left out with empty `ids` values.
+  - The hot-key bar has ten slots in each of its two groups, in the profile's `slots` and `window.layouts`, and a cell
+    row that gives the horizontal group's slots its counts; its lock, open and close buttons are left out.
+  - The number keys 9 and 0 go to slots 9 and 10 only where no binding holds them; each held one is a warning naming
+    the action that holds it. A bar saved with eight slots loads into ten, slots 9 and 10 empty.
+- **A later client's nine-digit item icon numbers** (MAP-322, Q-2350): the first group takes two digits, so 2613's
+  icons of such items convert; a number without a file is reported as missing.
+
+- **A later client's own select and create windows** (MAP-198C, Q-2331): with the later select scene, a client whose
+  window table names its own select and create windows (2613 does) draws those in place of the 1534 look's.
+  - The select window is in groups (GST-100B): the bottom picture's two halves, the logo, the other-character arrows
+    and the select panel are each placed on the viewport. It has no delete button.
+  - The create window's race and class panels slide in centred on the other axis (GST-116A). A class the race
+    cannot take keeps its button, disabled (GST-117A). The preview turns with the window's two turn buttons
+    (GST-120A). Each stat's one label stays unbound, so it shows for a favoured stat too (Q-2341).
+  - The fifth race of each nation, its two classes and the hair colour are hidden, with one warning each.
+  - With an engine that does not declare these, the look's windows stay, with one warning.
+- **The later select scene's slots carry their sizes** (GST-090A): each slot's scale, create place and create scale.
+- **Engine pin moves to a4b5e897.** This takes in the later select and create screen settings (GST-090A, GST-100B,
+  GST-116A, GST-117A, GST-120A).
+
+- **A later client's own login and nation windows** (MAP-198D, Q-2332): a client with the later select scene whose
+  window table names its own login and nation windows (2613 does) draws those in place of the 1534 look's, each
+  centred.
+  - The ten login backgrounds become one animated image drawn first: 47 frames at 20 a second, each of the first
+    nine three times and the last twenty.
+  - The selected-row picture becomes one copy per row of the world list, bound as each row's mark. The row buttons,
+    which only add a hover picture, are not converted, with one warning; the row bands stay shown (Q-2338).
+  - Both introductions move into one group, shown and hidden with the world list.
+  - The panels are centred, and the world list's colours are white and, for the selected row, 0xFFFFE400.
+  - The client's window table is read in its own layout for this alone; a later base still registers no windows
+    of its own.
+
+- **A later client's own select scene** (MAP-191B, Q-2331, Q-2333): a client detected as a later version that ships
+  `ChrSelect\Data\camera1` to `camera13` (2613 does) now gets its own select scene in place of the 1534 one, whatever
+  the look source (CONV-072).
+  - Four slots in a row, the same for both nations (`characters.slots` 4), in the zones of rows 10001 and 10000.
+  - The 13 paths are converted once, `camera1` as the opening and the others as the 12 moves, each with `up` =
+    [0, 1, 0]: the client sets the camera's up itself.
+  - Each nation keeps its own spots. Slot 3's spot is moved from the preview's place to the slot's.
+  - The scene lights are KOP-076's two defaults alone. The client's light files and its `<n>_*` cameras are reported
+    as unused.
+  - A slot's size and create place (GST-090A) wait for an engine that declares them, with one warning; the scene
+    loads without them.
+
 - **Ogg Vorbis sounds** (Q-2326, 51g §7.1): a later client's Vorbis `.ogg` files, all of 2613's sounds, are now
   decoded to PCM and staged as WAV, as an MP3 is. Before, the converter refused them as an unsupported format, and
   none of 2613's 778 sound rows had a sound (290 of them name a file the client lacks).

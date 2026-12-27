@@ -657,6 +657,11 @@ impl ClientIndex {
         }
     }
 
+    /// CONV-070 (Q-2295): whether the client is read as a later version (`set_later`).
+    pub(crate) fn later(&self) -> bool {
+        self.stand_ins
+    }
+
     /// CONV-070 (Q-2315): whether `reference` is one of a later client's quest tables, read in its layout for its
     /// `tables/ko/` table only: nothing else is written from it.
     pub(crate) fn raw_only(&self, reference: &str) -> bool {

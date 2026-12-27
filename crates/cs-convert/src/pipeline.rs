@@ -664,6 +664,8 @@ fn run_until(
             report.record_profile_rules()?;
             // CONV-062 (Q-1836): the HUD of a client of another version, once every profile file is written.
             profile::older_hud::apply(&mut package, &mut report)?;
+            // MAP-198E (Q-2344): a later base's own in-game windows, where they serve the bindings just written.
+            profile::front::apply_later_hud(index, &mut package, &mut report)?;
             if emit_zones {
                 let bird = sound_ids.is_some_and(|ids| ids.contains(&profile::BIRD_SOUND));
                 report.count_references("audio.bird_sound", usize::from(bird), usize::from(!bird));

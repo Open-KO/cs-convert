@@ -508,6 +508,14 @@ fn nation_rows_differ(table: &UiTable, column: usize) -> bool {
     matches!((path(1), path(2)), (Some(one), Some(two)) if one != two)
 }
 
+/// The column (51g's one-based numbers) the registry window `name` is named from, when the converter names it from a
+/// fixed column rather than its file's stem.
+pub(crate) fn window_column(name: &str) -> Option<usize> {
+    (2..=COLUMN_COUNT)
+        .filter(|&column| !unregistered(column))
+        .find(|&column| window_name(column) == Some(name))
+}
+
 pub(super) fn window_name(column: usize) -> Option<&'static str> {
     Some(match column {
         // MAP-198 uses zero-based columns. This function uses the 51g one-based numbers.

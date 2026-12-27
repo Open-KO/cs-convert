@@ -1,5 +1,9 @@
 //! Front-end profile output for MAP-190–205 and KOP-070–079.
 
+mod later_hud;
+mod later_login;
+mod later_scene;
+mod later_select;
 pub(crate) mod login;
 mod older_scene;
 mod scene;
@@ -55,17 +59,18 @@ pub(crate) const WAR_LOADING_TEXTURES: [&str; 8] = [
 
 /// MAP-202: the shipped front-end files the stock flow never shows (51h §12), reported as unused (CONV-012).
 /// The warning, symbol and separate create and select layouts are found through the UI table in `Sources::load`.
-fn never_shown(key: &str, login_scene: bool) -> bool {
+fn never_shown(key: &str, login_scene: bool, later: bool) -> bool {
     // MAP-172A (Q-2221): with the login scene, `Intro\` is the scene's; its files are converted as the scene refers to
     // them.
     // Q-2237: so is the roar its sound row plays.
     ((key.starts_with("intro/") || key == "snd/bgm_login.mp3") && !login_scene)
         || key.starts_with("knightmovie/")
         // `<n>_light_2`: loaded by the stock client but never applied (MAP-193, 51h §8.5).
-        || scene::is_unapplied_light(key)
+        || scene::is_unapplied_light(key, later)
         // The chair and cave shapes, the other `upc_*` files, `*_defaultlight*`, the `.n3scene` files and
         // `char_select.uif`: everything of `ChrSelect\` but the camera paths, lights 0 and 1 and the select rigs.
-        || (key.starts_with("chrselect/") && !scene::is_scene_input(key) && !scene::is_select_rig(key))
+        // MAP-191B (Q-2331): with the later scene, its own paths and lights, and not the `<n>_*` cameras.
+        || (key.starts_with("chrselect/") && !scene::is_scene_input(key, later) && !scene::is_select_rig(key))
         || matches!(
             key,
             "snd/char_select_turn.wav" | "item/upc_ka_pu_hair03.n3cpart"
@@ -81,10 +86,12 @@ pub(crate) struct Sources {
 
 impl Sources {
     pub(crate) fn load(index: &ClientIndex, full_client: bool) -> Self {
+        let later = later_scene::shipped(index);
         let enabled = full_client
             && index.files().any(|file| {
                 let key = file.key();
-                key.starts_with("chrselect/") && (scene::is_scene_input(key) || scene::is_select_rig(key))
+                key.starts_with("chrselect/")
+                    && (scene::is_scene_input(key, later) || scene::is_select_rig(key))
             });
         let mut omitted = BTreeSet::new();
         if enabled {
@@ -110,7 +117,7 @@ impl Sources {
                 index
                     .files()
                     .map(|file| file.key())
-                    .filter(|key| never_shown(key, login::present(index)))
+                    .filter(|key| never_shown(key, login::present(index), later))
                     .map(str::to_owned),
             );
         }
@@ -136,11 +143,13 @@ impl Sources {
         }
         let windows = windows()?;
         let layouts = crate::layout::window_layouts(index, |name| windows.contains(name));
+        let later = later_scene::shipped(index);
         let scenes = index
             .files()
             .map(|file| file.key())
             .filter(|key| {
-                key.starts_with("chrselect/") && (scene::is_scene_input(key) || scene::is_select_rig(key))
+                key.starts_with("chrselect/")
+                    && (scene::is_scene_input(key, later) || scene::is_select_rig(key))
             })
             .map(str::to_owned);
         let sounds = SOUNDS
@@ -159,6 +168,22 @@ impl Sources {
 }
 
 /// The front end's windows (MAP-198): its screens, the loading screens (KOP-078) and the splash's window.
+/// MAP-198E (Q-2344): a later base's in-game windows drawn with its own layouts where they serve, once every profile
+/// file is written.
+pub(crate) fn apply_later_hud(
+    index: &ClientIndex,
+    package: &mut Package,
+    report: &mut Report,
+) -> FormatResult<()> {
+    if report.look.is_none() {
+        return Ok(());
+    }
+    let Some(table) = later_login::later_windows_table(index)? else {
+        return Ok(());
+    };
+    later_hud::apply(index, package, &table, report)
+}
+
 pub(crate) fn windows() -> FormatResult<BTreeSet<String>> {
     let screens: Table = toml::from_str(include_str!("front/screens.toml"))?;
     let splash: Table = toml::from_str(include_str!("front/splash.toml"))?;
@@ -244,10 +269,15 @@ pub(crate) fn write(
             .filter(|file| file.class() == FileClass::Data && extension(file.key()) == Some(ext))
             .count();
     }
-    scene::write(context.index, &zones, package, report, &mut assets)?;
+    let scene_written = scene::write(context.index, &zones, package, report, &mut assets)?;
     let login_scene = login::write(context.index, package, report, &mut assets)?;
 
     let mut values: Table = toml::from_str(include_str!("front/values.toml"))?;
+    // MAP-191B (Q-2331): the later scene's four slots.
+    if scene_written {
+        table_mut(&mut values, "characters")?
+            .insert("slots".into(), Value::Integer(later_scene::SLOTS as i64));
+    }
     let version = if context.index.lookup(SERVER_INI).is_some() {
         let mut ini = Vec::new();
         context
@@ -276,6 +306,27 @@ pub(crate) fn write(
     older_values(&mut values, &older_front, &mut report.front_values_waiting)?;
     let forms = older_forms(package, &older_front, Some(&mut *report))?;
     older_form_values(&mut values, &forms, report)?;
+    // MAP-198D (Q-2332): a later client's own login and nation windows, over the look's.
+    let later_windows = if package.asset(&registry::ASSET_ID.parse()?).is_some() {
+        later_login::found(context.index, package)?
+    } else {
+        None
+    };
+    if let Some(windows) = &later_windows {
+        later_login::apply(package, windows, report)?;
+        later_login::values(&mut values)?;
+    }
+    // MAP-198C (Q-2331): its own select and create windows, when the pinned engine declares what they need.
+    let select_found = if package.asset(&registry::ASSET_ID.parse()?).is_some() {
+        later_select::found(context.index, package)?
+    } else {
+        later_select::Found::None
+    };
+    later_select::apply(package, &select_found, report)?;
+    let select_drawn = matches!(select_found, later_select::Found::Drawn(_));
+    if select_drawn {
+        later_select::values(&mut values)?;
+    }
     if let Some(music) = optional_sound(context.index, package, report, MUSIC, AssetKind::Music)? {
         values.insert("music".into(), Value::String(music));
     }
@@ -333,6 +384,12 @@ pub(crate) fn write(
     assets.push(profile_asset(MESSAGES_FILE, &messages)?);
 
     let mut screens: Table = toml::from_str(include_str!("front/screens.toml"))?;
+    if later_windows.is_some() {
+        later_login::bindings(&mut screens)?;
+    }
+    if select_drawn {
+        later_select::bindings(&mut screens)?;
+    }
     let loading = table_mut(&mut screens, "loading")?.clone();
     for name in LOADING_WINDOWS {
         screens.insert(name.into(), Value::Table(loading.clone()));
@@ -2702,9 +2759,11 @@ mod tests {
         for path in shown {
             assert!(!sources.omitted.contains(&path.to_lowercase()), "{path}");
         }
-        assert!(scene::is_unapplied_light("chrselect/ka_light_2.n3light"));
-        assert!(!scene::is_unapplied_light("chrselect/ka_light_1.n3light"));
-        assert!(!scene::is_unapplied_light("chrselect/ka_light_3.n3light"));
+        assert!(scene::is_unapplied_light("chrselect/ka_light_2.n3light", false));
+        assert!(!scene::is_unapplied_light("chrselect/ka_light_1.n3light", false));
+        assert!(!scene::is_unapplied_light("chrselect/ka_light_3.n3light", false));
+        // MAP-191B (Q-2331): the later scene applies light 2.
+        assert!(!scene::is_unapplied_light("chrselect/ka_light_2.n3light", true));
         // A run that is not a full-client run converts no front end and omits nothing.
         let partial = Sources::load(&index, false);
         assert!(!partial.enabled && partial.omitted.is_empty());

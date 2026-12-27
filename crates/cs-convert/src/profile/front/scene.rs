@@ -53,7 +53,11 @@ pub(super) fn path_id(nation: &str, movement: &str) -> String {
     format!("{CAMERA_PREFIX}{nation}_{movement}.toml")
 }
 
-pub(super) fn is_scene_input(path: &str) -> bool {
+/// Whether `path` is one of the select scenes' files; with MAP-191B's scene (`later`), its own files instead.
+pub(super) fn is_scene_input(path: &str, later: bool) -> bool {
+    if later {
+        return super::later_scene::is_input(path);
+    }
     path.starts_with("chrselect/")
         && NATIONS.iter().any(|&(_, nation)| {
             path == camera_source(nation, "lording")
@@ -65,10 +69,12 @@ pub(super) fn is_scene_input(path: &str) -> bool {
 }
 
 /// MAP-193, MAP-202: light 2 of each nation's set, which the stock client loads but never applies (51h §8.5).
-pub(super) fn is_unapplied_light(path: &str) -> bool {
-    NATIONS
-        .iter()
-        .any(|&(_, nation)| path == format!("chrselect/{nation}_light_2.n3light"))
+/// MAP-191B's scene (`later`) applies it.
+pub(super) fn is_unapplied_light(path: &str, later: bool) -> bool {
+    !later
+        && NATIONS
+            .iter()
+            .any(|&(_, nation)| path == format!("chrselect/{nation}_light_2.n3light"))
 }
 
 pub(super) fn is_select_rig(path: &str) -> bool {
@@ -90,7 +96,7 @@ pub(super) fn mirror([x, y, z]: [f32; 3]) -> [f32; 3] {
     [x, y, -z]
 }
 
-fn map_camera(camera: Camera, file: &str, report: &mut Report) -> FormatResult<Path> {
+pub(super) fn map_camera(camera: Camera, file: &str, report: &mut Report) -> FormatResult<Path> {
     let look = match camera.rotation_track {
         Some(RotationTrack::LookAt(track)) => Some(track),
         _ => None,
@@ -256,13 +262,14 @@ pub(super) fn warn_absent(report: &mut Report, file: &str, reason: &str) {
     });
 }
 
+/// The select scenes and rigs; whether the scenes are MAP-191B's later scene, with its four slots.
 pub(super) fn write(
     index: &ClientIndex,
     zones: &super::ZoneRows,
     package: &Package,
     report: &mut Report,
     assets: &mut Vec<ValidatedAsset>,
-) -> FormatResult<()> {
+) -> FormatResult<bool> {
     // Q-2111: a client with neither row (1.264) has no select scenes; the front end clears to its backdrop
     // (GST-080). Its scene cameras and lights stay unread.
     let has_row = |zone_id| zones.row.iter().any(|row| row.id == zone_id);
@@ -321,7 +328,19 @@ pub(super) fn write(
     } else {
         &SELECT_RIGS[..]
     };
-    for &(zone_id, nation) in scenes {
+    // MAP-191B (Q-2331): a later client's own scene, in the same zones.
+    let later = !scenes.is_empty() && super::later_scene::shipped(index);
+    if later {
+        let mut nations = Vec::new();
+        for &(zone_id, nation) in scenes {
+            let zone = zones.row.iter().find(|row| row.id == zone_id).ok_or_else(|| {
+                format!("MAP-191: select scene {nation} has no converted zone row {zone_id}")
+            })?;
+            nations.push((nation, zone.zone.as_str()));
+        }
+        super::later_scene::write(index, &nations, report, assets)?;
+    }
+    for &(zone_id, nation) in scenes.iter().filter(|_| !later) {
         let zone =
             zones.row.iter().find(|row| row.id == zone_id).ok_or_else(|| {
                 format!("MAP-191: select scene {nation} has no converted zone row {zone_id}")
@@ -381,7 +400,7 @@ pub(super) fn write(
             &character,
         ))?);
     }
-    Ok(())
+    Ok(later)
 }
 
 #[cfg(test)]
@@ -556,7 +575,10 @@ mod tests {
         let run = |zones: &super::super::ZoneRows, package: &Package| {
             let mut report = Report::new(Default::default(), Default::default(), Default::default());
             let mut assets = Vec::new();
-            write(&index, zones, package, &mut report, &mut assets).map(|()| assets)
+            write(&index, zones, package, &mut report, &mut assets).map(|later| {
+                assert!(!later);
+                assets
+            })
         };
         let assets = run(&zones(&[10000, 10001]), &package(3)).unwrap();
         let asset = |id: &str| {
