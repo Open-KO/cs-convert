@@ -994,17 +994,6 @@ const LATER_EFFECTS: VersionTable = VersionTable {
     key_times: 1,
 };
 
-/// CONV-070 (Q-2315): a later client's quest tables, by stock name. They are converted as `tables/ko/` only, and nothing
-/// is written from them: their numbers are the later server's, not 1534's.
-pub(crate) const LATER_QUEST_TABLES: [&str; 6] = [
-    "data/quest_helper_us.tbl",
-    "data/quest_guide_us.tbl",
-    "data/quest_monster_exchange_us.tbl",
-    "data/item_exchange_us.tbl",
-    "data/npcmopmap_info_us.tbl",
-    "data/npc_shout_us.tbl",
-];
-
 /// 51g §2.35A (Q-2315): the version's 20 (0–100), 26 (always 0), 36 (0–5), 37 (10, 5 or 2) and 38 (0–9) are added,
 /// of unknown meaning, and left out.
 const SKILLS_2613: VersionTable = VersionTable {
@@ -2201,6 +2190,25 @@ pub(crate) struct LaterReport {
     /// stands in for.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) stand_ins: BTreeMap<String, String>,
+    /// CONV-076 (Q-2357): where its quest set came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) quests: Option<QuestReport>,
+}
+
+/// CONV-076 (Q-2357): where a later base's quest set came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct QuestReport {
+    /// `hud client` (the `hud` look's source), `quest client` (`--quest-client`) or `none`.
+    pub(crate) source: &'static str,
+    /// Why there is none, when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    /// How many of the set's twelve tables the source holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tables: Option<usize>,
+    /// Where the pictures the set names were found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pictures: Option<crate::index::QuestPictures>,
 }
 
 #[cfg(test)]
@@ -3157,30 +3165,135 @@ mod tests {
         }
     }
 
-    /// CONV-070: a later column that does not align is left out, never read as a 1534 column, and the index names
-    /// it with the 1534 columns the table lacks.
-    /// CONV-070 (Q-2315): a later client's quest tables are read for their `tables/ko/` tables only; a 1534 client's
-    /// are not.
+    /// CONV-076 (Q-2357): a later base's own quest tables are its `tables/ko/` copies only: under their names without a
+    /// quest source, as `later_<name>` beside the source's with one. Without a source the report says nothing is
+    /// written from them.
     #[test]
-    fn conv_070_the_later_quest_tables_are_raw_only() {
+    fn conv_076_the_base_s_own_quest_tables_take_later_names() {
         let client = later_client(LaterLayouts::Ko2613);
-        let mut index = ClientIndex::build(client.path()).unwrap();
-        for file in LATER_QUEST_TABLES {
-            assert!(!index.raw_only(file), "{file}");
-        }
-        index.set_later(LaterLayouts::Ko2613);
-        for file in LATER_QUEST_TABLES {
-            assert!(index.raw_only(file), "{file}");
-            assert!(
-                index.raw_only(&file.to_uppercase().replace("DATA/", "Data\\")),
-                "{file}"
-            );
-        }
-        assert!(!index.raw_only("data/skill_magic_main_us.tbl"));
-        assert!(
-            crate::server::quests::read(&index, "Quest_Helper")
+        let written = |sourced: Option<&ClientIndex>| {
+            let mut index = ClientIndex::build(client.path()).unwrap();
+            index.set_later(LaterLayouts::Ko2613);
+            index.set_quests(sourced);
+            let mut report = Report::new(RunOptions::default(), Default::default(), BTreeMap::new());
+            let sources = crate::raw_table::Sources::load(&index, &mut report);
+            let mut package = Package::default();
+            sources.write(&mut report, &mut package).unwrap();
+            let ids: BTreeSet<String> = package
+                .ids()
+                .map(|id| id.as_str().to_owned())
+                .filter(|id| id.starts_with("tables/ko/") && id.contains("quest_helper"))
+                .collect();
+            let warned = report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.starts_with("CONV-076"));
+            (index, ids, warned)
+        };
+        let (index, ids, warned) = written(None);
+        assert_eq!(ids, BTreeSet::from(["tables/ko/quest_helper.toml".to_owned()]));
+        assert!(warned);
+
+        // The source's helper table, in the 1534 layout: the base's own copy, read as a 1534 client's.
+        let mut own = Vec::new();
+        std::io::Read::read_to_end(
+            &mut index
+                .own_quest_table("data/quest_helper_us.tbl")
                 .unwrap()
-                .is_empty()
+                .unwrap(),
+            &mut own,
+        )
+        .unwrap();
+        let source = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(source.path().join("data")).unwrap();
+        std::fs::write(source.path().join("data/quest_helper_us.tbl"), own).unwrap();
+        let source = ClientIndex::build(source.path()).unwrap();
+        let (_, ids, warned) = written(Some(&source));
+        assert_eq!(
+            ids,
+            BTreeSet::from([
+                "tables/ko/later_quest_helper.toml".to_owned(),
+                "tables/ko/quest_helper.toml".to_owned()
+            ])
+        );
+        assert!(!warned);
+    }
+
+    /// CONV-076 (Q-2357): a later base's quest tables leave its index, kept for their `tables/ko/` copies in the 1534
+    /// layout; a ko1534 quest source's take their place, with the pictures the set names, from the source first.
+    /// Without a source no table of the set is read. The base's other tables stay its own.
+    #[test]
+    fn conv_076_the_quest_set_comes_from_the_quest_source() {
+        let client = later_client(LaterLayouts::Ko2613);
+        let source = tempfile::tempdir().unwrap();
+        let columns = [Column::U32, Column::U32];
+        let helper = crate::test_support::tbl(&columns, &[vec![Cell::U32(7), Cell::U32(408)]]);
+        std::fs::create_dir_all(source.path().join("Data")).unwrap();
+        std::fs::write(source.path().join("Data/Quest_Helper_us.tbl"), helper).unwrap();
+        for (folder, name) in [
+            (source.path(), "a.dxt"),
+            (client.path(), "b.dxt"),
+            (client.path(), "a.dxt"),
+        ] {
+            std::fs::create_dir_all(folder.join("UI/quest")).unwrap();
+            std::fs::write(
+                folder.join("UI/quest").join(name),
+                format!("{name} {}", folder.display()),
+            )
+            .unwrap();
+        }
+        let source = ClientIndex::build(source.path()).unwrap();
+        let later = |sourced: Option<&ClientIndex>| {
+            let mut index = ClientIndex::build(client.path()).unwrap();
+            index.set_later(LaterLayouts::Ko2613);
+            assert_eq!(index.quest_source(), None);
+            index.set_quests(sourced);
+            index
+        };
+        let helper_rows = |index: &ClientIndex| crate::server::quests::read(index, "Quest_Helper").unwrap();
+
+        let index = later(None);
+        assert_eq!(index.quest_source(), Some(false));
+        for stock in crate::index::QUEST_SET {
+            assert!(index.lookup(stock).is_none(), "{stock}");
+        }
+        assert!(helper_rows(&index).is_empty());
+        let own = ko_formats::tbl::Table::read(
+            index
+                .own_quest_table("Data\\Quest_Helper_us.tbl")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(own.columns.len(), 18, "the 1534 layout of the base's own table");
+        assert!(index.adapted("data/skill_magic_main_us.tbl").is_some());
+
+        let mut index = later(Some(&source));
+        assert_eq!(index.quest_source(), Some(true));
+        assert_eq!(helper_rows(&index).keys().copied().collect::<Vec<_>>(), [7]);
+        assert!(index.own_quest_table("data/quest_helper_us.tbl").is_some());
+        assert!(
+            index.lookup("data/quest_guide_us.tbl").is_none(),
+            "the source has none"
+        );
+        assert!(index.adapted("data/skill_magic_main_us.tbl").is_some());
+        let pictures: BTreeSet<String> = ["UI\\quest\\a.dxt", "ui/quest/b.dxt", "ui/quest/c.dxt"]
+            .map(str::to_owned)
+            .into();
+        let found = index.prefer_quest_pictures(&source, &pictures);
+        assert_eq!(
+            found,
+            crate::index::QuestPictures {
+                from_source: 1,
+                from_base: 1,
+                missing: vec!["ui/quest/c.dxt".to_owned()],
+            }
+        );
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut index.open("ui/quest/a.dxt").unwrap(), &mut text).unwrap();
+        assert!(
+            text.starts_with("a.dxt") && !text.contains(&client.path().display().to_string()),
+            "{text}"
         );
     }
 

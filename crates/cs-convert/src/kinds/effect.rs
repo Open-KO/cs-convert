@@ -238,16 +238,7 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
                 m.loop_frames,
             )
         }
-        PartData::GroundBoard(g) => (
-            PartKind::Ground(GroundPart {
-                size: [g.size_x, g.size_z],
-                grow: [g.grow_x, g.grow_z],
-                lift: g.lift,
-                flags: u8::from(g.on_objects),
-            }),
-            [x, -y, z],
-            g.loop_frames,
-        ),
+        PartData::GroundBoard(g) => (PartKind::Ground(ground(g)), [x, -y, z], g.loop_frames),
     };
     let (hide_time, show_time) = stock
         .blink
@@ -394,6 +385,17 @@ fn particle(p: &Particle, context: &ConversionContext<'_>) -> FormatResult<Parti
         thin_near: 0.0,
         thin_far: 0.0,
     })
+}
+
+/// MAP-158: a ground board. Its CS `on_objects` flag is set whatever the file's own (Q-2347): a stock board always rests
+/// on the terrain or the walkable object under it, and the file's flag changes only its UVs, which are not carried.
+fn ground(g: &ko_formats::effects::GroundBoard) -> GroundPart {
+    GroundPart {
+        size: [g.size_x, g.size_z],
+        grow: [g.grow_x, g.grow_z],
+        lift: g.lift,
+        flags: 1,
+    }
 }
 
 fn billboard(b: &Billboard, on_ground: bool) -> FormatResult<BillboardPart> {
@@ -670,6 +672,18 @@ mod tests {
             ([g.size_x, g.size_z], [g.grow_x, g.grow_z])
         );
         assert_eq!((ground.lift, ground.flags), (0.25, 1));
+        // Q-2347: a board without the file's flag rests on objects too.
+        let flat = ko_formats::effects::GroundBoard {
+            size_x: g.size_x,
+            size_z: g.size_z,
+            grow_x: g.grow_x,
+            grow_z: g.grow_z,
+            loop_frames: g.loop_frames,
+            lift: g.lift,
+            on_objects: false,
+            later_3: g.later_3,
+        };
+        assert_eq!(super::ground(&flat).flags, 1);
 
         // MAP-154: version-2 render bits and blend factors; the unknown bit 0x800 dropped and reported.
         let board = effect("fx/board.cseffect");
@@ -1160,6 +1174,7 @@ mod tests {
                 layouts: LaterLayouts::Ko2145,
                 tables: Default::default(),
                 stand_ins: Default::default(),
+                quests: None,
             }),
             ..VersionReport::default()
         };

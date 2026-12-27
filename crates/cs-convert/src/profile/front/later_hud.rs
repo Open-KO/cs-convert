@@ -110,6 +110,12 @@ const CELLS_FILE: &str = "profile/iwn.toml";
 /// Ten slots, the ninth and tenth on the number keys 9 and 0 where the base's bindings leave those free.
 const HOTKEY_SLOTS: usize = 10;
 const HOTKEY_KEYS: [(usize, &str); 2] = [(9, "Digit9"), (10, "Digit0")];
+/// MAP-198F (Q-2360): the settings window's labels of the two new actions, CS's own as `profile/controls/labels.toml`.
+const HOTKEY_LABELS: [(&str, &str); 2] = [
+    ("settings.action.hotkey.9", "Hotkey 9"),
+    ("settings.action.hotkey.10", "Hotkey 10"),
+];
+const SETTINGS_STRINGS: &str = "strings/en/settings.toml";
 /// The bar's two groups: the group, its first slot and count, and its page text.
 const HOTKEY_GROUPS: [(&str, usize, usize, &str); 2] = [
     ("Hotkey_vertical", 0, 0, "strpage0"),
@@ -287,47 +293,57 @@ fn hotkey_cells(current: &Table) -> Option<Table> {
     Some(cells)
 }
 
-/// MAP-198F: the ninth and tenth slots' keys, each bound where no binding of the base's holds it; the actions that
-/// hold the others.
+/// MAP-198F (Q-2360): the number keys 9 and 0 go to hot-key slots 9 and 10. An action holding one of them keeps its
+/// entry without that key (`keys = []` when it had no other, INP-031), so the player can set one. The new actions copy
+/// `hotkey:8`'s other fields. Returns each key moved, with its slot and the action it came from.
 fn hotkey_binds(bindings: &mut Table) -> Vec<(usize, &'static str, String)> {
-    let mut taken = Vec::new();
-    let mut free = Vec::new();
-    let binds = bindings
-        .get("bind")
-        .and_then(Value::as_array)
+    let mut moved = Vec::new();
+    let Some(list) = bindings
+        .entry("bind")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+    else {
+        return moved;
+    };
+    let template = list
+        .iter()
+        .filter_map(Value::as_table)
+        .find(|bind| bind.get("action").and_then(Value::as_str) == Some("hotkey:8"))
         .cloned()
         .unwrap_or_default();
     for (slot, key) in HOTKEY_KEYS {
-        let holder = binds.iter().find(|bind| {
-            bind.get("keys")
-                .and_then(Value::as_array)
-                .is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(key)))
-        });
-        match holder {
-            Some(bind) => taken.push((
-                slot,
-                key,
-                bind.get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("an action")
-                    .to_owned(),
-            )),
-            None => free.push(Value::Table(Table::from_iter([
-                ("action".to_owned(), Value::String(format!("hotkey:{slot}"))),
-                (
-                    "keys".to_owned(),
-                    Value::Array(vec![Value::String(key.to_owned())]),
-                ),
-            ]))),
+        let action = format!("hotkey:{slot}");
+        for bind in list.iter_mut().filter_map(Value::as_table_mut) {
+            let holder = bind
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("an action")
+                .to_owned();
+            if holder == action {
+                continue;
+            }
+            if let Some(keys) = bind.get_mut("keys").and_then(Value::as_array_mut) {
+                let before = keys.len();
+                keys.retain(|k| k.as_str() != Some(key));
+                if keys.len() < before {
+                    moved.push((slot, key, holder));
+                }
+            }
+        }
+        if !list
+            .iter()
+            .any(|bind| bind.get("action").and_then(Value::as_str) == Some(action.as_str()))
+        {
+            let mut bind = template.clone();
+            bind.insert("action".to_owned(), Value::String(action));
+            bind.insert(
+                "keys".to_owned(),
+                Value::Array(vec![Value::String(key.to_owned())]),
+            );
+            list.push(Value::Table(bind));
         }
     }
-    if !free.is_empty() {
-        let list = bindings.entry("bind").or_insert_with(|| Value::Array(Vec::new()));
-        if let Some(list) = list.as_array_mut() {
-            list.extend(free);
-        }
-    }
-    taken
+    moved
 }
 
 /// MAP-198E rule 2 (Q-2350): the pictures and handles a window can do without, by the window whose bindings they are.
@@ -351,6 +367,11 @@ const DROPPED: &[(&str, &[&str])] = &[
     ("whisper_folded", &["base_on"]),
     ("whisper_open", &["top_bar_on"]),
     ("minimap", &["Group_Battle"]),
+    // Q-2361: texts no binding names, which would always show their sample.
+    ("cloak_shop", &["text_patternpage"]),
+    ("election_plan", &["str_textsize"]),
+    ("quest_map", &["txt_title"]),
+    ("char_seal_info", &["str_15", "str_16"]),
     ("info_box", &["img_background2", "text_version"]),
 ];
 
@@ -567,6 +588,8 @@ struct Driven {
     strings: BTreeMap<String, String>,
     /// The first unbound text with Hangul that no entry names: the window keeps the look's.
     korean: Option<String>,
+    /// The wrapped texts lower than one line, made single-line (MAP-198E item 7).
+    single_line: BTreeSet<String>,
 }
 
 /// The index paths of the nodes `window`'s bindings find in `root`, hide-only ones included, for each of `nations`
@@ -752,6 +775,72 @@ impl<'a> Texts<'a> {
             at.pop();
             names.pop();
         }
+    }
+}
+
+/// A rewrite of a later layout before its window is chosen, or why it can't be made.
+type Rewrite = fn(&mut LayoutNode) -> Result<(), String>;
+
+/// MAP-198F (Q-2359): the later quest pop-up's answers are labelled by texts beside their buttons.
+const POPUP: &str = "quest_popup";
+const POPUP_LABELS: [(&str, &str); 2] = [("str_0", "btn_0"), ("str_1", "btn_1")];
+
+/// MAP-198F (Q-2359): each of the quest pop-up's label texts moved into its button, where CS writes a label (NQP-025):
+/// a copy under each of the button's state images, with the text's font, colour and alignment, at its rectangle less
+/// the button's top left corner (and the image's, 0 in 2613). The texts beside the buttons are left out, so a hidden
+/// button hides its label.
+fn move_popup_labels(root: &mut LayoutNode) -> Result<(), String> {
+    for (text_id, button_id) in POPUP_LABELS {
+        let text = root.children.remove(child_at(root, text_id)?);
+        if !matches!(text.kind, layout::NodeKind::Text(_)) {
+            return Err(format!("`{text_id}` is not a text"));
+        }
+        let at = child_at(root, button_id)?;
+        let button = &mut root.children[at];
+        if !matches!(button.kind, layout::NodeKind::Button { .. }) {
+            return Err(format!("`{button_id}` is not a button"));
+        }
+        let [button_x, button_y, ..] = button.rect;
+        let mut states = 0;
+        for state in button
+            .children
+            .iter_mut()
+            .filter(|child| matches!(child.kind, layout::NodeKind::Image { .. }))
+        {
+            let [image_x, image_y, ..] = state.rect;
+            let (dx, dy) = (button_x + image_x, button_y + image_y);
+            let [left, top, right, bottom] = text.rect;
+            let mut label = text.clone();
+            // Unnamed, as 1534's labels: the engine finds them under the button.
+            label.id = String::new();
+            label.rect = [left - dx, top - dy, right - dx, bottom - dy];
+            state.children.push(label);
+            states += 1;
+        }
+        if states == 0 {
+            return Err(format!("`{button_id}` has no state images"));
+        }
+    }
+    Ok(())
+}
+
+/// MAP-198E item 7 (Q-2359): a wrapped text whose rectangle is lower than one line of its font becomes single-line, as
+/// a wrapped text shows only the lines that fit its height. One line is taken as the font's size in pixels at scale 1
+/// (STR-025: points × 96 / 72) plus one pixel, so that a box no taller than one line counts as well.
+/// The paths of the texts changed go to `changed`.
+fn single_line_low_texts(node: &mut LayoutNode, path: &mut Vec<String>, changed: &mut Vec<String>) {
+    for child in &mut node.children {
+        path.push(child.id.clone());
+        let height = child.rect[3] - child.rect[1];
+        if let layout::NodeKind::Text(text) = &mut child.kind
+            && !text.single_line
+            && f64::from(height) < f64::from(text.font.size) * 96.0 / 72.0 + 1.0
+        {
+            text.single_line = true;
+            changed.push(path.join("/"));
+        }
+        single_line_low_texts(child, path, changed);
+        path.pop();
     }
 }
 
@@ -1162,16 +1251,23 @@ fn bind_hotkeys(package: &mut Package, report: &mut Report) -> FormatResult<()> 
     };
     let (kind, role) = (asset.kind, asset.role);
     let mut bindings: Table = toml::from_slice(&asset.bytes)?;
-    let taken = hotkey_binds(&mut bindings);
-    if taken.len() < HOTKEY_KEYS.len() {
-        package.replace(ValidatedAsset::toml(BINDINGS_FILE, kind, role, &bindings)?)?;
-    }
-    for (slot, key, action) in taken {
+    let moved = hotkey_binds(&mut bindings);
+    package.replace(ValidatedAsset::toml(BINDINGS_FILE, kind, role, &bindings)?)?;
+    add_strings(
+        package,
+        SETTINGS_STRINGS,
+        &HOTKEY_LABELS
+            .iter()
+            .map(|(id, label)| ((*id).to_owned(), (*label).to_owned()))
+            .collect(),
+    )?;
+    for (slot, key, action) in moved {
         warn(
             report,
             BINDINGS_FILE,
             format!(
-                "MAP-198F (Q-2354): `{key}` is bound to `{action}`, so hot-key slot {slot} has no key of its own"
+                "MAP-198F (Q-2360): `{key}` moves from `{action}` to hot-key slot {slot}; `{action}` keeps no default \
+                 key of it"
             ),
         );
     }
@@ -1238,6 +1334,9 @@ fn drive(
             Held::default(),
             &mut driven,
         );
+        let mut low = Vec::new();
+        single_line_low_texts(&mut parsed.root, &mut Vec::new(), &mut low);
+        driven.single_line.extend(low);
         for nation in &nations {
             base.insert(*nation, (id.clone(), parsed.root.clone()));
         }
@@ -1278,13 +1377,13 @@ fn shared_layouts(choices: &mut BTreeMap<String, Choice>, candidates: &BTreeMap<
 }
 
 /// MAP-198E item 6: the strings the sample texts now name, added to the package's strings unless it has them.
-fn add_strings(package: &mut Package, strings: &BTreeMap<String, String>) -> FormatResult<()> {
+fn add_strings(package: &mut Package, file: &str, strings: &BTreeMap<String, String>) -> FormatResult<()> {
     if strings.is_empty() {
         return Ok(());
     }
     let asset = package
-        .peek(STRINGS)
-        .ok_or("MAP-198E: the package has no strings/en/ko.toml")?;
+        .peek(file)
+        .ok_or_else(|| format!("MAP-198E: the package has no {file}"))?;
     let (kind, role) = (asset.kind, asset.role);
     let held: Table = toml::from_slice(&asset.bytes)?;
     let mut text = String::from_utf8(asset.bytes.clone())?;
@@ -1300,7 +1399,7 @@ fn add_strings(package: &mut Package, strings: &BTreeMap<String, String>) -> For
             );
         }
     }
-    package.replace(ValidatedAsset::source(STRINGS, kind, role, text)?)
+    package.replace(ValidatedAsset::source(file, kind, role, text)?)
 }
 
 /// Applies MAP-198E to a later base's package: `table` is its window table read in the later layout.
@@ -1397,11 +1496,22 @@ pub(super) fn apply(
         };
         let mut base = read(base)?;
         let mut rewritten = BTreeMap::new();
-        if window == INVENTORY {
+        let moved: Option<(Rewrite, &str)> = match window.as_str() {
+            INVENTORY => Some((
+                move_destroy_panel,
+                "its destroy panel cannot be moved (MAP-198E rule 3)",
+            )),
+            POPUP => Some((
+                move_popup_labels,
+                "its answers' labels cannot be moved (MAP-198F)",
+            )),
+            _ => None,
+        };
+        if let Some((rewrite, what)) = moved {
             let mut failed = None;
             for (id, root) in base.values_mut() {
                 let mut parsed = layout::read(&package.peek(id).ok_or("listed")?.bytes)?;
-                if let Err(reason) = move_destroy_panel(&mut parsed.root) {
+                if let Err(reason) = rewrite(&mut parsed.root) {
                     failed = Some(reason);
                     break;
                 }
@@ -1409,12 +1519,7 @@ pub(super) fn apply(
                 rewritten.insert(id.clone(), parsed);
             }
             if let Some(reason) = failed {
-                lines.insert(
-                    window.clone(),
-                    kept(&format!(
-                        "its destroy panel cannot be moved (MAP-198E rule 3): {reason}"
-                    )),
-                );
+                lines.insert(window.clone(), kept(&format!("{what}: {reason}")));
                 continue;
             }
         }
@@ -1592,6 +1697,7 @@ pub(super) fn apply(
                         left_out,
                         removed: candidate.driven.removed.iter().cloned().collect(),
                         images: candidate.driven.images.iter().cloned().collect(),
+                        single_line: candidate.driven.single_line.iter().cloned().collect(),
                         entry: candidate.entry.is_some(),
                     },
                 );
@@ -1605,7 +1711,7 @@ pub(super) fn apply(
         follow_variants(entry, &renamed);
     }
     package.replace(ValidatedAsset::toml(registry::ASSET_ID, kind, role, &registry)?)?;
-    add_strings(package, &strings)?;
+    add_strings(package, STRINGS, &strings)?;
     if hotkeys_before.is_some() {
         if matches!(choices.get(HOTKEYS), Some(Choice::Base { .. })) {
             bind_hotkeys(package, report)?;
@@ -2161,16 +2267,37 @@ mod tests {
             "{paths:?}"
         );
 
+        // Q-2360: the keys 9 and 0 move to the two new slots; their holders keep their entries without them.
         let mut bindings: Table = toml::from_str(
-            "[[bind]]\naction = 'hud.chat_view'\nkeys = ['Digit9']\n[[bind]]\naction = 'sit'\nkeys = ['KeyC']\n",
+            "[[bind]]\naction = 'hud.chat_view'\nkeys = ['Digit9']\nunless = ['AltLeft']\n\
+             [[bind]]\naction = 'hud.info_view'\nkeys = ['Digit0', 'KeyI']\n\
+             [[bind]]\naction = 'hotkey:8'\nkeys = ['Digit8']\nunless = ['AltLeft']\n\
+             [[bind]]\naction = 'sit'\nkeys = ['KeyC']\n",
         )
         .unwrap();
-        let taken = hotkey_binds(&mut bindings);
-        assert_eq!(taken, [(9, "Digit9", "hud.chat_view".to_owned())]);
+        let moved = hotkey_binds(&mut bindings);
+        assert_eq!(
+            moved,
+            [
+                (9, "Digit9", "hud.chat_view".to_owned()),
+                (10, "Digit0", "hud.info_view".to_owned())
+            ]
+        );
         let binds = bindings["bind"].as_array().unwrap();
-        assert_eq!(binds.len(), 3);
-        assert_eq!(binds[2]["action"].as_str(), Some("hotkey:10"));
-        assert_eq!(binds[2]["keys"].as_array().unwrap()[0].as_str(), Some("Digit0"));
+        assert_eq!(binds.len(), 6);
+        assert!(binds[0]["keys"].as_array().unwrap().is_empty());
+        assert_eq!(binds[1]["keys"].as_array().unwrap().len(), 1);
+        for (bind, (action, key)) in binds[4..]
+            .iter()
+            .zip([("hotkey:9", "Digit9"), ("hotkey:10", "Digit0")])
+        {
+            assert_eq!(bind["action"].as_str(), Some(action));
+            assert_eq!(bind["keys"].as_array().unwrap()[0].as_str(), Some(key));
+            assert_eq!(bind["unless"].as_array().unwrap()[0].as_str(), Some("AltLeft"));
+        }
+        // Written again, nothing more moves and nothing is added.
+        assert!(hotkey_binds(&mut bindings).is_empty());
+        assert_eq!(bindings["bind"].as_array().unwrap().len(), 6);
         // Per group: the group, ten slots, ten counts (the vertical's share their IDs), ten icons, six buttons, a page.
         assert_eq!(hotkey_names().len(), 2 * (1 + 30 + 6 + 1));
     }
@@ -2327,5 +2454,143 @@ mod tests {
             move_destroy_panel(&mut parsed.root),
             Err("`base_samma` also holds `img_other`".into())
         );
+    }
+
+    /// MAP-198F (Q-2359): the quest pop-up's label texts beside its buttons move into the buttons, one copy under each
+    /// state image at the text's place less the button's corner, font, colour and alignment kept; none is left beside
+    /// the buttons to show its sample.
+    #[test]
+    fn q_2359_the_quest_popup_s_labels_move_into_its_buttons() {
+        let button = |id: &str, rect: &str| {
+            let mut button = format!("[[root.children]]\nid = \"{id}\"\nkind = \"button\"\nrect = {rect}\n");
+            for state in [3, 2, 1, 0] {
+                button += &format!(
+                    "[[root.children.children]]\nid = \"\"\nkind = \"image\"\nrect = [0, 0, 287, 28]\nrole = {state}\n"
+                );
+            }
+            button
+        };
+        let text = |id: &str, rect: &str| {
+            format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = {rect}\nsingle_line = true\n\
+                 colour = 4294901760\nalign = \"left\"\nvalign = \"middle\"\ntext = \"1111\"\n\
+                 font = {{ role = \"ui\", size = 11.0, bold = true }}\n"
+            )
+        };
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 416, 177]\n",
+        );
+        source += &button("btn_0", "[113, 106, 400, 134]");
+        source += &button("btn_1", "[113, 133, 400, 161]");
+        source += &text("str_1", "[143, 139, 398, 155]");
+        source += &text("str_0", "[142, 111, 397, 127]");
+        let mut parsed = layout::read(source.as_bytes()).unwrap();
+        move_popup_labels(&mut parsed.root).unwrap();
+        let root = layout::read(layout::write(&parsed).unwrap().as_bytes())
+            .unwrap()
+            .root;
+        // No text is left beside the buttons.
+        let ids: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(ids, ["btn_0", "btn_1"]);
+        for (button, rect) in root.children.iter().zip([[29, 5, 284, 21], [30, 6, 285, 22]]) {
+            assert_eq!(button.children.len(), 4, "{}", button.id);
+            for state in &button.children {
+                let [label] = state.children.as_slice() else {
+                    panic!("one label under each state of {}", button.id);
+                };
+                assert_eq!(label.rect, rect, "{}", button.id);
+                assert!(label.id.is_empty());
+                let layout::NodeKind::Text(text) = &label.kind else {
+                    panic!("a text");
+                };
+                assert!(text.single_line);
+                assert_eq!(text.colour, 4294901760);
+                assert_eq!(text.font.size, 11.0);
+                assert!(text.font.bold);
+            }
+        }
+
+        // A pop-up without its labels keeps the look's.
+        let mut parsed = layout::read(source.replace("\"str_1\"", "\"str_9\"").as_bytes()).unwrap();
+        assert!(move_popup_labels(&mut parsed.root).is_err());
+    }
+
+    /// MAP-198E item 7 (Q-2359): a wrapped text lower than one line of its font (its size in pixels plus one) becomes
+    /// single-line: the skill bar's page numbers in both directions and the stall boards' item lines; a text with room
+    /// for a line stays wrapped.
+    #[test]
+    fn q_2359_a_text_lower_than_one_line_becomes_single_line() {
+        let text = |id: &str, rect: &str, size: f32| {
+            format!(
+                "[[root.children.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = {rect}\n\
+                 font = {{ role = \"ui\", size = {size:.1} }}\n"
+            )
+        };
+        let group = |id: &str| {
+            format!("[[root.children]]\nid = \"{id}\"\nkind = \"window\"\nrect = [0, 0, 500, 500]\n")
+        };
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 500, 500]\n",
+        );
+        source += &group("Hotkey_Horizontal");
+        source += &text("strpage1", "[20, 30, 32, 40]", 8.0);
+        source += &text("roomy", "[0, 0, 100, 12]", 8.0);
+        source += &group("Hotkey_vertical");
+        source += &text("strpage0", "[20, 30, 32, 41]", 8.0);
+        source += &group("stall");
+        source += &text("str_ext0", "[0, 0, 100, 13]", 10.0);
+        source += &text("str_ext4", "[0, 20, 100, 34]", 10.0);
+        source += &text("str_more", "[0, 40, 100, 55]", 10.0);
+        let mut parsed = layout::read(source.as_bytes()).unwrap();
+        let mut changed = Vec::new();
+        single_line_low_texts(&mut parsed.root, &mut Vec::new(), &mut changed);
+        assert_eq!(
+            changed,
+            [
+                "Hotkey_Horizontal/strpage1",
+                "Hotkey_vertical/strpage0",
+                "stall/str_ext0",
+                "stall/str_ext4"
+            ]
+        );
+        let root = layout::read(layout::write(&parsed).unwrap().as_bytes())
+            .unwrap()
+            .root;
+        let single = |group: usize, at: usize| match &root.children[group].children[at].kind {
+            layout::NodeKind::Text(text) => text.single_line,
+            _ => panic!("a text"),
+        };
+        assert!(single(0, 0) && single(1, 0) && single(2, 0) && single(2, 1));
+        assert!(!single(0, 1) && !single(2, 2));
+    }
+
+    /// MAP-198E item 5 (Q-2361): the unbound texts the spec names are left out by name; another unbound text stays.
+    #[test]
+    fn q_2361_the_named_sample_texts_are_left_out() {
+        for (window, ids) in [
+            ("cloak_shop", &["text_patternpage"][..]),
+            ("election_plan", &["str_textsize"]),
+            ("quest_map", &["txt_title"]),
+            ("char_seal_info", &["str_15", "str_16"]),
+        ] {
+            let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
+            for id in ids.iter().chain(&["str_other"]) {
+                body += &format!(
+                    "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, 0, 30, 15]\ntext = \"0\"\n\
+                     font = {{ role = \"ui\", size = 9.0 }}\n"
+                );
+            }
+            let mut root = node(&body);
+            let mut driven = Driven::default();
+            Undriven {
+                bound: &BTreeSet::new(),
+                looks: &[],
+                dropped: entries_of(DROPPED, window),
+            }
+            .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
+            let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+            assert_eq!(left, ["str_other"], "{window}");
+            assert_eq!(driven.removed.len(), ids.len(), "{window}");
+        }
     }
 }

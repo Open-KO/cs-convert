@@ -132,6 +132,9 @@ fn typed_read(name: &str, table: &Table) -> io::Result<()> {
     })
 }
 
+/// CONV-076 (Q-2357): a later base's own quest table: its name, the table, and the 1534 columns it lacks.
+type OwnQuestTable = (&'static str, Vec<(u8, Table)>, Vec<usize>);
+
 #[derive(Default)]
 pub(crate) struct Sources {
     tables: BTreeMap<&'static str, Vec<(u8, Table)>>,
@@ -140,8 +143,13 @@ pub(crate) struct Sources {
     version: crate::version::ClientVersion,
     /// CONV-070 (51b §5.6): the base table's hand items flagged as skeletal plugs, in a later client's layout.
     skeletal: Vec<SkeletalPlug>,
-    /// CONV-070 (Q-2315): a later client's quest tables, written as `ko/` tables and given to nothing else.
-    raw_only: BTreeSet<&'static str>,
+    /// CONV-076 (Q-2357): a later base's own quest tables, written as `ko/` tables only and given to nothing else,
+    /// each with the 1534 columns it lacks.
+    own_quests: Vec<OwnQuestTable>,
+    /// CONV-076: whether a quest source gives the set, so the base's own copies take `later_` names.
+    quests_sourced: bool,
+    /// CONV-070: whether the client is read as a later version.
+    later: bool,
 }
 
 impl Sources {
@@ -182,9 +190,6 @@ impl Sources {
                 });
                 match loaded {
                     Ok(table) => {
-                        if index.raw_only(&file) {
-                            sources.raw_only.insert(spec.name);
-                        }
                         if let Some(adapted) = index.adapted(&file)
                             && !adapted.absent.is_empty()
                         {
@@ -205,14 +210,56 @@ impl Sources {
                 }
             }
         }
-        if !sources.raw_only.is_empty() {
+        sources.quests_sourced = index.quest_source() == Some(true);
+        sources.later = index.later();
+        for spec in columns::TABLES {
+            let file = spec.path(0);
+            let Some(stock) = crate::index::QUEST_SET
+                .iter()
+                .find(|stock| stock.eq_ignore_ascii_case(&file))
+            else {
+                continue;
+            };
+            let Some(opened) = index.own_quest_table(stock) else {
+                continue;
+            };
+            let loaded = opened.and_then(Table::read).and_then(|table| {
+                if table.columns.len() != spec.column_count() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "KOP-010: expected {} columns for {}, found {}",
+                            spec.column_count(),
+                            spec.name,
+                            table.columns.len(),
+                        ),
+                    ));
+                }
+                typed_read(spec.name, &table)?;
+                Ok(table)
+            });
+            match loaded {
+                Ok(table) => {
+                    sources
+                        .own_quests
+                        .push((spec.name, vec![(0, table)], index.own_quest_absent(stock)));
+                }
+                Err(error) => {
+                    if report.refuse(None, &index.key_of(stock), error.to_string()) && report.options.strict {
+                        report.stopped_early = true;
+                        return sources;
+                    }
+                }
+            }
+        }
+        if !sources.quests_sourced && !sources.own_quests.is_empty() {
             report.warnings.insert(crate::report::Warning {
                 file: "data".into(),
                 class: crate::report::WarningClass::KnownDefect,
                 reason: format!(
-                    "CONV-070 (Q-2315): the later client's quest tables ({}) are converted as tables/ko only; nothing \
-                     is written from them, as their numbers are the later server's, not 1534's",
-                    sources.raw_only.iter().copied().collect::<Vec<_>>().join(", ")
+                    "CONV-076 (Q-2357): the later client's quest tables ({}) are converted as tables/ko only, and no \
+                     ko1534 quest source gives the set; nothing is written from them",
+                    sources.own_quests.iter().map(|(name, ..)| *name).collect::<Vec<_>>().join(", ")
                 ),
             });
         }
@@ -237,10 +284,17 @@ impl Sources {
         self.tables.get_mut(name).unwrap()[0].1.rows.insert(id, row);
     }
 
+    /// CONV-070: whether the client is read as a later version.
+    pub(crate) fn later(&self) -> bool {
+        self.later
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_later(&mut self, later: bool) {
+        self.later = later;
+    }
+
     pub(crate) fn table(&self, name: &str) -> Option<&Table> {
-        if self.raw_only.contains(name) {
-            return None;
-        }
         Some(&self.tables.get(name)?.first()?.1)
     }
 
@@ -267,11 +321,27 @@ impl Sources {
                 continue;
             };
             let name = format!("{NAMESPACE}/{}", spec.name);
-            let (assets, counts) = self.convert(spec, &name, tables)?;
+            let absent = self.absent.get(spec.name).map_or(&[][..], Vec::as_slice);
+            let (assets, counts) = self.convert(spec, &name, tables, absent)?;
             package.add(assets)?;
             for (ext, _) in tables {
                 report.unused_files.remove(&spec.path(*ext));
             }
+            report.raw_tables.insert(name, counts);
+        }
+        // CONV-076 (Q-2357): a later base's own quest tables, under `later_` names where the quest source's take theirs.
+        for (table, own, absent) in &self.own_quests {
+            let Some(spec) = columns::TABLES.iter().find(|spec| spec.name == *table) else {
+                continue;
+            };
+            let name = if self.quests_sourced {
+                format!("{NAMESPACE}/later_{table}")
+            } else {
+                format!("{NAMESPACE}/{table}")
+            };
+            let (assets, counts) = self.convert(spec, &name, own, absent)?;
+            package.add(assets)?;
+            report.unused_files.remove(&spec.path(0));
             report.raw_tables.insert(name, counts);
         }
         self.write_set_pieces(package)?;
@@ -432,12 +502,12 @@ impl Sources {
         spec: &columns::Spec,
         name: &str,
         tables: &[(u8, Table)],
+        absent: &[usize],
     ) -> FormatResult<(Vec<ValidatedAsset>, Counts)> {
         let Some((_, first)) = tables.first() else {
             return Err(format!("{name}: no source tables").into());
         };
         let columns = spec.columns()?;
-        let absent = self.absent.get(spec.name).map_or(&[][..], Vec::as_slice);
         let combined = spec.name == EXTENSIONS;
         let mut definitions = Vec::new();
         if combined {

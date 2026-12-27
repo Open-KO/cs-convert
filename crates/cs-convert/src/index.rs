@@ -30,7 +30,7 @@ pub enum FileClass {
     Executable,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ClientFile {
     key: String,
     location: Location,
@@ -266,6 +266,43 @@ pub struct ClientIndex {
     tail_given: bool,
     /// CONV-060 (Q-2298): a later client's untailed table stands in for a tailed one it lacks.
     stand_ins: bool,
+    /// CONV-076 (Q-2357): a later base's quest set, once [`ClientIndex::set_quests`] has settled where it comes from.
+    quests: Option<QuestSet>,
+}
+
+/// CONV-076 (Q-2357): the quest tables, read as one set, by stock name.
+pub(crate) const QUEST_SET: [&str; 12] = [
+    "data/quest_helper_us.tbl",
+    "data/quest_guide_us.tbl",
+    "data/quest_monster_exchange_us.tbl",
+    "data/item_exchange_us.tbl",
+    "data/npcmopmap_info_us.tbl",
+    "data/npc_shout_us.tbl",
+    "data/quest_talk_us.tbl",
+    "data/quest_menu_us.tbl",
+    "data/quest_npc_desc_us.tbl",
+    "data/quest_item_desc_us.tbl",
+    "data/quest_image_us.tbl",
+    "data/connect_image_us.tbl",
+];
+
+/// CONV-076 (Q-2357): a later base's own quest tables, which give its `tables/ko/` copies only, and whether a quest
+/// source gives the set in their place.
+#[derive(Debug, Default)]
+struct QuestSet {
+    /// By stock name: the base's file, with the table rewritten into the 1534 layout when it has a later layout.
+    own: BTreeMap<String, (ClientFile, Option<AdaptedTable>)>,
+    sourced: bool,
+}
+
+/// CONV-076 (Q-2357): where the pictures the quest set names were found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct QuestPictures {
+    pub from_source: usize,
+    pub from_base: usize,
+    /// The pictures neither holds, as the set names them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 /// CONV-060 (Q-1853): the language tail a client source is read with, for the report.
@@ -302,6 +339,7 @@ impl ClientIndex {
             tail: STOCK_TAIL.to_owned(),
             tail_given: false,
             stand_ins: false,
+            quests: None,
         };
 
         let mut directories = vec![(index.root.clone(), String::new())];
@@ -662,12 +700,75 @@ impl ClientIndex {
         self.stand_ins
     }
 
-    /// CONV-070 (Q-2315): whether `reference` is one of a later client's quest tables, read in its layout for its
-    /// `tables/ko/` table only: nothing else is written from it.
-    pub(crate) fn raw_only(&self, reference: &str) -> bool {
-        self.stand_ins
-            && relative_key(&fold(reference))
-                .is_some_and(|key| crate::version::LATER_QUEST_TABLES.contains(&key.as_str()))
+    /// CONV-076 (Q-2357): settles a later base's quest set. The base's own twelve tables leave the index, kept for their
+    /// `tables/ko/` copies ([`Self::own_quest_table`]); a quest source's take their place, read as its own (a 1534
+    /// client's). Without one, no table of the set is read.
+    pub(crate) fn set_quests(&mut self, source: Option<&ClientIndex>) {
+        let mut set = QuestSet {
+            sourced: source.is_some(),
+            ..QuestSet::default()
+        };
+        for stock in QUEST_SET {
+            if let Some(key) = self.lookup(stock).map(|file| file.key().to_owned())
+                && let Some(file) = self.files.remove(&key)
+            {
+                let adapted = self.adapted.remove(&key);
+                set.own.insert(stock.to_owned(), (file, adapted));
+            }
+            if let Some(file) = source.and_then(|source| source.lookup(stock)) {
+                let key = self.tailed(stock).into_owned();
+                self.adapted.remove(&key);
+                self.files.insert(key, file.clone());
+            }
+        }
+        self.quests = Some(set);
+    }
+
+    /// CONV-076 (Q-2357): each picture the quest set names is read from the quest source if it holds it, else from the
+    /// base; the counts of both, and those neither holds.
+    pub(crate) fn prefer_quest_pictures(
+        &mut self,
+        source: &ClientIndex,
+        pictures: &BTreeSet<String>,
+    ) -> QuestPictures {
+        let mut found = QuestPictures::default();
+        for picture in pictures {
+            let key = relative_key(&fold(picture));
+            match (source.lookup(picture), key) {
+                (Some(file), Some(key)) => {
+                    self.files.insert(key, file.clone());
+                    found.from_source += 1;
+                }
+                _ if self.lookup(picture).is_some() => found.from_base += 1,
+                _ => found.missing.push(picture.clone()),
+            }
+        }
+        found
+    }
+
+    /// CONV-076 (Q-2357): whether the base's quest set was settled, and if so whether a quest source gives it.
+    pub(crate) fn quest_source(&self) -> Option<bool> {
+        self.quests.as_ref().map(|set| set.sourced)
+    }
+
+    /// CONV-076 (Q-2357): a later base's own table of the quest set, by stock name, as its `tables/ko/` copy reads it
+    /// (in the 1534 layout when it has a later one); `None` when the base's own tables were not set apart.
+    pub(crate) fn own_quest_table(&self, stock: &str) -> Option<io::Result<DataFile>> {
+        let (file, adapted) = self.quests.as_ref()?.own.get(&fold(stock))?;
+        Some(match adapted.as_ref().map(|adapted| &adapted.bytes) {
+            Some(Ok(bytes)) => Ok(DataFile::memory(Arc::clone(bytes))),
+            Some(Err(reason)) => Err(io::Error::new(ErrorKind::InvalidData, reason.clone())),
+            None => self.open_stored(file),
+        })
+    }
+
+    /// CONV-076 (Q-2357): the 1534 columns a later base's own quest table lacks, null in its `tables/ko/` copy.
+    pub(crate) fn own_quest_absent(&self, stock: &str) -> Vec<usize> {
+        self.quests
+            .as_ref()
+            .and_then(|set| set.own.get(&fold(stock))?.1.as_ref())
+            .map(|adapted| adapted.absent.clone())
+            .unwrap_or_default()
     }
 
     /// CONV-070: the values, by row key, of a later table's column that 1534 lacks and the spec names (such as

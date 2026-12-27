@@ -565,6 +565,16 @@ pub(crate) fn convert(
             .collect::<Result<_, _>>()?,
     )?;
     quests::add_events(package, quest_events)?;
+    // CONV-076 (Q-2357): a server and a client that both hold quests, and none in the package, end with a warning.
+    if let Some(why) = quests::none_converted(index, package, &events::quests_named(package)?)? {
+        report.find(
+            Severity::Warning,
+            std::path::Path::new("tables/quests.toml"),
+            0,
+            None,
+            format!("CONV-076 (Q-2357): this package has no quests: {why}"),
+        );
+    }
     // MAP-552 (Q-2074): the exchange events the scripts run, before the names they hold are checked.
     for (set, reason) in exchanges::write(data.export.tables.get("ITEM_EXCHANGE"), package)? {
         report.find(Severity::Warning, std::path::Path::new(&set), 0, None, reason);

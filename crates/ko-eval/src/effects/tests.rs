@@ -939,8 +939,8 @@ fn t_conv_03_t_fxr_07_ground_fan_samples_a_slope_and_caches_heights() {
             Some(x + 2.0 * z)
         }
 
-        fn standing_height(&self, _x: f32, _z: f32) -> Option<f32> {
-            Some(50.0)
+        fn walkable_surfaces(&self, _x: f32, _z: f32) -> Vec<f32> {
+            vec![50.0]
         }
     }
     let slope = Slope(Cell::new(0));
@@ -968,8 +968,9 @@ fn t_conv_03_t_fxr_07_ground_fan_samples_a_slope_and_caches_heights() {
     let frame = fx.advance(0.25, CAMERA, &slope, &mut draws).unwrap();
     let g = ground_frame(&frame);
     assert_eq!(g.size, [5.0, 4.0]);
-    vector(g.centre, [4.0, 18.3, 7.0]);
-    vector(g.vertices[1].position, [2.0, 21.3, 9.5]);
+    // The floor at 50 is out of reach of the origin at 9: the board lies on the terrain, without 51e's 0.1.
+    vector(g.centre, [4.0, 18.2, 7.0]);
+    vector(g.vertices[1].position, [2.0, 21.2, 9.5]);
     assert_eq!(g.vertices[0].uv, [0.5, 0.5]);
     assert_eq!(g.vertices[1].uv, [0.0, 1.0]);
     assert_eq!(g.vertices[1], g.vertices[9]);
@@ -979,7 +980,9 @@ fn t_conv_03_t_fxr_07_ground_fan_samples_a_slope_and_caches_heights() {
     assert_eq!(g, ground_frame(&frame));
     assert_eq!(slope.0.get(), 10);
 
+    // A direct board reaching the floor rests on it; its file flag still gives it the object UVs.
     let mut direct = started(bundle(&slots), &mut draws);
+    direct.placement.position = [0.0, 49.8, 0.0];
     let frame = direct.advance(0.5, CAMERA, &slope, &mut draws).unwrap();
     let g = ground_frame(&frame);
     near(g.vertices[1].position[1], 50.2);
@@ -1596,9 +1599,32 @@ impl Scene for Slope {
 #[test]
 fn a_scene_stands_on_its_terrain_unless_it_says_otherwise() {
     assert_eq!(().terrain_height(1.0, 2.0), None);
-    assert_eq!(().standing_height(1.0, 2.0), None);
+    assert_eq!(standing_height(&(), 1.0, 2.0, 100.0), None);
+    assert!(().walkable_surfaces(1.0, 2.0).is_empty());
     assert!(().sphere_visible([0.0; 3], 1.0));
-    assert_eq!(Slope.standing_height(1.0, 2.0), Some(5.0));
+    assert_eq!(standing_height(&Slope, 1.0, 2.0, 100.0), Some(5.0));
+}
+
+/// FXR-061A (Q-2348): the surface nearest the terrain counts when it is within reach; a roof, a floor overhead or a
+/// surface below the terrain never does.
+#[test]
+fn t_fxr_061a_a_board_stands_on_the_floor_within_reach_and_never_on_a_roof() {
+    struct Floors(Vec<f32>);
+    impl Scene for Floors {
+        fn terrain_height(&self, _x: f32, _z: f32) -> Option<f32> {
+            Some(10.0)
+        }
+
+        fn walkable_surfaces(&self, _x: f32, _z: f32) -> Vec<f32> {
+            self.0.clone()
+        }
+    }
+    let stone_and_roof = Floors(vec![16.0, 10.3, 9.0]);
+    assert_eq!(standing_height(&stone_and_roof, 0.0, 0.0, 10.5), Some(10.3));
+    assert_eq!(standing_height(&stone_and_roof, 0.0, 0.0, 10.2), Some(10.0));
+    assert_eq!(standing_height(&Floors(vec![16.0]), 0.0, 0.0, 10.5), Some(10.0));
+    assert_eq!(standing_height(&Floors(vec![16.0]), 0.0, 0.0, 16.0), Some(16.0));
+    assert_eq!(standing_height(&Floors(vec![9.0]), 0.0, 0.0, 10.5), Some(10.0));
 }
 
 #[test]
@@ -2050,7 +2076,8 @@ fn a_ground_board_lays_its_fan_on_the_terrain() {
     let mut draws = Draws::new(&[]);
     let mut fx = started(bundle(&slots), &mut draws);
     fx.placement.position = [10.0, 0.0, 20.0];
-    let height = |x: f32, z: f32| x + 2.0 * z + 0.1 + 0.5;
+    // Where a character would stand (51e §1.9.5): the terrain itself, without the 0.1 of a billboard on the ground.
+    let height = |x: f32, z: f32| x + 2.0 * z + 0.5;
     let ring = [
         [0.0, 0.0],
         [-0.5, -0.5],

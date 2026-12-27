@@ -174,8 +174,9 @@ pub trait Scene {
         None
     }
 
-    fn standing_height(&self, x: f32, z: f32) -> Option<f32> {
-        self.terrain_height(x, z)
+    /// The heights of the walkable object surfaces at (x, z), in any order; none by default.
+    fn walkable_surfaces(&self, _x: f32, _z: f32) -> Vec<f32> {
+        Vec::new()
     }
 
     fn sphere_visible(&self, _centre: Vec3, _radius: f32) -> bool {
@@ -184,6 +185,19 @@ pub trait Scene {
 }
 
 impl Scene for () {}
+
+/// The height a character would stand at (x, z) (FXR-061A, Q-2348): of the walkable object surfaces above the
+/// terrain, the one nearest it, if it is at most `ceiling`; otherwise the terrain. So a raised floor within reach
+/// counts, and a roof, an arch or a floor overhead does not. None without terrain.
+pub fn standing_height(scene: &impl Scene, x: f32, z: f32, ceiling: f32) -> Option<f32> {
+    let terrain = scene.terrain_height(x, z)?;
+    let nearest = scene
+        .walkable_surfaces(x, z)
+        .into_iter()
+        .filter(|&y| y > terrain)
+        .reduce(f32::min);
+    Some(nearest.filter(|&y| y <= ceiling).unwrap_or(terrain))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -391,7 +405,7 @@ pub struct Bundle<'a> {
 pub enum InstanceKind {
     /// Directly loaded bundle (including effect plugs and the glow skin).
     Direct,
-    /// A §1.9.7 copy, dropping blink times, blink_fade and on_objects.
+    /// A §1.9.7 copy, dropping blink times, blink_fade and on_objects (whose UVs; its height stays, §1.9.5).
     Copy,
     /// A §1.9.7 game request copy with the 60 second dying timeout.
     Request,

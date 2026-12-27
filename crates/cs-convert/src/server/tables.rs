@@ -500,6 +500,9 @@ pub(crate) struct LevelCurve {
     /// Levels the client table lacks, taken from `LEVEL_UP`.
     from_export: Vec<i64>,
     differing: Vec<LevelDifference>,
+    /// Q-2358: with a later client, the client table's levels `LEVEL_UP` lacks, not written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_written: Vec<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -519,6 +522,8 @@ fn tbl_integer(cell: &tbl::Cell) -> Option<i64> {
         tbl::Cell::U16(v) => i64::from(*v),
         tbl::Cell::I32(v) => i64::from(*v),
         tbl::Cell::U32(v) => i64::from(*v),
+        // Q-2358: 2613's experience table holds 64-bit values.
+        tbl::Cell::I64(v) => *v,
         _ => return None,
     })
 }
@@ -546,7 +551,9 @@ fn level_ranges(levels: &[i64]) -> String {
 }
 
 /// MAP-259 (Q-1331): one `levels` row per level of `LEVEL_UP` or the client's experience table; the client's value
-/// wins where both hold a level. SVD-112's warning names the levels the client table supplies.
+/// wins where both hold a level. SVD-112's warning names the levels the client table supplies. Q-2358: a client value
+/// of any integer width is read; a level both hold whose client value is unusable is an error, never the export's;
+/// with a later client only `LEVEL_UP`'s levels are written.
 fn write_levels(
     data: &ServerData,
     raw: &raw_table::Sources,
@@ -561,12 +568,29 @@ fn write_levels(
     let level_table = &data.export.tables["LEVEL_UP"];
     let client_file = Path::new(CLIENT_LEVELS);
     let client_table = raw.table("player_experience");
+    let export: BTreeMap<i64, &Row> = level_table
+        .rows
+        .iter()
+        .map(|row| (i64::from(integer(level_table, row, "level")), row))
+        .collect();
     let mut client = BTreeMap::new();
+    let mut unusable = BTreeSet::new();
     if let Some(table) = client_table {
         for (line, level) in (1..).zip(&table.row_order) {
             match table.rows[level].get(1).and_then(tbl_integer) {
                 Some(experience) => {
                     client.insert(i64::from(*level), (line, experience));
+                }
+                // Q-2358: falling back to the export's value would give a realm in which one kill is a level.
+                None if export.contains_key(&i64::from(*level)) => {
+                    unusable.insert(i64::from(*level));
+                    report.find(
+                        Severity::Error,
+                        client_file,
+                        line,
+                        Some("required_experience"),
+                        format!("MAP-259 (Q-2358) level {level}: client experience is not an integer"),
+                    );
                 }
                 None => report.find(
                     Severity::Warning,
@@ -578,15 +602,22 @@ fn write_levels(
             }
         }
     }
-    let export: BTreeMap<i64, &Row> = level_table
-        .rows
-        .iter()
-        .map(|row| (i64::from(integer(level_table, row, "level")), row))
-        .collect();
+    // Q-2358: with a later client, the level cap stays the server data's (WLD-094).
+    let not_written: Vec<i64> = if raw.later() {
+        client
+            .keys()
+            .copied()
+            .filter(|level| !export.contains_key(level))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    client.retain(|level, _| !not_written.contains(level));
     let mut curve = LevelCurve {
         client_table: client_table.is_some(),
-        client_levels: client.len(),
+        client_levels: client.len() + not_written.len(),
         export_levels: export.len(),
+        not_written,
         ..LevelCurve::default()
     };
     let mut levels = BTreeMap::new();
@@ -599,6 +630,7 @@ fn write_levels(
                 export: exported,
             }),
             Some(_) => {}
+            None if unusable.contains(&level) => {}
             None => curve.from_export.push(level),
         }
         levels.insert(level, Source::Export(row));
@@ -616,6 +648,10 @@ fn write_levels(
     let mut rows = Vec::new();
     let mut failed = false;
     for (expected, (level, source)) in (1..).zip(levels) {
+        if unusable.contains(&level) {
+            failed = true;
+            continue;
+        }
         let (file, line, experience) = match source {
             Source::Client { line, experience } => (client_file, line, experience),
             Source::Export(row) => (
@@ -961,9 +997,84 @@ impl<'a> RespawnSources<'a> {
 mod tests {
     use std::fs;
 
+    use std::path::Path;
+
     use ko_formats::server_export::ServerExport;
 
     use super::RespawnSources;
+
+    /// MAP-259 (Q-2358): the client's experience values are read at any integer width; with a later client only the
+    /// export's levels are written, the client's others listed; a level both hold whose client value is unusable is an
+    /// error, and neither it nor any level after it is written from the export.
+    #[test]
+    fn q_2358_the_level_curve_reads_64_bit_values_and_keeps_the_export_s_cap() {
+        use ko_formats::tbl::{Cell, Column, Table};
+        let root = tempfile::tempdir().unwrap();
+        crate::server::templates::menu_tests::export(root.path(), &[], &[]);
+        fs::write(root.path().join("LEVEL_UP.csv"), "level,Exp\n1,1\n2,1\n3,1\n").unwrap();
+        let export = ServerExport::open(root.path(), None).unwrap();
+        let data = crate::server::ServerData::new(
+            root.path().to_owned(),
+            export,
+            crate::server::NpcHostility::Literal,
+        );
+        let engine = cs_profile::engine::engine_tables().unwrap();
+        let big = 12_345_678_901_i64;
+        let levels = |column: Column, experience: Vec<Cell>, later: bool| {
+            let rows: Vec<Vec<Cell>> = (1_u32..)
+                .zip(experience)
+                .map(|(level, value)| vec![Cell::U32(level), value])
+                .collect();
+            let bytes = crate::test_support::tbl(&[Column::U32, column], &rows);
+            let mut raw = crate::raw_table::Sources::default();
+            raw.insert_fixture("player_experience", Table::from_slice(&bytes).unwrap());
+            raw.set_later(later);
+            let mut report = data.report();
+            let mut package = crate::writer::Package::default();
+            super::write_levels(&data, &raw, &mut report, &mut package, &engine).unwrap();
+            let written: Vec<(i64, i64)> = crate::profile::skill_tables::package_rows(&package, "levels")
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["level"].as_integer().unwrap(),
+                        row["experience"].as_integer().unwrap(),
+                    )
+                })
+                .collect();
+            let curve = serde_json::to_value(report.level_curve.as_ref().unwrap()).unwrap();
+            let errors: Vec<String> = report
+                .findings
+                .iter()
+                .filter(|finding| {
+                    finding.severity == "error" && finding.file == Path::new(super::CLIENT_LEVELS)
+                })
+                .map(|finding| finding.reason.clone())
+                .collect();
+            (written, curve, errors)
+        };
+        let curve = || vec![Cell::I64(50), Cell::I64(100), Cell::I64(big), Cell::I64(big * 2)];
+        let (written, curve_1534, errors) = levels(Column::I64, curve(), false);
+        assert_eq!(written, [(1, 50), (2, 100), (3, big), (4, big * 2)]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(curve_1534.get("not_written").is_none());
+
+        let (written, later, errors) = levels(Column::I64, curve(), true);
+        assert_eq!(written, [(1, 50), (2, 100), (3, big)]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(later["not_written"], serde_json::json!([4]));
+        assert_eq!(later["client_levels"], serde_json::json!(4));
+
+        // A value that is not an integer, for levels the export holds.
+        let (written, _, errors) = levels(Column::F32, vec![Cell::F32(50.0), Cell::F32(100.0)], true);
+        assert!(written.is_empty(), "{written:?}");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("MAP-259 (Q-2358) level 1")),
+            "{errors:?}"
+        );
+    }
 
     /// KOP-226 (MAP-258): the respawn point of each zone. With a `START_POSITION` row for the zone, that row (the
     /// nation's point and the spread); without one, from the nation's `HOME` row: zone 620 (stock 102) the frontier

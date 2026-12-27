@@ -81,6 +81,9 @@ pub(crate) struct LookReport {
     /// look's, why.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) later_windows: BTreeMap<String, LaterWindow>,
+    /// MAP-198E (Q-2362): the layout strings a later base has empty that take the look's text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) strings_from_look: Vec<String>,
 }
 
 /// MAP-198E: what one in-game window of a later base draws.
@@ -100,6 +103,9 @@ pub(crate) struct LaterWindow {
     /// The named images of the base's layout CS can't drive, which stay (MAP-198E item 5).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<String>,
+    /// The wrapped texts of the base's layout lower than one line, made single-line (MAP-198E item 7).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) single_line: Vec<String>,
     /// Whether it draws the base's layout by an entry of its own (MAP-198F).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) entry: bool,
@@ -268,6 +274,65 @@ pub(crate) fn merge(
         }
     }
     Ok(report)
+}
+
+/// MAP-198E (Q-2362): each layout string (`ko.ui.`) a later base's package has empty and the look's has a text for
+/// takes the look's text, so a string the profile or a table names is not empty because the later layout lacks the
+/// control it comes from. Returns the string IDs filled.
+pub(crate) fn fill_layout_strings(base: &mut Package, look: &Package) -> FormatResult<Vec<String>> {
+    let files: Vec<String> = base
+        .ids()
+        .map(|id| id.as_str().to_owned())
+        .filter(|id| id.starts_with("strings/") && id.ends_with(".toml"))
+        .collect();
+    let mut filled = Vec::new();
+    for file in files {
+        let Some(theirs) = look.peek(&file) else {
+            continue;
+        };
+        let theirs: Table = toml::from_slice(&theirs.bytes)?;
+        let look_strings: BTreeMap<String, String> = theirs
+            .iter()
+            .filter_map(|(id, value)| Some((id.clone(), value.as_str()?.to_owned())))
+            .collect();
+        let asset = base.peek(&file).ok_or("listed")?;
+        let (kind, role) = (asset.kind, asset.role);
+        let ours: Table = toml::from_slice(&asset.bytes)?;
+        let mut text = String::from_utf8(asset.bytes.clone())?;
+        let mut changed = false;
+        for (id, value) in &ours {
+            if !id.starts_with("ko.ui.") || value.as_str() != Some("") {
+                continue;
+            }
+            // The look's own text for the string, or, for a quest choice label the look's run wrote no namespace for
+            // (it has no server data), the caption of the look's quest viewer layout.
+            let Some(look_text) = look_strings
+                .get(id)
+                .filter(|text| !text.is_empty())
+                .cloned()
+                .or_else(|| crate::profile::npc::quest_label_from(&look_strings, id))
+            else {
+                continue;
+            };
+            let key = Value::String(id.clone()).to_string();
+            let empty = format!("{key} = \"\"\n");
+            if text.starts_with(&empty) || text.contains(&format!("\n{empty}")) {
+                let line = format!("{key} = {}\n", Value::String(look_text));
+                text = if let Some(rest) = text.strip_prefix(&empty) {
+                    format!("{line}{rest}")
+                } else {
+                    text.replacen(&format!("\n{empty}"), &format!("\n{line}"), 1)
+                };
+                filled.push(id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            base.replace(ValidatedAsset::source(&file, kind, role, text)?)?;
+        }
+    }
+    filled.sort();
+    Ok(filled)
 }
 
 fn is_layout(id: &str) -> bool {
@@ -622,5 +687,51 @@ mod tests {
         assert!(base.peek("ui_us/login.ktx2").is_some());
         assert!(base.peek("ko1534/ui_us/chat.ktx2").is_some());
         assert!(text(&base, CURSORS).contains("\"ui/cursor.ktx2\""));
+    }
+
+    /// MAP-198E (Q-2362): a layout string a later base has empty takes the look's text, a quest choice label the look's
+    /// quest viewer caption when the look's run wrote no label (it has no server data); one the base has a text for,
+    /// one the look has empty too, and a string that is not a layout's keep the base's.
+    #[test]
+    fn q_2362_empty_layout_strings_take_the_look_s_text() {
+        let strings = |text: &str| {
+            ValidatedAsset::source(
+                "strings/en/ko.toml",
+                AssetKind::Strings,
+                Role::Client,
+                text.to_owned(),
+            )
+            .unwrap()
+        };
+        let mut base = package(
+            "",
+            vec![strings(
+                "\"ko.item.1\" = \"\"\n\"ko.ui.quest_viewer.btn_accept\" = \"\"\n\
+                 \"ko.ui.quest_viewer.btn_close\" = \"\"\n\"ko.ui.other.btn\" = \"\"\n\"ko.ui.own.btn\" = \"Own\"\n",
+            )],
+        );
+        let look = package(
+            "",
+            vec![strings(
+                "\"ko.item.1\" = \"Item\"\n\"ko.ui.quest_viewer.btn_accept\" = \"Accept\"\n\
+                 \"ko.ui.ui_us.co_quest_viewer_us.base.btn_close.text\" = \"Close \\\"x\\\"\"\n\"ko.ui.other.btn\" = \"\"\n\
+                 \"ko.ui.own.btn\" = \"Look\"\n",
+            )],
+        );
+        let filled = fill_layout_strings(&mut base, &look).unwrap();
+        assert_eq!(
+            filled,
+            ["ko.ui.quest_viewer.btn_accept", "ko.ui.quest_viewer.btn_close"]
+        );
+        let written: Table = toml::from_str(&text(&base, "strings/en/ko.toml")).unwrap();
+        assert_eq!(written["ko.ui.quest_viewer.btn_accept"].as_str(), Some("Accept"));
+        assert_eq!(
+            written["ko.ui.quest_viewer.btn_close"].as_str(),
+            Some("Close \"x\"")
+        );
+        assert_eq!(written["ko.ui.other.btn"].as_str(), Some(""));
+        assert_eq!(written["ko.ui.own.btn"].as_str(), Some("Own"));
+        assert_eq!(written["ko.item.1"].as_str(), Some(""));
+        assert_eq!(written.len(), 5);
     }
 }

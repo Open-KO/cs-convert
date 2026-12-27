@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Ground effects rest on raised floors** (MAP-158, Q-2347): every ground board gets the CS `on_objects` flag,
+  whatever the file's own, so click marks and skill circles lie on a walkable object as a character would stand.
+  `ko-eval` follows: a board's height is the standing height of FXR-061A (Q-2348), the walkable surface nearest the
+  terrain within 0.5 m of the effect's origin, never a roof; the file's flag keeps choosing its UVs only.
+
 - **A later client's own in-game windows** (MAP-198E, Q-2344, Q-2345): a 2613 package draws 2613's own layout for
   each in-game window it can serve, checked against the engine's bindings with the package's profile, and keeps the
   1534 look's for the rest.
@@ -19,6 +24,17 @@
   - An unbound sample text with Hangul gets the English string its entry names, as a package string; a window with
     one that no entry names keeps the look's (Q-2351). A text inside a bound entry is the engine's, as is one under a
     bound button in the dialogue, prompt and story windows (Q-2353).
+- **Quests for a later client over 1534 server data** (CONV-076, Q-2357): the quest tables are read as one set from a
+  1534 client, the `--hud-client` folder by default or `--quest-client <folder>` (`none` for none), so a 2613 package
+  has the 1534 server's quests again.
+  - The later client's own twelve quest tables are `tables/ko/` tables only, as `later_<name>` beside the quest
+    source's; without a quest source none of them is read, places included.
+  - The pictures the set names come from the quest source first, then the base; the report's
+    `versions.later.quests` counts both and lists those neither holds.
+  - A quest item the base doesn't hold is listed once with its quests (MAP-547); the five templates given a quest
+    guide by number get it only when one of their quests was converted.
+  - A conversion whose server and client both hold quests, with none in the package, warns "this package has no
+    quests" and says why.
 - **The later HP bar and hot-key bar by entries of their own** (MAP-198F, Q-2354): a 2613 package draws both with
   2613's layouts, each only if its layout has every control the entry names; items 5 and 6 of MAP-198E follow.
   - The HP bar's level and name text becomes `text_id` and `text_level` (the level in the last 28 pixels, aligned
@@ -26,10 +42,28 @@
     shorter by the row; the minimap, zone and position bindings it lacks are left out with empty `ids` values.
   - The hot-key bar has ten slots in each of its two groups, in the profile's `slots` and `window.layouts`, and a cell
     row that gives the horizontal group's slots its counts; its lock, open and close buttons are left out.
-  - The number keys 9 and 0 go to slots 9 and 10 only where no binding holds them; each held one is a warning naming
-    the action that holds it. A bar saved with eight slots loads into ten, slots 9 and 10 empty.
+  - The number keys 9 and 0 go to slots 9 and 10 (Q-2360). An action that held one keeps its entry without it, with
+    `keys = []` when it had no other, so a player can set one; each such key is a warning naming the action. The new
+    actions copy `hotkey:8`'s other fields and have the labels "Hotkey 9" and "Hotkey 10". A bar saved with eight
+    slots loads into ten, slots 9 and 10 empty.
+- **A 2613 package's level curve is the client's again** (MAP-259, Q-2358): the client's experience table is read at
+  any integer width, so 2613's 64-bit values are no longer ignored in favour of the export's. Every 2613 package
+  before this one needed 1 experience a level for levels 1 to 69.
+  - A level the export holds whose client value is unusable is an error, and no level from it on is written.
+  - With a later client only the export's levels are written, so the cap stays the server data's; the report's
+    `level_curve.not_written` lists the client's others.
+- **The later quest pop-up's labels are in its buttons** (MAP-198F, Q-2359): `str_0` and `str_1` move into
+  `btn_0` and `btn_1`, a copy under each state image, so the pop-up no longer shows their sample beside the buttons.
+- **Five unbound sample texts of 2613's windows are left out** (MAP-198E item 5, Q-2361): the cloak shop's pattern
+  page, the election plan's text size, the quest map's title and two counts of the character seal window, which no
+  binding names and which would always show their sample.
+- **Low texts are single-line** (MAP-198E item 7, Q-2359): a wrapped text of a later layout lower than its font's
+  size in pixels plus one becomes single-line, so the hot-key bar's page numbers and the stall boards' item lines
+  show; the report's `look.later_windows` lists them by window as `single_line`.
 - **A later client's nine-digit item icon numbers** (MAP-322, Q-2350): the first group takes two digits, so 2613's
   icons of such items convert; a number without a file is reported as missing.
+- **The window-fit report counts bindings by path and kind** (`docs/versions/ko2613-windows.md`), which puts storage
+  among the windows that fit and leaves shop three controls short.
 
 - **A later client's own select and create windows** (MAP-198C, Q-2331): with the later select scene, a client whose
   window table names its own select and create windows (2613 does) draws those in place of the 1534 look's.
@@ -41,6 +75,11 @@
   - The fifth race of each nation, its two classes and the hair colour are hidden, with one warning each.
   - With an engine that does not declare these, the look's windows stay, with one warning.
 - **The later select scene's slots carry their sizes** (GST-090A): each slot's scale, create place and create scale.
+- **Engine pin moves to f447682e.** This takes in a profile key binding without a default key (INP-031), which the
+  ten-slot hot-key bar needs, and the ground boards' standing height on raised floors (FXR-061A).
+- **A later client's layout strings keep the look's text** (MAP-198E, Q-2362): a `ko.ui.` string a 2613 package would
+  write empty because 2613 lacks the layout it comes from takes the 1534 look's text, so the quest choices are labelled
+  again; the report's `look.strings_from_look` lists them.
 - **Engine pin moves to a4b5e897.** This takes in the later select and create screen settings (GST-090A, GST-100B,
   GST-116A, GST-117A, GST-120A).
 

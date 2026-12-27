@@ -150,6 +150,11 @@ struct ConvertArgs {
     /// ko1534 base.
     #[arg(long, value_name = "DIR", conflicts_with = "only")]
     hud_client: Option<PathBuf>,
+    /// Read the quest tables, as one set, from this ko1534 client (CONV-076), or from none (`none`), when the base is
+    /// a later client over ko1534 server data. By default they are read from the `--hud-client` folder when that is
+    /// a ko1534 client.
+    #[arg(long, value_name = "DIR|none", conflicts_with = "only")]
+    quest_client: Option<PathBuf>,
     /// Read the server data as this version instead of the version its schema shows (CONV-060).
     #[arg(long, value_enum, requires = "server", value_name = "VERSION")]
     server_version: Option<crate::version::ClientVersion>,
@@ -497,6 +502,74 @@ fn look_source(
     )))
 }
 
+/// CONV-076 (Q-2357): settles a later base's quest set: read from `--quest-client`, else from the `hud` look's source
+/// when that is a ko1534 client, and only over ko1534 server data; otherwise from none. A named source that is not a
+/// ko1534 client is refused.
+fn quest_source(
+    index: &mut ClientIndex,
+    named: Option<&Path>,
+    hud: Option<&Path>,
+    server_1534: bool,
+    out: &Path,
+) -> Result<crate::version::QuestReport, CommandError> {
+    use crate::version::{ClientVersion, QuestReport};
+    let none = |index: &mut ClientIndex, reason: &str| {
+        index.set_quests(None);
+        QuestReport {
+            source: "none",
+            reason: Some(reason.to_owned()),
+            tables: None,
+            pictures: None,
+        }
+    };
+    let (root, source) = match named {
+        Some(named) if named == Path::new("none") => return Ok(none(index, "--quest-client none")),
+        Some(named) => (named, "quest client"),
+        None => match hud {
+            Some(hud) => (hud, "hud client"),
+            None => return Ok(none(index, "no --quest-client and no --hud-client")),
+        },
+    };
+    if !server_1534 {
+        return Ok(none(index, "the server data is not ko1534's"));
+    }
+    let mut quests = client_index(root)?;
+    let versions = crate::version::settle(&mut quests, None, None, None);
+    let detected = versions
+        .as_ref()
+        .map_or("ko1534".to_owned(), |versions| versions.client_detected.clone());
+    let version = versions
+        .as_ref()
+        .map_or(ClientVersion::Ko1534, |versions| versions.client);
+    if crate::version::converted_as_assumed(&detected) || version != ClientVersion::Ko1534 {
+        if named.is_some() {
+            return Err((
+                2,
+                format!(
+                    "--quest-client {}: a quest source is a ko1534 client, and this one is {detected} (CONV-076)",
+                    root.display()
+                )
+                .into(),
+            ));
+        }
+        return Ok(none(index, &format!("the hud client is {detected}, not ko1534")));
+    }
+    writer::check_input_overlap(out, quests.root(), "quest source").map_err(|error| (2, error))?;
+    index.set_quests(Some(&quests));
+    let tables = crate::index::QUEST_SET
+        .iter()
+        .filter(|stock| quests.lookup(stock).is_some())
+        .count();
+    let pictures = crate::profile::npc::quest_set_pictures(index).map_err(|error| (2, error))?;
+    let pictures = index.prefer_quest_pictures(&quests, &pictures);
+    Ok(QuestReport {
+        source,
+        reason: None,
+        tables: Some(tables),
+        pictures: Some(pictures),
+    })
+}
+
 /// CONV-072 to CONV-075: converts the look source alone. Only a ko1298 look over a ko1534 base is offered, and a
 /// ko1534 look over a base detected as a later version (Q-2300); a look of unknown version is refused, any other mix
 /// is not yet supported. `base` is the base's versions, as the run settles them.
@@ -641,6 +714,19 @@ fn apply_look(
         hud: if layers.hud { version } else { base },
         stopgap,
     });
+    // MAP-198E (Q-2362): a later base's layout strings the later layouts leave empty take the look's text; the
+    // warning that one was written empty no longer holds.
+    if stopgap {
+        merged.strings_from_look =
+            crate::look::fill_layout_strings(package, look).map_err(|error| (1, error))?;
+        report.warnings.retain(|warning| {
+            !merged.strings_from_look.iter().any(|id| {
+                warning
+                    .reason
+                    .starts_with(&format!("MAP-499A: {id} written empty"))
+            })
+        });
+    }
     report.look = Some(merged);
     Ok(())
 }
@@ -788,7 +874,29 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                                 || crate::raw_table::column_names(stock).is_some()
                         })
                         .collect(),
+                    quests: None,
                 });
+            }
+            Some(versions)
+        }
+        versions => versions,
+    };
+    // CONV-076 (Q-2357): a later base's quest set comes from a ko1534 quest source, or from none.
+    let versions = match versions {
+        Some(mut versions) if versions.later.is_some() => {
+            let server_1534 = server.is_some()
+                && versions
+                    .server
+                    .is_none_or(|version| version == crate::version::ClientVersion::Ko1534);
+            let quests = quest_source(
+                &mut index,
+                args.quest_client.as_deref(),
+                args.hud_client.as_deref(),
+                server_1534,
+                &out,
+            )?;
+            if let Some(later) = versions.later.as_mut() {
+                later.quests = Some(quests);
             }
             Some(versions)
         }

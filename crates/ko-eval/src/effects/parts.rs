@@ -395,12 +395,12 @@ fn billboard(
     if b.on_ground && !b.on_screen {
         if b.upright {
             for (upper, lower) in [(0, 3), (1, 2)] {
-                if let Some(height) = ground_height(frame.scene, points[lower], false) {
+                if let Some(height) = terrain_ground(frame.scene, points[lower]) {
                     points[upper][1] += height - points[lower][1];
                     points[lower][1] = height;
                 }
             }
-        } else if let Some(height) = ground_height(frame.scene, centre, false) {
+        } else if let Some(height) = terrain_ground(frame.scene, centre) {
             for p in &mut points {
                 p[1] += height - anchor[1] + local[0][1];
             }
@@ -419,12 +419,15 @@ fn billboard(
     }
 }
 
-fn ground_height(scene: &impl Scene, [x, _, z]: Vec3, on_objects: bool) -> Option<f32> {
-    if on_objects {
-        scene.standing_height(x, z)
-    } else {
-        scene.terrain_height(x, z).map(|y| y + 0.1)
-    }
+/// 51e's ground height for effects: the terrain + 0.1 (a billboard on the ground).
+fn terrain_ground(scene: &impl Scene, [x, _, z]: Vec3) -> Option<f32> {
+    scene.terrain_height(x, z).map(|y| y + 0.1)
+}
+
+/// 51e §1.9.5 (Q-2347): a ground board rests where a character would stand, with or without the file's on_objects,
+/// which changes only its UVs. Without an own character the reach is 0.5 m above the effect's origin (FXR-061A).
+fn ground_height(scene: &impl Scene, [x, _, z]: Vec3, origin: Vec3) -> Option<f32> {
+    super::standing_height(scene, x, z, origin[1] + 0.5)
 }
 
 fn ground(
@@ -467,7 +470,7 @@ fn ground(
         p[1] = if let Some(old) = previous.filter(|old| old[i][0] == p[0] && old[i][2] == p[2]) {
             old[i][1]
         } else {
-            ground_height(frame.scene, p, g.on_objects).unwrap_or(p[1]) + g.lift
+            ground_height(frame.scene, p, frame.placement.position).unwrap_or(p[1]) + g.lift
         };
         let uv = if g.on_objects {
             OBJECT_UV[i]

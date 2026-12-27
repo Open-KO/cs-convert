@@ -1331,6 +1331,36 @@ pub(super) fn promotion_rule_texts(
     }
 }
 
+/// CONV-076 (Q-2357): the quests the event sets name, in their `quest` conditions and `quest_set` actions.
+pub(super) fn quests_named(package: &crate::writer::Package) -> FormatResult<BTreeSet<i64>> {
+    let mut quests = BTreeSet::new();
+    for id in package.ids().filter(|id| id.as_str().starts_with("events/")) {
+        let Some(asset) = package.peek(id.as_str()) else {
+            continue;
+        };
+        for event in EventSet::from_slice(&asset.bytes)?.events {
+            let named = |operation: &Fields, kind: &str| {
+                (operation.get("op").and_then(Value::as_str) == Some(kind))
+                    .then(|| operation.get("quest").and_then(Value::as_integer))
+                    .flatten()
+            };
+            quests.extend(
+                event
+                    .conditions
+                    .iter()
+                    .filter_map(|condition| named(condition, "quest")),
+            );
+            quests.extend(
+                event
+                    .actions
+                    .iter()
+                    .filter_map(|action| named(action, "quest_set")),
+            );
+        }
+    }
+    Ok(quests)
+}
+
 /// MAP-552 "Names the package lacks" (Q-2067): every event set's operations that name an item or a quest the package
 /// does not hold (a source whose tables are smaller than its scripts), rewritten by [`rewrite_names_lacking`]. Returns
 /// each change as (set, reason), for the report.

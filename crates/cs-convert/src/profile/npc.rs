@@ -736,11 +736,9 @@ fn class_icon(number: i64) -> String {
     format!("ui/class_{number}.dxt")
 }
 
-/// CONV-012: the pictures `write` looks up by asset ID, followed as references from the client NPC and quest tables:
-/// the `Quest_Image` pictures (column 2, MAP-544), the quest maps of the `Quest_Npc_Desc` zones (MAP-549), the
-/// `Seed_Msg` emoticons (MAP-750, MAP-761), the `<imagechange=PATH>` pictures of the MAP-543 texts, the class icons
-/// (KOP-189), the party leader's symbol (MAP-585) and the introduction pictures (KOP-183).
-pub(crate) fn texture_references(index: &crate::index::ClientIndex) -> FormatResult<BTreeSet<String>> {
+/// The pictures the quest tables name: the `Quest_Image` pictures, the quest maps of the `Quest_Npc_Desc` zones, and
+/// the `<imagechange=PATH>` pictures of the texts of `tables`.
+fn quest_pictures(index: &crate::index::ClientIndex, tables: &[&str]) -> FormatResult<BTreeSet<String>> {
     let mut paths = BTreeSet::new();
     paths.extend(read(index, "Quest_Image")?.values().map(|row| stock_text(row, 2)));
     paths.extend(
@@ -748,8 +746,7 @@ pub(crate) fn texture_references(index: &crate::index::ClientIndex) -> FormatRes
             .values()
             .filter_map(|row| map_picture(number(row, 5))),
     );
-    paths.extend(read(index, "Seed_Msg")?.values().map(|row| emoticon(row)));
-    for table in TEXT_TABLES {
+    for table in tables {
         for row in read(index, table)?.values() {
             for column in 1..=row.len() {
                 let text = stock_text(row, column);
@@ -764,6 +761,30 @@ pub(crate) fn texture_references(index: &crate::index::ClientIndex) -> FormatRes
             }
         }
     }
+    paths.retain(|path| !path.is_empty());
+    Ok(paths)
+}
+
+/// CONV-076 (Q-2357): the pictures the quest set names, read from the quest source first (`ClientIndex::set_quests`).
+pub(crate) fn quest_set_pictures(index: &crate::index::ClientIndex) -> FormatResult<BTreeSet<String>> {
+    let set: Vec<&str> = TEXT_TABLES
+        .into_iter()
+        .filter(|table| {
+            crate::index::QUEST_SET
+                .iter()
+                .any(|stock| stock.eq_ignore_ascii_case(&format!("data/{table}_us.tbl")))
+        })
+        .collect();
+    quest_pictures(index, &set)
+}
+
+/// CONV-012: the pictures `write` looks up by asset ID, followed as references from the client NPC and quest tables:
+/// the `Quest_Image` pictures (column 2, MAP-544), the quest maps of the `Quest_Npc_Desc` zones (MAP-549), the
+/// `Seed_Msg` emoticons (MAP-750, MAP-761), the `<imagechange=PATH>` pictures of the MAP-543 texts, the class icons
+/// (KOP-189), the party leader's symbol (MAP-585) and the introduction pictures (KOP-183).
+pub(crate) fn texture_references(index: &crate::index::ClientIndex) -> FormatResult<BTreeSet<String>> {
+    let mut paths = quest_pictures(index, &TEXT_TABLES)?;
+    paths.extend(read(index, "Seed_Msg")?.values().map(|row| emoticon(row)));
     paths.extend((0..8).map(class_icon));
     paths.extend(
         [LEADER_SYMBOL]
@@ -867,6 +888,29 @@ pub(crate) fn written_empty_by_spec(key: &str) -> bool {
 /// KOP-183: the quest viewer layout whose `btn_accept` and `btn_close` captions label the quest choices.
 pub(crate) const QUEST_VIEWER: &str = "ui_us/co_quest_viewer_us.uif";
 
+/// KOP-183 (Q-1504): the quest viewer layout's caption for `control`, from the layout's own literals among `strings`.
+fn quest_viewer_caption(strings: &Strings, control: &str) -> Option<String> {
+    let prefix = format!("{}.", crate::strings::layout_prefix(QUEST_VIEWER));
+    strings
+        .iter()
+        .find(|(id, text)| {
+            id.strip_prefix(&prefix).is_some_and(|path| {
+                !path.ends_with(".__tooltip") && path.split('.').any(|part| part == control)
+            }) && !text.is_empty()
+        })
+        .map(|(_, text)| text.clone())
+}
+
+/// MAP-198E (Q-2362): the text a look's strings give the quest choice label `id` (`ko.ui.quest_viewer.<control>`)
+/// from the look's quest viewer layout, for a later base that has none.
+pub(crate) fn quest_label_from(strings: &Strings, id: &str) -> Option<String> {
+    let control = id.strip_prefix("ko.ui.quest_viewer.")?;
+    ["btn_accept", "btn_close"]
+        .contains(&control)
+        .then(|| quest_viewer_caption(strings, control))
+        .flatten()
+}
+
 /// MAP-555–558. Copy stock strings into the engine's message namespaces.
 pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> Vec<(&'static str, Strings)> {
     // KOP-183 (Q-1504): the accept and decline choices take the viewer's `btn_accept` and `btn_close` labels. The
@@ -877,14 +921,7 @@ pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> 
     // the layout is resolved; the labels are then written empty and reported here as absent (MAP-499A).
     let converted = ko.iter().any(|(id, _)| id.starts_with(&prefix));
     for control in ["btn_accept", "btn_close"] {
-        let caption = ko
-            .iter()
-            .find(|(id, text)| {
-                id.strip_prefix(&prefix).is_some_and(|path| {
-                    !path.ends_with(".__tooltip") && path.split('.').any(|part| part == control)
-                }) && !text.is_empty()
-            })
-            .map(|(_, text)| text.clone());
+        let caption = quest_viewer_caption(ko, control);
         let id = format!("ko.ui.quest_viewer.{control}");
         let text = caption.unwrap_or_else(|| {
             if converted {
@@ -1109,6 +1146,8 @@ fn sanitize_quest_references(
             .map(|_| id)
     };
     let mut variants = BTreeMap::new();
+    // MAP-547 (CONV-076, Q-2357): each unknown item once, with the quests that need or give it.
+    let mut unknown: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     for name in ["quest_steps", "quests"] {
         let mut rows = crate::profile::skill_tables::package_rows(package, name)?;
         rows.retain_mut(|row| {
@@ -1126,13 +1165,7 @@ fn sanitize_quest_references(
                     .flatten()
                     .find_map(unpackable_item)
                 {
-                    warn(
-                        report,
-                        name,
-                        format!(
-                            "MAP-547 (ITM-002A): quest {id} needs item {item}, which is unknown; variant omitted"
-                        ),
-                    );
+                    unknown.entry(item).or_default().insert(id);
                     return false;
                 }
                 let variant = variants.entry(id).or_insert(0_usize);
@@ -1165,13 +1198,7 @@ fn sanitize_quest_references(
             if let Some(rewards) = row.get_mut("rewards").and_then(Value::as_array_mut) {
                 rewards.retain(|entry| {
                     if let Some(item) = unpackable_item(entry) {
-                        warn(
-                            report,
-                            name,
-                            format!(
-                                "MAP-547 (ITM-002A): quest {id} reward item {item} is unknown; reward omitted"
-                            ),
-                        );
+                        unknown.entry(item).or_default().insert(id);
                         return false;
                     }
                     true
@@ -1188,6 +1215,18 @@ fn sanitize_quest_references(
                 rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
             )]),
         )?)?;
+    }
+    for (item, quests) in unknown {
+        let noun = if quests.len() == 1 { "quest" } else { "quests" };
+        let quests = quests.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        warn(
+            report,
+            "quest_steps",
+            format!(
+                "MAP-547 (ITM-002A, CONV-076): item {item} is unknown; {noun} {quests} lose the variants that need it \
+                 and their rewards of it"
+            ),
+        );
     }
     report.quest_helper_rows.retain(|id, _| variants.contains_key(id));
     report.quest_variants = variants;
@@ -1349,6 +1388,101 @@ fn bind_client_assets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MAP-547 with ITM-002A (CONV-076, Q-2357): an item number the package's item table doesn't hold is listed once,
+    /// with every quest that needs or gives it; the steps that need it go, as does each reward of it, and a quest left
+    /// with no step goes too.
+    #[test]
+    fn conv_076_an_unknown_quest_item_is_listed_once_with_its_quests() {
+        use crate::asset::ValidatedAsset;
+        use cs_formats::table::{ColumnDef, IntType, ScalarType, Schema};
+        use cs_pack_core::AssetKind;
+        use ko_formats::server_export::ServerExport;
+        let schema = Schema::new(vec![ColumnDef::scalar("id", ScalarType::int(IntType::U32)).key()]).unwrap();
+        let entry = |item: i64| Value::Table(fields([("item", item.into()), ("count", 1.into())]));
+        let step = |quest: i64, needs: Vec<Value>, rewards: Vec<Value>| {
+            Value::Table(fields([
+                ("quest", quest.into()),
+                ("step", 1.into()),
+                ("needs", needs.into()),
+                ("rewards", rewards.into()),
+            ]))
+        };
+        let table = |name: &str, rows: Vec<Value>| {
+            ValidatedAsset::toml(
+                &format!("tables/{name}.toml"),
+                AssetKind::Table,
+                Role::Both,
+                &fields([("row", rows.into())]),
+            )
+            .unwrap()
+        };
+        let mut package = Package::default();
+        package
+            .add(vec![
+                crate::items::compile_items(
+                    "items",
+                    Role::Both,
+                    &schema,
+                    vec![fields([("id", 100_000_000.into())])],
+                )
+                .unwrap(),
+                table(
+                    "quest_steps",
+                    vec![
+                        step(1, vec![entry(200_000_000)], Vec::new()),
+                        step(
+                            2,
+                            vec![entry(100_000_000)],
+                            vec![entry(200_000_000), entry(100_000_000)],
+                        ),
+                    ],
+                ),
+                table(
+                    "quests",
+                    vec![
+                        Value::Table(fields([("id", 1.into())])),
+                        Value::Table(fields([("id", 2.into())])),
+                    ],
+                ),
+            ])
+            .unwrap();
+        let data = crate::server::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                quests: Vec::new(),
+                unknown_files: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            crate::server::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        sanitize_quest_references(&mut package, &mut report, &BTreeSet::new()).unwrap();
+        let report = serde_json::to_value(&report).unwrap();
+        let reasons: Vec<&str> = report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["reason"].as_str())
+            .filter(|reason| reason.starts_with("MAP-547"))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "MAP-547 quest 1 has no variants with representable requirements; quest omitted",
+                "MAP-547 (ITM-002A, CONV-076): item 200000000 is unknown; quests 1, 2 lose the variants that need it \
+                 and their rewards of it",
+            ]
+        );
+        let steps = crate::profile::skill_tables::package_rows(&package, "quest_steps").unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["rewards"].as_array().unwrap().len(), 1);
+    }
 
     // KOP-190 (Q-1158): the party-wanted button registers a solo player as a seeker with Text 8402.
     #[test]

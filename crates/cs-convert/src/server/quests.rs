@@ -27,11 +27,8 @@ pub(crate) const HEADINGS: &[i64] = &[
 pub(crate) const QUEST_HELPER: &str = "data/Quest_Helper_us.tbl";
 
 pub(crate) fn read(index: &ClientIndex, name: &str) -> FormatResult<BTreeMap<u32, Vec<Cell>>> {
+    // CONV-076 (Q-2357): a later base's quest tables are the quest source's, or none (`ClientIndex::set_quests`).
     let path = format!("data/{name}_us.tbl");
-    // CONV-070 (Q-2315): a later client's quest tables give nothing to convert from.
-    if index.raw_only(&path) {
-        return Ok(BTreeMap::new());
-    }
     match index.open(&path) {
         Ok(input) => Ok(Table::read(input)?.rows),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -365,6 +362,44 @@ fn own_beginner_quest() -> Fields {
         ("title", UNTITLED.into()),
         ("list", "hidden".into()),
     ])
+}
+
+/// CONV-076 (Q-2357): why the package has no quests when the server's events name some (`named`) and the client's
+/// `Quest_Helper` has rows (a later base's own copy when it was set apart), or `None` when it has some or either holds
+/// none.
+pub(crate) fn none_converted(
+    index: &ClientIndex,
+    package: &Package,
+    named: &BTreeSet<i64>,
+) -> FormatResult<Option<String>> {
+    let count = named
+        .iter()
+        .filter(|&&quest| quest != i64::from(BEGINNER_QUEST))
+        .count();
+    if count == 0 {
+        return Ok(None);
+    }
+    let own = match index.own_quest_table(QUEST_HELPER) {
+        Some(opened) => !Table::read(opened?)?.rows.is_empty(),
+        None => !read(index, "Quest_Helper")?.is_empty(),
+    };
+    let converted = crate::profile::skill_tables::package_rows(package, "quests")?
+        .iter()
+        .any(|row| !is_own_beginner_quest(row));
+    if !own || converted {
+        return Ok(None);
+    }
+    let why = match index.quest_source() {
+        Some(false) => {
+            "the client is a later version and no ko1534 quest source gives the quest tables \
+                        (--quest-client, CONV-076)"
+        }
+        Some(true) => "no quest of the quest source's helper table could be converted (MAP-540 lists each)",
+        None => "no quest of the client's helper table could be converted (MAP-540 lists each)",
+    };
+    Ok(Some(format!(
+        "the server's events name {count} quests and the client's helper table has rows, but {why}"
+    )))
 }
 
 /// Whether a `quests` row is the converter's own hidden quest 50 (Q-1720), which has no steps by design: MAP-547's
@@ -1229,6 +1264,9 @@ pub(super) fn bind_npcs(
             16079 => Some(193),
             _ => None,
         };
+        // CONV-076 (Q-2357): over a later base, a template given a guide by number keeps it only when one of its
+        // quests was converted.
+        let guide = guide.filter(|_| index.quest_source().is_none() || quest_npcs.contains(&id));
         let quest_talk = guide.is_some() || quest_npcs.contains(&id);
         let mode = talk_mode(id, kind, entry, quest_talk, data.familiars_enabled);
         if mode == "event"
@@ -1606,6 +1644,22 @@ mod tests {
         client: &crate::test_support::Client,
         portrait_declared: bool,
     ) -> (Vec<Fields>, BTreeMap<String, String>, ServerReport) {
+        let givers = LIST_TALKS
+            .iter()
+            .map(|&(id, _)| id)
+            .chain([42])
+            .collect::<Vec<_>>();
+        bind_with_givers(client, portrait_declared, &givers, false)
+    }
+
+    /// As [`bind_list_npcs`], with quest 7 given by the templates of `givers`; with `quest_set`, the client's index has
+    /// its quest set settled, the client itself its quest source, as a later base's has (CONV-076).
+    fn bind_with_givers(
+        client: &crate::test_support::Client,
+        portrait_declared: bool,
+        givers: &[i32],
+        quest_set: bool,
+    ) -> (Vec<Fields>, BTreeMap<String, String>, ServerReport) {
         use crate::asset::ValidatedAsset;
         use cs_pack_core::AssetKind;
         use ko_formats::server_export::{self, Column, ServerExport, Storage};
@@ -1689,13 +1743,22 @@ mod tests {
                         ("id", 7.into()),
                         (
                             "giver",
-                            vec![Value::Table(fields([("template", 100_042.into())]))].into(),
+                            givers
+                                .iter()
+                                .map(|&id| {
+                                    Value::Table(fields([("template", (i64::from(id) + 100_000).into())]))
+                                })
+                                .collect::<Vec<_>>()
+                                .into(),
                         ),
                     ])],
                 ),
             ])
             .unwrap();
-        let index = client.index();
+        let mut index = client.index();
+        if quest_set {
+            index.set_quests(Some(&client.index()));
+        }
         let dialogue = events::Dialogue::load(&index).unwrap();
         let mut strings = BTreeMap::new();
         let mut report = data.report();
@@ -1757,6 +1820,81 @@ mod tests {
             .zip(1_i64..)
             .map(|(&(npc, _), n)| (i64::from(npc), 900 + n))
             .collect()
+    }
+
+    /// CONV-076 (Q-2357): a package with no quests, from a client whose helper table has rows and a server whose events
+    /// name quests other than the converter's own quest 50, says so and why; one with a quest, or a client or server
+    /// with none, does not.
+    #[test]
+    fn conv_076_a_package_without_quests_says_so() {
+        use crate::asset::ValidatedAsset;
+        use cs_pack_core::AssetKind;
+        let client = crate::test_support::Client::new();
+        client.file(
+            QUEST_HELPER,
+            crate::test_support::tbl(
+                &[ko_formats::tbl::Column::U32, ko_formats::tbl::Column::U32],
+                &[vec![Cell::U32(1), Cell::U32(408)]],
+            ),
+        );
+        let index = client.index();
+        let package = |rows: Vec<Fields>| {
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::toml(
+                        "tables/quests.toml",
+                        AssetKind::Table,
+                        Role::Server,
+                        &fields([(
+                            "row",
+                            rows.into_iter().map(Value::Table).collect::<Vec<_>>().into(),
+                        )]),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let named = BTreeSet::from([50, 408]);
+        let none = package(vec![own_beginner_quest()]);
+        let why = none_converted(&index, &none, &named).unwrap().unwrap();
+        assert!(why.starts_with("the server's events name 1 quests"), "{why}");
+        assert!(why.contains("MAP-540"), "{why}");
+        assert_eq!(
+            none_converted(&index, &none, &BTreeSet::from([50])).unwrap(),
+            None
+        );
+        let some = package(vec![own_beginner_quest(), fields([("id", 408.into())])]);
+        assert_eq!(none_converted(&index, &some, &named).unwrap(), None);
+        let empty = crate::test_support::Client::new().index();
+        assert_eq!(none_converted(&empty, &none, &named).unwrap(), None);
+    }
+
+    /// CONV-076 (Q-2357): over a later base, a template given a quest guide by number gets it, and `talk = "quests"`,
+    /// only when one of its quests was converted; without one it talks as any other template of its type. An earlier
+    /// client's templates keep their guides.
+    #[test]
+    fn conv_076_a_fixed_guide_needs_a_converted_quest() {
+        let client = crate::test_support::Client::new();
+        list_talks(&client);
+        let (rows, _, _) = bind_with_givers(&client, false, &[42], false);
+        for (id, talk) in LIST_TALKS {
+            let text = format!("ko.quest_talk.{talk}");
+            assert_eq!(
+                combat_row(&rows, id.into())["quest_text"].as_str(),
+                Some(text.as_str()),
+                "{id}"
+            );
+        }
+        let (rows, strings, _) = bind_with_givers(&client, false, &[42], true);
+        for (id, talk) in LIST_TALKS {
+            let row = combat_row(&rows, id.into());
+            assert_eq!(row["talk"].as_str(), Some("none"), "{id}");
+            assert!(row.get("quest_text").is_none(), "{id}");
+            assert!(!strings.contains_key(&format!("ko.quest_talk.{talk}")), "{talk}");
+        }
+        assert_eq!(combat_row(&rows, 42)["talk"].as_str(), Some("quests"));
     }
 
     /// KOP-183 and MAP-551 (Q-1549): each of the five templates with a talk text gets it as its `quest_text`
