@@ -49,7 +49,8 @@ local function strike_row(look, clip)
 end
 
 -- `fire_at`: the `ko/cast_strike` fraction for (L, c), or 1 without a row. c is 4 in a non-siege form; else 28 for
--- an archery skill with a kind-71 item in either hand; else main column 5.
+-- an archery skill with a kind-71 item in either hand; else main column 5. Also returns the row's `blend` (0 without a
+-- row), the cast's `fire_delay` when it has a cast time (Q-2390).
 local function fire_at(caster, skill, main)
     local look, in_form = look_of(caster)
     local clip
@@ -66,7 +67,9 @@ local function fire_at(caster, skill, main)
         end
     end
     local row = strike_row(look, clip)
-    return if row and row.fraction ~= nil then row.fraction else 1
+    local fraction = if row and row.fraction ~= nil then row.fraction else 1
+    local blend = if row and row.blend ~= nil then math.max(row.blend, 0) else 0
+    return fraction, blend
 end
 
 -- The clip MAP-489's `cast_action` plays for this caster, or nil when the skill has no `cast_action` or the caster's
@@ -93,15 +96,16 @@ local function action_clip(caster, skill, main, in_form)
 end
 
 -- `action_time` (SKS-034): the rest of the cast action after fire. S is the row's `span`, or the cast time T above
--- `skills.stretch_min`; it is S × (1 − `fire_at`) for a cast with a cast time and S for an instant cast; 0 without a
--- `cast_action` or a row.
+-- `skills.stretch_min`; it is S × (1 - `fire_at`) for a cast with a cast time and the row's `blend` + S for an instant
+-- cast (Q-2390); 0 without a `cast_action` or a row.
 local function action_time(caster, skill, main, fire)
     local look, in_form = look_of(caster)
     local row = strike_row(look, action_clip(caster, skill, main, in_form))
     if not row or row.span == nil then return 0 end
     local cast_time = skill.cast_time or 0
     local span = if cast_time > STRETCH_MIN then cast_time else row.span
-    return if cast_time > 0 then span * (1 - fire) else span
+    local blend = if row.blend ~= nil then math.max(row.blend, 0) else 0
+    return if cast_time > 0 then span * (1 - fire) else blend + span
 end
 
 return {skill_timing = function(caster, skill)
@@ -110,11 +114,14 @@ return {skill_timing = function(caster, skill)
         return {cast_time=0, cooldown=skill.cooldown}
     end
     local main = lookup("ko/skill_magic_main", skill.id)
-    local fire = fire_at(caster, skill, main)
+    local fire, blend = fire_at(caster, skill, main)
+    -- Q-2390: a cast with a cast time fires its clip's blend-in later; an instant skill has no delay.
+    local fire_delay = if (skill.cast_time or 0) > 0 then blend else 0
     return {
         cast_time=skill.cast_time,
         cooldown=skill.cooldown,
         fire_at=fire,
+        fire_delay=fire_delay,
         action_time=action_time(caster, skill, main, fire),
     }
 end}

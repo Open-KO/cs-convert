@@ -1195,6 +1195,7 @@ pub(crate) mod tests {
 "hud.plate.npc.unload_to" = 20
 "hud.target.hp_from_events" = false
 "hud.combat.damage_lines" = "target_hp"
+"hud.combat.missed_skills" = false
 "hud.chat.filter_lowercase" = true
 "hud.chat.garble_enemy" = true
 "hud.chat.whisper_plain" = "first_word_cut"

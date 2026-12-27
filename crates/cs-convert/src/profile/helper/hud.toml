@@ -43,6 +43,9 @@ objects = [
 
 [combat]
 damage_lines = "target_hp"
+# Q-2387: the stock server reports a skill that misses as one that took effect with no damage; the stock client
+# prints nothing for it.
+missed_skills = false
 
 [relation]
 neutral_types = [

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Engine pin moves to 45e4fdfe.** This takes in a cast's fire delay (`fire_delay`), a skill cost paid when its
+  effect takes hold (`on_effect`) and the `hud.combat.missed_skills` key.
+- **Status skills pay when they take hold** (KOP-163, Q-2375): `skill_cost` gives `on_effect` for a skill whose only
+  type is 4 and that is aimed at one target; a cast on the caster's party, around the caster or on the ground pays at
+  its fire as before.
+- **A cast fires after its clip's blend** (MAP-489, KOP-098, Q-2390): `ko/cast_strike` gains `blend`, the clip's blend
+  time in seconds; `skill_timing` gives it as `fire_delay` for a cast with a cast time, and an instant skill's
+  `action_time` is `blend` plus the clip's span.
+- **Skill values** (Q-2377, Q-2387, Q-2388): `skills.cooldown_tolerance` is 0.1 s, `skills.miss_resets_cooldown` is
+  false, and `hud.combat.missed_skills` is false.
+
 - **Ground effects rest on raised floors** (MAP-158, Q-2347): every ground board gets the CS `on_objects` flag,
   whatever the file's own, so click marks and skill circles lie on a walkable object as a character would stand.
   `ko-eval` follows: a board's height is the standing height of FXR-061A (Q-2348), the walkable surface nearest the

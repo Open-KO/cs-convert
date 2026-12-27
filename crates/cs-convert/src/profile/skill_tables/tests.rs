@@ -1047,8 +1047,8 @@ fn map_353_map_489_form_rows_and_skill_weapon_kinds() {
     assert_eq!(rule("crossbow", "left"), [list([71])]);
 }
 
-// MAP-489 (Q-1106, Q-1261): `ko/cast_strike` holds, for each player and form look, the hit-0 fraction (1 without a
-// hit-0 event) and the span in seconds of every clip a `ko_clip_*` or `ko_melee_*` row binds (28 for archery, 4 for
+// MAP-489 (Q-1106, Q-1261, Q-2390): `ko/cast_strike` holds, for each player and form look, the hit-0 fraction (1
+// without a hit-0 event), the span in seconds and the blend time in seconds of every clip a `ko_clip_*` or `ko_melee_*` row binds (28 for archery, 4 for
 // form rows) that the look's clip table has.
 #[test]
 fn map_489_cast_strike_fractions() {
@@ -1073,6 +1073,10 @@ fn map_489_cast_strike_fractions() {
             clip.end = end;
             if index == 4 {
                 clip.rate = 20.0;
+                clip.blend_time = 0.2;
+            }
+            if index == 17 {
+                clip.blend_time = 0.15;
             }
             clip.events = hit
                 .map(|frame| ClipEvent {
@@ -1153,6 +1157,7 @@ fn map_489_cast_strike_fractions() {
                 row["clip"].as_integer().unwrap(),
                 row["fraction"].as_float().unwrap(),
                 row["span"].as_float().unwrap(),
+                (row["blend"].as_float().unwrap() * 1000.0).round() / 1000.0,
             )
         })
         .collect();
@@ -1161,11 +1166,11 @@ fn map_489_cast_strike_fractions() {
     assert_eq!(
         rows,
         [
-            (40001, 4, 0.4, 0.5),
-            (40001, 5, 1.0, 1.0 / rate),
-            (40001, 6, 1.0, 1.0 / rate),
-            (40001, 17, 0.25, 8.0 / rate),
-            (40001, 28, 1.0, 1.0 / rate),
+            (40001, 4, 0.4, 0.5, 0.2),
+            (40001, 5, 1.0, 1.0 / rate, 0.0),
+            (40001, 6, 1.0, 1.0 / rate, 0.0),
+            (40001, 17, 0.25, 8.0 / rate, 0.15),
+            (40001, 28, 1.0, 1.0 / rate, 0.0),
         ]
     );
     let schema: Table = toml::from_slice(

@@ -4,7 +4,10 @@ range_margin = 2.0
 range_caster_radius = true
 range_margin_ground = 1.0
 area_skip_protected = true
-miss_resets_cooldown = true
+# Q-2388: a skill that misses keeps its cooldown.
+miss_resets_cooldown = false
+# Q-2377: the client counts a cooldown from the press as the stock client does; the server allows 0.1 s for it.
+cooldown_tolerance = 0.1
 over_time_max = 40
 stun_status = "ko_stun"
 auto_attack_gap = 0.15

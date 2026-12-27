@@ -89,6 +89,7 @@ fn signature(rule: &rules::Rule) -> RuleSignature {
                 ("hp", uint()),
                 ("item", option(uint())),
                 ("item_count", short()),
+                ("on_effect", option(ValueType::Bool)),
             ],
         ),
         "skill_timing" => (
@@ -469,6 +470,56 @@ fn tables() -> Tables {
                 9,
                 numbers([("first_detail_type", 3), ("cast_animation", 12), ("cast_time", 0)]),
             ),
+            // KOP-163 (Q-2375): status skills (first type 4) aimed at an enemy (Moral 7), the caster (1), a party
+            // pick (4), around the caster (6) and the ground (10); and a strike with a status (types 1 and 4).
+            (
+                11,
+                numbers([
+                    ("first_detail_type", 4),
+                    ("second_detail_type", 0),
+                    ("target_kind", 7),
+                ]),
+            ),
+            (
+                12,
+                numbers([
+                    ("first_detail_type", 4),
+                    ("second_detail_type", 0),
+                    ("target_kind", 1),
+                ]),
+            ),
+            (
+                13,
+                numbers([
+                    ("first_detail_type", 4),
+                    ("second_detail_type", 0),
+                    ("target_kind", 4),
+                ]),
+            ),
+            (
+                14,
+                numbers([
+                    ("first_detail_type", 4),
+                    ("second_detail_type", 0),
+                    ("target_kind", 6),
+                ]),
+            ),
+            (
+                15,
+                numbers([
+                    ("first_detail_type", 4),
+                    ("second_detail_type", 0),
+                    ("target_kind", 10),
+                ]),
+            ),
+            (
+                16,
+                numbers([
+                    ("first_detail_type", 1),
+                    ("second_detail_type", 4),
+                    ("target_kind", 7),
+                ]),
+            ),
             // KOP-170: the special stun ids need their own main rows.
             (106820, Value::record([("skill_level", int(0))])),
             (206820, Value::record([("skill_level", int(0))])),
@@ -543,13 +594,13 @@ fn tables() -> Tables {
     tables.0.insert(
         "ko/cast_strike".into(),
         compiled_cast_strike(&[
-            (2, 28, 0.4, 2.0),
-            (2, 12, 0.6, 1.5),
-            (900, 4, 0.25, 0.9),
-            (2, 4, 0.75, 1.0),
-            (2, 40, 0.5, 0.8),
-            (2, 41, 0.5, 1.2),
-            (2, 117, 0.5, 2.5),
+            (2, 28, 0.4, 2.0, 0.0),
+            (2, 12, 0.6, 1.5, 0.1),
+            (900, 4, 0.25, 0.9, 0.0),
+            (2, 4, 0.75, 1.0, 0.0),
+            (2, 40, 0.5, 0.8, 0.2),
+            (2, 41, 0.5, 1.2, 0.0),
+            (2, 117, 0.5, 2.5, 0.0),
         ]),
     );
     tables.add(
@@ -778,7 +829,7 @@ fn complete_view(base: Value, fields: impl IntoIterator<Item = (&'static str, Va
 
 /// MAP-489's `ko/cast_strike` (keyed `look`, `clip`), compiled through the real table writer and reader and seen
 /// through `cs-script`'s `CompiledTable`, as a rule sees it in a release.
-fn compiled_cast_strike(rows: &[(u32, u32, f32, f32)]) -> Arc<dyn ScriptTable> {
+fn compiled_cast_strike(rows: &[(u32, u32, f32, f32, f32)]) -> Arc<dyn ScriptTable> {
     use cs_formats::table::{NoResolver, RowInput, Schema, Table, TableBuilder};
     let schema = Schema::from_toml(
         r#"
@@ -795,17 +846,21 @@ fn compiled_cast_strike(rows: &[(u32, u32, f32, f32)]) -> Arc<dyn ScriptTable> {
         [[column]]
         name = "span"
         type = "f32"
+        [[column]]
+        name = "blend"
+        type = "f32"
         "#,
     )
     .unwrap();
     let mut builder = TableBuilder::new(&schema);
-    for (n, &(look, clip, fraction, span)) in rows.iter().enumerate() {
+    for (n, &(look, clip, fraction, span, blend)) in rows.iter().enumerate() {
         builder.push_row(
             RowInput::new(format!("row {n}"))
                 .with("look", look)
                 .with("clip", clip)
                 .with("fraction", fraction)
-                .with("span", span),
+                .with("span", span)
+                .with("blend", blend),
         );
     }
     let built = builder.finish(&NoResolver).unwrap();
@@ -1841,6 +1896,79 @@ fn kop_098_fire_at_is_the_cast_clip_strike_point() {
     assert_eq!(fire_at(&mut host, npc()), None);
 }
 
+/// KOP-163 (Q-2375): a skill whose only type is 4 and that is aimed at one target pays its mana when the status takes
+/// hold (`on_effect`); a party, around-the-caster or ground cast, a skill with another type, and one without a client
+/// main row pay at fire.
+#[test]
+fn kop_163_a_single_target_status_skill_pays_when_it_takes_hold() {
+    let mut host = host();
+    let player = caster(equipment([]));
+    for (id, on_effect) in [
+        (11, true),
+        (12, true),
+        (13, false),
+        (14, false),
+        (15, false),
+        (16, false),
+        (7, false),
+        (99, false),
+    ] {
+        let skill = complete_view(skill(id), [("mp_cost", int(30))]);
+        let result = call(&mut host, "skill_cost", &[player.clone(), skill]);
+        assert_eq!(
+            result.field("on_effect").and_then(|value| value.as_bool()),
+            Some(on_effect),
+            "{id}"
+        );
+        assert_eq!(field(&result, "mp"), 30, "{id}");
+    }
+}
+
+/// KOP-098 (Q-2390): a cast with a cast time fires its cast clip's blend later (`fire_delay`, the `ko/cast_strike`
+/// row's `blend`); an instant skill, a clip without a row and an NPC have none.
+#[test]
+fn q_2390_a_cast_fires_its_clip_s_blend_later() {
+    let mut host = host();
+    let fire_delay = |host: &mut ScriptHost, actor: Value, id: i64, cast_time: f64| {
+        let skill = view([
+            ("id", int(id)),
+            ("mp_cost", int(0)),
+            ("hp_cost", int(0)),
+            ("item_count", int(1)),
+            ("cast_time", Value::Real(cast_time)),
+            ("cooldown", int(0)),
+        ]);
+        let value = call(host, "skill_timing", &[actor, skill])
+            .field("fire_delay")
+            .and_then(|value| value.as_real())
+            .unwrap_or(0.0);
+        (value * 1000.0).round() / 1000.0
+    };
+    let player = |gear: Value| {
+        view([
+            ("kind", text("player")),
+            ("race", int(1)),
+            ("class", int(105)),
+            ("equipment", gear),
+        ])
+    };
+    // Main column 5, clip 12, blends in for 0.1 s.
+    assert_eq!(fire_delay(&mut host, player(equipment([])), 7, 5.0), 0.1);
+    // With a crossbow the archery skill plays clip 28, which has no blend.
+    assert_eq!(
+        fire_delay(&mut host, player(equipment([("right_hand", 5, 100)])), 7, 5.0),
+        0.0
+    );
+    // The same skill without a cast time fires at once.
+    assert_eq!(fire_delay(&mut host, player(equipment([])), 7, 0.0), 0.0);
+    // An instant melee skill on a blended clip has none either.
+    assert_eq!(
+        fire_delay(&mut host, player(equipment([("left_hand", 1, 100)])), 8, 0.0),
+        0.0
+    );
+    assert_eq!(fire_delay(&mut host, npc(), 7, 5.0), 0.0);
+}
+
 #[test]
 fn kop_098_action_time_is_the_rest_of_the_cast_clip() {
     let mut host = host();
@@ -1882,7 +2010,8 @@ fn kop_098_action_time_is_the_rest_of_the_cast_clip() {
     assert_eq!(action_time(&mut host, none(), Some(500), 7, 5.0), 3.75);
     // An instant melee skill: b (41) with a two-handed weapon, a (40) with a one-handed one, the whole span.
     assert_eq!(action_time(&mut host, two_handed(), None, 8, 0.0), 1.2);
-    assert_eq!(action_time(&mut host, one_handed(), None, 8, 0.0), 0.8);
+    // Q-2390: an instant cast lasts its clip's blend as well, 0.2 + 0.8.
+    assert_eq!(action_time(&mut host, one_handed(), None, 8, 0.0), 1.0);
     // No row for a crossbow or an empty hand.
     assert_eq!(action_time(&mut host, bow(), None, 8, 0.0), 0.0);
     assert_eq!(action_time(&mut host, none(), None, 8, 0.0), 0.0);

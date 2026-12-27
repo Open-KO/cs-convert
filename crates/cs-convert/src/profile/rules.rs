@@ -193,7 +193,7 @@ pub const ITEM_RULES: &[Rule] = &[
 ];
 
 pub const SKILL_RULES: &[Rule] = &[
-    rule!("skill_cost"),
+    rule!("skill_cost", LOOKUP),
     rule!("skill_hit", RANDOM, HIT_GRADE),
     rule!(
         "skill_damage",

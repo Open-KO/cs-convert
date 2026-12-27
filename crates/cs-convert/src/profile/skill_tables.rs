@@ -1966,10 +1966,11 @@ const STRAIGHT_PROJECTILES: [u32; 5] = [490043, 490077, 490083, 490099, 490100];
 /// KOP-098's `fire_at` table (MAP-489, Q-1106).
 pub(crate) const CAST_STRIKE: &str = "ko/cast_strike";
 
-/// MAP-489 (Q-1106, Q-1261): `ko/cast_strike` rows (look, clip, fraction, span) for each player looks row and each
-/// form look, and each clip a `ko_clip_*` or `ko_melee_*` row binds (28, 4 and 117 included) that the look's clip
-/// table has: the fraction of the clip at which the stock client fires the cast (1 without a hit-0 event), and the
-/// clip's length in seconds at its stored rate, the time the stock spell state lasts.
+/// MAP-489 (Q-1106, Q-1261): `ko/cast_strike` rows (look, clip, fraction, span, blend) for each player looks row and
+/// each form look, and each clip a `ko_clip_*` or `ko_melee_*` row binds (28, 4 and 117 included) that the look's clip
+/// table has: the fraction of the clip at which the stock client fires the cast (1 without a hit-0 event), the
+/// clip's length in seconds at its stored rate, the time the stock spell state lasts, and its blend time in seconds,
+/// not below 0, by which the spell state lasts longer and the strike comes later (Q-2390).
 fn write_cast_strike(
     sources: &Sources,
     bindings: &BTreeSet<CastBinding>,
@@ -2036,11 +2037,17 @@ fn write_cast_strike(
             } else {
                 0.0
             };
+            let blend = if clip.blend_time.is_finite() {
+                f64::from(clip.blend_time.max(0.0))
+            } else {
+                0.0
+            };
             rows.push(Table::from_iter([
                 ("look".into(), id.into()),
                 ("clip".into(), index.into()),
                 ("fraction".into(), fraction.into()),
                 ("span".into(), span.into()),
+                ("blend".into(), blend.into()),
             ]));
         }
     }
@@ -2051,6 +2058,7 @@ fn write_cast_strike(
             ColumnDef::scalar("clip", ScalarType::int(IntType::U32)),
             ColumnDef::scalar("fraction", ScalarType::float(FloatType::F32)),
             ColumnDef::scalar("span", ScalarType::float(FloatType::F32)),
+            ColumnDef::scalar("blend", ScalarType::float(FloatType::F32)),
         ],
         Some(vec!["look".into(), "clip".into()]),
         Vec::new(),
