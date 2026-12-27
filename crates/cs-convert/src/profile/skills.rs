@@ -160,7 +160,7 @@ fn hotkey_media(package: &Package, hotkeys: &mut Table, report: Option<&mut Repo
 
 pub(super) fn write_values(
     package: &mut Package,
-    report: Option<&mut Report>,
+    mut report: Option<&mut Report>,
     level_up: &[u32; 2],
 ) -> FormatResult<Vec<&'static str>> {
     let schema = cs_profile::engine::profile_schema()?;
@@ -190,9 +190,38 @@ pub(super) fn write_values(
     {
         window.remove("unknown_icon");
     }
+    // MAP-504 (Q-2395): a marker row whose effect the client's effect table lacks is left out.
+    if let Some(Value::Array(rows)) = source
+        .get_mut("aim")
+        .and_then(|aim| aim.get_mut("marker_effects"))
+        && let Some(playable) = super::effects::playable(package)?
+    {
+        rows.retain(|row| {
+            let Some(effect) = row.get("effect").and_then(Value::as_integer) else {
+                return true;
+            };
+            let present = u32::try_from(effect).is_ok_and(&playable);
+            if !present && let Some(report) = report.as_deref_mut() {
+                report.warnings.insert(crate::report::Warning {
+                    file: "profile/skills.toml".into(),
+                    class: crate::report::WarningClass::Absent,
+                    reason: format!(
+                        "MAP-504: the client has no effect {effect}: its aim.marker_effects row is left out (Q-2395)"
+                    ),
+                });
+            }
+            present
+        });
+    }
     let mut hotkeys = source.remove("hotkeys").ok_or("missing hotkey settings")?;
     hotkey_media(package, &mut hotkeys, report)?;
     let mut hotkeys = split(&schema, "hotkeys", hotkeys, &mut BTreeMap::new());
+    let mut aim = split(
+        &schema,
+        "aim",
+        source.remove("aim").unwrap_or_default(),
+        &mut BTreeMap::new(),
+    );
     let mut groups = Vec::new();
     for (group, file, role) in [
         ("skills", "profile/skills.toml", Role::Both),
@@ -207,6 +236,9 @@ pub(super) fn write_values(
         );
         if group == "skills" {
             values.insert("hotkeys".into(), Value::Table(std::mem::take(&mut hotkeys)));
+            if !aim.is_empty() {
+                values.insert("aim".into(), Value::Table(std::mem::take(&mut aim)));
+            }
         }
         if !values.is_empty() {
             if let Some(existing) = package.asset(&file.parse()?) {
@@ -258,6 +290,76 @@ mod tests {
             .ty
             .from_toml(value)
             .unwrap();
+    }
+
+    // MAP-504 (Q-2395 to Q-2397): the aim values, read back through the pinned loader; a marker row whose effect the
+    // client's effect table lacks is left out and reported.
+    #[test]
+    fn map_504_aim_values_q_2395_to_q_2397() {
+        use cs_profile::engine::skills_ui::{AimMarkerEffect, AimRetrigger, Options};
+        let read = |package: &crate::writer::Package| {
+            let file = "profile/skills.toml";
+            let bytes = package.asset(&file.parse().unwrap()).unwrap().bytes.clone();
+            crate::profile::load_written(&["skills"], &[(file.to_owned(), bytes)])
+        };
+        let mut package = crate::writer::Package::default();
+        super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
+        let options = Options::from_profile(&read(&package));
+        let rows = [
+            AimMarkerEffect {
+                nation: 1,
+                effect: 10039,
+            },
+            AimMarkerEffect {
+                nation: 2,
+                effect: 10036,
+            },
+        ];
+        assert_eq!(options.aim_marker_effects, rows);
+        assert_eq!(options.aim_retrigger, AimRetrigger::Restart);
+        assert_eq!(read(&package).bool("aim.ordinary_press"), Some(true));
+        assert!(
+            !super::waiting()
+                .unwrap()
+                .keys()
+                .any(|key| key.starts_with("aim."))
+        );
+
+        let mut package = crate::writer::Package::default();
+        let row = |id: i64| {
+            super::Table::from_iter([
+                ("id".into(), id.into()),
+                ("effect".into(), "fx/e.cseffect".into()),
+            ])
+        };
+        package
+            .add(vec![
+                super::ValidatedAsset::toml(
+                    "tables/effects.toml",
+                    super::AssetKind::Table,
+                    super::Role::Client,
+                    &super::Table::from_iter([(
+                        "row".into(),
+                        super::Value::Array(vec![super::Value::Table(row(10039))]),
+                    )]),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let mut report = super::Report::new(Default::default(), Default::default(), Default::default());
+        super::write_values(
+            &mut package,
+            Some(&mut report),
+            &crate::profile::effects::LEVEL_UP,
+        )
+        .unwrap();
+        let options = Options::from_profile(&read(&package));
+        assert_eq!(options.aim_marker_effects, rows[..1]);
+        assert!(report.warnings.iter().any(|warning| {
+            warning
+                .reason
+                .starts_with("MAP-504: the client has no effect 10036")
+        }));
     }
 
     // MAP-502 (Q-1113): only the cast skill's slots show the cooldown pie, read back through the pinned loader.

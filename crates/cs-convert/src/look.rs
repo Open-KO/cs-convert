@@ -109,6 +109,9 @@ pub(crate) struct LaterWindow {
     /// Whether it draws the base's layout by an entry of its own (MAP-198F).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) entry: bool,
+    /// What its entry leaves the window without, said once (MAP-198F).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
 }
 
 /// Replaces the base's asset of that ID, or adds it when the base has none.

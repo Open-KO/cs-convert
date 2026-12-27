@@ -48,7 +48,7 @@ pub(crate) fn hit(package: &crate::writer::Package) -> FormatResult<&'static [u3
 }
 
 /// Whether the package's converted effect table has a row with its effect file, by id; `None` without a table.
-fn playable(package: &crate::writer::Package) -> FormatResult<Option<impl Fn(u32) -> bool>> {
+pub(crate) fn playable(package: &crate::writer::Package) -> FormatResult<Option<impl Fn(u32) -> bool>> {
     let Some(table) = package.asset(&"tables/effects.toml".parse()?) else {
         return Ok(None);
     };

@@ -1,0 +1,914 @@
+use super::*;
+
+/// A node of a test layout: kind, ID, rectangle and children.
+struct N(&'static str, String, [i32; 4], Vec<N>);
+
+fn n(kind: &'static str, id: &str, rect: [i32; 4], children: Vec<N>) -> N {
+    N(kind, id.to_owned(), rect, children)
+}
+
+fn write(node: &N, path: &str, out: &mut String) {
+    let N(kind, id, rect, children) = node;
+    *out += &format!("[[{path}]]\nid = \"{id}\"\nkind = \"{kind}\"\nrect = {rect:?}\n");
+    if matches!(*kind, "text" | "entry") {
+        *out += "font = { role = \"ui\", size = 9.0 }\ncolour = 4294967040\n";
+    }
+    if *kind == "area" {
+        *out += "area_kind = \"party\"\n";
+    }
+    for child in children {
+        write(child, &format!("{path}.children"), out);
+    }
+}
+
+fn layout(rect: [i32; 4], children: Vec<N>) -> LayoutNode {
+    let mut text =
+        format!("format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = {rect:?}\n");
+    for child in &children {
+        write(child, "root.children", &mut text);
+    }
+    layout::read(text.as_bytes()).unwrap().root
+}
+
+fn image(rect: [i32; 4]) -> N {
+    n("image", "", rect, vec![])
+}
+
+fn ids_of(node: &LayoutNode) -> Vec<&str> {
+    node.children.iter().map(|child| child.id.as_str()).collect()
+}
+
+fn at<'a>(node: &'a LayoutNode, id: &str) -> &'a LayoutNode {
+    node.find_child(id)
+        .unwrap_or_else(|| panic!("no `{id}` in {:?}", ids_of(node)))
+}
+
+#[test]
+fn map_198f_the_later_party_window_has_its_rows_on_the_root() {
+    let row = |k: i32| {
+        n(
+            "window",
+            &format!("Base_Party{k}"),
+            [173, 25 + 60 * k, 313, 85 + 60 * k],
+            vec![
+                n(
+                    "window",
+                    "bg_small",
+                    [6, 4, 121, 27],
+                    vec![image([0, 0, 115, 23])],
+                ),
+                n(
+                    "window",
+                    "bg_normal",
+                    [6, 4, 136, 33],
+                    vec![image([0, 0, 130, 29]), image([0, 29, 130, 30])],
+                ),
+                n(
+                    "window",
+                    "base_choice",
+                    [1, 0, 140, 60],
+                    vec![image([0, 0, 139, 60])],
+                ),
+                n("button", "btn_up", [121, 4, 135, 18], vec![image([0, 0, 14, 14])]),
+                n(
+                    "button",
+                    "btn_down",
+                    [121, 18, 135, 32],
+                    vec![image([0, 0, 14, 14])],
+                ),
+                n("area", "area", [9, 37, 25, 53], vec![]),
+                n("text", "str_name", [29, 36, 121, 56], vec![]),
+                n("progress", "progress_mp", [10, 17, 117, 22], vec![]),
+                n("progress", "progress_hp", [10, 8, 117, 14], vec![]),
+                n("button", "BtnCheckTP", [9, 37, 25, 53], vec![]),
+                n(
+                    "window",
+                    "meterbar",
+                    [6, 25, 121, 36],
+                    vec![n("progress", "progress_meter", [4, 2, 111, 6], vec![])],
+                ),
+                image([0, 56, 140, 60]),
+            ],
+        )
+    };
+    let mut children = vec![
+        n("image", "img_voice", [11, 1, 164, 25], vec![]),
+        n("image", "img_soundrev0", [133, 35, 168, 68], vec![]),
+        n("image", "topbar", [176, 1, 308, 25], vec![]),
+        n(
+            "window",
+            "Base_menu",
+            [318, 6, 422, 112],
+            vec![n("button", "btn_out", [4, 2, 93, 22], vec![])],
+        ),
+        n("window", "Base_Rank", [171, 0, 171, 0], vec![]),
+        n("button", "btn_voice", [182, 6, 196, 20], vec![]),
+        n("window", "base_option", [2, 439, 168, 630], vec![]),
+        n("window", "base_Voice0", [4, 31, 169, 77], vec![]),
+        n("button", "btn_party", [291, 5, 307, 21], vec![]),
+        n("text", "str_Count", [175, 27, 293, 61], vec![]),
+        n("button", "auto_rejoin", [288, 508, 312, 532], vec![]),
+        image([0, 0, 160, 600]),
+    ];
+    children.extend((0..8).map(row));
+    let mut root = layout([0, 0, 422, 630], children);
+    assert!(
+        party_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_party(&mut root).unwrap();
+
+    assert_eq!(root.rect, [0, 0, 142, 505]);
+    for gone in [
+        "img_voice",
+        "img_soundrev0",
+        "Base_menu",
+        "Base_Rank",
+        "btn_voice",
+        "base_option",
+        "base_Voice0",
+        "auto_rejoin",
+        "Base_Party0",
+    ] {
+        assert!(root.find_child(gone).is_none(), "{gone}");
+    }
+    // The voice column's own art is wholly left of the rows, so it goes too.
+    assert!(root.children.iter().all(|child| child.rect[2] > 0));
+    assert_eq!(at(&root, "topbar").rect, [5, 1, 137, 25]);
+    assert_eq!(at(&root, "btn_party").rect, [120, 5, 136, 21]);
+    // Row 1, from (173, 85): its area covers the row and holds its art, first so that it is drawn under the rest.
+    let area = at(&root, "Area_1");
+    assert_eq!(area.rect, [2, 85, 142, 145]);
+    assert!(matches!(area.kind, layout::NodeKind::Area { .. }));
+    assert_eq!(area.children.len(), 3);
+    assert_eq!(area.children[0].rect, [6, 4, 136, 33]);
+    assert_eq!(area.children[2].rect, [0, 56, 140, 60]);
+    let first = root
+        .children
+        .iter()
+        .position(|child| child.id == "Area_1")
+        .unwrap();
+    let up = root
+        .children
+        .iter()
+        .position(|child| child.id == "btn_up_1")
+        .unwrap();
+    assert!(first < up);
+    assert_eq!(at(&root, "a01").rect, [11, 122, 27, 138]);
+    assert_eq!(at(&root, "progress_hp_1").rect, [12, 93, 119, 99]);
+    assert_eq!(at(&root, "progress_mp_1_curse").rect, [12, 102, 119, 107]);
+    assert_eq!(at(&root, "btn_down_1").rect, [123, 103, 137, 117]);
+    let name = at(&root, "static_name_1");
+    assert!(matches!(name.kind, layout::NodeKind::Static));
+    assert_eq!(name.rect, [31, 121, 123, 141]);
+    assert_eq!(name.children.len(), 1);
+    assert!(matches!(name.children[0].kind, layout::NodeKind::Text(_)));
+    assert_eq!(name.children[0].rect, [0, 0, 92, 20]);
+    for gone in [
+        "bg_small",
+        "base_choice",
+        "BtnCheckTP",
+        "meterbar",
+        "bg_normal",
+        "str_name",
+        "progress_hp",
+    ] {
+        assert!(root.find_child(gone).is_none(), "{gone}");
+    }
+    assert!(at(&root, "btn_up_1").children.len() == 1);
+    assert_eq!(PARTY_BLANK.len(), 24);
+    assert!(PARTY_BLANK.contains(&"progress_hp_7_lasting"));
+}
+
+#[test]
+fn map_198f_the_later_shop_buys_in_one_page() {
+    let tab = |id: &str, own: &str| {
+        n(
+            "window",
+            id,
+            [0, 282, 412, 510],
+            vec![
+                image([12, 2, 412, 228]),
+                n("image", "img_realmpoint", [45, 148, 64, 171], vec![]),
+                n("image", "img_noah", [43, 150, 64, 175], vec![]),
+                n("text", "text_information", [43, 200, 377, 216], vec![]),
+                n("text", "text_totalpoint", [172, 173, 259, 186], vec![]),
+                n("text", "text_totalmsg", [187, 156, 247, 169], vec![]),
+                n("button", "btn_refresh", [341, 152, 378, 188], vec![]),
+                n("button", own, [271, 150, 329, 188], vec![]),
+                n("button", "btn_tab_item_sell", [150, 9, 273, 34], vec![]),
+                n("text", "text_weight", [93, 173, 168, 186], vec![]),
+                n("text", "text_mypoint", [70, 153, 170, 166], vec![]),
+            ],
+        )
+    };
+    let mut root = layout(
+        [0, 0, 422, 746],
+        vec![
+            n("text", "text_title", [131, 23, 296, 42], vec![]),
+            tab("base_tab_itembuy", "btn_buy"),
+            tab("base_tab_itemsell", "btn_sell"),
+            n("button", "btn_page_up", [281, 279, 305, 303], vec![]),
+            n("text", "string_max_page", [329, 285, 350, 298], vec![]),
+            n("text", "string_page", [304, 285, 325, 298], vec![]),
+        ],
+    );
+    if let layout::NodeKind::Text(text) = &mut root.children[0].kind {
+        text.text = Some(layout::TextValue::Literal("title".into()));
+    }
+    rewrite_shop(&mut root).unwrap();
+    assert!(matches!(&at(&root, "text_title").kind, layout::NodeKind::Text(text) if text.text.is_none()));
+    assert_eq!(
+        ids_of(&root),
+        [
+            "text_title",
+            "",
+            "btn_gold",
+            "text_weight",
+            "string_item_name",
+            "btn_page_up",
+            "string_page"
+        ]
+    );
+    assert_eq!(at(&root, "text_weight").rect, [93, 455, 168, 468]);
+    assert_eq!(at(&root, "string_item_name").rect, [70, 435, 170, 448]);
+    let money = at(&root, "btn_gold");
+    assert!(matches!(money.kind, layout::NodeKind::Button { .. }));
+    assert_eq!(money.rect, [43, 432, 64, 457]);
+    assert_eq!(money.children.len(), 1);
+    assert_eq!(money.children[0].rect, [0, 0, 21, 25]);
+    assert_eq!(money.children[0].role, 0);
+    assert_eq!(at(&root, "string_page").rect, [304, 285, 350, 298]);
+}
+
+#[test]
+fn map_198f_the_later_trade_button_of_the_other_player_is_made_of_its_pictures() {
+    let label = || vec![n("text", "", [0, 0, 165, 36], vec![])];
+    let mut root = layout(
+        [0, 0, 427, 675],
+        vec![
+            n("image", "img_trade_other_down", [223, 336, 388, 372], label()),
+            n("image", "img_trade_other_normal", [223, 336, 388, 372], label()),
+            n("button", "btn_trade_my", [42, 336, 207, 372], vec![]),
+        ],
+    );
+    rewrite_trade(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["btn_trade_other", "btn_trade_my"]);
+    let button = &root.children[0];
+    assert!(matches!(button.kind, layout::NodeKind::Button { .. }));
+    assert_eq!(button.rect, [223, 336, 388, 372]);
+    let roles: Vec<u32> = button.children.iter().map(|child| child.role).collect();
+    assert_eq!(roles, [0, 3]);
+    assert!(
+        button
+            .children
+            .iter()
+            .all(|child| child.rect == [0, 0, 165, 36] && child.children.len() == 1)
+    );
+}
+
+#[test]
+fn map_198f_the_later_exit_menu_is_its_small_panel() {
+    let label = || n("text", "text", [0, 0, 142, 34], vec![]);
+    let mut root = layout(
+        [0, 0, 556, 544],
+        vec![
+            n(
+                "window",
+                "UI_0",
+                [0, 0, 556, 544],
+                vec![n("button", "btn_exit", [359, 457, 501, 491], vec![])],
+            ),
+            n(
+                "window",
+                "UI_1",
+                [141, 114, 408, 404],
+                vec![
+                    n("window", "BG", [0, 0, 267, 290], vec![]),
+                    n("button", "btn_exit", [64, 127, 206, 161], vec![label()]),
+                    n("button", "btn_chr", [64, 63, 206, 97], vec![label()]),
+                    n("button", "btn_cancel", [64, 190, 206, 224], vec![label()]),
+                ],
+            ),
+        ],
+    );
+    rewrite_exit_menu(&mut root).unwrap();
+    assert_eq!(root.rect, [141, 114, 408, 404]);
+    assert_eq!(ids_of(&root), ["BG", "btn_exit", "btn_chr", "btn_cancel"]);
+    assert_eq!(at(&root, "btn_exit").rect, [64, 127, 206, 161]);
+    // Q-2413: the empty labels name the client's words.
+    let words: Vec<String> = ["btn_chr", "btn_exit", "btn_cancel"]
+        .iter()
+        .map(|id| match &at(at(&root, id), "text").kind {
+            layout::NodeKind::Text(layout::Text {
+                text: Some(layout::TextValue::Id(id)),
+                ..
+            }) => id.0.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(words, ["ko.text.44641", "ko.text.44642", "ko.text.44430"]);
+}
+
+#[test]
+fn map_198f_the_later_lists_are_made_of_their_rows() {
+    let row = |k: i32| {
+        n(
+            "window",
+            &format!("group_{k}"),
+            [7, 102 + 31 * k, 294, 133 + 31 * k],
+            vec![
+                n("button", "btn", [4, 5, 284, 29], vec![]),
+                n("text", "text_msg", [4, 11, 285, 23], vec![]),
+            ],
+        )
+    };
+    let mut children = vec![n("text", "text_explanation_0", [26, 56, 284, 68], vec![])];
+    children.extend((0..4).map(row));
+    children.push(n(
+        "window",
+        "group_bottom",
+        [8, 226, 294, 291],
+        vec![n("button", "btn_ok", [102, 17, 189, 50], vec![])],
+    ));
+    let mut root = layout([0, -1, 356, 298], children);
+    rewrite_resurrection(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["text_explanation_0", "List_item", "btn_ok"]);
+    let list = &root.children[1];
+    assert_eq!(list.rect, [7, 102, 294, 226]);
+    let layout::NodeKind::List { row_colour, .. } = list.kind else {
+        panic!("not a list");
+    };
+    assert_eq!(row_colour, 4294967040);
+    assert_eq!(at(&root, "btn_ok").rect, [110, 243, 197, 276]);
+
+    let mut children = vec![
+        n("text", "Text_Agreement", [59, 361, 325, 465], vec![]),
+        n("image", "img_zone", [20, 90, 190, 290], vec![]),
+        n("text", "str_level", [65, 271, 164, 289], vec![]),
+    ];
+    children.extend((0..9).map(|k| {
+        n(
+            "text",
+            &format!("str_warp{k}"),
+            [204, 93 + 22 * k, 341, 114 + 22 * k],
+            vec![],
+        )
+    }));
+    let mut root = layout([0, 0, 382, 574], children);
+    rewrite_warp_list(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["Text_Agreement", "List_Infos"]);
+    assert_eq!(root.children[1].rect, [204, 93, 341, 290]);
+    assert!(matches!(root.children[1].kind, layout::NodeKind::List { .. }));
+
+    let mut root = layout(
+        [0, 0, 382, 574],
+        vec![n("button", "str_warp0", [0, 0, 1, 1], vec![])],
+    );
+    assert!(rewrite_warp_list(&mut root).is_err());
+}
+
+#[test]
+fn map_198f_the_later_helper_titles_are_their_buttons_labels() {
+    let mut guide = Vec::new();
+    for k in 0..3 {
+        guide.push(n(
+            "button",
+            &format!("btn_title{k}"),
+            [1, 35 + 64 * k, 399, 67 + 64 * k],
+            vec![image([0, 0, 398, 32])],
+        ));
+        guide.push(n(
+            "text",
+            &format!("text_title_{k}"),
+            [14, 43 + 64 * k, 211, 59 + 64 * k],
+            vec![],
+        ));
+    }
+    let menu = vec![
+        n("tree", "tree_help_menu", [9, 6, 363, 217], vec![]),
+        n("text", "txt_default", [9, 6, 363, 30], vec![]),
+    ];
+    let mut root = layout(
+        [-11, -1, 633, 484],
+        vec![
+            n("window", "group_questguide", [181, 222, 582, 455], guide),
+            n("window", "group_help_sub_menu", [160, 30, 560, 260], menu),
+            n(
+                "window",
+                "group_questlist",
+                [170, 40, 570, 270],
+                vec![n("text", "txt_default", [10, 20, 300, 40], vec![])],
+            ),
+        ],
+    );
+    rewrite_helper(&mut root).unwrap();
+    assert_eq!(ids_of(&root.children[1]), ["tree_help_menu"]);
+    assert!(root.children[2].children.is_empty());
+    assert_eq!(root.children[3].id, "txt_default");
+    assert_eq!(root.children[3].rect, [180, 60, 470, 80]);
+    let guide = &root.children[0];
+    assert_eq!(ids_of(guide), ["btn_title0", "btn_title1", "btn_title2"]);
+    let button = at(guide, "btn_title2");
+    assert_eq!(button.children.len(), 2);
+    assert_eq!(button.children[1].rect, [13, 8, 210, 24]);
+    assert!(matches!(button.children[1].kind, layout::NodeKind::Text(_)));
+    assert_eq!(QUEST_COMPLETE_BLANK[9], "group_9/img_msg_9");
+}
+
+#[test]
+fn map_198f_the_later_warp_list_is_named_as_the_profile_maps_it() {
+    let values: toml::Table = toml::from_str(include_str!("../../../npc_values.toml")).unwrap();
+    let ids = values["nqp"]["windows"]["warp_list"]["ids"].as_table().unwrap();
+    assert_eq!(ids["list_warps"].as_str(), Some(WARPS));
+}
+
+#[test]
+fn map_198f_the_later_status_tabs_have_a_copy_for_the_current_tab() {
+    let tab = |id: &str, left: i32| {
+        let mut pictures: Vec<N> = Vec::new();
+        for _ in 0..4 {
+            pictures.push(image([0, 0, 63, 30]));
+        }
+        n("button", id, [left, 62, left + 63, 92], pictures)
+    };
+    let mut text = String::from(
+        "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [-8, 0, 334, 517]\n",
+    );
+    let group = n(
+        "window",
+        "group",
+        [0, 6, 340, 107],
+        vec![
+            image([0, 3, 174, 101]),
+            tab("btn_state", 33),
+            tab("btn_knights", 96),
+            tab("btn_clan", 96),
+            tab("btn_friends", 159),
+            tab("btn_force", 222),
+        ],
+    );
+    write(&group, "root.children", &mut text);
+    write(
+        &n("button", "btn_close", [302, 18, 336, 51], vec![]),
+        "root.children",
+        &mut text,
+    );
+    // Roles 0 to 3 on each tab's pictures.
+    let mut root = layout::read(text.as_bytes()).unwrap().root;
+    for child in &mut root.children[0].children {
+        for (role, picture) in child.children.iter_mut().enumerate() {
+            picture.role = role as u32;
+            picture.rect[3] = 30 + role as i32;
+        }
+    }
+    rewrite_status(&mut root).unwrap();
+    assert_eq!(
+        ids_of(&root),
+        [
+            "",
+            "btn_state",
+            "btn_state_active",
+            "btn_knights",
+            "btn_knights_active",
+            "btn_clan",
+            "btn_clan_active",
+            "btn_friends",
+            "btn_friends_active",
+            "btn_force",
+            "btn_close"
+        ]
+    );
+    let active = at(&root, "btn_clan_active");
+    assert_eq!(active.rect, [96, 68, 159, 98]);
+    assert!(matches!(
+        active.kind,
+        layout::NodeKind::Button {
+            mode: layout::ButtonMode::Push,
+            ..
+        }
+    ));
+    let states: Vec<(u32, i32)> = active
+        .children
+        .iter()
+        .map(|child| (child.role, child.rect[3]))
+        .collect();
+    assert_eq!(states, [(0, 31), (1, 31), (2, 31), (3, 31)]);
+}
+
+#[test]
+fn map_198f_the_later_friends_list_is_made_of_its_rows() {
+    let mut children = vec![
+        n("image", "img_choice", [43, 140, 282, 162], vec![]),
+        n("button", "btn_add", [64, 411, 171, 447], vec![]),
+    ];
+    children.extend((0..11).map(|k| {
+        n(
+            "window",
+            &format!("base_friend{k}"),
+            [43, 140 + 22 * k, 282, 162 + 22 * k],
+            vec![
+                image([26, 2, 44, 20]),
+                n("text", "strname", [47, 0, 221, 22], vec![]),
+            ],
+        )
+    }));
+    children.extend(
+        ["uitext_0", "uitext_1", "uitext_2", "str_num"].map(|id| n("text", id, [0, 390, 70, 409], vec![])),
+    );
+    let mut root = layout([-10, 0, 334, 517], children);
+    assert!(
+        friends_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_friends(&mut root).unwrap();
+    let text = |id: &str| match &at(&root, id).kind {
+        layout::NodeKind::Text(text) => text.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(text("uitext_1"), Some(program_text(200021)));
+    assert_eq!(text("str_num"), None);
+    root.children
+        .retain(|child| !matches!(child.kind, layout::NodeKind::Text(_)));
+    assert_eq!(ids_of(&root), ["btn_add", "List_Friends"]);
+    assert_eq!(root.children[1].rect, [43, 140, 282, 382]);
+    assert!(matches!(root.children[1].kind, layout::NodeKind::List { .. }));
+}
+
+#[test]
+fn map_198f_the_later_party_board_lists_are_made_of_their_rows() {
+    let group = |id: &str, rows: i32| {
+        let mut children = vec![image([0, 0, 104, 189])];
+        children.extend((0..rows).map(|k| {
+            n(
+                "image",
+                &format!("img_Choice{k}"),
+                [6, 9 + 15 * k, 100, 24 + 15 * k],
+                vec![n("text", &format!("str_List_{k}"), [2, -1, 93, 18], vec![])],
+            )
+        }));
+        n("window", id, [433, 75, 537, 248], children)
+    };
+    let mut root = layout(
+        [-1, -1, 779, 567],
+        vec![
+            group("group_level", 10),
+            group("group_state", 3),
+            group("group_location", 13),
+        ],
+    );
+    assert!(
+        party_board_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_party_board(&mut root).unwrap();
+    let ids: Vec<Vec<&str>> = root.children.iter().map(ids_of).collect();
+    assert_eq!(
+        ids,
+        [["", "list_level"], ["", "list_state"], ["", "list_location"]]
+    );
+    assert_eq!(root.children[0].children[1].rect, [6, 9, 100, 159]);
+    assert_eq!(root.children[1].children[1].rect, [6, 9, 100, 54]);
+}
+
+#[test]
+fn map_198f_the_later_familiar_cells_are_named_as_the_look_s() {
+    let cell = |id: &str, rect: [i32; 4]| n("area", id, rect, vec![]);
+    let mut children = vec![cell("3", [211, 93, 254, 136])];
+    for k in 0..28 {
+        children.push(cell(
+            &k.to_string(),
+            [
+                15 + 48 * (k % 7),
+                186 + 46 * (k / 7),
+                57 + 48 * (k % 7),
+                228 + 46 * (k / 7),
+            ],
+        ));
+    }
+    children.extend([
+        cell("", [152, 300, 195, 343]),
+        cell("0", [145, 28, 190, 72]),
+        cell("1", [209, 28, 254, 72]),
+        cell("2", [145, 93, 190, 137]),
+        cell("Feeding", [285, 73, 328, 116]),
+        cell("area_pet", [25, 26, 129, 167]),
+        n("text", "0", [15, 213, 58, 228], vec![]),
+        n(
+            "window",
+            "feeding_message",
+            [132, 62, 355, 213],
+            vec![
+                image([0, 0, 86, 18]),
+                n("text", "", [39, 49, 182, 67], vec![]),
+                n("button", "btn_ok", [22, 100, 104, 130], vec![]),
+            ],
+        ),
+    ]);
+    let mut root = layout([0, 0, 360, 420], children);
+    rewrite_familiar_items(&mut root).unwrap();
+    let ids = ids_of(&root);
+    assert_eq!(ids[0], "place_3");
+    assert_eq!(ids[1], "bag_0");
+    assert_eq!(ids[3], "bag_2");
+    assert_eq!(ids[28], "bag_27");
+    assert_eq!(&ids[29..34], ["", "place_0", "place_1", "place_2", "Feeding"]);
+    assert_eq!(&ids[34..36], ["area_pet", "img_pet"]);
+    assert_eq!(at(&root, "img_pet").rect, [54, 74, 99, 119]);
+    assert_eq!(ids[36], "count_0");
+    assert_eq!(ids_of(&root.children[37]), ["", "text_msg", "btn_ok"]);
+
+    let mut root = layout(
+        [0, 0, 300, 100],
+        (0..10)
+            .map(|k| cell(&k.to_string(), [20 + 36 * k, 22, 54 + 36 * k, 56]))
+            .collect(),
+    );
+    rewrite_familiar_skills(&mut root).unwrap();
+    assert_eq!(ids_of(&root)[9], "skill_9");
+    let mut none = layout([0, 0, 300, 100], vec![cell("skill_0", [0, 0, 1, 1])]);
+    assert!(rewrite_familiar_skills(&mut none).is_err());
+}
+
+#[test]
+fn map_198f_the_later_services_leave_their_own_animation_out() {
+    let mut root = layout(
+        [0, 0, 423, 675],
+        vec![
+            n("button", "btn_ok", [63, 304, 215, 335], vec![]),
+            n(
+                "window",
+                "group_fx",
+                [3, 0, 381, 281],
+                vec![image([49, 80, 373, 281])],
+            ),
+        ],
+    );
+    rewrite_service(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["btn_ok"]);
+    assert_eq!(SERVICE_BLANK.len(), 42);
+    assert!(EXCHANGE_BLANK.contains(&"text_prompt_sub") && FAMILIAR_SERVICE_BLANK.contains(&"img_final_1"));
+
+    let mut root = layout(
+        [0, 0, 300, 200],
+        vec![n(
+            "window",
+            "group_Mail",
+            [3, 0, 3, 0],
+            vec![n("text", "str_username", [92, 24, 238, 41], vec![])],
+        )],
+    );
+    rewrite_mail_alarm(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["str_username"]);
+    assert_eq!(root.children[0].rect, [95, 24, 241, 41]);
+}
+
+#[test]
+fn map_198f_the_later_seal_takes_an_entry_and_the_familiar_its_picture() {
+    let mut root = layout(
+        [0, 0, 423, 675],
+        vec![
+            n("text", "str_finname", [111, 316, 319, 329], vec![]),
+            n("text", "str_id", [111, 316, 319, 329], vec![]),
+            n(
+                "window",
+                "group_fx",
+                [3, 0, 381, 281],
+                vec![image([49, 80, 373, 281])],
+            ),
+        ],
+    );
+    assert!(seal_names().iter().all(|name| root.find_child(name).is_some()));
+    rewrite_seal(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["str_finname", "edit_name"]);
+    assert!(at(&root, "str_finname").hidden);
+    assert!(matches!(&at(&root, "str_finname").kind, layout::NodeKind::Text(text) if text.text.is_none()));
+    let entry = at(&root, "edit_name");
+    assert_eq!(entry.rect, [111, 316, 319, 329]);
+    let layout::NodeKind::Entry(entry) = &entry.kind else {
+        panic!("not an entry");
+    };
+    assert!(entry.password && entry.text.text.is_none());
+    assert_eq!(entry.max_bytes, u16::MAX);
+    assert_eq!(entry.text.colour, 4_294_967_040);
+
+    let mut root = layout(
+        [0, 0, 300, 200],
+        vec![n("area", "area_pet", [25, 26, 129, 167], vec![])],
+    );
+    rewrite_familiar_state(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["area_pet", "img_pet"]);
+    assert_eq!(at(&root, "img_pet").rect, [55, 74, 99, 118]);
+    assert!(matches!(
+        at(&root, "img_pet").kind,
+        layout::NodeKind::Image { texture: None, .. }
+    ));
+}
+
+#[test]
+fn map_198f_the_later_mail_texts_name_the_client_s_strings() {
+    let group = |id: &str, texts: &[&str]| {
+        n(
+            "window",
+            id,
+            [0, 0, 300, 400],
+            texts
+                .iter()
+                .map(|text| n("text", text, [0, 0, 10, 10], vec![]))
+                .collect(),
+        )
+    };
+    let mut root = layout(
+        [0, 0, 300, 400],
+        vec![
+            n(
+                "window",
+                "group_receive_item",
+                [0, 0, 300, 400],
+                vec![
+                    n("text", "str_title", [0, 0, 10, 10], vec![]),
+                    n("text", "str_notice", [0, 0, 10, 10], vec![]),
+                    n("entry", "edit_search", [35, 412, 234, 430], vec![]),
+                    n("button", "btn_search", [241, 409, 265, 433], vec![]),
+                    image([31, 408, 41, 436]),
+                    image([39, 408, 230, 436]),
+                    image([28, 56, 322, 87]),
+                ],
+            ),
+            group("group_remove_item", &["str_title", "str_remove_pagemailcount"]),
+            group(
+                "group_mailsend",
+                &["str_title", "str_to_title", "str_to", "str_warning"],
+            ),
+        ],
+    );
+    assert!(
+        mail_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    // The search box's art round the entry goes with it; other art stays.
+    rewrite_mail(&mut root).unwrap();
+    assert_eq!(ids_of(at(&root, "group_receive_item")), ["str_title", ""]);
+    assert_eq!(
+        at(&root, "group_receive_item").children[1].rect,
+        [28, 56, 322, 87]
+    );
+    let string = |group: &str, id: &str| match &at(at(&root, group), id).kind {
+        layout::NodeKind::Text(layout::Text {
+            text: Some(layout::TextValue::Id(id)),
+            ..
+        }) => id.0.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(string("group_remove_item", "str_title"), "ko.text.12439");
+    assert_eq!(string("group_mailsend", "str_warning"), "ko.text.12442");
+}
+
+#[test]
+fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
+    // An event strip's one label goes into each state picture under the look's names.
+    let state = || image([0, 0, 140, 23]);
+    let mut root = layout(
+        [0, 0, 140, 23],
+        vec![n(
+            "button",
+            "btn_notice",
+            [0, 0, 140, 23],
+            vec![
+                state(),
+                state(),
+                state(),
+                state(),
+                n("text", "txt", [3, 0, 131, 23], vec![]),
+            ],
+        )],
+    );
+    for (role, picture) in (0..).zip(root.children[0].children.iter_mut().take(4)) {
+        picture.role = role;
+    }
+    assert!(
+        notice_strip_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_notice_strip(&mut root).unwrap();
+    let button = at(&root, "btn_notice");
+    assert_eq!(button.children.len(), 4);
+    let labels: Vec<&str> = button
+        .children
+        .iter()
+        .map(|state| state.children[0].id.as_str())
+        .collect();
+    assert_eq!(labels, STATE_LABELS);
+    assert_eq!(button.children[2].children[0].rect, [3, 0, 131, 23]);
+
+    // The help menu's texts come out of their buttons.
+    let rows = (0..6)
+        .map(|k| {
+            n(
+                "button",
+                &format!("btn_menu{k:02}"),
+                [69, 78 + 40 * k, 297, 105 + 40 * k],
+                vec![n("text", &format!("text_menu{k:02}"), [0, 0, 228, 27], vec![])],
+            )
+        })
+        .collect();
+    let mut root = layout(
+        [0, 0, 364, 459],
+        vec![n("window", "help_list", [0, 0, 364, 412], rows)],
+    );
+    assert!(
+        help_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_help(&mut root).unwrap();
+    let list = at(&root, "help_list");
+    assert_eq!(&ids_of(list)[..2], ["btn_menu00", "text_menu00"]);
+    assert_eq!(at(list, "text_menu05").rect, [69, 278, 297, 305]);
+    assert!(at(list, "btn_menu05").children.is_empty());
+
+    // The donations' scroll bar comes out of the points list; the stall's groups go.
+    let mut root = layout(
+        [0, 0, 422, 324],
+        vec![n(
+            "window",
+            "List_clan_Point",
+            [219, 88, 338, 259],
+            vec![n("scrollbar", "scrollbar_list", [148, -26, 172, 174], vec![])],
+        )],
+    );
+    rewrite_clan_donations(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["List_clan_Point", "scrollbar_list"]);
+    assert_eq!(at(&root, "scrollbar_list").rect, [367, 62, 391, 262]);
+    let group = |id: &str, child: &str| {
+        n(
+            "window",
+            id,
+            [10, 20, 30, 40],
+            vec![n("text", child, [1, 2, 3, 4], vec![])],
+        )
+    };
+    let mut root = layout(
+        [0, 0, 401, 578],
+        vec![
+            group("base_top", "st0"),
+            group("base_mid", "a0"),
+            group("base_bot", "edit_message"),
+        ],
+    );
+    rewrite_stall_setup(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["st0", "a0", "edit_message"]);
+    assert_eq!(at(&root, "a0").rect, [11, 22, 13, 24]);
+}
+
+#[test]
+fn map_198f_the_later_status_page_leaves_out_its_level_samples() {
+    let mut children: Vec<_> = (0..20)
+        .map(|k| n("text", &format!("icon_level_{k}"), [0, 0, 9, 9], vec![]))
+        .collect();
+    children.push(n("text", "icon_level_name", [0, 0, 9, 9], vec![]));
+    let mut root = layout([0, 0, 386, 517], children);
+    rewrite_status_page(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["icon_level_name"]);
+}
+
+#[test]
+fn map_198f_the_later_ladder_headings_name_the_client_s_strings() {
+    let group = |id: &str, stem: &str| {
+        let texts = ["rank", "mark", "name", "clan", "point"]
+            .map(|column| n("text", &format!("{stem}{column}"), [0, 0, 10, 10], vec![]));
+        n("window", id, [0, 0, 300, 400], texts.into())
+    };
+    let mut root = layout(
+        [0, 0, 600, 400],
+        vec![
+            n("text", "title", [0, 0, 10, 10], vec![]),
+            group("EL_base", "el_title_"),
+            group("KA_base", "ka_title_"),
+        ],
+    );
+    assert!(
+        ranking_ladder_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_ranking_ladder(&mut root).unwrap();
+    let text = |node: &LayoutNode| match &node.kind {
+        layout::NodeKind::Text(text) => text.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(text(at(&root, "title")), Some(program_text(43730)));
+    assert_eq!(
+        text(at(at(&root, "KA_base"), "ka_title_clan")),
+        Some(program_text(43596))
+    );
+    assert_eq!(
+        text(at(at(&root, "EL_base"), "el_title_rank")),
+        Some(program_text(44570))
+    );
+}

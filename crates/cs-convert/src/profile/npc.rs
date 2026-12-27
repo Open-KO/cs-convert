@@ -482,6 +482,19 @@ pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
         .collect())
 }
 
+/// A party row's controls that the look names otherwise, as `nqp.windows.party.ids` maps them: the class area, the MP
+/// bar and the row's area. A later layout's entry names them so too (MAP-198F).
+pub(crate) fn party_row_ids(index: usize) -> [(String, String); 3] {
+    [
+        (format!("class_{index}"), format!("a0{index}")),
+        (
+            format!("progress_mp_{index}"),
+            format!("progress_mp_{index}_curse"),
+        ),
+        (format!("area_{index}"), format!("Area_{index}")),
+    ]
+}
+
 pub(crate) fn values(has_nations: bool) -> FormatResult<Table> {
     let mut values: Table = toml::from_str(include_str!("npc_values.toml"))?;
     let schema = cs_profile::engine::profile_schema()?;
@@ -583,14 +596,7 @@ pub(crate) fn values(has_nations: bool) -> FormatResult<Table> {
         }
     }
     for index in 0..8 {
-        for (id, stock) in [
-            (format!("class_{index}"), format!("a0{index}")),
-            (
-                format!("progress_mp_{index}"),
-                format!("progress_mp_{index}_curse"),
-            ),
-            (format!("area_{index}"), format!("Area_{index}")),
-        ] {
+        for (id, stock) in party_row_ids(index) {
             party.insert(id, stock.into());
         }
     }
@@ -732,6 +738,14 @@ fn emoticon(row: &[Cell]) -> String {
 }
 
 /// KOP-189: `UI\class_N.dxt`, the party and board class icons.
+/// KOP-189 (Q-2426): the class pictures of the party and board rows, nation 2's four and then the other nation's. A
+/// client with ten (2613's) numbers each nation's five, its Kurian last, so the other nation's start at 5; with eight
+/// they start at 4.
+fn class_pictures(ten: bool) -> impl Iterator<Item = i64> {
+    let other = if ten { 5 } else { 4 };
+    (0..4).chain(other..other + 4)
+}
+
 fn class_icon(number: i64) -> String {
     format!("ui/class_{number}.dxt")
 }
@@ -1256,9 +1270,10 @@ fn bind_client_assets(
     // The board's rows go by `board.class_lines` group (KOP-190) in the same order. A skipped row would hand its
     // members to a later row, so if any of the eight pictures is missing no rows are written and one warning names
     // the missing pictures (Q-1902).
+    let ten = texture::referenced_asset_id(context, &class_icon(9), None)?.is_some();
     let mut pictures = Vec::new();
     let mut missing = Vec::new();
-    for number in 0..8 {
+    for number in class_pictures(ten) {
         let path = class_icon(number);
         match texture::referenced_asset_id(context, &path, None)? {
             Some(id) => pictures.push(id.to_string()),
@@ -1269,6 +1284,7 @@ fn bind_client_assets(
         let mut party_icons = Vec::new();
         let mut board_icons = Vec::new();
         for (nations, row) in [(vec![2], 0), (vec![], 4)] {
+            // `pictures` holds each nation's four in turn, whatever the client's numbers (Q-2426).
             for group in 0..4 {
                 let asset = &pictures[row + group];
                 let group = i64::try_from(group).expect("four groups");
@@ -1388,6 +1404,15 @@ fn bind_client_assets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kop_189_the_class_rows_follow_the_client_s_picture_numbers_q_2426() {
+        assert_eq!(
+            class_pictures(false).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(class_pictures(true).collect::<Vec<_>>(), [0, 1, 2, 3, 5, 6, 7, 8]);
+    }
 
     /// MAP-547 with ITM-002A (CONV-076, Q-2357): an item number the package's item table doesn't hold is listed once,
     /// with every quest that needs or gives it; the steps that need it go, as does each reward of it, and a quest left

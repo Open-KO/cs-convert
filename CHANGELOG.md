@@ -2,6 +2,69 @@
 
 ## Unreleased
 
+- **A later client's confirmation box** draws the redesign it put in a new column of its window table (Q-2433). The
+  skill window's redesign (Q-2434), eight skills to a page, is prepared and waits for its tabs' mapping.
+- **The later windows' check expands a class-dependent window for every class**, by nation, as the content check
+  does; it took the creation classes only, so a master class's controls went unchecked.
+- **The later task bar's "Daily Rank" button** is left out until the engine has its own ranking board (Q-2432): it
+  opened the arena's ladder, which shows in one zone only.
+- **2613's class pictures** (Q-2426): a client with ten class pictures numbers each nation's five, so the party
+  window's and the party board's rows take the other nation's from the sixth on, and a warrior no longer shows as a
+  Kurian. The seal window's fourth slot is mapped (Q-2427). With the later task bar the experience texts' own string,
+  `hud.exp.value`, is CS's label "EXP:" before the percent (Q-2429); it is no longer written as a profile value, which
+  the engine refuses.
+- **A later client's chat, information box and task bar** (MAP-198F, Q-2400 to Q-2402):
+  - The chat draws the later layout. Its controls come out of their one group, the chat room's member list and the
+    rows and buttons without a channel of ours are left out, the chat moves onto the list's place, and the filter's
+    rows close up; the shop row's toggle is the `stall` channel's. The chat's search path, follow rules, views and
+    mouse rectangles take the later controls.
+  - The information box's four tabs (All, State, Item, System) and the task bar made of parts are mapped, and turn on
+    with an engine that declares HUD-109's and HUD-031A's keys; until then the tabs stay out and the bar keeps the
+    look's.
+  - A scroll bar's arrows and slider stay with it when the later layout names them otherwise than the look.
+  - The chat's room button opens a new room and its colour button is drawn and does nothing (`hud.chat.buttons`); the
+    output's text keeps its distance from the right edge (`right_offset`). The task bar's ticker runs in the shown
+    state's notice text (`hud.taskbar.notices`).
+- **A later client's party, shop, storage, trade, exit menu, resurrection, warp list, quest completion and helper
+  windows** draw their later layouts (MAP-198F, Q-2403):
+  - The party's rows come out of their groups with their numbers. Each row's art is in its area, so that an empty
+    row shows nothing, and the column moves to the window's left edge without voice chat and the meter.
+  - The shop buys and sells in one page: the sell tab and the basket are left out, the money picture is the money
+    button and the page number is one text.
+  - The other player's trade button is made of its two pictures. The exit menu is its small panel. The resurrection
+    and warp choices are lists made of their rows. The helper's quest guide titles are their buttons' labels.
+- **A later client's status window and its pages, and its friends list** draw their later layouts (MAP-198F, Q-2403).
+  Each status tab gets a copy for the current tab, drawn with the tab's pressed picture. The friends list is made of
+  its rows.
+- **What a check by hand found in 2613's status pages, friends list and mail** (Q-2424): the pages drawn from the
+  later layouts are placed against the later frame, from its own height, so they no longer sit below the header; the
+  friends list's legend takes the client's strings and its count is empty until the engine writes it; the status
+  page's level samples are left out; and the mail's received tab loses its search's line of help and the box drawn
+  round the search.
+- **A later client's event strips, help, stall setup, chat room, treasury, clan donations and character seal** draw
+  their later layouts where only names and parts differ (MAP-198F, Q-2403): an event strip's one label goes into each
+  of its button's states, the help menu's texts come out of their buttons, the stall's groups and the donations'
+  scroll bar move to the root, and the seal window's slot buttons take the captions the game writes.
+  The election, its nomination, the map vote and the treasury leave out the NPC's name heading until the engine writes
+  it, the election also its unwritten sub-lines and impeachment list; the cloak palette leaves out its colour entries
+  until the engine takes them; the castle guard's unnamed texts take the look's words on their places; and the ladder's
+  title and column headings take the client's strings (Q-2420, Q-2422, Q-2423).
+- **What 2613's windows show, after a check by hand** (Q-2413, Q-2415, Q-2416): the exit menu's buttons name the
+  client's words; the shop's heading is empty and its points title picture is hidden in every shop; the seal window
+  asks for its answer in a password entry on the name's place; the familiar windows show the familiar's picture, the
+  look's size, centred in the model's area. The mail's titles and notices name the client's strings, and the clan
+  page's appoint button takes the look's words. The mail's report line says that money can't be sent from it. The report
+  names every Korean sample a window has, and each window of a group that keeps the look's keeps its own reason.
+- **A later client's mail, party board, item services and familiar windows** draw their later layouts where nothing
+  but names and parts differ (MAP-198F, Q-2403): the mail's money, the services' animation and the controls these
+  layouts lack are left out; the party board's drop-down lists are made of their rows; the familiar windows' numbered
+  cells take the look's names.
+
+- **Engine pin moves to 95ac9461.** This turns on the later task bar, the information box's tabs, the chat's buttons
+  and the ticker's regions, and takes in the ground aiming keys.
+- **Ground aiming** (MAP-504, Q-2395 to Q-2397): `aim.marker_effects` gives each nation's ring (effects 10039 and
+  10036, drawn at their own size; a row whose effect the client lacks is left out and reported), `aim.retrigger` is
+  `restart` and `aim.ordinary_press` is true.
 - **Engine pin moves to 45e4fdfe.** This takes in a cast's fire delay (`fire_delay`), a skill cost paid when its
   effect takes hold (`on_effect`) and the `hud.combat.missed_skills` key.
 - **Status skills pay when they take hold** (KOP-163, Q-2375): `skill_cost` gives `on_effect` for a skill whose only

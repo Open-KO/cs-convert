@@ -78,6 +78,63 @@ const RENTAL_TEXTS: std::ops::RangeInclusive<u32> = 10701..=10760;
 /// test `map_821_bound_rental_texts_are_the_ones_the_sources_name` fails when a source names another.
 const RENTAL_TEXTS_BOUND: [u32; 6] = [10711, 10714, 10737, 10747, 10748, 10760];
 
+/// MAP-407, MAP-411, MAP-414, MAP-416 and MAP-423: the item UI strings bound from the text table, by engine ID.
+pub(crate) const ITEM_TEXTS: &[(&str, u32)] = &[
+    ("items.cannot_equip", 3028),
+    ("items.count.amount", 6033),
+    ("items.count.quantity", 6034),
+    ("items.service.secret_wrong", 15113),
+    ("items.repair.title", 6084),
+    ("items.repair.max", 4536),
+    ("items.repair.current", 4524),
+    ("items.repair.price", 6082),
+    ("items.repair.cannot", 6085),
+    ("items.repair.no_money", 3801),
+    ("items.repair.refused", 7615),
+    ("items.trade.waiting", 3501),
+    ("items.trade.asked", 3502),
+    ("items.trade.confirm", 7655),
+    ("items.trade.declined", 6311),
+    ("items.trade.cancelled", 6072),
+    ("items.trade.left", 6072),
+    ("items.trade.failed", 6071),
+    ("items.trade.busy", 3504),
+    ("items.trade.refused_auto", 7604),
+    ("items.trade.cannot", 7680),
+    // KOP-124 and MAP-423 (Q-1031, Q-1032): refusal texts by window or request, then code.
+    ("items.code.storage.not_allowed", 10411),
+    ("items.code.storage.not_enough_money", 10412),
+    ("items.code.storage.no_space", 10762),
+    ("items.code.storage", 1708),
+    ("items.code.repair", 7614),
+    ("items.code.loot_take.no_space", 2301),
+    // MAP-423 (Q-1413): a refused take for weight prints 1708.
+    ("items.code.loot_take.too_heavy", 1708),
+    ("items.loot.notice", 3413),
+    ("items.loot.notice_money", 6067),
+    ("items.loot.self", 6069),
+    // MAP-423 (Q-1412, Q-1422): the sale question and the refusal of a purchase over the stack limit.
+    ("items.shop.sell_confirm", 11500),
+    ("items.shop.too_many", 1701),
+    // MAP-423: the general refusal codes, the destroy refusal, the durability and expiry lines and the
+    // shop's paid and received lines.
+    ("items.code.too_heavy", 2601),
+    ("items.code.not_enough_money", 1702),
+    ("items.code.stack_limit", 1703),
+    ("items.code.no_space", 1708),
+    // MAP-406 (Q-1579): a server `ItemResult` of `requirements` prints the equip refusal text.
+    ("items.code.requirements", 3028),
+    ("items.cannot_destroy", 15104),
+    ("items.worn_out", 6068),
+    ("items.broken", 7685),
+    ("items.expired", 7679),
+    ("items.shop.bought", 7683),
+    ("items.shop.sold", 7682),
+    // MAP-423 (IWN-097, Q-1932): the lines for a listed gain or loss of carried money.
+    ("items.money.gained", 6088),
+    ("items.money.lost", 6089),
+];
+
 pub(crate) fn write(
     context: &ConversionContext<'_>,
     items: crate::items::Text,
@@ -531,61 +588,7 @@ pub(crate) fn write(
             .is_some()
     {
         // MAP-407, MAP-411, MAP-414, MAP-416 and MAP-423: bind item UI strings from the text table.
-        for (key, id) in [
-            ("items.cannot_equip", 3028),
-            ("items.count.amount", 6033),
-            ("items.count.quantity", 6034),
-            ("items.service.secret_wrong", 15113),
-            ("items.repair.title", 6084),
-            ("items.repair.max", 4536),
-            ("items.repair.current", 4524),
-            ("items.repair.price", 6082),
-            ("items.repair.cannot", 6085),
-            ("items.repair.no_money", 3801),
-            ("items.repair.refused", 7615),
-            ("items.trade.waiting", 3501),
-            ("items.trade.asked", 3502),
-            ("items.trade.confirm", 7655),
-            ("items.trade.declined", 6311),
-            ("items.trade.cancelled", 6072),
-            ("items.trade.left", 6072),
-            ("items.trade.failed", 6071),
-            ("items.trade.busy", 3504),
-            ("items.trade.refused_auto", 7604),
-            ("items.trade.cannot", 7680),
-            // KOP-124 and MAP-423 (Q-1031, Q-1032): refusal texts by window or request, then code.
-            ("items.code.storage.not_allowed", 10411),
-            ("items.code.storage.not_enough_money", 10412),
-            ("items.code.storage.no_space", 10762),
-            ("items.code.storage", 1708),
-            ("items.code.repair", 7614),
-            ("items.code.loot_take.no_space", 2301),
-            // MAP-423 (Q-1413): a refused take for weight prints 1708.
-            ("items.code.loot_take.too_heavy", 1708),
-            ("items.loot.notice", 3413),
-            ("items.loot.notice_money", 6067),
-            ("items.loot.self", 6069),
-            // MAP-423 (Q-1412, Q-1422): the sale question and the refusal of a purchase over the stack limit.
-            ("items.shop.sell_confirm", 11500),
-            ("items.shop.too_many", 1701),
-            // MAP-423: the general refusal codes, the destroy refusal, the durability and expiry lines and the
-            // shop's paid and received lines.
-            ("items.code.too_heavy", 2601),
-            ("items.code.not_enough_money", 1702),
-            ("items.code.stack_limit", 1703),
-            ("items.code.no_space", 1708),
-            // MAP-406 (Q-1579): a server `ItemResult` of `requirements` prints the equip refusal text.
-            ("items.code.requirements", 3028),
-            ("items.cannot_destroy", 15104),
-            ("items.worn_out", 6068),
-            ("items.broken", 7685),
-            ("items.expired", 7679),
-            ("items.shop.bought", 7683),
-            ("items.shop.sold", 7682),
-            // MAP-423 (IWN-097, Q-1932): the lines for a listed gain or loss of carried money.
-            ("items.money.gained", 6088),
-            ("items.money.lost", 6089),
-        ] {
+        for &(key, id) in ITEM_TEXTS {
             let text = entries.get(&format!("ko.text.{id}")).cloned().unwrap_or_default();
             item_strings.insert(key.into(), text);
         }

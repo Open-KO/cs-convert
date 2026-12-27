@@ -97,6 +97,8 @@ btn_confirm = "base_input_id/btn_ok"
 btn_slot_0 = "btn_1"
 btn_slot_1 = "btn_2"
 btn_slot_2 = "btn_3"
+# Q-2427: 2613's fourth slot; 1534's layout has none, and the binding is optional.
+btn_slot_3 = "btn_4"
 btn_cancel = "btn_cancle"
 
 [ixc.windows.char_seal_items.ids]

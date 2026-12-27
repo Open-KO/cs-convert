@@ -54,6 +54,17 @@ fn later_table(index: &ClientIndex) -> FormatResult<Option<UiTable>> {
     Ok(Some(UiTable::from_slice(&bytes)?))
 }
 
+/// MAP-198F (Q-2434): the later window table as the client has it, for the columns past 1534's that the read table
+/// leaves out.
+pub(super) fn later_raw_table(index: &ClientIndex) -> FormatResult<Option<ko_formats::tbl::Table>> {
+    let Ok(mut file) = index.open(UI_TABLE) else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(ko_formats::tbl::Table::from_slice(&bytes).ok())
+}
+
 /// A window's layout, as a package id, when both nation rows of the later window table name a `.uif` with the window's
 /// stem in that column, the same file for both, and the package holds its converted layout.
 pub(super) fn window_layout(

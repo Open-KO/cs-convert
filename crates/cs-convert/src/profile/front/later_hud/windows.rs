@@ -1,0 +1,1205 @@
+//! MAP-198F (Q-2403): the entries of the later client's other redesigned windows. Each rewrites the later layout so that
+//! every binding finds its control by name, as the look's does; "" leaves a binding out.
+
+use cs_formats::layout::{self, LayoutNode};
+
+use super::chat::shift;
+use super::child_at;
+use crate::profile::npc::party_row_ids;
+
+/// The rows of the party window.
+const PARTY_ROWS: usize = 8;
+/// The party window's voice column, left of the rows, which moves out.
+const VOICE_COLUMN: i32 = 171;
+
+/// `party`: the HP layers (NQP-062), which 2613 has none of.
+pub(super) const PARTY_BLANK: [&str; 24] = [
+    "progress_hp_0_slow",
+    "progress_hp_0_drop",
+    "progress_hp_0_lasting",
+    "progress_hp_1_slow",
+    "progress_hp_1_drop",
+    "progress_hp_1_lasting",
+    "progress_hp_2_slow",
+    "progress_hp_2_drop",
+    "progress_hp_2_lasting",
+    "progress_hp_3_slow",
+    "progress_hp_3_drop",
+    "progress_hp_3_lasting",
+    "progress_hp_4_slow",
+    "progress_hp_4_drop",
+    "progress_hp_4_lasting",
+    "progress_hp_5_slow",
+    "progress_hp_5_drop",
+    "progress_hp_5_lasting",
+    "progress_hp_6_slow",
+    "progress_hp_6_drop",
+    "progress_hp_6_lasting",
+    "progress_hp_7_slow",
+    "progress_hp_7_drop",
+    "progress_hp_7_lasting",
+];
+/// `quest_complete`: the ready picture of each row; 2613's rows are text only.
+pub(super) const QUEST_COMPLETE_BLANK: [&str; 10] = [
+    "group_0/img_msg_0",
+    "group_1/img_msg_1",
+    "group_2/img_msg_2",
+    "group_3/img_msg_3",
+    "group_4/img_msg_4",
+    "group_5/img_msg_5",
+    "group_6/img_msg_6",
+    "group_7/img_msg_7",
+    "group_8/img_msg_8",
+    "group_9/img_msg_9",
+];
+
+/// `party`: the root's controls with no counterpart: voice chat, the meter, the commander's zoom, the ranks, the
+/// leader's menu and the rejoin button.
+const PARTY_OUT: [&str; 12] = [
+    "img_voice",
+    "btn_voice",
+    "base_option",
+    "btn_metertoggle",
+    "btn_metertotal",
+    "btn_commander_zoom",
+    "Base_Rank",
+    "Base_menu",
+    "auto_rejoin",
+    "base_Voice",
+    "img_soundrev",
+    "meterbar",
+];
+/// `party`: a row's controls with no counterpart: the small background (the second state of `bg_normal`), the selection
+/// frame and the teleport check.
+const PARTY_ROW_OUT: [&str; 4] = ["bg_small", "base_choice", "BtnCheckTP", "meterbar"];
+
+/// `shop`: the sell tab, the tab buttons, the basket and its total, and the second currency's picture.
+const SHOP_OUT: [&str; 7] = [
+    "btn_tab_item_sell",
+    "btn_buy",
+    "btn_refresh",
+    "text_totalpoint",
+    "text_totalmsg",
+    "text_information",
+    "img_realmpoint",
+];
+
+fn ids(stem: &str, count: usize) -> Vec<String> {
+    (0..count).map(|n| format!("{stem}{n}")).collect()
+}
+
+/// The child `id` of `parent`, removed.
+fn take(parent: &mut LayoutNode, id: &str) -> Result<LayoutNode, String> {
+    let at = child_at(parent, id)?;
+    Ok(parent.children.remove(at))
+}
+
+/// Puts the children of the root's group `id` in its place, at their places in the root.
+fn lift(root: &mut LayoutNode, id: &str) -> Result<(), String> {
+    let at = child_at(root, id)?;
+    let group = root.children.remove(at);
+    let [dx, dy, ..] = group.rect;
+    for (n, mut child) in group.children.into_iter().enumerate() {
+        shift(&mut child, dx, dy);
+        root.children.insert(at + n, child);
+    }
+    Ok(())
+}
+
+/// Moves `parent`'s child `id` out of it into `parent`'s own parent, at the same place, after `parent`.
+fn move_out(root: &mut LayoutNode, parent: &str, id: &str) -> Result<(), String> {
+    let at = child_at(root, parent)?;
+    let [dx, dy, ..] = root.children[at].rect;
+    let mut child = take(&mut root.children[at], id)?;
+    shift(&mut child, dx, dy);
+    root.children.insert(at + 1, child);
+    Ok(())
+}
+
+fn rename(parent: &mut LayoutNode, from: &str, to: &str) -> Result<(), String> {
+    let at = child_at(parent, from)?;
+    parent.children[at].id = to.to_owned();
+    Ok(())
+}
+
+/// Removes the root's children whose IDs are in `out` or, for an ID ending in a letter, start with it and go on with
+/// a digit.
+fn remove_ids(parent: &mut LayoutNode, out: &[&str]) {
+    parent.children.retain(|child| {
+        let id = child.id.to_ascii_lowercase();
+        !out.iter().any(|out| {
+            let out = out.to_ascii_lowercase();
+            id == out
+                || id
+                    .strip_prefix(&out)
+                    .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        })
+    });
+}
+
+/// A button `id` on the first part's place, whose pictures are the parts, each with its role (LAY: 0 normal, 1
+/// pressed, 2 hover, 3 disabled).
+fn button_of(id: &str, parts: Vec<(LayoutNode, u32)>) -> LayoutNode {
+    let mut button = parts[0].0.clone();
+    let [x, y, ..] = button.rect;
+    button.kind = layout::NodeKind::Button {
+        mode: layout::ButtonMode::Push,
+        hit: None,
+    };
+    button.id = id.to_owned();
+    button.role = 0;
+    button.children = parts
+        .into_iter()
+        .map(|(mut part, role)| {
+            shift(&mut part, -x, -y);
+            part.id = String::new();
+            part.role = role;
+            part
+        })
+        .collect();
+    button
+}
+
+/// Removes the root's children `ids`; returns the first one's place, their joint rectangle and the nodes in order.
+fn take_rows(root: &mut LayoutNode, ids: &[String]) -> Result<(usize, [i32; 4], Vec<LayoutNode>), String> {
+    let mut at = usize::MAX;
+    let mut rect = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    let mut nodes = Vec::new();
+    for id in ids {
+        let here = child_at(root, id)?;
+        at = at.min(here);
+        let node = root.children.remove(here);
+        for side in 0..2 {
+            rect[side] = rect[side].min(node.rect[side]);
+            rect[side + 2] = rect[side + 2].max(node.rect[side + 2]);
+        }
+        nodes.push(node);
+    }
+    Ok((at, rect, nodes))
+}
+
+/// A list `id` on `rect`, with the text `sample`'s font and colour.
+fn list_like(id: &str, sample: &LayoutNode, rect: [i32; 4]) -> Result<LayoutNode, String> {
+    let layout::NodeKind::Text(text) = &sample.kind else {
+        return Err(format!("`{}` is not a text", sample.id));
+    };
+    let mut list = sample.clone();
+    list.kind = layout::NodeKind::List {
+        font: text.font.clone(),
+        row_colour: text.colour,
+    };
+    list.id = id.to_owned();
+    list.rect = rect;
+    list.children.clear();
+    Ok(list)
+}
+
+/// The root's rectangle shrunk or grown to its children, from its own top left corner.
+fn fit_root(root: &mut LayoutNode) {
+    let right = root.children.iter().map(|child| child.rect[2]).max().unwrap_or(0);
+    let bottom = root.children.iter().map(|child| child.rect[3]).max().unwrap_or(0);
+    root.rect[2] = root.rect[0] + right;
+    root.rect[3] = root.rect[1] + bottom;
+}
+
+pub(super) fn party_names() -> Vec<String> {
+    let mut names = vec!["btn_party".to_owned()];
+    for n in 0..PARTY_ROWS {
+        names.push(format!("Base_Party{n}"));
+        for id in [
+            "progress_hp",
+            "progress_mp",
+            "btn_up",
+            "btn_down",
+            "area",
+            "str_name",
+        ] {
+            names.push(format!("Base_Party{n}/{id}"));
+        }
+    }
+    names
+}
+
+/// `party`: each row's controls on the root with the row's number, the row's art in `area_N` (hidden with the row),
+/// the controls without a counterpart left out, and the rows' column moved to the left edge.
+pub(super) fn rewrite_party(root: &mut LayoutNode) -> Result<(), String> {
+    remove_ids(root, &PARTY_OUT);
+    for n in 0..PARTY_ROWS {
+        let at = child_at(root, &format!("Base_Party{n}"))?;
+        let mut row = root.children.remove(at);
+        let [dx, dy, right, bottom] = row.rect;
+        remove_ids(&mut row, &PARTY_ROW_OUT);
+        // The class area, the MP bar and the row's area are named as the profile's IDs map them.
+        let [(_, class), (_, mp), (_, row_area)] = party_row_ids(n);
+        for (from, to) in [
+            ("progress_hp", format!("progress_hp_{n}")),
+            ("progress_mp", mp),
+            ("btn_up", format!("btn_up_{n}")),
+            ("btn_down", format!("btn_down_{n}")),
+            ("area", class.clone()),
+        ] {
+            rename(&mut row, from, &to)?;
+        }
+        let name_at = child_at(&row, "str_name")?;
+        let mut name = row.children.remove(name_at);
+        let mut label = name.clone();
+        shift(&mut label, -name.rect[0], -name.rect[1]);
+        label.id = String::new();
+        name.kind = layout::NodeKind::Static;
+        name.id = format!("static_name_{n}");
+        name.children = vec![label];
+        row.children.insert(name_at, name);
+        // The art: the unnamed images and the named groups of images (`bg_normal`), flattened into the area.
+        let mut area = row.children[child_at(&row, &class)?].clone();
+        area.id = row_area;
+        area.rect = [0, 0, right - dx, bottom - dy];
+        area.children.clear();
+        let mut kept = Vec::new();
+        for child in std::mem::take(&mut row.children) {
+            if matches!(child.kind, layout::NodeKind::Image { .. }) && child.id.is_empty() {
+                area.children.push(child);
+            } else if matches!(child.kind, layout::NodeKind::Window { .. })
+                && !child.children.is_empty()
+                && super::only_images(&child)
+            {
+                let [x, y, ..] = child.rect;
+                for mut image in child.children {
+                    shift(&mut image, x, y);
+                    area.children.push(image);
+                }
+            } else {
+                kept.push(child);
+            }
+        }
+        row.children = std::iter::once(area).chain(kept).collect();
+        for (k, mut child) in row.children.into_iter().enumerate() {
+            shift(&mut child, dx, dy);
+            root.children.insert(at + k, child);
+        }
+    }
+    for child in &mut root.children {
+        shift(child, -VOICE_COLUMN, 0);
+    }
+    root.children.retain(|child| child.rect[2] > 0);
+    fit_root(root);
+    Ok(())
+}
+
+pub(super) fn shop_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        "base_tab_itembuy",
+        "base_tab_itemsell",
+        "string_page",
+        "string_max_page",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for id in ["text_weight", "text_mypoint", "img_noah"] {
+        names.push(format!("base_tab_itembuy/{id}"));
+    }
+    names
+}
+
+/// `shop`: the buy tab's controls on the root, the carried money in `string_item_name`, the money picture made the
+/// money button, the page number in one text, and the sell tab and the basket left out.
+pub(super) fn rewrite_shop(root: &mut LayoutNode) -> Result<(), String> {
+    take(root, "base_tab_itemsell")?;
+    lift(root, "base_tab_itembuy")?;
+    remove_ids(root, &SHOP_OUT);
+    rename(root, "text_mypoint", "string_item_name")?;
+    let at = child_at(root, "img_noah")?;
+    let picture = root.children.remove(at);
+    root.children
+        .insert(at, button_of("btn_gold", vec![(picture, 0)]));
+    let pages = take(root, "string_max_page")?;
+    let page = child_at(root, "string_page")?;
+    root.children[page].rect[2] = pages.rect[2];
+    // Q-2413: the heading is a points shop's, and empty in an ordinary one.
+    let at = child_at(root, SHOP_HEADING)?;
+    let layout::NodeKind::Text(text) = &mut root.children[at].kind else {
+        return Err(format!("`{SHOP_HEADING}` is not a text"));
+    };
+    text.text = None;
+    Ok(())
+}
+
+/// `shop`: the points shop's heading (Q-2413).
+const SHOP_HEADING: &str = "text_title";
+/// `shop`: the points shop's title picture, which `iwn.shop.titles` hides in every other shop (Q-2413).
+pub(super) const POINTS_TITLE: &str = "img_title_realmpoint";
+
+pub(super) fn trade_names() -> Vec<String> {
+    vec!["img_trade_other_normal".into(), "img_trade_other_down".into()]
+}
+
+/// `trade`: the other player's decision button made of its two pictures, the second shown while it is disabled
+/// (IWN-084: while the partner has decided).
+pub(super) fn rewrite_trade(root: &mut LayoutNode) -> Result<(), String> {
+    let at = child_at(root, "img_trade_other_normal")?.min(child_at(root, "img_trade_other_down")?);
+    let normal = take(root, "img_trade_other_normal")?;
+    let down = take(root, "img_trade_other_down")?;
+    root.children
+        .insert(at, button_of("btn_trade_other", vec![(normal, 0), (down, 3)]));
+    Ok(())
+}
+
+pub(super) fn exit_menu_names() -> Vec<String> {
+    let mut names = vec!["UI_0".to_owned(), "UI_1".to_owned()];
+    for (id, _) in EXIT_LABELS {
+        names.push(format!("UI_1/{id}"));
+        names.push(format!("UI_1/{id}/{LABEL}"));
+    }
+    names
+}
+
+/// `exit_menu`: the window is the small panel `UI_1`; the large one with the item rows goes.
+pub(super) fn rewrite_exit_menu(root: &mut LayoutNode) -> Result<(), String> {
+    take(root, "UI_0")?;
+    let panel = take(root, "UI_1")?;
+    let [x, y, right, bottom] = panel.rect;
+    for child in &mut root.children {
+        shift(child, -x, -y);
+    }
+    root.children.extend(panel.children);
+    root.rect = [
+        root.rect[0] + x,
+        root.rect[1] + y,
+        root.rect[0] + right,
+        root.rect[1] + bottom,
+    ];
+    for (button, string) in EXIT_LABELS {
+        let at = child_at(root, button)?;
+        let button = &mut root.children[at];
+        let at = child_at(button, LABEL)?;
+        let layout::NodeKind::Text(text) = &mut button.children[at].kind else {
+            return Err(format!("`{}/{LABEL}` is not a text", button.id));
+        };
+        text.text = Some(program_text(string));
+    }
+    Ok(())
+}
+
+/// `exit_menu` (Q-2413): the buttons' empty label texts, which the stock client fills, and the program texts they get.
+const EXIT_LABELS: [(&str, u32); 3] = [("btn_chr", 44641), ("btn_exit", 44642), ("btn_cancel", 44430)];
+/// The label text under each of the exit menu's buttons.
+const LABEL: &str = "text";
+
+/// A text naming the client's program text `id`.
+fn program_text(id: u32) -> layout::TextValue {
+    layout::TextValue::Id(cs_formats::strings::StringId(format!("ko.text.{id}")))
+}
+
+pub(super) fn resurrection_names() -> Vec<String> {
+    let mut names: Vec<String> = ids("group_", 4);
+    names.extend([
+        "group_0/text_msg".into(),
+        "group_bottom".into(),
+        "group_bottom/btn_ok".into(),
+    ]);
+    names
+}
+
+/// `resurrection`: the list made of the four rows, with the first row's text's font and colour, and `btn_ok` on the
+/// root.
+pub(super) fn rewrite_resurrection(root: &mut LayoutNode) -> Result<(), String> {
+    let (at, rect, rows) = take_rows(root, &ids("group_", 4))?;
+    let sample = &rows[0].children[child_at(&rows[0], "text_msg")?];
+    root.children.insert(at, list_like("List_item", sample, rect)?);
+    lift(root, "group_bottom")
+}
+
+pub(super) fn warp_list_names() -> Vec<String> {
+    ids("str_warp", 9)
+}
+
+/// The warp list's list, as the profile's `nqp.windows.warp_list.ids` names it.
+const WARPS: &str = "List_Infos";
+
+/// `warp_list`: the zone picture and the level text, which nothing fills (Q-2408).
+const WARP_OUT: [&str; 2] = ["img_zone", "str_level"];
+
+/// `warp_list`: the list made of the nine name texts, and the zone picture and level text left out.
+pub(super) fn rewrite_warp_list(root: &mut LayoutNode) -> Result<(), String> {
+    let (at, rect, texts) = take_rows(root, &ids("str_warp", 9))?;
+    root.children.insert(at, list_like(WARPS, &texts[0], rect)?);
+    remove_ids(root, &WARP_OUT);
+    Ok(())
+}
+
+pub(super) fn quest_complete_names() -> Vec<String> {
+    (0..10).map(|n| format!("group_{n}/txt_msg_{n}")).collect()
+}
+
+pub(super) fn rewrite_nothing(_: &mut LayoutNode) -> Result<(), String> {
+    Ok(())
+}
+
+const GUIDE: &str = "group_questguide";
+/// The help sub-menu's placeholder text, which no binding names and which would always show its sample (as Q-2361).
+const SUB_MENU_TEXT: (&str, &str) = ("group_help_sub_menu", "txt_default");
+/// The quest list's placeholder text, which the look has on the root, where the binding `txt_default` finds it.
+const LIST_TEXT: (&str, &str) = ("group_questlist", "txt_default");
+
+pub(super) fn helper_names() -> Vec<String> {
+    let mut names = vec![
+        GUIDE.to_owned(),
+        format!("{}/{}", SUB_MENU_TEXT.0, SUB_MENU_TEXT.1),
+        format!("{}/{}", LIST_TEXT.0, LIST_TEXT.1),
+    ];
+    for n in 0..3 {
+        names.push(format!("{GUIDE}/btn_title{n}"));
+        names.push(format!("{GUIDE}/text_title_{n}"));
+    }
+    names
+}
+
+/// `helper`: each quest guide title becomes the label of its title button, at the same place on the screen; the help
+/// sub-menu's placeholder text goes, and the quest list's moves onto the root, at the same place on the screen.
+pub(super) fn rewrite_helper(root: &mut LayoutNode) -> Result<(), String> {
+    let menu = child_at(root, SUB_MENU_TEXT.0)?;
+    take(&mut root.children[menu], SUB_MENU_TEXT.1)?;
+    let list = child_at(root, LIST_TEXT.0)?;
+    let mut text = take(&mut root.children[list], LIST_TEXT.1)?;
+    let [x, y, ..] = root.children[list].rect;
+    shift(&mut text, x, y);
+    root.children.insert(list + 1, text);
+    let guide = child_at(root, GUIDE)?;
+    let guide = &mut root.children[guide];
+    for n in 0..3 {
+        let mut title = take(guide, &format!("text_title_{n}"))?;
+        let button = child_at(guide, &format!("btn_title{n}"))?;
+        let button = &mut guide.children[button];
+        shift(&mut title, -button.rect[0], -button.rect[1]);
+        title.id = String::new();
+        button.children.push(title);
+    }
+    Ok(())
+}
+
+/// `status`: its tabs, each with a copy for the current tab (`<tab>_active`).
+const STATUS_TABS: [&str; 4] = ["btn_state", "btn_clan", "btn_friends", "btn_knights"];
+const STATUS_GROUP: &str = "group";
+
+pub(super) fn status_names() -> Vec<String> {
+    let mut names = vec![STATUS_GROUP.to_owned()];
+    names.extend(STATUS_TABS.iter().map(|tab| format!("{STATUS_GROUP}/{tab}")));
+    names
+}
+
+/// `status`: the tabs on the root, and after each its current-tab copy: a push button with the tab's pressed picture
+/// (role 1) in all four of its states, as 2613's toggle tabs draw the current tab, which doesn't change under the
+/// cursor (Q-2412).
+pub(super) fn rewrite_status(root: &mut LayoutNode) -> Result<(), String> {
+    lift(root, STATUS_GROUP)?;
+    for tab in STATUS_TABS {
+        let at = child_at(root, tab)?;
+        let mut active = root.children[at].clone();
+        let Some(picture) = active
+            .children
+            .iter()
+            .find(|child| child.role == 1 && matches!(child.kind, layout::NodeKind::Image { .. }))
+            .cloned()
+        else {
+            return Err(format!("`{tab}` has no pressed picture"));
+        };
+        active.children = (0..4)
+            .map(|role| {
+                let mut state = picture.clone();
+                state.role = role;
+                state
+            })
+            .collect();
+        active.kind = layout::NodeKind::Button {
+            mode: layout::ButtonMode::Push,
+            hit: None,
+        };
+        active.id = format!("{}_active", root.children[at].id);
+        root.children.insert(at + 1, active);
+    }
+    Ok(())
+}
+
+/// `friends`: the rows the list is made of, and the selection bar on the first.
+const FRIEND_ROWS: usize = 11;
+const FRIEND_CHOICE: &str = "img_choice";
+
+pub(super) fn friends_names() -> Vec<String> {
+    let mut names = ids("base_friend", FRIEND_ROWS);
+    names.extend(["base_friend0/strname".into(), FRIEND_CHOICE.into()]);
+    names.extend(FRIEND_LEGEND.iter().map(|(id, _)| (*id).to_owned()));
+    names.push(FRIEND_COUNT.into());
+    names
+}
+
+/// `friends`: the legend's texts, by the client's strings (Q-2424).
+const FRIEND_LEGEND: [(&str, u32); 3] = [("uitext_0", 200020), ("uitext_1", 200021), ("uitext_2", 200022)];
+/// `friends`: the count, which CSC-110A's `friends.count_text` writes; empty until the engine has it (Q-2424).
+const FRIEND_COUNT: &str = "str_num";
+
+/// Sets the text of `parent`'s text child `id`.
+fn set_text(parent: &mut LayoutNode, id: &str, value: Option<layout::TextValue>) -> Result<(), String> {
+    let at = child_at(parent, id)?;
+    let layout::NodeKind::Text(text) = &mut parent.children[at].kind else {
+        return Err(format!("`{id}` is not a text"));
+    };
+    text.text = value;
+    Ok(())
+}
+
+/// `friends`: `List_Friends` made of the rows, with the first row's name text's font and colour, and the selection bar
+/// left out; the legend takes its strings and the count is emptied.
+pub(super) fn rewrite_friends(root: &mut LayoutNode) -> Result<(), String> {
+    for (id, string) in FRIEND_LEGEND {
+        set_text(root, id, Some(program_text(string)))?;
+    }
+    set_text(root, FRIEND_COUNT, None)?;
+    take(root, FRIEND_CHOICE)?;
+    let (at, rect, rows) = take_rows(root, &ids("base_friend", FRIEND_ROWS))?;
+    let sample = &rows[0].children[child_at(&rows[0], "strname")?];
+    root.children.insert(at, list_like("List_Friends", sample, rect)?);
+    Ok(())
+}
+
+/// The item services' animation (IWN-089), all optional: the result shows at once without it.
+pub(super) const SERVICE_BLANK: [&str; 42] = [
+    "img_s_load_0",
+    "img_s_load_1",
+    "img_s_load_2",
+    "img_s_load_3",
+    "img_s_load_4",
+    "img_s_load_5",
+    "img_s_load_6",
+    "img_s_load_7",
+    "img_s_load_8",
+    "img_s_load_9",
+    "img_s_load_10",
+    "img_s_load_11",
+    "img_s_load_12",
+    "img_s_load_13",
+    "img_s_load_14",
+    "img_s_load_15",
+    "img_s_load_16",
+    "img_s_load_17",
+    "img_s_load_18",
+    "img_f_load_0",
+    "img_f_load_1",
+    "img_f_load_2",
+    "img_f_load_3",
+    "img_f_load_4",
+    "img_f_load_5",
+    "img_f_load_6",
+    "img_f_load_7",
+    "img_f_load_8",
+    "img_f_load_9",
+    "img_f_load_10",
+    "img_f_load_11",
+    "img_f_load_12",
+    "img_f_load_13",
+    "img_f_load_14",
+    "img_f_load_15",
+    "img_f_load_16",
+    "img_f_load_17",
+    "img_f_load_18",
+    "img_cover_01",
+    "img_cover_02",
+    "img_result",
+    "img_upgrade",
+];
+/// `item_exchange`: the animation, and the prompt's shadow copy; 2613 has one prompt text.
+pub(super) const EXCHANGE_BLANK: [&str; 43] = [
+    "img_s_load_0",
+    "img_s_load_1",
+    "img_s_load_2",
+    "img_s_load_3",
+    "img_s_load_4",
+    "img_s_load_5",
+    "img_s_load_6",
+    "img_s_load_7",
+    "img_s_load_8",
+    "img_s_load_9",
+    "img_s_load_10",
+    "img_s_load_11",
+    "img_s_load_12",
+    "img_s_load_13",
+    "img_s_load_14",
+    "img_s_load_15",
+    "img_s_load_16",
+    "img_s_load_17",
+    "img_s_load_18",
+    "img_f_load_0",
+    "img_f_load_1",
+    "img_f_load_2",
+    "img_f_load_3",
+    "img_f_load_4",
+    "img_f_load_5",
+    "img_f_load_6",
+    "img_f_load_7",
+    "img_f_load_8",
+    "img_f_load_9",
+    "img_f_load_10",
+    "img_f_load_11",
+    "img_f_load_12",
+    "img_f_load_13",
+    "img_f_load_14",
+    "img_f_load_15",
+    "img_f_load_16",
+    "img_f_load_17",
+    "img_f_load_18",
+    "img_cover_01",
+    "img_cover_02",
+    "img_result",
+    "img_upgrade",
+    "text_prompt_sub",
+];
+/// `item_seal`: the animation, and the help button, which 2613's lacks.
+pub(super) const SEAL_BLANK: [&str; 43] = [
+    "img_s_load_0",
+    "img_s_load_1",
+    "img_s_load_2",
+    "img_s_load_3",
+    "img_s_load_4",
+    "img_s_load_5",
+    "img_s_load_6",
+    "img_s_load_7",
+    "img_s_load_8",
+    "img_s_load_9",
+    "img_s_load_10",
+    "img_s_load_11",
+    "img_s_load_12",
+    "img_s_load_13",
+    "img_s_load_14",
+    "img_s_load_15",
+    "img_s_load_16",
+    "img_s_load_17",
+    "img_s_load_18",
+    "img_f_load_0",
+    "img_f_load_1",
+    "img_f_load_2",
+    "img_f_load_3",
+    "img_f_load_4",
+    "img_f_load_5",
+    "img_f_load_6",
+    "img_f_load_7",
+    "img_f_load_8",
+    "img_f_load_9",
+    "img_f_load_10",
+    "img_f_load_11",
+    "img_f_load_12",
+    "img_f_load_13",
+    "img_f_load_14",
+    "img_f_load_15",
+    "img_f_load_16",
+    "img_f_load_17",
+    "img_f_load_18",
+    "img_cover_01",
+    "img_cover_02",
+    "img_result",
+    "img_upgrade",
+    "btn_conversation",
+];
+/// `familiar_service`: the animation, the help button and the final name's pictures, which 2613's lacks.
+pub(super) const FAMILIAR_SERVICE_BLANK: [&str; 45] = [
+    "img_s_load_0",
+    "img_s_load_1",
+    "img_s_load_2",
+    "img_s_load_3",
+    "img_s_load_4",
+    "img_s_load_5",
+    "img_s_load_6",
+    "img_s_load_7",
+    "img_s_load_8",
+    "img_s_load_9",
+    "img_s_load_10",
+    "img_s_load_11",
+    "img_s_load_12",
+    "img_s_load_13",
+    "img_s_load_14",
+    "img_s_load_15",
+    "img_s_load_16",
+    "img_s_load_17",
+    "img_s_load_18",
+    "img_f_load_0",
+    "img_f_load_1",
+    "img_f_load_2",
+    "img_f_load_3",
+    "img_f_load_4",
+    "img_f_load_5",
+    "img_f_load_6",
+    "img_f_load_7",
+    "img_f_load_8",
+    "img_f_load_9",
+    "img_f_load_10",
+    "img_f_load_11",
+    "img_f_load_12",
+    "img_f_load_13",
+    "img_f_load_14",
+    "img_f_load_15",
+    "img_f_load_16",
+    "img_f_load_17",
+    "img_f_load_18",
+    "img_cover_01",
+    "img_cover_02",
+    "img_result",
+    "img_upgrade",
+    "btn_conversation",
+    "img_final_0",
+    "img_final_1",
+];
+/// `mail`: the money to send; 2613's send page has none.
+pub(super) const MAIL_BLANK: [&str; 3] = [
+    "group_mailsend/area_sendmoney",
+    "group_mailsend/str_mymoney",
+    "group_mailsend/str_sendmoney",
+];
+/// `familiar_items`: the places 2613's familiar lacks; it has four.
+pub(super) const FAMILIAR_ITEMS_BLANK: [&str; 3] = ["area_place_4", "area_place_5", "area_place_6"];
+
+/// The item services' own animation, a group of pictures only, which item 5 would keep on the screen.
+const SERVICE_ANIMATION: [&str; 1] = ["group_fx"];
+
+pub(super) fn no_names() -> Vec<String> {
+    Vec::new()
+}
+
+/// The item services: their own animation left out.
+pub(super) fn rewrite_service(root: &mut LayoutNode) -> Result<(), String> {
+    remove_ids(root, &SERVICE_ANIMATION);
+    Ok(())
+}
+
+pub(super) fn mail_names() -> Vec<String> {
+    let mut names = vec!["group_mailsend".to_owned()];
+    names.extend(MAIL_TEXTS.iter().map(|(path, _)| (*path).to_owned()));
+    names.extend(MAIL_SEARCH.iter().map(|id| format!("{MAIL_SEARCH_GROUP}/{id}")));
+    names
+}
+
+/// `mail` (Q-2419): the sample texts and the client's strings they name.
+const MAIL_TEXTS: [(&str, u32); 7] = [
+    ("group_receive_item/str_title", 12439),
+    ("group_remove_item/str_title", 12439),
+    ("group_mailsend/str_title", 12439),
+    ("group_remove_item/str_remove_pagemailcount", 12443),
+    ("group_mailsend/str_to", 12440),
+    ("group_mailsend/str_to_title", 12441),
+    ("group_mailsend/str_warning", 12442),
+];
+
+/// `mail`: the received tab's search, which cs leaves out, with its line of help and the box drawn round its entry
+/// (Q-2424).
+const MAIL_SEARCH_GROUP: &str = "group_receive_item";
+const MAIL_SEARCH: [&str; 3] = ["edit_search", "btn_search", "str_notice"];
+
+fn overlaps(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// `mail`: its sample texts name the client's strings, and the received tab's search goes with its box.
+pub(super) fn rewrite_mail(root: &mut LayoutNode) -> Result<(), String> {
+    for (path, string) in MAIL_TEXTS {
+        let (group, id) = path.split_once('/').ok_or("a path in a group")?;
+        let at = child_at(root, group)?;
+        set_text(&mut root.children[at], id, Some(program_text(string)))?;
+    }
+    let at = child_at(root, MAIL_SEARCH_GROUP)?;
+    let group = &mut root.children[at];
+    let entry = group.children[child_at(group, MAIL_SEARCH[0])?].rect;
+    for id in MAIL_SEARCH {
+        take(group, id)?;
+    }
+    group.children.retain(|child| {
+        !(child.id.is_empty()
+            && matches!(child.kind, layout::NodeKind::Image { .. })
+            && overlaps(child.rect, entry))
+    });
+    Ok(())
+}
+
+/// `status_page`: the level marks in its lowest panel, samples the client fills (Q-2424).
+const STATUS_LEVEL_MARKS: &str = "icon_level_";
+
+pub(super) fn rewrite_status_page(root: &mut LayoutNode) -> Result<(), String> {
+    remove_ids(root, &[STATUS_LEVEL_MARKS]);
+    Ok(())
+}
+
+const MAIL_GROUP: &str = "group_Mail";
+
+pub(super) fn mail_alarm_names() -> Vec<String> {
+    vec![MAIL_GROUP.into(), format!("{MAIL_GROUP}/str_username")]
+}
+
+/// `mail_alarm`: the sender's name on the root.
+pub(super) fn rewrite_mail_alarm(root: &mut LayoutNode) -> Result<(), String> {
+    lift(root, MAIL_GROUP)
+}
+
+/// `party_board`: its drop-down groups, the list each gets as the profile names it, and the number of rows.
+const BOARD_LISTS: [(&str, &str, usize); 3] = [
+    ("group_level", "list_level", 10),
+    ("group_state", "list_state", 3),
+    ("group_location", "list_location", 13),
+];
+
+pub(super) fn party_board_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for (group, _, rows) in BOARD_LISTS {
+        names.push(group.to_owned());
+        for n in 0..rows {
+            names.push(format!("{group}/img_Choice{n}"));
+        }
+        names.push(format!("{group}/img_Choice0/str_List_0"));
+    }
+    names
+}
+
+/// `party_board`: in each drop-down group, a list made of its rows, with the first row's text's font and colour.
+pub(super) fn rewrite_party_board(root: &mut LayoutNode) -> Result<(), String> {
+    for (group, list, rows) in BOARD_LISTS {
+        let at = child_at(root, group)?;
+        let group = &mut root.children[at];
+        let (here, rect, nodes) = take_rows(group, &ids("img_Choice", rows))?;
+        let sample = &nodes[0].children[child_at(&nodes[0], "str_List_0")?];
+        group.children.insert(here, list_like(list, sample, rect)?);
+    }
+    Ok(())
+}
+
+/// The number a cell is named by, in a later familiar window.
+fn numbered(node: &LayoutNode) -> Option<u32> {
+    matches!(node.kind, layout::NodeKind::Area { .. })
+        .then(|| node.id.parse().ok())
+        .flatten()
+}
+
+/// `familiar_items`: the cells above the bag grid are the places, numbered as the later layout numbers them; the
+/// confirmation panel's text is named.
+pub(super) fn rewrite_familiar_items(root: &mut LayoutNode) -> Result<(), String> {
+    // The bag's top: that of its cells past the places' numbers.
+    let bag_top = root
+        .children
+        .iter()
+        .filter(|child| numbered(child).is_some_and(|n| n >= 4))
+        .map(|child| child.rect[1])
+        .min()
+        .ok_or("it has no numbered bag cells")?;
+    for child in &mut root.children {
+        if let Some(n) = numbered(child) {
+            child.id = if child.rect[1] < bag_top {
+                format!("place_{n}")
+            } else {
+                format!("bag_{n}")
+            };
+        } else if matches!(child.kind, layout::NodeKind::Text(_))
+            && let Ok(n) = child.id.parse::<u32>()
+        {
+            // The bag cells' counts, numbered as their cells.
+            child.id = format!("count_{n}");
+        }
+    }
+    let panel = child_at(root, "feeding_message")?;
+    let panel = &mut root.children[panel];
+    let texts: Vec<usize> = (0..panel.children.len())
+        .filter(|&at| {
+            panel.children[at].id.is_empty() && matches!(panel.children[at].kind, layout::NodeKind::Text(_))
+        })
+        .collect();
+    let [text] = texts[..] else {
+        return Err(format!(
+            "its confirmation panel has {} unnamed texts",
+            texts.len()
+        ));
+    };
+    panel.children[text].id = "text_msg".into();
+    add_picture(root, FAMILIAR_ITEMS_PICTURE)
+}
+
+pub(super) fn familiar_items_names() -> Vec<String> {
+    vec!["feeding_message".into(), MODEL_AREA.into()]
+}
+
+/// `familiar_skills`: the cells named by number become `skill_N`.
+pub(super) fn rewrite_familiar_skills(root: &mut LayoutNode) -> Result<(), String> {
+    let mut found = 0;
+    for child in &mut root.children {
+        if let Some(n) = numbered(child) {
+            child.id = format!("skill_{n}");
+            found += 1;
+        }
+    }
+    if found == 0 {
+        return Err("it has no numbered cells".into());
+    }
+    Ok(())
+}
+
+pub(super) fn seal_names() -> Vec<String> {
+    vec![SEAL_PLACE.into(), SEAL_NAME.into()]
+}
+
+/// `item_seal`: the text whose place, font and colour the answer's entry takes (Q-2415).
+const SEAL_PLACE: &str = "str_id";
+/// `item_seal`: the final name's text, hidden (Q-2415).
+const SEAL_NAME: &str = "str_finname";
+
+/// `item_seal` (Q-2415): `edit_name`, a password entry as in the 1534 layout, made on `str_id`'s place with its font
+/// and colour; `str_finname` is hidden. The window's own animation is left out.
+pub(super) fn rewrite_seal(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_service(root)?;
+    let at = child_at(root, SEAL_PLACE)?;
+    let place = &mut root.children[at];
+    let layout::NodeKind::Text(text) = &place.kind else {
+        return Err(format!("`{SEAL_PLACE}` is not a text"));
+    };
+    let mut text = text.clone();
+    text.text = None;
+    place.kind = layout::NodeKind::Entry(layout::Entry {
+        text,
+        password: true,
+        digits: false,
+        multi_line: false,
+        auto_scroll: false,
+        replace_on_first_key: false,
+        // As the 1534 layout's: no limit of its own.
+        max_bytes: u16::MAX,
+    });
+    place.id = "edit_name".into();
+    let at = child_at(root, SEAL_NAME)?;
+    let name = &mut root.children[at];
+    name.hidden = true;
+    // Hidden, so that its sample never shows.
+    if let layout::NodeKind::Text(text) = &mut name.kind {
+        text.text = None;
+    }
+    Ok(())
+}
+
+/// The familiar's picture in the later layouts' model area, as the look's (Q-2416): until the engine draws the model
+/// there, an image the look's size, centred in it.
+const MODEL_AREA: &str = "area_pet";
+const PICTURE: &str = "img_pet";
+
+pub(super) fn familiar_state_names() -> Vec<String> {
+    vec![MODEL_AREA.into()]
+}
+
+fn add_picture(root: &mut LayoutNode, [width, height]: [i32; 2]) -> Result<(), String> {
+    let at = child_at(root, MODEL_AREA)?;
+    let [left, top, right, bottom] = root.children[at].rect;
+    let (x, y) = (
+        left + (right - left - width) / 2,
+        top + (bottom - top - height) / 2,
+    );
+    let mut picture = root.children[at].clone();
+    picture.kind = layout::NodeKind::Image {
+        texture: None,
+        uv: [0.0; 4],
+        animated: false,
+        fps: 0.0,
+    };
+    picture.id = PICTURE.into();
+    picture.rect = [x, y, x + width, y + height];
+    picture.children.clear();
+    root.children.insert(at + 1, picture);
+    Ok(())
+}
+
+/// `familiar_state`: the familiar's picture.
+pub(super) fn rewrite_familiar_state(root: &mut LayoutNode) -> Result<(), String> {
+    add_picture(root, FAMILIAR_STATE_PICTURE)
+}
+
+/// The look's picture sizes: the familiar window's and the inventory's.
+const FAMILIAR_STATE_PICTURE: [i32; 2] = [44, 44];
+const FAMILIAR_ITEMS_PICTURE: [i32; 2] = [45, 45];
+
+/// The event strips' buttons and the one label text each has in the later layouts (MAP-198F, batch 4).
+const STRIPS: [(&str, &str, &str); 3] = [
+    ("event_strip_notice", "btn_notice", "txt"),
+    ("event_strip_premium", "btn_premium", "text"),
+    ("event_strip_quest", "btn_quest", "txt"),
+];
+/// The look's label under each state picture, by role (LAY: 0 normal, 1 pressed, 2 hover, 3 disabled).
+const STATE_LABELS: [&str; 4] = ["text_normal", "text_down", "text_on", "text_disable"];
+
+fn strip(window: &str) -> Result<(&'static str, &'static str), String> {
+    STRIPS
+        .iter()
+        .find(|(name, ..)| *name == window)
+        .map(|(_, button, text)| (*button, *text))
+        .ok_or(format!("`{window}` is not an event strip"))
+}
+
+pub(super) fn strip_names(window: &str) -> Vec<String> {
+    strip(window).map_or_else(
+        |_| Vec::new(),
+        |(button, text)| vec![button.into(), format!("{button}/{text}")],
+    )
+}
+pub(super) fn notice_strip_names() -> Vec<String> {
+    strip_names(STRIPS[0].0)
+}
+pub(super) fn premium_strip_names() -> Vec<String> {
+    strip_names(STRIPS[1].0)
+}
+pub(super) fn quest_strip_names() -> Vec<String> {
+    strip_names(STRIPS[2].0)
+}
+
+/// An event strip: the button's one label goes into each of its state pictures, as the look has it, named by role.
+fn rewrite_strip(root: &mut LayoutNode, window: &str) -> Result<(), String> {
+    let (button, text) = strip(window)?;
+    let at = child_at(root, button)?;
+    let button = &mut root.children[at];
+    let label = take(button, text)?;
+    let mut states = 0;
+    for state in button
+        .children
+        .iter_mut()
+        .filter(|child| matches!(child.kind, layout::NodeKind::Image { .. }))
+    {
+        let Some(id) = STATE_LABELS.get(state.role as usize) else {
+            continue;
+        };
+        let mut label = label.clone();
+        shift(&mut label, -state.rect[0], -state.rect[1]);
+        label.id = (*id).to_owned();
+        state.children.push(label);
+        states += 1;
+    }
+    if states == 0 {
+        return Err(format!("`{}` has no state pictures", button.id));
+    }
+    Ok(())
+}
+pub(super) fn rewrite_notice_strip(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_strip(root, STRIPS[0].0)
+}
+pub(super) fn rewrite_premium_strip(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_strip(root, STRIPS[1].0)
+}
+pub(super) fn rewrite_quest_strip(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_strip(root, STRIPS[2].0)
+}
+
+/// `clan_donations`: the list's scroll bar, which the later layout holds inside the points list.
+const DONATION_LIST: &str = "List_clan_Point";
+const DONATION_SCROLL: &str = "scrollbar_list";
+
+pub(super) fn clan_donations_names() -> Vec<String> {
+    vec![DONATION_LIST.into(), format!("{DONATION_LIST}/{DONATION_SCROLL}")]
+}
+
+pub(super) fn rewrite_clan_donations(root: &mut LayoutNode) -> Result<(), String> {
+    move_out(root, DONATION_LIST, DONATION_SCROLL)
+}
+
+/// `cloak_palette`: the palette picture, in a group of its own in the later layout.
+const PALETTE_GROUP: &str = "palette";
+const PALETTE: &str = "img_palette";
+
+pub(super) fn cloak_palette_names() -> Vec<String> {
+    vec![PALETTE_GROUP.into(), format!("{PALETTE_GROUP}/{PALETTE}")]
+}
+
+pub(super) fn rewrite_cloak_palette(root: &mut LayoutNode) -> Result<(), String> {
+    move_out(root, PALETTE_GROUP, PALETTE)
+}
+
+/// `help`: the menu's rows, whose texts the later layout holds inside their buttons; the look has them beside.
+const HELP_LIST: &str = "help_list";
+const HELP_ROWS: usize = 6;
+
+pub(super) fn help_names() -> Vec<String> {
+    let mut names = vec![HELP_LIST.to_owned()];
+    for n in 0..HELP_ROWS {
+        names.push(format!("{HELP_LIST}/btn_menu{n:02}"));
+        names.push(format!("{HELP_LIST}/btn_menu{n:02}/text_menu{n:02}"));
+    }
+    names
+}
+
+pub(super) fn rewrite_help(root: &mut LayoutNode) -> Result<(), String> {
+    let at = child_at(root, HELP_LIST)?;
+    let list = &mut root.children[at];
+    for n in 0..HELP_ROWS {
+        move_out(list, &format!("btn_menu{n:02}"), &format!("text_menu{n:02}"))?;
+    }
+    Ok(())
+}
+
+/// `stall_setup`: everything is in three groups, whose children go to the root.
+const STALL_GROUPS: [&str; 3] = ["base_top", "base_mid", "base_bot"];
+
+pub(super) fn stall_setup_names() -> Vec<String> {
+    STALL_GROUPS.iter().map(|id| (*id).to_owned()).collect()
+}
+
+pub(super) fn rewrite_stall_setup(root: &mut LayoutNode) -> Result<(), String> {
+    for group in STALL_GROUPS {
+        lift(root, group)?;
+    }
+    Ok(())
+}
+
+/// `room`: what the later chat room lacks: the label before the room's name, the drag strip and the secret button's
+/// label (an icon now).
+pub(super) const ROOM_BLANK: [&str; 3] = ["text_name", "img_move", "btn_secret_change/text_btn_secret"];
+
+/// `ranking_ladder`: its title and each nation's column headings, by the client's strings (Q-2423).
+const LADDER_TITLE: (&str, u32) = ("title", 43730);
+const LADDER_HEADINGS: [(&str, u32); 5] = [
+    ("rank", 44570),
+    ("mark", 43595),
+    ("name", 43756),
+    ("clan", 43596),
+    ("point", 43757),
+];
+/// The nations' column groups and the stem of their headings' IDs.
+const LADDER_GROUPS: [(&str, &str); 2] = [("EL_base", "el_title_"), ("KA_base", "ka_title_")];
+
+pub(super) fn ranking_ladder_names() -> Vec<String> {
+    let mut names = vec![LADDER_TITLE.0.to_owned()];
+    for (group, stem) in LADDER_GROUPS {
+        names.extend(
+            LADDER_HEADINGS
+                .iter()
+                .map(|(column, _)| format!("{group}/{stem}{column}")),
+        );
+    }
+    names
+}
+
+pub(super) fn rewrite_ranking_ladder(root: &mut LayoutNode) -> Result<(), String> {
+    set_text(root, LADDER_TITLE.0, Some(program_text(LADDER_TITLE.1)))?;
+    for (group, stem) in LADDER_GROUPS {
+        let at = child_at(root, group)?;
+        for (column, string) in LADDER_HEADINGS {
+            set_text(
+                &mut root.children[at],
+                &format!("{stem}{column}"),
+                Some(program_text(string)),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `election`: the main page's sub-lines no page writes (Q-2420).
+pub(super) const ELECTION_BLANK: [&str; 2] = ["textsub_half01", "textsub_half02"];
+
+/// `skills` (Q-2434): the general pages' points and spend buttons, which the later layout has not: it shows the class
+/// pages, 5 to 8, only.
+pub(super) const SKILLS_BLANK: [&str; 8] = [
+    "page_points_1",
+    "page_points_2",
+    "page_points_3",
+    "page_points_4",
+    "spend_1",
+    "spend_2",
+    "spend_3",
+    "spend_4",
+];
+
+#[cfg(test)]
+mod tests;

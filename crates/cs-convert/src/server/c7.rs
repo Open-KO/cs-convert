@@ -653,6 +653,7 @@ mod tests {
                 .all(|key| !key.starts_with("base_chr_select") && !key.starts_with("base_release"))
         );
         assert_eq!(ids["btn_slot_0"].as_str(), Some("btn_1"));
+        assert_eq!(ids["btn_slot_3"].as_str(), Some("btn_4"));
         assert_eq!(ids["btn_cancel"].as_str(), Some("btn_cancle"));
         assert_eq!(ids["base_pick"].as_str(), Some("base_chr_select"));
     }

@@ -63,6 +63,13 @@ heal_notice_range = 10.0
 [ko]
 reset_discount = 0
 
+# MAP-504 (Q-2395 to Q-2397): the ground aiming marker by nation, drawn at the effect's own size (a row whose effect the
+# client lacks is left out); a skill trigger while aiming starts over; the press that fixes the aim also selects.
+[aim]
+marker_effects = [{ nation = 1, effect = 10039 }, { nation = 2, effect = 10036 }]
+retrigger = "restart"
+ordinary_press = true
+
 [skills.window]
 blocked_by = ["trade"]
 pages = 7
