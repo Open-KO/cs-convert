@@ -332,18 +332,228 @@ fn scenes(raw: &Sources, strings: &mut Strings, report: &mut Report) -> Vec<Tabl
         .collect()
 }
 
-/// MAP-701 and MAP-720 use one-button world map messages. MAP-701 (Q-1797): the world map's unused cultivation
-/// page, `Group_cultivation_new_old`, which no page row names and the stock client never shows (51t section 6), is
-/// written hidden.
-pub(crate) fn hide_unused_map_controls(source: &str, root: &mut cs_formats::layout::LayoutNode) {
-    fn hide_cultivation(node: &mut cs_formats::layout::LayoutNode) {
-        if node.id.eq_ignore_ascii_case("Group_cultivation_new_old") {
-            node.hidden = true;
+/// MAP-701 (Q-1797): the world map's unused cultivation page, `Group_cultivation_new_old`, which no page row names
+/// and the stock client never shows (51t section 6), written hidden wherever it is.
+pub(crate) fn hide_cultivation(node: &mut cs_formats::layout::LayoutNode) {
+    if node.id.eq_ignore_ascii_case("Group_cultivation_new_old") {
+        node.hidden = true;
+    }
+    for child in &mut node.children {
+        hide_cultivation(child);
+    }
+}
+
+/// The registry windows that draw the world map, and the registry's file.
+const MAP_WINDOWS: [&str; 3] = ["world_map", "world_map_1280", "world_map_1600"];
+const REGISTRY: &str = "profile/ui/windows.toml";
+
+/// MAP-701 (Q-1797): a world map layout's page groups that are drawn though no `world_map_pages` row names them, so
+/// that nothing ever hides them: the root's groups as large as the map that hold only pictures and areas.
+fn shown_unnamed_pages(root: &cs_formats::layout::LayoutNode, named: &BTreeSet<String>) -> Vec<String> {
+    use cs_formats::layout::NodeKind;
+    let size = |rect: [i32; 4]| (rect[2] - rect[0], rect[3] - rect[1]);
+    let (width, height) = size(root.rect);
+    root.children
+        .iter()
+        .filter(|group| {
+            let (w, h) = size(group.rect);
+            matches!(group.kind, NodeKind::Window { .. })
+                && !group.hidden
+                && w * 10 >= width * 9
+                && h * 10 >= height * 9
+                && group
+                    .children
+                    .iter()
+                    .any(|child| matches!(child.kind, NodeKind::Image { .. }))
+                && group
+                    .children
+                    .iter()
+                    .all(|child| matches!(child.kind, NodeKind::Image { .. } | NodeKind::Area { .. }))
+                && !named.contains(&group.id.to_ascii_lowercase())
+        })
+        .map(|group| group.id.clone())
+        .collect()
+}
+
+/// The chat room window and its title's background (Q-2478).
+const ROOM: &str = "room";
+const ROOM_TITLE_BACKGROUND: &str = "img_room_name_bg";
+
+/// The layouts the registry's `windows` draw, for every nation and width.
+fn window_layouts(registry: &Table, windows: &[&str]) -> BTreeSet<String> {
+    let mut layouts = BTreeSet::new();
+    for entry in windows.iter().filter_map(|window| registry.get(*window)) {
+        match entry.get("layout") {
+            Some(Value::String(id)) => {
+                layouts.insert(id.clone());
+            }
+            Some(Value::Table(nations)) => {
+                layouts.extend(nations.values().filter_map(Value::as_str).map(str::to_owned));
+            }
+            _ => {}
         }
-        for child in &mut node.children {
-            hide_cultivation(child);
+        let widths = entry
+            .get("place")
+            .and_then(|place| place.get("by_width"))
+            .and_then(Value::as_array);
+        layouts.extend(
+            widths
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row.get("layout")?.as_str())
+                .map(str::to_owned),
+        );
+    }
+    layouts
+}
+
+/// Writes every shown control `id` below `node` hidden; whether there was one.
+fn hide_by_id(node: &mut cs_formats::layout::LayoutNode, id: &str) -> bool {
+    let mut hid = false;
+    for child in &mut node.children {
+        if child.id.eq_ignore_ascii_case(id) && !child.hidden {
+            child.hidden = true;
+            hid = true;
+        }
+        hid |= hide_by_id(child, id);
+    }
+    hid
+}
+
+/// The world map's group of area glows, the helper file whose links name each glow, and where the links are in it.
+const MAP_GLOWS: &str = "Group_select";
+const HELPER_FILE: &str = "profile/ui/helper.toml";
+const MAP_LINKS: [&str; 3] = ["hlp", "world_map", "links"];
+
+/// MAP-701: a world map's area glows that no link names, which nothing would ever hide, written hidden; returns their
+/// ids.
+fn hide_unlinked_glows(root: &mut cs_formats::layout::LayoutNode, linked: &BTreeSet<String>) -> Vec<String> {
+    let mut hidden = Vec::new();
+    for group in root
+        .children
+        .iter_mut()
+        .filter(|child| child.id.eq_ignore_ascii_case(MAP_GLOWS))
+    {
+        let prefix = group.id.to_ascii_lowercase();
+        for glow in &mut group.children {
+            if !glow.hidden && !linked.contains(&format!("{prefix}/{}", glow.id.to_ascii_lowercase())) {
+                glow.hidden = true;
+                hidden.push(glow.id.clone());
+            }
         }
     }
+    hidden
+}
+
+/// MAP-701: the area glows of a world map that are drawn though no link names them.
+fn shown_unlinked_glows(root: &cs_formats::layout::LayoutNode, linked: &BTreeSet<String>) -> Vec<String> {
+    root.children
+        .iter()
+        .filter(|child| child.id.eq_ignore_ascii_case(MAP_GLOWS))
+        .flat_map(|group| group.children.iter().map(move |glow| (group, glow)))
+        .filter(|(group, glow)| {
+            !glow.hidden && !linked.contains(&format!("{}/{}", group.id, glow.id).to_ascii_lowercase())
+        })
+        .map(|(_, glow)| glow.id.clone())
+        .collect()
+}
+
+/// The glows `hlp.world_map.links` names, as paths from the map's root, in lower case.
+fn linked_glows(package: &Package) -> FormatResult<BTreeSet<String>> {
+    let Some(file) = package.peek(HELPER_FILE) else {
+        return Ok(BTreeSet::new());
+    };
+    let doc: Table = toml::from_slice(&file.bytes)?;
+    let links = MAP_LINKS
+        .iter()
+        .try_fold(&Value::Table(doc.clone()), |value, key| value.get(*key))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(links
+        .iter()
+        .filter_map(|link| link.get("highlight")?.as_str())
+        .map(str::to_ascii_lowercase)
+        .collect())
+}
+
+/// Q-2478, once every layout is written: the chat room's title background is hidden in every look's room layouts.
+/// MAP-701 (Q-1797), then, for each world map layout of the registry in every look: the area
+/// glows no link names are written hidden, and a report line names each page group of [`shown_unnamed_pages`] and
+/// each glow still drawn with no link.
+pub(crate) fn settle_layouts(package: &mut Package, report: &mut Report) -> FormatResult<()> {
+    let Some(registry) = package.peek(REGISTRY) else {
+        return Ok(());
+    };
+    let registry: Table = toml::from_slice(&registry.bytes)?;
+    let named: BTreeSet<String> = package_rows(package, "world_map_pages")?
+        .iter()
+        .filter_map(|row| row.get("group")?.as_str())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    // Q-2478: the room's title background, which the stock clients hide whenever the window shows.
+    for id in window_layouts(&registry, &[ROOM]) {
+        let Some(asset) = package.peek(&id) else {
+            continue;
+        };
+        let mut parsed = cs_formats::layout::read(&asset.bytes)?;
+        if hide_by_id(&mut parsed.root, ROOM_TITLE_BACKGROUND) {
+            let (kind, role) = (asset.kind, asset.role);
+            package.replace(ValidatedAsset::new(crate::asset::Asset {
+                id: id.parse()?,
+                kind,
+                role,
+                bytes: cs_formats::layout::write(&parsed)?.into_bytes(),
+            })?)?;
+        }
+    }
+    let linked = linked_glows(package)?;
+    for id in window_layouts(&registry, &MAP_WINDOWS) {
+        let Some(asset) = package.peek(&id) else {
+            continue;
+        };
+        let mut parsed = cs_formats::layout::read(&asset.bytes)?;
+        if !linked.is_empty() && !hide_unlinked_glows(&mut parsed.root, &linked).is_empty() {
+            let (kind, role) = (asset.kind, asset.role);
+            package.replace(ValidatedAsset::new(crate::asset::Asset {
+                id: id.parse()?,
+                kind,
+                role,
+                bytes: cs_formats::layout::write(&parsed)?.into_bytes(),
+            })?)?;
+        }
+        let glows = shown_unlinked_glows(&parsed.root, &linked);
+        if !glows.is_empty() {
+            issue(
+                report,
+                &id,
+                WarningClass::KnownDefect,
+                format!(
+                    "MAP-701: the world map's area glows `{}` are drawn though no link names them, so nothing hides \
+                     them",
+                    glows.join("`, `")
+                ),
+            );
+        }
+        let shown = shown_unnamed_pages(&parsed.root, &named);
+        if !shown.is_empty() {
+            issue(
+                report,
+                &id,
+                WarningClass::KnownDefect,
+                format!(
+                    "MAP-701 (Q-1797): the world map's page groups `{}` are drawn though no `world_map_pages` row \
+                     names them, so nothing hides them",
+                    shown.join("`, `")
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// MAP-701 and MAP-720 use one-button world map messages; MAP-701 (Q-1797) hides the unused cultivation page.
+pub(crate) fn hide_unused_map_controls(source: &str, root: &mut cs_formats::layout::LayoutNode) {
     if !matches!(
         source.rsplit('/').next(),
         Some("co_map1024_us.uif" | "co_map1280_us.uif" | "co_map1600_us.uif")
@@ -1334,6 +1544,99 @@ rect = [0, 0, 1024, 768]
             );
             assert!(!root.find_child("Group_cultivation").unwrap().hidden, "{source}");
         }
+    }
+
+    // MAP-701 (Q-1797): a world map page group that is drawn though no page row names it is listed; a named one, a
+    // hidden one, a group with other controls and a smaller one are not.
+    #[test]
+    fn map_701_q1797_unnamed_shown_map_pages_are_listed() {
+        let group = |id: &str, rect: &str, hidden: bool, child: &str| {
+            format!(
+                "[[root.children]]\nkind = \"window\"\nid = \"{id}\"\nrect = {rect}\nhidden = {hidden}\n\
+                 [[root.children.children]]\nkind = \"{child}\"\nid = \"\"\nrect = {rect}\n"
+            )
+        };
+        let full = "[0, 0, 1024, 768]";
+        let layout = [
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nid = \"map\"\nrect = [0, 0, 1024, 768]\n"
+                .to_owned(),
+            group("Group_page", full, false, "image"),
+            group("Group_cultivation_new_old", full, false, "image"),
+            group("Group_old", full, true, "image"),
+            group("Group_select", full, false, "button"),
+            group("Group_note", "[0, 0, 200, 100]", false, "image"),
+        ]
+        .concat();
+        let mut root = cs_formats::layout::read(layout.as_bytes()).unwrap().root;
+        let named = BTreeSet::from(["group_page".to_owned()]);
+        assert_eq!(shown_unnamed_pages(&root, &named), ["Group_cultivation_new_old"]);
+        hide_cultivation(&mut root);
+        assert!(shown_unnamed_pages(&root, &named).is_empty());
+    }
+
+    // Q-2478: the room's title background is hidden wherever it is in the layout, and a second pass changes nothing;
+    // the registry's room layouts are its own, by nation and width.
+    #[test]
+    fn q2478_the_room_title_background_is_hidden() {
+        let layout = r#"format = 1
+design_size = [1024, 768]
+[root]
+kind = "window"
+id = "room"
+rect = [0, 0, 300, 400]
+[[root.children]]
+kind = "window"
+id = "base_top"
+rect = [0, 0, 300, 40]
+[[root.children.children]]
+kind = "image"
+id = "img_room_name_bg"
+rect = [0, 0, 300, 20]
+"#;
+        let mut root = cs_formats::layout::read(layout.as_bytes()).unwrap().root;
+        assert!(hide_by_id(&mut root, ROOM_TITLE_BACKGROUND));
+        assert!(root.children[0].children[0].hidden);
+        assert!(!hide_by_id(&mut root, ROOM_TITLE_BACKGROUND));
+        let registry: Table = toml::from_str(
+            "[room]\nlayout = { 1 = 'ui/a.cslayout', 2 = 'ui/b.cslayout' }\n[other]\nlayout = 'ui/c.cslayout'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            window_layouts(&registry, &[ROOM]),
+            BTreeSet::from(["ui/a.cslayout".to_owned(), "ui/b.cslayout".to_owned()])
+        );
+    }
+
+    // MAP-701: an area glow no link names is written hidden and is no longer listed; a linked one stays drawn.
+    #[test]
+    fn map_701_unlinked_map_glows_are_hidden() {
+        let layout = r#"format = 1
+design_size = [1024, 768]
+[root]
+kind = "window"
+id = "map"
+rect = [0, 0, 1024, 768]
+[[root.children]]
+kind = "window"
+id = "Group_select"
+rect = [0, 0, 1024, 768]
+[[root.children.children]]
+kind = "image"
+id = "glow_linked"
+rect = [0, 0, 512, 512]
+[[root.children.children]]
+kind = "image"
+id = "glow_unlinked"
+rect = [512, 32, 1024, 544]
+"#;
+        let mut root = cs_formats::layout::read(layout.as_bytes()).unwrap().root;
+        let linked = BTreeSet::from(["group_select/glow_linked".to_owned()]);
+        assert_eq!(shown_unlinked_glows(&root, &linked), ["glow_unlinked"]);
+        assert_eq!(hide_unlinked_glows(&mut root, &linked), ["glow_unlinked"]);
+        assert!(shown_unlinked_glows(&root, &linked).is_empty());
+        let glows = &root.find_child("Group_select").unwrap().children;
+        assert!(!glows[0].hidden && glows[1].hidden);
+        assert!(hide_unlinked_glows(&mut root, &linked).is_empty());
     }
 
     // MAP-720: the world maps' two-button message box is hidden, its one-button form kept; the sub task bar's

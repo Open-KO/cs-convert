@@ -101,16 +101,28 @@ fn grouped(price: u32) -> String {
 /// and matches nothing, or whose English name the client's texts lack, is kept and reported once. A notice that is
 /// not English becomes "You will be transported to {name}." (with the fee for a price above 0) when the warp has an
 /// English name, and is kept otherwise.
+///
+/// Q-2488: returns the warps, as `zone/warp`, whose name or notice still holds a character outside ASCII, which fails
+/// the conversion.
 pub(crate) fn resolve(
     entries: &mut BTreeMap<String, String>,
     pending: &[PendingWarp],
     report: impl FnMut(&Path, String),
-) {
-    resolve_in(&WARP_ENGLISH, entries, pending, report);
+) -> Vec<String> {
+    resolve_in((&WARP_ENGLISH, &WARP_ENGLISH_ALSO), entries, pending, report);
+    pending
+        .iter()
+        .filter(|warp| {
+            [&warp.name_id, &warp.notice_id]
+                .iter()
+                .any(|id| entries.get(*id).is_some_and(|text| !text.is_ascii()))
+        })
+        .map(|warp| format!("{}/{}", warp.zone, warp.warp))
+        .collect()
 }
 
 fn resolve_in(
-    english_names: &[&str],
+    (english_names, also): (&[&str], &[(&str, usize)]),
     entries: &mut BTreeMap<String, String>,
     pending: &[PendingWarp],
     mut report: impl FnMut(&Path, String),
@@ -118,22 +130,27 @@ fn resolve_in(
     if pending.is_empty() {
         return;
     }
-    let wanted: BTreeMap<&str, usize> = english_names
+    // Each English name's hash, and those of its other spellings after it (Q-2488).
+    let wanted: BTreeMap<&str, (usize, usize)> = english_names
         .iter()
         .enumerate()
-        .map(|(at, hash)| (*hash, at))
+        .map(|(at, hash)| (*hash, (at, 0)))
+        .chain(also.iter().map(|(hash, at)| (*hash, (*at, 1))))
         .collect();
-    let mut names: BTreeMap<usize, String> = BTreeMap::new();
+    let mut names: BTreeMap<usize, (usize, String)> = BTreeMap::new();
     for (id, text) in entries.iter() {
         if id.starts_with("ko.warp.") {
             continue;
         }
         // Q-2290: the client's texts are compared, and written, with their outer spaces removed.
         let text = text.trim_matches(' ');
-        if let Some(&at) = wanted.get(digest(text.as_bytes()).as_str()) {
-            names.entry(at).or_insert_with(|| text.to_owned());
+        if let Some(&(at, rank)) = wanted.get(digest(text.as_bytes()).as_str())
+            && names.get(&at).is_none_or(|(kept, _)| rank < *kept)
+        {
+            names.insert(at, (rank, text.to_owned()));
         }
     }
+    let names: BTreeMap<usize, String> = names.into_iter().map(|(at, (_, text))| (at, text)).collect();
     for warp in pending {
         let file = format!("zones/{}.cszsrv", warp.zone);
         let english = warp.english.and_then(|at| names.get(&at).cloned());
@@ -315,6 +332,13 @@ const WARP_TEXTS: [(&str, &str, usize); 27] = [
     ),
 ];
 
+/// Q-2488: the SHA-256 of another spelling of an English name some client has instead (2613's for the eleventh), and
+/// that name's [`WARP_ENGLISH`] index. The first spelling wins where a client has both.
+const WARP_ENGLISH_ALSO: [(&str, usize); 1] = [(
+    "1922d7c1b47171c7e851e09860bb90175824dda05a9469139e2e1f74b310bbd4",
+    11,
+)];
+
 /// 52 `[[warp]]` (Q-2288, Q-2290): the SHA-256 of each English name, which is taken from the client's own texts.
 const WARP_ENGLISH: [&str; 16] = [
     "7295d6c1cb5d693f100614db82c4c9d108f835ef07157f91d8855f867597fa5d",
@@ -403,7 +427,7 @@ mod tests {
         let run = |warp: PendingWarp| {
             let mut entries = base.clone();
             let mut reports = Vec::new();
-            resolve_in(&english, &mut entries, &[warp], |file, reason| {
+            resolve_in((&english, &[]), &mut entries, &[warp], |file, reason| {
                 reports.push(format!("{}: {reason}", file.display()))
             });
             (entries, reports)
@@ -439,6 +463,42 @@ mod tests {
         assert_eq!(reports.len(), 1);
         assert!(PendingWarp::of(10, 1, ("n", b"Gate"), ("m", b"Go there"), 0).is_none());
         assert!(PendingWarp::of(10, 1, ("n", b"Gate"), ("m", b""), 0).is_none());
+    }
+
+    /// Q-2488: a client that spells a name otherwise takes its spelling, one with both takes the first, and a warp
+    /// left outside ASCII is returned, as `zone/warp`.
+    #[test]
+    fn q_2488_another_spelling_and_names_left_foreign() {
+        let english = [digest(b"Synthetic Keep")];
+        let english: Vec<&str> = english.iter().map(String::as_str).collect();
+        let other = digest(b"Synthetic Kept");
+        let also = [(other.as_str(), 0)];
+        let run = |texts: &[(&str, &str)]| {
+            let mut entries: BTreeMap<String, String> = texts
+                .iter()
+                .map(|(id, text)| ((*id).to_owned(), (*text).to_owned()))
+                .collect();
+            entries.insert("ko.warp.10.1001.name".into(), "garbled".into());
+            entries.insert("ko.warp.10.1001.notice".into(), "garbled notice".into());
+            resolve_in(
+                (&english, &also),
+                &mut entries,
+                &[pending(SHORT, SHORT, 0, Some(0))],
+                |_, _| {},
+            );
+            entries["ko.warp.10.1001.name"].clone()
+        };
+        assert_eq!(run(&[("ko.zone.10", "Synthetic Kept")]), "Synthetic Kept");
+        assert_eq!(
+            run(&[("ko.zone.10", "Synthetic Kept"), ("ko.zone.20", "Synthetic Keep")]),
+            "Synthetic Keep"
+        );
+        let mut entries = BTreeMap::from([
+            ("ko.warp.10.1001.name".to_owned(), "\u{c7}x".to_owned()),
+            ("ko.warp.10.1001.notice".to_owned(), "plain".to_owned()),
+        ]);
+        let left = resolve(&mut entries, &[pending(SHORT, b"plain", 0, None)], |_, _| {});
+        assert_eq!(left, ["10/1001"]);
     }
 
     /// 52 `[[warp]]` (Q-2288): the table has the spec's 27 texts and 16 English names, each a SHA-256 in hex.

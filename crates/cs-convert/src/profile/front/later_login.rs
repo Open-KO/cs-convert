@@ -20,6 +20,18 @@ const LOGIN: (usize, &str) = (119, "re_login_intro");
 /// The nation window's column and stem.
 const NATION: (usize, &str) = (130, "re_nation_select");
 
+/// MAP-198F (Q-2468): the later message box and nation confirmation box, each the window, its column and the stem
+/// the later client's table names there.
+const MESSAGE_BOX: &str = "message_box";
+const BOXES: [(&str, (usize, &str)); 2] = [
+    (MESSAGE_BOX, (27, "re_MessageBox")),
+    ("nation_confirm", (100, "re_MsgBoxOkCancel")),
+];
+/// The message box's parts for features CS has not, left out with everything in them, and its entry, authored hidden
+/// as 2613 hides it on loading: a prompt still shows it (UIS-051), and a window's own box shows it as authored.
+const MESSAGE_BOX_OUT: [&str; 3] = ["progress_durationtime", "Btn_ban", "base_item"];
+const MESSAGE_BOX_ENTRY: &str = "Edit_Common";
+
 /// The background pictures, played as one loop: the first nine three frames each, the last twenty, at 20 a second.
 const BACKGROUNDS: usize = 10;
 const BACKGROUND_FPS: f32 = 20.0;
@@ -32,11 +44,12 @@ const ROW_PITCH: i32 = 23;
 const WORLD_LIST: &str = "Group_ServerList_01";
 const INTRODUCTION: &str = "Group_Introduction";
 
-/// The two windows' layouts, as package ids.
+/// The two windows' layouts, as package ids, and the boxes' (Q-2468) the client has.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Windows {
     login: String,
     nation: String,
+    boxes: Vec<(&'static str, String)>,
 }
 
 /// The client's window table read in 2613's layout (`version::UIS_2613`), or none when it does not have that layout.
@@ -115,14 +128,21 @@ pub(super) fn found(index: &ClientIndex, package: &Package) -> FormatResult<Opti
         return Ok(None);
     };
     let layout = |window| window_layout(index, package, &table, window);
+    let mut boxes = Vec::new();
+    for (window, column) in BOXES {
+        if let Some(id) = layout(column)? {
+            boxes.push((window, id));
+        }
+    }
     Ok(match (layout(LOGIN)?, layout(NATION)?) {
-        (Some(login), Some(nation)) => Some(Windows { login, nation }),
+        (Some(login), Some(nation)) => Some(Windows { login, nation, boxes }),
         _ => None,
     })
 }
 
-/// The registry's `login` (both nations) and `nation_select` entries become the later windows, each `centre`d.
-fn register(package: &mut Package, windows: &Windows) -> FormatResult<()> {
+/// The registry's `login` (both nations) and `nation_select` entries become the later windows, each `centre`d, and each
+/// of `boxes` draws its later layout, placed as before.
+fn register(package: &mut Package, windows: &Windows, boxes: &[(&str, String)]) -> FormatResult<()> {
     let asset = package
         .asset(&registry::ASSET_ID.parse()?)
         .ok_or("MAP-198D: no window registry")?;
@@ -141,6 +161,11 @@ fn register(package: &mut Package, windows: &Windows) -> FormatResult<()> {
         "nation_select".into(),
         entry(Value::String(windows.nation.clone())),
     );
+    for (window, id) in boxes {
+        if let Some(entry) = table.get_mut(*window).and_then(Value::as_table_mut) {
+            entry.insert("layout".into(), Value::String(id.clone()));
+        }
+    }
     package.replace(ValidatedAsset::toml(registry::ASSET_ID, kind, role, &table)?)
 }
 
@@ -274,6 +299,46 @@ fn reshape_layout(package: &mut Package, id: &str) -> FormatResult<usize> {
     Ok(buttons)
 }
 
+/// Q-2468: the later message box without the parts CS has no feature for, its entry hidden.
+fn rewrite_message_box(root: &mut LayoutNode) -> Result<(), String> {
+    let at = |root: &LayoutNode, id: &str| {
+        root.children
+            .iter()
+            .position(|child| child.id.eq_ignore_ascii_case(id))
+            .ok_or_else(|| format!("it has no `{id}`"))
+    };
+    for id in MESSAGE_BOX_OUT {
+        let index = at(root, id)?;
+        root.children.remove(index);
+    }
+    let entry = at(root, MESSAGE_BOX_ENTRY)?;
+    root.children[entry].hidden = true;
+    Ok(())
+}
+
+/// The layout `id` rewritten by `rewrite`, unless that fails, which is returned and leaves the layout as it was.
+fn rewrite_layout(
+    package: &mut Package,
+    id: &str,
+    rewrite: fn(&mut LayoutNode) -> Result<(), String>,
+) -> FormatResult<Result<(), String>> {
+    let asset = package
+        .asset(&id.parse()?)
+        .ok_or("MAP-198F: no message box layout")?;
+    let (kind, role) = (asset.kind, asset.role);
+    let mut parsed = layout::read(&asset.bytes)?;
+    if let Err(why) = rewrite(&mut parsed.root) {
+        return Ok(Err(why));
+    }
+    package.replace(ValidatedAsset::new(Asset {
+        id: id.parse()?,
+        kind,
+        role,
+        bytes: layout::write(&parsed)?.into_bytes(),
+    })?)?;
+    Ok(Ok(()))
+}
+
 /// The front values: the panels centred, the world list's colours.
 pub(super) fn values(values: &mut Table) -> FormatResult<()> {
     table_mut(values, "login")?.insert("centre_panels".into(), Value::Boolean(true));
@@ -306,7 +371,21 @@ pub(super) fn bindings(screens: &mut Table) -> FormatResult<()> {
 
 /// Registers the later windows and reshapes the login layout (MAP-198D).
 pub(super) fn apply(package: &mut Package, windows: &Windows, report: &mut Report) -> FormatResult<()> {
-    register(package, windows)?;
+    let mut boxes = Vec::new();
+    for (window, id) in &windows.boxes {
+        if *window == MESSAGE_BOX
+            && let Err(why) = rewrite_layout(package, id, rewrite_message_box)?
+        {
+            warn(
+                report,
+                id,
+                format!("MAP-198F (Q-2468): the message box keeps the look's layout: {why}"),
+            );
+            continue;
+        }
+        boxes.push((*window, id.clone()));
+    }
+    register(package, windows, &boxes)?;
     let buttons = reshape_layout(package, &windows.login)?;
     if buttons > 0 {
         warn(
@@ -480,6 +559,39 @@ mod tests {
         );
     }
 
+    /// MAP-198F (Q-2468): the later message box leaves out its three parts with what is in them and hides its entry;
+    /// one without any of them is refused, naming it.
+    #[test]
+    fn map_198f_q2468_the_later_message_box() {
+        // The rewrite looks at ids only, so every control here is a plain group.
+        let node = |id: &str, children: &str| {
+            format!("[[{children}]]\nkind = \"window\"\nid = \"{id}\"\nrect = [0, 0, 10, 10]\n")
+        };
+        let mut source = String::from(
+            "format = 1\ndesign_size = [360, 296]\n[root]\nkind = \"window\"\nid = \"box\"\nrect = [0, 0, 360, 296]\n",
+        );
+        for id in [
+            "Text_Message",
+            "Edit_Common",
+            "Btn_Ok",
+            "progress_durationtime",
+            "Btn_ban",
+            "base_item",
+        ] {
+            source.push_str(&node(id, "root.children"));
+        }
+        source.push_str(&node("str_itemname", "root.children.children"));
+        let parsed = layout::read(source.as_bytes()).unwrap();
+        let mut root = parsed.root.clone();
+        rewrite_message_box(&mut root).unwrap();
+        let ids: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(ids, ["Text_Message", "Edit_Common", "Btn_Ok"]);
+        assert!(root.children[1].hidden && !root.children[0].hidden && !root.children[2].hidden);
+        let mut root = parsed.root;
+        root.children.retain(|child| child.id != "Btn_ban");
+        assert_eq!(rewrite_message_box(&mut root).unwrap_err(), "it has no `Btn_ban`");
+    }
+
     /// MAP-198D: `login` (both nations) and `nation_select` name the later layouts, `centre`d; the panels are centred
     /// and the list's colours set; `introduction` binds the added group, the kings and texts sit under it, each row's
     /// mark binds its copy and the right marks are unbound.
@@ -492,7 +604,10 @@ mod tests {
                     registry::ASSET_ID,
                     cs_pack_core::AssetKind::Profile,
                     cs_pack_core::Role::Client,
-                    &Table::new(),
+                    &toml::from_str::<Table>(
+                        "[message_box]\nlayout = \"ui/old.cslayout\"\nplace = \"centre_on_show\"\n",
+                    )
+                    .unwrap(),
                 )
                 .unwrap(),
             ])
@@ -500,8 +615,14 @@ mod tests {
         let windows = Windows {
             login: "ui/login.cslayout".into(),
             nation: "ui/nation.cslayout".into(),
+            boxes: vec![],
         };
-        register(&mut package, &windows).unwrap();
+        register(
+            &mut package,
+            &windows,
+            &[("message_box", "ui/box.cslayout".into())],
+        )
+        .unwrap();
         let table: Table =
             toml::from_slice(&package.asset(&registry::ASSET_ID.parse().unwrap()).unwrap().bytes).unwrap();
         assert_eq!(table["login"]["place"].as_str(), Some("centre"));
@@ -512,6 +633,10 @@ mod tests {
             Some("ui/nation.cslayout")
         );
         assert_eq!(table["nation_select"]["place"].as_str(), Some("centre"));
+        // Q-2468: a box takes its later layout and keeps its place; one the registry has not stays absent.
+        assert_eq!(table["message_box"]["layout"].as_str(), Some("ui/box.cslayout"));
+        assert_eq!(table["message_box"]["place"].as_str(), Some("centre_on_show"));
+        assert!(!table.contains_key("nation_confirm"));
 
         let mut front: Table = toml::from_str(include_str!("values.toml")).unwrap();
         values(&mut front).unwrap();

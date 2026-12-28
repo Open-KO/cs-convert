@@ -666,6 +666,9 @@ fn run_until(
             profile::older_hud::apply(&mut package, &mut report)?;
             // MAP-198E (Q-2344): a later base's own in-game windows, where they serve the bindings just written.
             profile::front::apply_later_hud(index, &mut package, &mut report)?;
+            // Q-2478 and MAP-701 (Q-1797), once all layouts are written: the room's title background and every world
+            // map's unlinked area glows hidden, and each page group or glow still drawn though nothing names it reported.
+            profile::helper::settle_layouts(&mut package, &mut report)?;
             if emit_zones {
                 let bird = sound_ids.is_some_and(|ids| ids.contains(&profile::BIRD_SOUND));
                 report.count_references("audio.bird_sound", usize::from(bird), usize::from(!bird));

@@ -2642,3 +2642,37 @@ fn conv_070_a_later_value_of_unknown_meaning_counts_unless_the_server_gives_it()
         assert_eq!(later_value_unknown("buff_type", value), unknown, "{value}");
     }
 }
+
+/// MAP-499 (Q-2450): the check lists a damaging or stunning skill whose status does not act on a monster, by status;
+/// with MAP-499's statuses no harm over time and no stun is idle there, and a heal over time is not damaging.
+#[test]
+fn map_499_q2450_damaging_skills_whose_status_is_idle_on_monsters() {
+    let effect = |skill: i64, kind: &str, status: i64, beneficial: bool| {
+        Table::from_iter([
+            ("skill".to_owned(), Value::Integer(skill)),
+            ("kind".to_owned(), Value::String(kind.into())),
+            ("status".to_owned(), Value::Integer(status)),
+            ("beneficial".to_owned(), Value::Boolean(beneficial)),
+        ])
+    };
+    let effects = [
+        effect(1, "over_time", 201, false),
+        effect(2, "over_time", 101, true),
+        effect(3, "status", catalog::STUN, false),
+        effect(4, "status", 40, false),
+    ];
+    let statuses: Vec<Table> = [40, 101, 201, catalog::STUN]
+        .into_iter()
+        .filter_map(catalog::status)
+        .collect();
+    assert!(idle_on_monsters(&effects, &statuses).is_empty());
+    // A harm over time on a status that stays off monsters is listed, the slow (not damaging) is not.
+    let mut idle = statuses.clone();
+    for row in &mut idle {
+        row.insert("npc_effect".into(), Value::Boolean(false));
+    }
+    let found = idle_on_monsters(&effects, &idle);
+    let keys: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["ko_harm_over_time_1", "ko_stun"]);
+    assert_eq!(found["ko_harm_over_time_1"], BTreeSet::from([1]));
+}

@@ -196,6 +196,48 @@ fn report_unusable(unusable: &BTreeMap<u32, Vec<(&'static str, i64)>>, report: &
     }
 }
 
+/// MAP-499 (Q-2450): the damaging and stunning skills whose status does not act on a monster, by status: a hostile
+/// effect over time, or one that gives the stun, on a status without `npc_effect`. Stock applies both to monsters.
+fn idle_on_monsters(effects: &[Table], statuses: &[Table]) -> BTreeMap<String, BTreeSet<i64>> {
+    let idle: BTreeMap<i64, &str> = statuses
+        .iter()
+        .filter(|row| row.get("npc_effect").and_then(Value::as_bool) == Some(false))
+        .filter_map(|row| Some((row.get("id")?.as_integer()?, row.get("key")?.as_str()?)))
+        .collect();
+    let mut found: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for effect in effects {
+        let Some(status) = effect.get("status").and_then(Value::as_integer) else {
+            continue;
+        };
+        let harm = effect.get("kind").and_then(Value::as_str) == Some("over_time")
+            && effect.get("beneficial").and_then(Value::as_bool) != Some(true);
+        if (harm || status == catalog::STUN)
+            && let Some(key) = idle.get(&status)
+            && let Some(skill) = effect.get("skill").and_then(Value::as_integer)
+        {
+            found.entry((*key).to_owned()).or_default().insert(skill);
+        }
+    }
+    found
+}
+
+/// MAP-499 (Q-2450): a report line for each status of [`idle_on_monsters`], with its skills.
+fn report_idle_on_monsters(effects: &[Table], statuses: &[Table], report: &mut Report) {
+    for (status, skills) in idle_on_monsters(effects, statuses) {
+        let ids: Vec<String> = skills.iter().map(i64::to_string).collect();
+        warning(
+            report,
+            MAIN,
+            format!(
+                "MAP-499 (Q-2450): status {status} does not act on a monster (`npc_effect` false), though {} \
+                 damaging or stunning skills give it: {}",
+                skills.len(),
+                ids.join(", ")
+            ),
+        );
+    }
+}
+
 fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
     Value::Array(items.into_iter().map(Into::into).collect())
 }
@@ -1328,13 +1370,12 @@ pub(crate) fn write(
     if later {
         crate::raw_table::write_later_unusable(package, &unusable)?;
     }
+    let statuses: Vec<Table> = status_keys.into_iter().filter_map(catalog::status).collect();
+    report_idle_on_monsters(&effect_rows, &statuses, report);
     for (name, rows) in [
         ("skills", skills),
         ("skill_effects", effect_rows),
-        (
-            "statuses",
-            status_keys.into_iter().filter_map(catalog::status).collect(),
-        ),
+        ("statuses", statuses),
         ("skill_trees", trees),
         ("skill_pages", catalog::pages()),
         ("class_changes", catalog::changes()),

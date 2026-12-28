@@ -2,7 +2,49 @@
 
 ## Unreleased
 
-- **Engine pin** moved to `84101920c`, the engine's main, which has the shop basket (IWN-063A).
+- **The chat room's title background is hidden** (Q-2478), in every version: the stock clients hide it whenever the
+  window shows.
+- **A warp name in another spelling** (Q-2488): a client that spells a warp's English name otherwise takes its own
+  spelling, and a warp still left with a name or notice outside ASCII fails the conversion.
+- **A later client's message and nation boxes** (Q-2468): the message box draws the later file for both nations, with
+  the parts for features CS has not left out and its entry authored hidden, which a prompt still shows; the nation
+  confirmation box draws the same later file as the confirmation box.
+- **More of a later client's samples left out** (MAP-198E item 5): the quest viewer's premium labels and page number
+  (Q-2467), the party window's count (Q-2475) and the skill book's two sample texts and second reaper label (Q-2434).
+  The stall's total and money are empty until the engine writes them (Q-2472).
+- **A named group of pictures and unnamed texts stays** (Q-2470), as a window's background with its title: the party
+  board keeps its background.
+- **The later task bar's party button opens the party board** (Q-2469), as the sub task bar's does.
+- **A later client's options page** (Q-2459): the helper's settings window takes a fifth page, looting, after the
+  familiar's, which holds the familiar's loot count and money under their own names. The volume sliders and the UI
+  scale slider with its value are bound; shadows and duplicate sound, which the page has not, stay in the settings
+  window. The buttons with no setting go with the captions in their box, and the frame-rate slider with its caption
+  until the engine can show "none".
+- **The later shop's page texts stay as the file has them** (Q-2461), the "/" and the page count with them; the
+  mall's go, its page text taking their place.
+- **World maps hide the area glows no link names** (MAP-701), in every look: 2613's map has one, which lay over the
+  top right of every page. The report names any glow still drawn though no link names it.
+- **A later client's mall** (Q-2458): `mall` draws a second copy of the later shop's file, of its own, as a points
+  shop: the purchase tab with the points beside their picture and the weight, the money picture hidden, and the
+  mall's title. The sell tab, the basket's cells and counts, and the basket's controls are left out. The mall's
+  bindings search the root and the tab (`mch.windows.mall`), and its balance is the number alone. Without the later
+  mall, the profile and the strings stay as they were.
+- **A later client's world map hides its unused cultivation page** (MAP-701, Q-1797), as the look's maps do: it lay
+  over the pages before it, so every page showed the same land. The report names any world map page group that is
+  drawn though no `world_map_pages` row names it, in the look's maps as in the later one.
+- **The later clan window's own tab is drawn pressed** in all four states (Q-2412), as the status window draws its
+  current tab.
+- **A later client's shop basket** (IWN-063A, Q-2413): with an engine that declares `iwn.shop.basket`, the later
+  shop keeps both its buy and its sell tab. Each tab has the carried money and the money button, the basket's 14 cells
+  and their count texts take names of their own (`basket_0` to `basket_13`, each count its cell's), and `iwn.shop.basket` names the cells and each mode's group,
+  tab, commit, clear, total, label and information in its own tab; the shop's bindings search the root and then
+  each tab (`iwn.windows.shop.search`). The basket's nine strings are written from their
+  program texts. Without the later shop, the profile and the strings stay as they were.
+- **A check for statuses idle on monsters** (MAP-499, Q-2450): the report names each status without `npc_effect`
+  that a damaging skill (a hostile effect over time) or the stun gives, with those skills. With MAP-499's statuses
+  there are none.
+- **Engine pin** moved to `1ff91199e`, the engine's main, which has the shop basket (IWN-063A) and its bindings,
+  each tab's copies included.
 - **A later client's war board** (WKC-001, Q-2427): `vote_board` draws the later layout by an entry of its own. Its
   nations' texts take the IDs `wkc.windows.vote_board.ids` gives the nation pictures, and texts 11901 and 11902; the
   later layout has three rows of war heroes and battle kings, and rows 3 to 8 of both are left out with "".

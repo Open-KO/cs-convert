@@ -6,7 +6,9 @@ use cs_formats::layout::{LayoutNode, NodeKind};
 use toml::{Table, Value};
 
 use super::added::{GROUP, controls_before, program_text, record};
-use super::windows::{lift, program_text as program_text_value, remove_ids, rename, set_text};
+use super::windows::{
+    lift, pressed_states, program_text as program_text_value, remove_ids, rename, set_text,
+};
 
 /// The window, as the engine binds it with `clans.window`.
 pub(super) const CLAN: &str = "clan_window";
@@ -80,7 +82,7 @@ const LABELS: [(Option<&str>, &str, u32); 11] = [
 
 /// `status`'s tab controls that the window's tabs of the same name show.
 const TABS: [&str; 2] = ["btn_state", "btn_friends"];
-/// The clan's own tab, which stays as drawn: the current one.
+/// The clan's own tab, the current one, drawn pressed in all four states (Q-2412).
 pub(super) const OWN_TAB: &str = "btn_clan";
 const ROWS: usize = 5;
 const ONLINE_TEXT: u32 = 30024;
@@ -194,6 +196,12 @@ pub(super) fn rewrite_clan(root: &mut LayoutNode) -> Result<(), String> {
         rename(root, from, to)?;
     }
     remove_ids(root, &OUT);
+    let at = super::child_at(root, OWN_TAB)?;
+    let tab = &mut root.children[at];
+    let states = pressed_states(tab)?;
+    tab.children
+        .retain(|child| !matches!(child.kind, NodeKind::Image { .. }));
+    tab.children.extend(states);
     for row in 0..ROWS {
         let at = super::child_at(root, &format!("grp_member_list_{row}"))?;
         let row = &mut root.children[at];
@@ -280,7 +288,47 @@ mod tests {
         paths.extend(EDITOR_OUT.map(|(editor, id)| format!("group/{editor}/{id}")));
         let labels: Vec<&str> = LABELS.iter().map(|(_, label, _)| *label).collect();
         let mut root = layout_with(&paths, &labels);
+        // The own tab's four state pictures, each its own.
+        let group = root
+            .children
+            .iter_mut()
+            .find(|child| child.id == "group")
+            .unwrap();
+        let tab = group
+            .children
+            .iter_mut()
+            .find(|child| child.id == OWN_TAB)
+            .unwrap();
+        let picture = |role: u32| {
+            let mut state = tab.clone();
+            state.id = String::new();
+            state.role = role;
+            state.children = Vec::new();
+            state.kind = NodeKind::Image {
+                texture: Some(format!("state_{role}")),
+                uv: [0.0; 4],
+                animated: false,
+                fps: 0.0,
+            };
+            state
+        };
+        let states: Vec<LayoutNode> = (0..4).map(picture).collect();
+        tab.children = states;
         rewrite_clan(&mut root).unwrap();
+        // Q-2412: the own tab is drawn pressed in all four states.
+        let tab = root.children.iter().find(|child| child.id == OWN_TAB).unwrap();
+        let drawn: Vec<(u32, Option<&str>)> = tab
+            .children
+            .iter()
+            .filter_map(|child| match &child.kind {
+                NodeKind::Image { texture, .. } => Some((child.role, texture.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drawn,
+            (0..4).map(|role| (role, Some("state_1"))).collect::<Vec<_>>()
+        );
         let has = |path: &str| {
             crate::profile::front::later_hud::has_path(&root, &path.split('/').collect::<Vec<_>>())
         };

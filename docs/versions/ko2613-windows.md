@@ -8,17 +8,20 @@ in-game windows were all the 1534 look's (CONV-072, Q-2300); what a package draw
 
 Since 0.1.20 a 2613 package draws 2613's own layout for each window MAP-198E and MAP-198F let it (Q-2400 to Q-2448); the
 others keep the 1534 look's. Each converted package's report says, window by window, which layout it draws and why
-(`later_windows`). In the 2613 trial at engine 84101920, 157 of the registry's 203 windows draw 2613's layout. Three of
+(`later_windows`). In the 2613 trial at engine 1ff91199, 158 of the registry's 203 windows draw 2613's layout. Three of
 them the 1534 look has no window for: the clan window (`clan_window`, CSC-025, Q-2425) and the alliance window
 (`alliance_window`, CSC-052, Q-2447), which the step adds at `status`'s place with columns 273 and 274 and draws only
 with `status`, and the ranking board (`ranking_board`, CSC-090A, Q-2432), added centred with column 337, which the task
 bar's rank button opens. The clan window's optional grade pictures (`image_grade00` to `04`) are not in 2613's layout;
 check-content names each once. Three take a newer column of 2613's window table than their own: `confirm_box` (100,
 Q-2433), `skills` (267, with one set of tabs and labels for both nations, Q-2434, Q-2444) and the world map's 1280 and
-1600 widths, which take the 1024 file (147) as one centred window (Q-2445). The 46 others keep the look's, listed here
-once:
+1600 widths, which take the 1024 file (147) as one centred window (Q-2445). `mall` takes a second copy of the shop's
+file (13) as a points shop, its purchase tab without the basket (Q-2458); 2613's own store is a web page. The front
+windows are not among the 203: of them, besides login and the nation and select screens, the message box and the nation
+confirmation box draw 2613's files (Q-2468). The 45 others keep the look's, listed here once:
 
-- **No 2613 column (36):** `mall` and `settings`, and 34 windows the registry names after their 1534 files, which
+- **No 2613 column (35):** `settings`, which nothing in 2613 fits (its options are the helper's page, with a fifth
+  page for looting, Q-2459), and 34 windows the registry names after their 1534 files, which
   2613's window table has no column for.
 - **Nothing bound (5):** `character_create_legacy`, `character_select_legacy`, `check_button`, `loading_moon` and
   `tooltip`: the engine binds no controls in them, so neither layout serves better.
@@ -29,7 +32,8 @@ once:
 
 Some windows that draw 2613's layout leave controls out until the engine has their rule: the NPC's name heading
 (NQP-020A), the cloak palette's colour entries (WKC-108A), the friends count (CSC-110A), the item services'
-animation (IWN-089A) and the shop's basket (IWN-063A). 2613's clan window is a window of its own (CSC-025, Q-2425), drawn in the
+animation (IWN-089A). The shop draws its buy and its sell tab, each with the basket and its counts (IWN-063A,
+Q-2413). 2613's clan window is a window of its own (CSC-025, Q-2425), drawn in the
 stead of `clan` and `clan_alt`. The war board (`vote_board`, Q-2427) draws its three rows of war heroes and battle
 kings, rows 3 to 8 left out with "".
 

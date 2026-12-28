@@ -181,9 +181,10 @@ fn map_198f_the_later_party_window_has_its_rows_on_the_root() {
     assert!(PARTY_BLANK.contains(&"progress_hp_7_lasting"));
 }
 
-#[test]
-fn map_198f_the_later_shop_buys_in_one_page() {
-    let tab = |id: &str, own: &str| {
+/// 2613's shop file as the later step sees it: its two tabs, the pages, one shop cell and one bag cell, the basket's
+/// cells and, with `counts`, the basket's counts (200 to 213) and a bag count.
+fn later_shop(counts: bool) -> LayoutNode {
+    let tab = |id: &str, commit: &str, other: &str| {
         n(
             "window",
             id,
@@ -196,50 +197,130 @@ fn map_198f_the_later_shop_buys_in_one_page() {
                 n("text", "text_totalpoint", [172, 173, 259, 186], vec![]),
                 n("text", "text_totalmsg", [187, 156, 247, 169], vec![]),
                 n("button", "btn_refresh", [341, 152, 378, 188], vec![]),
-                n("button", own, [271, 150, 329, 188], vec![]),
-                n("button", "btn_tab_item_sell", [150, 9, 273, 34], vec![]),
+                n("button", commit, [271, 150, 329, 188], vec![]),
+                n("button", other, [150, 9, 273, 34], vec![]),
                 n("text", "text_weight", [93, 173, 168, 186], vec![]),
                 n("text", "text_mypoint", [70, 153, 170, 166], vec![]),
             ],
         )
     };
-    let mut root = layout(
-        [0, 0, 422, 746],
-        vec![
-            n("text", "text_title", [131, 23, 296, 42], vec![]),
-            tab("base_tab_itembuy", "btn_buy"),
-            tab("base_tab_itemsell", "btn_sell"),
-            n("button", "btn_page_up", [281, 279, 305, 303], vec![]),
-            n("text", "string_max_page", [329, 285, 350, 298], vec![]),
-            n("text", "string_page", [304, 285, 325, 298], vec![]),
-        ],
-    );
+    let mut children = vec![
+        n("text", "text_title", [131, 23, 296, 42], vec![]),
+        tab("base_tab_itembuy", "btn_buy", "btn_tab_item_sell"),
+        tab("base_tab_itemsell", "btn_sell", "btn_tab_item_buy"),
+        n("button", "btn_page_up", [281, 279, 305, 303], vec![]),
+        n("text", "string_max_page", [329, 285, 350, 298], vec![]),
+        n("text", "string_page", [304, 285, 325, 298], vec![]),
+        n("text", "", [325, 285, 329, 298], vec![]),
+        n("area", "0", [57, 73, 100, 116], vec![]),
+        n("area", "0", [40, 522, 83, 565], vec![]),
+    ];
+    for cell in 0..14 {
+        let (x, y) = (42 + 49 * (cell % 7), 329 + 49 * (cell / 7));
+        children.push(n("area", &cell.to_string(), [x, y, x + 43, y + 43], vec![]));
+    }
+    if counts {
+        for cell in 0..14 {
+            let (x, y) = (42 + 49 * (cell % 7), 354 + 49 * (cell / 7));
+            children.push(n(
+                "text",
+                &(200 + cell).to_string(),
+                [x, y, x + 43, y + 13],
+                vec![],
+            ));
+        }
+        children.push(n("text", "0", [40, 545, 83, 558], vec![]));
+    }
+    let mut root = layout([0, 0, 422, 746], children);
     if let layout::NodeKind::Text(text) = &mut root.children[0].kind {
         text.text = Some(layout::TextValue::Literal("title".into()));
     }
+    root
+}
+
+/// MAP-198F (Q-2413): the later shop keeps both tabs, each with the money in `string_item_name` and the money
+/// button; the basket's cells, and not the shop's or the bag's of the same numbers, take unique names.
+#[test]
+fn map_198f_q2413_the_later_shop_keeps_both_tabs_with_the_basket() {
+    // Without the basket's counts the rewrite does not apply.
+    assert!(rewrite_shop(&mut later_shop(false)).is_err());
+    let mut root = later_shop(true);
     rewrite_shop(&mut root).unwrap();
     assert!(matches!(&at(&root, "text_title").kind, layout::NodeKind::Text(text) if text.text.is_none()));
-    assert_eq!(
-        ids_of(&root),
-        [
-            "text_title",
-            "",
-            "btn_gold",
-            "text_weight",
-            "string_item_name",
-            "btn_page_up",
-            "string_page"
-        ]
+    let ids = ids_of(&root);
+    assert_eq!(ids.iter().filter(|id| **id == "0").count(), 3);
+    // IWN-002: each basket cell has its count text, of its own id.
+    for cell in 0..14 {
+        let id = format!("basket_{cell}");
+        let kinds: Vec<bool> = root
+            .children
+            .iter()
+            .filter(|child| child.id == id)
+            .map(|child| matches!(child.kind, layout::NodeKind::Text(_)))
+            .collect();
+        assert_eq!(kinds, [false, true], "{id}");
+    }
+    assert!(ids.contains(&"basket_13") && ids.contains(&"string_max_page"));
+    for (tab, commit) in [("base_tab_itembuy", "btn_buy"), ("base_tab_itemsell", "btn_sell")] {
+        let group = at(&root, tab);
+        assert_eq!(
+            ids_of(group),
+            [
+                "",
+                "btn_gold",
+                "text_information",
+                "text_totalpoint",
+                "text_totalmsg",
+                "btn_refresh",
+                commit,
+                if commit == "btn_buy" {
+                    "btn_tab_item_sell"
+                } else {
+                    "btn_tab_item_buy"
+                },
+                "text_weight",
+                "string_item_name",
+            ]
+        );
+        let money = at(group, "btn_gold");
+        assert!(matches!(money.kind, layout::NodeKind::Button { .. }));
+        assert_eq!((money.rect, money.children.len()), ([43, 150, 64, 175], 1));
+    }
+    // Q-2461: the page texts stay as the file has them, the "/" with them.
+    assert_eq!(at(&root, "string_page").rect, [304, 285, 325, 298]);
+    assert!(
+        root.children
+            .iter()
+            .any(|child| child.id.is_empty() && child.rect == [325, 285, 329, 298])
     );
-    assert_eq!(at(&root, "text_weight").rect, [93, 455, 168, 468]);
-    assert_eq!(at(&root, "string_item_name").rect, [70, 435, 170, 448]);
-    let money = at(&root, "btn_gold");
-    assert!(matches!(money.kind, layout::NodeKind::Button { .. }));
-    assert_eq!(money.rect, [43, 432, 64, 457]);
-    assert_eq!(money.children.len(), 1);
-    assert_eq!(money.children[0].rect, [0, 0, 21, 25]);
-    assert_eq!(money.children[0].role, 0);
-    assert_eq!(at(&root, "string_page").rect, [304, 285, 350, 298]);
+    // IWN-063A: the basket names its cells and each mode's controls in its own tab.
+    let basket = shop_basket();
+    let cells = basket["cells"].as_array().unwrap();
+    assert_eq!((cells.len(), cells[13].as_str()), (14, Some("basket_13")));
+    assert_eq!(
+        basket["buy"]["tab"].as_str(),
+        Some("base_tab_itemsell/btn_tab_item_buy")
+    );
+    assert_eq!(
+        basket["sell"]["tab"].as_str(),
+        Some("base_tab_itembuy/btn_tab_item_sell")
+    );
+    assert_eq!(
+        basket["sell"]["commit"].as_str(),
+        Some("base_tab_itemsell/btn_sell")
+    );
+    assert_eq!(
+        basket["buy"]["clear"].as_str(),
+        Some("base_tab_itembuy/btn_refresh")
+    );
+    let search = shop_search();
+    let search: Vec<&str> = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert_eq!(search, ["root", "base_tab_itembuy", "base_tab_itemsell"]);
 }
 
 #[test]
@@ -409,6 +490,7 @@ fn map_198f_the_later_helper_titles_are_their_buttons_labels() {
                 [170, 40, 570, 270],
                 vec![n("text", "txt_default", [10, 20, 300, 40], vec![])],
             ),
+            later_options(),
         ],
     );
     rewrite_helper(&mut root).unwrap();
@@ -423,6 +505,82 @@ fn map_198f_the_later_helper_titles_are_their_buttons_labels() {
     assert_eq!(button.children[1].rect, [13, 8, 210, 24]);
     assert!(matches!(button.children[1].kind, layout::NodeKind::Text(_)));
     assert_eq!(QUEST_COMPLETE_BLANK[9], "group_9/img_msg_9");
+    // Q-2459: the buttons with no setting go with the captions in their box, the frame-rate slider with the caption
+    // over it, and the looting page's own button; the captions beside them stay.
+    let options = at(&root, OPTIONS);
+    assert_eq!(
+        ids_of(at(options, "group_option_game")),
+        ["btn_state_seed", "", "scroll_scale_rate", "txt_ScaleRate"]
+    );
+    assert_eq!(
+        ids_of(at(options, "group_option_grapic")),
+        ["btn_font_clean", "", "", "scroll_sight"]
+    );
+    assert_eq!(
+        ids_of(at(options, LOOTING)),
+        [
+            "",
+            "btn_pet_count_loot",
+            "edit_pet_loot_money",
+            "btn_pet_loot_money"
+        ]
+    );
+    let page = layout([0, 0, 600, 500], vec![later_options()]);
+    for name in helper_names().iter().filter(|name| name.starts_with(OPTIONS)) {
+        let path: Vec<&str> = name.split('/').collect();
+        assert!(crate::profile::front::later_hud::has_path(&page, &path), "{name}");
+    }
+}
+
+/// 2613's options page as the helper's rewrite sees it, with captions in and beside the buttons that go.
+fn later_options() -> N {
+    let text = |rect: [i32; 4]| n("text", "", rect, vec![]);
+    let game = vec![
+        n("button", "btn_state_seed", [13, 13, 198, 37], vec![]),
+        n("button", "btn_state_cpu", [13, 109, 198, 133], vec![]),
+        text([37, 112, 195, 128]),
+        text([37, 89, 195, 105]),
+        n("scrollbar", "scroll_scale_rate", [199, 162, 392, 193], vec![]),
+        n("text", "txt_ScaleRate", [333, 144, 386, 156], vec![]),
+    ];
+    let grapic = vec![
+        n("button", "btn_font_clean", [14, 126, 35, 147], vec![]),
+        text([38, 124, 196, 154]),
+        n("button", "Btn_Dx", [19, 150, 184, 186], vec![]),
+        n("button", "btn_state_equipmenteffect", [15, 102, 200, 126], vec![]),
+        n("text", "str_state_equipmenteffect", [38, 105, 196, 121], vec![]),
+        text([207, 23, 355, 35]),
+        n("scrollbar", "scroll_frame", [200, 45, 367, 76], vec![]),
+        text([18, 23, 166, 35]),
+        n("scrollbar", "scroll_sight", [11, 45, 178, 76], vec![]),
+    ];
+    let looting = vec![
+        text([187, 264, 266, 276]),
+        n("button", "btn_pet_count_loot", [185, 288, 309, 312], vec![]),
+        n("entry", "edit_pet_loot_money", [271, 261, 384, 287], vec![]),
+        n("button", "btn_newlooting", [445, 286, 554, 313], vec![]),
+        n("button", "btn_pet_loot_money", [384, 286, 440, 313], vec![]),
+    ];
+    let sound = vec![
+        n("scrollbar", "btn_state_bgm_vol", [0, 54, 385, 82], vec![]),
+        n(
+            "scrollbar",
+            "btn_state_effectsound_vol",
+            [0, 134, 385, 162],
+            vec![],
+        ),
+    ];
+    n(
+        "window",
+        OPTIONS,
+        [11, 1, 588, 463],
+        vec![
+            n("window", "group_option_game", [170, 221, 569, 417], game),
+            n("window", "group_option_grapic", [170, 221, 569, 417], grapic),
+            n("window", LOOTING, [0, 0, 570, 462], looting),
+            n("window", "group_option_sound", [176, 226, 569, 417], sound),
+        ],
+    )
 }
 
 #[test]
@@ -860,11 +1018,32 @@ fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
             group("base_top", "st0"),
             group("base_mid", "a0"),
             group("base_bot", "edit_message"),
+            n("text", "text_sell_money", [0, 0, 9, 9], vec![]),
+            n("text", "text_money", [0, 0, 9, 9], vec![]),
         ],
     );
+    for child in root
+        .children
+        .iter_mut()
+        .filter(|child| child.id.starts_with("text_"))
+    {
+        if let layout::NodeKind::Text(text) = &mut child.kind {
+            text.text = Some(layout::TextValue::Literal("2,100,000,000".into()));
+        }
+    }
     rewrite_stall_setup(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["st0", "a0", "edit_message"]);
+    assert_eq!(
+        ids_of(&root),
+        ["st0", "a0", "edit_message", "text_sell_money", "text_money"]
+    );
     assert_eq!(at(&root, "a0").rect, [11, 22, 13, 24]);
+    // Q-2472: the total and the money are empty.
+    for id in ["text_sell_money", "text_money"] {
+        assert!(
+            matches!(&at(&root, id).kind, layout::NodeKind::Text(text) if text.text.is_none()),
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -943,4 +1122,50 @@ fn q2427_the_later_war_board_s_nations_and_rows() {
         assert!(VOTE_BLANK.contains(&format!("{group}_base/{group}_id_8").as_str()));
         assert!(!VOTE_BLANK.contains(&format!("{group}_base/{group}_id_2").as_str()));
     }
+}
+
+/// MAP-198F (Q-2458): the later mall keeps the shop's purchase tab without the basket's controls, its money picture
+/// hidden; the basket's cells and counts go, and not the shop's or the bag's; the title is the mall's.
+#[test]
+fn map_198f_q2458_the_later_mall_is_the_shops_points_shop() {
+    let mut root = later_shop(true);
+    for name in mall_names() {
+        assert!(
+            crate::profile::front::later_hud::has_path(&root, &name.split('/').collect::<Vec<_>>()),
+            "{name}"
+        );
+    }
+    rewrite_mall(&mut root).unwrap();
+    let ids = ids_of(&root);
+    assert!(!ids.contains(&"base_tab_itemsell") && !ids.contains(&"string_max_page"));
+    assert_eq!(ids.iter().filter(|id| **id == "0").count(), 3);
+    assert!(
+        !ids.iter()
+            .any(|id| id.parse::<u32>().is_ok_and(|n| (1..14).contains(&n) || n >= 200))
+    );
+    let tab = at(&root, "base_tab_itembuy");
+    assert_eq!(
+        ids_of(tab),
+        ["", "img_realmpoint", "img_noah", "text_weight", "text_mypoint"]
+    );
+    assert!(at(tab, "img_noah").hidden && !at(tab, "img_realmpoint").hidden);
+    assert!(matches!(
+        &at(&root, "text_title").kind,
+        layout::NodeKind::Text(text) if text.text == Some(program_text(18304))
+    ));
+    assert_eq!(at(&root, "string_page").rect, [304, 285, 350, 298]);
+    assert!(
+        !root
+            .children
+            .iter()
+            .any(|child| child.rect == [325, 285, 329, 298])
+    );
+    // The balance is the tab's points; the carried money and its button are "".
+    let window = mall_window();
+    assert_eq!(
+        window["ids"]["text_balance"].as_str(),
+        Some("base_tab_itembuy/text_mypoint")
+    );
+    assert_eq!(window["ids"]["btn_gold"].as_str(), Some(""));
+    assert_eq!(window["search"].as_array().map(Vec::len), Some(2));
 }

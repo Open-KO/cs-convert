@@ -263,12 +263,39 @@ fn button(control: &str, action: &str, arg: &str) -> Value {
     ]))
 }
 
-/// The look's buttons, with its two question buttons made the later one, and the later bar's own.
+/// Q-2469: the later bar's party button, which opens the party board as the sub task bar's button does, and that
+/// button in the helper's file.
+const PARTY_BUTTON: &str = "btn_02";
+const BOARD_BUTTON: &str = "btn_partywanted";
+
+/// The sub task bar's party board row, with `control` made `control`.
+fn board_row(control: &str) -> Option<Value> {
+    let helper: Table = toml::from_str(include_str!("../../helper/helper.toml")).ok()?;
+    let mut row = ["hlp", "subbar", "buttons"]
+        .iter()
+        .try_fold(&Value::Table(helper.clone()), |value, key| value.get(*key))?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("control").and_then(Value::as_str) == Some(BOARD_BUTTON))?
+        .as_table()?
+        .clone();
+    row.insert("control".into(), Value::String(control.to_owned()));
+    Some(Value::Table(row))
+}
+
+/// The look's buttons, with its two question buttons made the later one and its party button opening the party board,
+/// and the later bar's own.
 fn buttons(current: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
     let mut question = false;
     for row in current {
         let control = row.get("control").and_then(Value::as_str).unwrap_or_default();
+        if control == PARTY_BUTTON
+            && let Some(board) = board_row(control)
+        {
+            rows.push(board);
+            continue;
+        }
         if control.starts_with("btn_question_") {
             if !question {
                 question = true;
@@ -428,6 +455,7 @@ mod tests {
     fn map_198f_the_later_task_bar_is_placed_by_parts() {
         let hud: Table = toml::from_str(
             "[taskbar]\nbuttons = [{ action = 'window', arg = 'skills', control = 'btn_04' }, \
+             { action = 'server', arg = 'party_invite_quiet', control = 'btn_02' }, \
              { action = 'none', control = 'btn_question_karu', show_when = ['helper_locked', 'nation:1'] }, \
              { action = 'none', control = 'btn_question_elmo', show_when = ['helper_locked', 'nation:2'] }]\n\
              [exp]\nbonus = 'x'\n[windows.task_bar]\nsearch = ['root']\n",
@@ -457,9 +485,19 @@ mod tests {
             .iter()
             .map(|row| row["control"].as_str().unwrap())
             .collect();
-        assert_eq!(controls[..2], ["btn_04", "btn_question"]);
-        assert_eq!(buttons[1]["show_when"], strings(["helper_locked"]));
-        assert_eq!(controls.len(), 2 + 8);
+        assert_eq!(controls[..3], ["btn_04", "btn_02", "btn_question"]);
+        assert_eq!(buttons[2]["show_when"], strings(["helper_locked"]));
+        assert_eq!(controls.len(), 3 + 8);
+        // Q-2469: the party button opens the party board, outside the board's zones.
+        assert_eq!(buttons[1]["action"].as_str(), Some("server"));
+        assert_eq!(buttons[1]["arg"].as_str(), Some("board"));
+        let zones: Vec<i64> = buttons[1]["off_zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|zone| zone.as_integer().unwrap())
+            .collect();
+        assert_eq!(zones, [810, 820, 830, 840, 870]);
         // Q-2432: the rank button waits for `ranking_board`, which binds it.
         assert!(!controls.contains(&"btn_rank"));
         let with = with_rank_button(&values, "ranking_board");

@@ -441,7 +441,7 @@ pub(crate) fn write(
     // 52 `[[warp]]` (Q-2288): the warps' English names are the client's own texts, now all in `entries`.
     if let Some(server) = &mut report.server {
         let pending = std::mem::take(&mut server.warp_texts);
-        crate::server::warp_texts::resolve(&mut entries, &pending, |file, reason| {
+        let foreign = crate::server::warp_texts::resolve(&mut entries, &pending, |file, reason| {
             server.find(
                 ko_formats::server_export::Severity::Warning,
                 file,
@@ -450,6 +450,15 @@ pub(crate) fn write(
                 reason,
             )
         });
+        // Q-2488: a warp left with a name or notice outside ASCII fails the run, in every version.
+        if !foreign.is_empty() {
+            return Err(format!(
+                "52 (Q-2488): the warps {} keep a name or notice outside ASCII; the warp text table needs their \
+                 English spelling",
+                foreign.join(", ")
+            )
+            .into());
+        }
     }
     if report.server.is_some() {
         // The gatekeeper notices name the nations by texts 11901 and 11902 (51j §11.6); absent, they are empty.

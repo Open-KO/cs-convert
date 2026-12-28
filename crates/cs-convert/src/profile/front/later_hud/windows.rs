@@ -2,6 +2,7 @@
 //! every binding finds its control by name, as the look's does; "" leaves a binding out.
 
 use cs_formats::layout::{self, LayoutNode};
+use toml::{Table, Value};
 
 use super::chat::shift;
 use super::child_at;
@@ -73,16 +74,20 @@ const PARTY_OUT: [&str; 12] = [
 /// frame and the teleport check.
 const PARTY_ROW_OUT: [&str; 4] = ["bg_small", "base_choice", "BtnCheckTP", "meterbar"];
 
-/// `shop`: the sell tab, the tab buttons, the basket and its total, and the second currency's picture.
-const SHOP_OUT: [&str; 7] = [
-    "btn_tab_item_sell",
-    "btn_buy",
-    "btn_refresh",
-    "text_totalpoint",
-    "text_totalmsg",
-    "text_information",
-    "img_realmpoint",
+/// `shop` (Q-2413): the buy and the sell tab, each a mode of the basket (IWN-063A), and the button in each that leads
+/// into the other mode with its commit button.
+const SHOP_TABS: [(&str, &str, &str); 2] = [
+    ("base_tab_itembuy", "btn_tab_item_sell", "btn_buy"),
+    ("base_tab_itemsell", "btn_tab_item_buy", "btn_sell"),
 ];
+/// `shop`: the second currency's picture, in each tab.
+const SHOP_OUT: [&str; 1] = ["img_realmpoint"];
+/// `shop`: the stem of the basket's cells, the areas between the tabs and the bag, which share their numbers with the
+/// shop's and the bag's.
+const BASKET_CELL: &str = "basket_";
+const BASKET_CELLS: usize = 14;
+/// The first of the basket's count texts in the later file, one for each cell in its order (Q-2413).
+const BASKET_COUNTS: usize = 200;
 
 fn ids(stem: &str, count: usize) -> Vec<String> {
     (0..count).map(|n| format!("{stem}{n}")).collect()
@@ -300,20 +305,48 @@ pub(super) fn shop_names() -> Vec<String> {
     names
 }
 
-/// `shop`: the buy tab's controls on the root, the carried money in `string_item_name`, the money picture made the
-/// money button, the page number in one text, and the sell tab and the basket left out.
+/// `shop` (Q-2413): both tabs with the basket. In each tab the carried money is `string_item_name` and the money
+/// picture the money button, and the second currency's picture is left out; the basket's cells and their counts take
+/// unique names, each count its cell's. The page texts stay as the file has them (Q-2461) and the heading is empty.
 pub(super) fn rewrite_shop(root: &mut LayoutNode) -> Result<(), String> {
-    take(root, "base_tab_itemsell")?;
-    lift(root, "base_tab_itembuy")?;
-    remove_ids(root, &SHOP_OUT);
-    rename(root, "text_mypoint", "string_item_name")?;
-    let at = child_at(root, "img_noah")?;
-    let picture = root.children.remove(at);
-    root.children
-        .insert(at, button_of("btn_gold", vec![(picture, 0)]));
-    let pages = take(root, "string_max_page")?;
-    let page = child_at(root, "string_page")?;
-    root.children[page].rect[2] = pages.rect[2];
+    for (tab, _, _) in SHOP_TABS {
+        let at = child_at(root, tab)?;
+        let group = &mut root.children[at];
+        remove_ids(group, &SHOP_OUT);
+        rename(group, "text_mypoint", "string_item_name")?;
+        let at = child_at(group, "img_noah")?;
+        let picture = group.children.remove(at);
+        group
+            .children
+            .insert(at, button_of("btn_gold", vec![(picture, 0)]));
+    }
+    let [_, top, _, bottom] = root.children[child_at(root, SHOP_TABS[0].0)?].rect;
+    let (mut cells, mut counts) = (0, 0);
+    for child in &mut root.children {
+        let Ok(number) = child.id.parse::<usize>() else {
+            continue;
+        };
+        if child.rect[1] < top || child.rect[3] > bottom {
+            continue;
+        }
+        // IWN-002: a cell's count is the text with the cell's own id.
+        match child.kind {
+            layout::NodeKind::Area { .. } if number < BASKET_CELLS => {
+                child.id = format!("{BASKET_CELL}{number}");
+                cells += 1;
+            }
+            layout::NodeKind::Text(_) if (BASKET_COUNTS..BASKET_COUNTS + BASKET_CELLS).contains(&number) => {
+                child.id = format!("{BASKET_CELL}{}", number - BASKET_COUNTS);
+                counts += 1;
+            }
+            _ => {}
+        }
+    }
+    if (cells, counts) != (BASKET_CELLS, BASKET_CELLS) {
+        return Err(format!(
+            "the shop's basket has {cells} cells and {counts} counts, not {BASKET_CELLS} of each"
+        ));
+    }
     // Q-2413: the heading is a points shop's, and empty in an ordinary one.
     let at = child_at(root, SHOP_HEADING)?;
     let layout::NodeKind::Text(text) = &mut root.children[at].kind else {
@@ -322,6 +355,146 @@ pub(super) fn rewrite_shop(root: &mut LayoutNode) -> Result<(), String> {
     text.text = None;
     Ok(())
 }
+
+/// `mall` (Q-2458): the shop's own column, whose file the mall takes a second copy of (MAP-198's 12).
+pub(super) const SHOP_COLUMN: usize = 13;
+/// `mall` (Q-2458): the purchase tab it keeps, what goes from it, the title's program text, and the balance's string,
+/// its picture standing for the words.
+const MALL_TAB: &str = "base_tab_itembuy";
+const MALL_TAB_OUT: [&str; 6] = [
+    "btn_tab_item_sell",
+    "btn_buy",
+    "btn_refresh",
+    "text_totalpoint",
+    "text_totalmsg",
+    "text_information",
+];
+const MALL_HIDDEN: &str = "img_noah";
+const MALL_TITLE: u32 = 18304;
+pub(super) const MALL_BALANCE: (&str, &str) = ("items.mall.balance", "{balance:int:grouped}");
+
+pub(super) fn mall_names() -> Vec<String> {
+    let mut names: Vec<String> = [
+        MALL_TAB,
+        SHOP_TABS[1].0,
+        "string_page",
+        "string_max_page",
+        SHOP_HEADING,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for id in ["text_mypoint", "img_realmpoint", "text_weight", MALL_HIDDEN] {
+        names.push(format!("{MALL_TAB}/{id}"));
+    }
+    names
+}
+
+/// `mall` (Q-2458): the shop's file as a points shop. Only the purchase tab stays, without the basket's controls
+/// and with the money picture hidden; the basket's cells and their counts go, the mall selling one offer at a time.
+/// The page number is one text, without the "/" and the page count (Q-2461), and the title is the mall's.
+pub(super) fn rewrite_mall(root: &mut LayoutNode) -> Result<(), String> {
+    let [_, top, _, bottom] = root.children[child_at(root, MALL_TAB)?].rect;
+    remove_ids(root, &[SHOP_TABS[1].0]);
+    let at = child_at(root, MALL_TAB)?;
+    let tab = &mut root.children[at];
+    remove_ids(tab, &MALL_TAB_OUT);
+    let at = child_at(tab, MALL_HIDDEN)?;
+    tab.children[at].hidden = true;
+    let before = root.children.len();
+    root.children.retain(|child| {
+        !(matches!(
+            child.kind,
+            layout::NodeKind::Area { .. } | layout::NodeKind::Text(_)
+        ) && child.rect[1] >= top
+            && child.rect[3] <= bottom
+            && child.id.parse::<usize>().is_ok())
+    });
+    let gone = before - root.children.len();
+    if gone != 2 * BASKET_CELLS {
+        return Err(format!(
+            "the shop's basket has {gone} cells and counts, not {}",
+            2 * BASKET_CELLS
+        ));
+    }
+    // Q-2461: the mall's pages aren't the file's twelve, so the "/" and the page count go and the page text takes
+    // their place.
+    let pages = take(root, "string_max_page")?;
+    let page = child_at(root, "string_page")?;
+    let [left, top, _, bottom] = root.children[page].rect;
+    root.children.retain(|child| {
+        !(child.id.is_empty()
+            && matches!(child.kind, layout::NodeKind::Text(_))
+            && child.rect[0] >= left
+            && child.rect[2] <= pages.rect[2]
+            && child.rect[1] < bottom
+            && child.rect[3] > top)
+    });
+    let page = child_at(root, "string_page")?;
+    root.children[page].rect[2] = pages.rect[2];
+    set_text(root, SHOP_HEADING, Some(program_text(MALL_TITLE)))
+}
+
+/// `mall` (Q-2458): `mch.windows.mall`: the balance is the tab's points, the carried money and its button are "",
+/// and the bindings search the root, then the tab, which holds the weight.
+pub(super) fn mall_window() -> Table {
+    let ids = Table::from_iter([
+        (
+            "text_balance".to_owned(),
+            Value::String(format!("{MALL_TAB}/text_mypoint")),
+        ),
+        ("string_item_name".to_owned(), Value::String(String::new())),
+        ("btn_gold".to_owned(), Value::String(String::new())),
+    ]);
+    let search = ["root", MALL_TAB].map(|group| Value::String(group.to_owned()));
+    Table::from_iter([
+        ("ids".to_owned(), Value::Table(ids)),
+        ("search".to_owned(), Value::Array(search.to_vec())),
+    ])
+}
+
+/// `shop` (IWN-063A, Q-2413): `iwn.shop.basket`, its cells in their own order and each mode's controls in its tab.
+pub(super) fn shop_basket() -> Value {
+    let cells = (0..BASKET_CELLS)
+        .map(|cell| Value::String(format!("{BASKET_CELL}{cell}")))
+        .collect();
+    let mode = |(group, _, commit): (&str, &str, &str), (other, tab, _): (&str, &str, &str)| {
+        let at = |id: &str| Value::String(format!("{group}/{id}"));
+        Value::Table(Table::from_iter([
+            ("group".to_owned(), Value::String(group.to_owned())),
+            ("tab".to_owned(), Value::String(format!("{other}/{tab}"))),
+            ("commit".to_owned(), at(commit)),
+            ("clear".to_owned(), at("btn_refresh")),
+            ("total".to_owned(), at("text_totalpoint")),
+            ("label".to_owned(), at("text_totalmsg")),
+            ("info".to_owned(), at("text_information")),
+        ]))
+    };
+    let [buy, sell] = SHOP_TABS;
+    Value::Table(Table::from_iter([
+        ("cells".to_owned(), Value::Array(cells)),
+        ("buy".to_owned(), mode(buy, sell)),
+        ("sell".to_owned(), mode(sell, buy)),
+    ]))
+}
+
+/// `shop` (Q-2413): `iwn.windows.shop.search`, the root and then the tabs, which hold the money and the weight.
+pub(super) fn shop_search() -> Value {
+    let groups = std::iter::once("root").chain(SHOP_TABS.iter().map(|(tab, _, _)| *tab));
+    Value::Array(groups.map(|group| Value::String(group.to_owned())).collect())
+}
+
+/// `shop` (Q-2413): the basket's strings, by the program texts that give them.
+pub(super) const BASKET_STRINGS: [(&str, u32); 9] = [
+    ("items.shop.total_sell", 30863),
+    ("items.shop.total_buy", 30864),
+    ("items.shop.basket_buy", 30866),
+    ("items.shop.basket_sell", 30867),
+    ("items.shop.commit_buy", 30868),
+    ("items.shop.commit_sell", 30869),
+    ("items.shop.no_sell_mode", 30872),
+    ("items.shop.mode_sell", 30873),
+    ("items.shop.mode_buy", 30874),
+];
 
 /// `shop`: the points shop's heading (Q-2413).
 const SHOP_HEADING: &str = "text_title";
@@ -469,11 +642,40 @@ pub(super) fn rewrite_nothing(_: &mut LayoutNode) -> Result<(), String> {
     Ok(())
 }
 
+/// MAP-701 (Q-1797): the later world map's unused cultivation page is written hidden, as the look's is.
+pub(super) fn rewrite_world_map(root: &mut LayoutNode) -> Result<(), String> {
+    crate::profile::helper::hide_cultivation(root);
+    Ok(())
+}
+
 const GUIDE: &str = "group_questguide";
 /// The help sub-menu's placeholder text, which no binding names and which would always show its sample (as Q-2361).
 const SUB_MENU_TEXT: (&str, &str) = ("group_help_sub_menu", "txt_default");
 /// The quest list's placeholder text, which the look has on the root, where the binding `txt_default` finds it.
 const LIST_TEXT: (&str, &str) = ("group_questlist", "txt_default");
+
+/// The helper's options page (Q-2459): its group, the buttons that go with the captions in their own box, the
+/// frame-rate slider that goes with the caption over it until the engine's `max_none` (SET-053), the looting page and
+/// its button that goes, and the sliders bound to settings.
+pub(super) const OPTIONS: &str = "group_option";
+const OPTIONS_OUT: [(&str, &str); 3] = [
+    ("group_option_game", "btn_state_cpu"),
+    ("group_option_grapic", "Btn_Dx"),
+    ("group_option_grapic", "btn_state_equipmenteffect"),
+];
+const FRAME_SLIDER: (&str, &str) = ("group_option_grapic", "scroll_frame");
+/// How far over a slider its caption ends, at most.
+const CAPTION_GAP: i32 = 12;
+pub(super) const LOOTING: &str = "group_option_Looting";
+const LOOTING_OUT: &str = "btn_newlooting";
+pub(super) const LOOTING_CONTROLS: [&str; 3] =
+    ["btn_pet_count_loot", "edit_pet_loot_money", "btn_pet_loot_money"];
+const OPTIONS_BOUND: [&str; 4] = [
+    "group_option_sound/btn_state_bgm_vol",
+    "group_option_sound/btn_state_effectsound_vol",
+    "group_option_game/scroll_scale_rate",
+    "group_option_game/txt_ScaleRate",
+];
 
 pub(super) fn helper_names() -> Vec<String> {
     let mut names = vec![
@@ -481,6 +683,18 @@ pub(super) fn helper_names() -> Vec<String> {
         format!("{}/{}", SUB_MENU_TEXT.0, SUB_MENU_TEXT.1),
         format!("{}/{}", LIST_TEXT.0, LIST_TEXT.1),
     ];
+    let options = OPTIONS_OUT
+        .iter()
+        .chain([&FRAME_SLIDER])
+        .map(|(group, id)| format!("{group}/{id}"))
+        .chain(
+            LOOTING_CONTROLS
+                .iter()
+                .chain([&LOOTING_OUT])
+                .map(|id| format!("{LOOTING}/{id}")),
+        )
+        .chain(OPTIONS_BOUND.iter().map(|path| (*path).to_owned()));
+    names.extend(options.map(|path| format!("{OPTIONS}/{path}")));
     for n in 0..3 {
         names.push(format!("{GUIDE}/btn_title{n}"));
         names.push(format!("{GUIDE}/text_title_{n}"));
@@ -508,6 +722,41 @@ pub(super) fn rewrite_helper(root: &mut LayoutNode) -> Result<(), String> {
         title.id = String::new();
         button.children.push(title);
     }
+    let options = child_at(root, OPTIONS)?;
+    rewrite_options(&mut root.children[options])
+}
+
+/// `helper`'s options page (Q-2459): the buttons with no setting go with the captions in their box, the frame-rate
+/// slider with the caption just over it, and the looting page's own button.
+fn rewrite_options(options: &mut LayoutNode) -> Result<(), String> {
+    let inside = |rect: [i32; 4], within: [i32; 4]| {
+        rect[0] >= within[0] && rect[1] >= within[1] && rect[2] <= within[2] && rect[3] <= within[3]
+    };
+    let over = |rect: [i32; 4], slider: [i32; 4]| {
+        rect[0] >= slider[0]
+            && rect[2] <= slider[2]
+            && rect[3] <= slider[1]
+            && rect[3] >= slider[1] - CAPTION_GAP
+    };
+    for (group, id, caption) in OPTIONS_OUT
+        .iter()
+        .map(|&(group, id)| (group, id, inside as fn([i32; 4], [i32; 4]) -> bool))
+        .chain([(
+            FRAME_SLIDER.0,
+            FRAME_SLIDER.1,
+            over as fn([i32; 4], [i32; 4]) -> bool,
+        )])
+    {
+        let at = child_at(options, group)?;
+        let group = &mut options.children[at];
+        let control = group.children[child_at(group, id)?].rect;
+        group.children.retain(|child| {
+            !(child.id.eq_ignore_ascii_case(id)
+                || matches!(child.kind, layout::NodeKind::Text(_)) && caption(child.rect, control))
+        });
+    }
+    let at = child_at(options, LOOTING)?;
+    remove_ids(&mut options.children[at], &[LOOTING_OUT]);
     Ok(())
 }
 
@@ -529,21 +778,7 @@ pub(super) fn rewrite_status(root: &mut LayoutNode) -> Result<(), String> {
     for tab in STATUS_TABS {
         let at = child_at(root, tab)?;
         let mut active = root.children[at].clone();
-        let Some(picture) = active
-            .children
-            .iter()
-            .find(|child| child.role == 1 && matches!(child.kind, layout::NodeKind::Image { .. }))
-            .cloned()
-        else {
-            return Err(format!("`{tab}` has no pressed picture"));
-        };
-        active.children = (0..4)
-            .map(|role| {
-                let mut state = picture.clone();
-                state.role = role;
-                state
-            })
-            .collect();
+        active.children = pressed_states(&active)?;
         active.kind = layout::NodeKind::Button {
             mode: layout::ButtonMode::Push,
             hit: None,
@@ -552,6 +787,25 @@ pub(super) fn rewrite_status(root: &mut LayoutNode) -> Result<(), String> {
         root.children.insert(at + 1, active);
     }
     Ok(())
+}
+
+/// The four states of `button`, each its pressed picture (role 1), as 2613's toggle tabs draw the current tab (Q-2412).
+pub(super) fn pressed_states(button: &LayoutNode) -> Result<Vec<LayoutNode>, String> {
+    let Some(picture) = button
+        .children
+        .iter()
+        .find(|child| child.role == 1 && matches!(child.kind, layout::NodeKind::Image { .. }))
+        .cloned()
+    else {
+        return Err(format!("`{}` has no pressed picture", button.id));
+    };
+    Ok((0..4)
+        .map(|role| {
+            let mut state = picture.clone();
+            state.role = role;
+            state
+        })
+        .collect())
 }
 
 /// `friends`: the rows the list is made of, and the selection bar on the first.
@@ -1178,8 +1432,15 @@ pub(super) fn rewrite_stall_setup(root: &mut LayoutNode) -> Result<(), String> {
     for group in STALL_GROUPS {
         lift(root, group)?;
     }
+    // Q-2472: the stall's total and the player's money are empty until the engine writes them.
+    for id in STALL_SAMPLES {
+        set_text(root, id, None)?;
+    }
     Ok(())
 }
+
+/// The stall's total and money texts, whose samples nothing writes yet (Q-2472).
+const STALL_SAMPLES: [&str; 2] = ["text_sell_money", "text_money"];
 
 /// `room`: what the later chat room lacks: the label before the room's name, the drag strip and the secret button's
 /// label (an icon now).

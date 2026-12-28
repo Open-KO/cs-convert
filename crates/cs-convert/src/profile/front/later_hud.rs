@@ -127,7 +127,7 @@ struct Entry {
     rewrite: fn(&mut LayoutNode) -> Result<(), String>,
 }
 
-const ENTRIES: [Entry; 45] = [
+const ENTRIES: [Entry; 46] = [
     Entry {
         window: "hp_bar",
         names: hp_bar_names,
@@ -167,6 +167,13 @@ const ENTRIES: [Entry; 45] = [
         blank: &[],
         rewrite: windows::rewrite_shop,
     },
+    // Q-2458: the mall, from a second copy of the shop's file in its points shop's form.
+    Entry {
+        window: MALL,
+        names: windows::mall_names,
+        blank: &[],
+        rewrite: windows::rewrite_mall,
+    },
     Entry {
         window: "trade",
         names: windows::trade_names,
@@ -201,12 +208,13 @@ const ENTRIES: [Entry; 45] = [
         rewrite: windows::rewrite_nothing,
     },
     // HLP-073A (Q-2411): the note editor holds the kind buttons, so the kind panel and its button are ""; the finder
-    // has twelve rows. The variants take this entry, being bound as the map.
+    // has twelve rows. The variants take this entry, being bound as the map. MAP-701 (Q-1797) hides the unused
+    // cultivation page, as in the look's maps.
     Entry {
         window: WORLD_MAP,
         names: world_map_names,
         blank: &WORLD_MAP_BLANK,
-        rewrite: windows::rewrite_nothing,
+        rewrite: windows::rewrite_world_map,
     },
     // CSC-052 (Q-2447): the alliance window the step adds; the shared fields take CSC-052's names.
     Entry {
@@ -685,8 +693,13 @@ const DROPPED: &[(&str, &[&str])] = &[
     ("minimap", &["Group_Battle"]),
     // Q-2448: the message box's second line, which no binding writes; the variants are bound as the map.
     (WORLD_MAP, &["str_msg02"]),
-    // Q-2419: voice chat, which CS lacks, and a result picture no binding shows.
-    ("party", &["img_voice_play"]),
+    // Q-2419: voice chat, which CS lacks, and a result picture no binding shows. Q-2475: the party's sample count.
+    ("party", &["img_voice_play", "str_Count"]),
+    // Q-2467: the quest viewer's six premium labels and its page number, which CS hasn't.
+    // Q-2470 keeps a group of pictures and unnamed texts; the third heading is the quest viewer's all the same.
+    (QUEST_VIEWER, &["premium", "text_page", "group_middle_2"]),
+    // Q-2434: the skill book's two sample texts and the second reaper tab's label, whose tab is gone.
+    (SKILLS, &["string_skill_level", "string_skill_vp", "img_reaper_2"]),
     ("item_compound", &["img_result_Effect"]),
     // Q-2361: texts no binding names, which would always show their sample.
     ("cloak_shop", &["text_patternpage"]),
@@ -701,9 +714,10 @@ const DROPPED: &[(&str, &[&str])] = &[
     ("election_nominate", &["str_npcname"]),
     ("map_vote", &["str_npcname"]),
     // Q-2422: the palette's colour entries and their notes, until the engine takes them (WKC-108A).
+    // Its background, which holds the entries' one-letter captions, goes with them (Q-2470).
     (
         "cloak_palette",
-        &["edit_r", "edit_g", "edit_b", "apply", "notice", "notice2"],
+        &["edit_r", "edit_g", "edit_b", "apply", "notice", "notice2", "bg"],
     ),
 ];
 
@@ -720,12 +734,22 @@ const LABELLED: [&str; 5] = [
 /// Q-2411: named controls that stay as drawn though nothing drives them, by the window they are bound as: the note
 /// editor's page buttons, all ten kinds being on its one page.
 /// Q-2425: the clan window's own tab, the current one, which its `tabs` don't name.
+/// Q-2459: the helper's looting page and its controls, which its settings window drives and the look has not.
 const AS_DRAWN: &[(&str, &[&str])] = &[
     (
         WORLD_MAP,
         &["Group_NoteEdit/btn_left", "Group_NoteEdit/btn_right"],
     ),
     (CLAN, &[clan::OWN_TAB]),
+    (
+        HELPER,
+        &[
+            "group_option/group_option_Looting",
+            "group_option/group_option_Looting/btn_pet_count_loot",
+            "group_option/group_option_Looting/edit_pet_loot_money",
+            "group_option/group_option_Looting/btn_pet_loot_money",
+        ],
+    ),
 ];
 
 /// MAP-198F (Q-2403): the buttons of other windows whose labels the engine writes, by window: the helper's quest guide
@@ -754,6 +778,10 @@ const TEXTS: &[(&str, &[(&str, &str)])] = &[
 
 /// The shop window.
 const SHOP: &str = "shop";
+/// Q-2458: the mall, its profile file, and the suffix its copy of the shop's layout takes.
+const MALL: &str = "mall";
+const MALL_FILE: &str = "profile/ui/stalls.toml";
+const MALL_COPY: &str = "_mall";
 
 /// MAP-402 (Q-2424): with the later status frame, each tab page drawn from the later layouts is placed against it as
 /// MAP-402 places the look's: the page root's origin less the frame's, with the frame's height taken off y for the
@@ -1203,7 +1231,7 @@ impl Undriven<'_> {
                     || self.as_drawn.contains(&joined.as_str()));
             let pictures = match child.kind {
                 layout::NodeKind::Image { .. } => true,
-                layout::NodeKind::Window { .. } => only_images(child),
+                layout::NodeKind::Window { .. } => only_pictures(child),
                 _ => false,
             };
             if driven_here {
@@ -1232,6 +1260,16 @@ impl Undriven<'_> {
             node.children.remove(index);
         }
     }
+}
+
+/// Whether everything below `node` is an image or an unnamed text (Q-2353, Q-2470: such a group is art, as a window's
+/// background with its title).
+fn only_pictures(node: &LayoutNode) -> bool {
+    node.children.iter().all(|child| {
+        (matches!(child.kind, layout::NodeKind::Image { .. })
+            || (child.id.is_empty() && matches!(child.kind, layout::NodeKind::Text(_))))
+            && only_pictures(child)
+    })
 }
 
 /// Whether everything below `node` is an image (Q-2353: such a group is art).
@@ -1580,8 +1618,9 @@ fn base_layout(
 /// Q-2445: the world map's 1280 and 1600 files are leftovers of the old design, which the later client no longer
 /// opens; every width takes the 1024 file, column 147. Q-2425, Q-2447: the clan and alliance windows, which the step
 /// adds.
-const LATER_COLUMNS: [(&str, usize); 7] = [
+const LATER_COLUMNS: [(&str, usize); 8] = [
     ("confirm_box", 100),
+    (MALL, windows::SHOP_COLUMN),
     (SKILLS, 267),
     ("world_map_1280", WORLD_MAP_COLUMN),
     ("world_map_1600", WORLD_MAP_COLUMN),
@@ -1939,6 +1978,226 @@ fn prepare_chat(
 /// past the look's six are named as the first six are.
 const SKILLS: &str = "skills";
 const SKILLS_FILE: &str = "profile/skills.toml";
+/// The items' strings, which the basket's go in.
+const ITEM_STRINGS: &str = "strings/en/items.toml";
+
+/// Q-2459: the settings file, the helper's window in it, the familiar page the looting page follows and its title,
+/// the controls 2613's page has not, and the sliders bound to settings.
+const SETTINGS_FILE: &str = "profile/ui/settings.toml";
+const HELPER: &str = "helper";
+const PET_PAGE: &str = "group_option_pet";
+const LOOTING_TITLE: u32 = 7357;
+const OPTIONS_ABSENT: [&str; 2] = [
+    "group_option_grapic/btn_state_shadow",
+    "group_option_sound/btn_state_duplication",
+];
+
+/// Q-2459: the sliders and value of 2613's options page, each bound to a setting.
+fn options_controls() -> Vec<Value> {
+    let row = |pairs: &[(&str, Value)]| {
+        Value::Table(
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    let s = |text: &str| Value::String(text.to_owned());
+    let range = |low: i64, high: i64| Value::Array(vec![Value::Integer(low), Value::Integer(high)]);
+    let volume = |control: &str, setting: &str| {
+        row(&[
+            ("kind", s("slider")),
+            ("control", s(control)),
+            ("setting", s(setting)),
+            ("positions", range(0, 100)),
+            ("scale", Value::Float(0.01)),
+        ])
+    };
+    vec![
+        volume("group_option_sound/btn_state_bgm_vol", "audio.music_volume"),
+        volume(
+            "group_option_sound/btn_state_effectsound_vol",
+            "audio.effects_volume",
+        ),
+        row(&[
+            ("kind", s("slider")),
+            ("control", s("group_option_game/scroll_scale_rate")),
+            ("setting", s("ui.scale")),
+            ("positions", range(0, 8)),
+            ("offset", Value::Integer(1)),
+            ("scale", Value::Float(0.25)),
+        ]),
+        row(&[
+            ("kind", s("value")),
+            ("control", s("group_option_game/txt_ScaleRate")),
+            ("setting", s("ui.scale")),
+            ("format", s("ko.settings.number")),
+        ]),
+    ]
+}
+
+/// Q-2459: [`prepare_options`]'s change to the helper's settings window; `false` (nothing changed) without a familiar
+/// page.
+fn edit_options(window: &mut Table) -> FormatResult<bool> {
+    let pages = window
+        .get_mut("pages")
+        .and_then(Value::as_array_mut)
+        .ok_or("the helper's settings pages")?;
+    let Some(mut looting) = pages
+        .iter()
+        .find(|page| page.get("group").and_then(Value::as_str) == Some(PET_PAGE))
+        .cloned()
+    else {
+        return Ok(false);
+    };
+    let entry = i64::try_from(pages.len())?;
+    let page = looting.as_table_mut().ok_or("a settings page")?;
+    page.insert("id".into(), Value::String("looting".into()));
+    page.insert("group".into(), Value::String(windows::LOOTING.into()));
+    page.insert("title".into(), Value::String(format!("ko.text.{LOOTING_TITLE}")));
+    if let Some(selector) = page.get_mut("selector").and_then(Value::as_table_mut) {
+        selector.insert("entry".into(), Value::Integer(entry));
+    }
+    pages.push(looting);
+    let controls = window
+        .get_mut("controls")
+        .and_then(Value::as_array_mut)
+        .ok_or("the helper's settings controls")?;
+    controls.retain(|row| {
+        !row.get("control")
+            .and_then(Value::as_str)
+            .is_some_and(|control| OPTIONS_ABSENT.contains(&control))
+    });
+    for row in controls.iter_mut().filter_map(Value::as_table_mut) {
+        for key in ["control", "commit"] {
+            let moved = row.get(key).and_then(Value::as_str).and_then(|path| {
+                let id = path.strip_prefix(PET_PAGE)?.strip_prefix('/')?;
+                windows::LOOTING_CONTROLS
+                    .contains(&id)
+                    .then(|| format!("{}/{id}", windows::LOOTING))
+            });
+            if let Some(moved) = moved {
+                row.insert(key.into(), Value::String(moved));
+            }
+        }
+    }
+    controls.extend(options_controls());
+    Ok(true)
+}
+
+/// Q-2459: the helper's settings window for 2613's options page: a fifth page, the looting page, after the
+/// familiar's, which holds its loot count and money under their own names; the controls the page has not go, and its
+/// sliders are bound. The file as it was, to put back if the helper keeps the look's.
+fn prepare_options(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(file) = package.peek(SETTINGS_FILE) else {
+        return Ok(None);
+    };
+    let before = vec![Saved {
+        id: SETTINGS_FILE,
+        kind: file.kind,
+        role: file.role,
+        bytes: file.bytes.clone(),
+    }];
+    let (kind, role) = (file.kind, file.role);
+    let mut doc: Table = toml::from_slice(&file.bytes)?;
+    let Some(window) = doc
+        .get_mut("window")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_table_mut)
+        .find(|window| window.get("name").and_then(Value::as_str) == Some(HELPER))
+    else {
+        return Ok(None);
+    };
+    if !edit_options(window)? {
+        return Ok(None);
+    }
+    package.replace(ValidatedAsset::toml(SETTINGS_FILE, kind, role, &doc)?)?;
+    Ok(Some(before))
+}
+
+/// Q-2458: the later mall's controls in the profile; the file as it was, to put back if the mall keeps the look's.
+fn prepare_mall(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(file) = package.peek(MALL_FILE) else {
+        return Ok(None);
+    };
+    let before = vec![Saved {
+        id: MALL_FILE,
+        kind: file.kind,
+        role: file.role,
+        bytes: file.bytes.clone(),
+    }];
+    let (kind, role) = (file.kind, file.role);
+    let mut doc: Table = toml::from_slice(&file.bytes)?;
+    let mall = table_at_mut(&mut doc, &["mch", "windows", MALL]);
+    for (key, value) in windows::mall_window() {
+        match (mall.get_mut(&key), value) {
+            (Some(Value::Table(old)), Value::Table(new)) => old.extend(new),
+            (_, value) => {
+                mall.insert(key, value);
+            }
+        }
+    }
+    package.replace(ValidatedAsset::toml(MALL_FILE, kind, role, &doc)?)?;
+    Ok(Some(before))
+}
+
+/// Q-2458: the id of the mall's copy of the shop's layout `id`.
+fn mall_copy(id: &str) -> String {
+    match id.strip_suffix(".cslayout") {
+        Some(stem) => format!("{stem}{MALL_COPY}.cslayout"),
+        None => format!("{id}{MALL_COPY}"),
+    }
+}
+
+/// IWN-063A (Q-2413): with an engine that declares `iwn.shop.basket`, the later shop's basket in the profile, the
+/// groups its bindings search, and its strings, each the text of the program text that gives it; the files as they were, to put back if the shop keeps
+/// the look's.
+fn prepare_basket(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let declared =
+        cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("iwn.shop.basket").is_some());
+    let (Some(shop), Some(items), Some(texts)) = (
+        package.peek(SHOP_FILE),
+        package.peek(ITEM_STRINGS),
+        package.peek(STRINGS),
+    ) else {
+        return Ok(None);
+    };
+    if !declared {
+        return Ok(None);
+    }
+    let saved = |id: &'static str, asset: &crate::asset::Asset| Saved {
+        id,
+        kind: asset.kind,
+        role: asset.role,
+        bytes: asset.bytes.clone(),
+    };
+    let before = vec![saved(SHOP_FILE, shop), saved(ITEM_STRINGS, items)];
+    let texts: Table = toml::from_slice(&texts.bytes)?;
+    let strings: Option<Vec<(&str, String)>> = windows::BASKET_STRINGS
+        .iter()
+        .map(|(key, id)| Some((*key, texts.get(&format!("ko.text.{id}"))?.as_str()?.to_owned())))
+        .collect();
+    let Some(strings) = strings else {
+        return Ok(None);
+    };
+    let (kind, role) = (shop.kind, shop.role);
+    let mut doc: Table = toml::from_slice(&shop.bytes)?;
+    doc.entry("shop")
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+        .ok_or("`shop` is not a table")?
+        .insert("basket".into(), windows::shop_basket());
+    // The shop's own controls are in both tabs: its bindings search the root, then each tab.
+    let shop = table_at_mut(&mut doc, &["windows", SHOP]);
+    shop.insert("search".into(), windows::shop_search());
+    package.replace(ValidatedAsset::toml(SHOP_FILE, kind, role, &doc)?)?;
+    for (key, text) in strings {
+        set_string(package, ITEM_STRINGS, key, &text)?;
+    }
+    Ok(Some(before))
+}
 const SKILLS_SLOTS: i64 = 8;
 /// Q-2444: the later file's tabs are nation 2's, buttons 13 to 24; nation 1's family trees, on 1 to 12, take those.
 const SKILL_TREES_FILE: &str = "tables/skill_trees.toml";
@@ -2069,6 +2328,17 @@ const VIEWER_SECTIONS: [(&str, &str, [&str; 3]); 2] = [
     ),
 ];
 const VIEWER_PER_GROUP: i64 = 2;
+/// The premium tags, which the later layout's premium labels would take (Q-2467), and their shades (Q-2409).
+const VIEWER_TAGS: [&str; 8] = [
+    "img_tag_1",
+    "img_tag_2",
+    "img_tag_3",
+    "img_tag_4",
+    "img_shade_1",
+    "img_shade_2",
+    "img_shade_3",
+    "img_shade_4",
+];
 /// The quest viewer's controls the later layout leaves out: the heading the sections replace, and the premium tags
 /// and their shades (Q-2409).
 const VIEWER_BLANK: [&str; 9] = [
@@ -2227,6 +2497,28 @@ fn prepare_quest_viewer(package: &mut Package) -> FormatResult<Option<Vec<Saved>
         sections.insert(name.into(), Value::Table(section));
     }
     viewer.insert("sections".into(), Value::Table(sections));
+    // Q-2467: the premium tags and their shades are "", so that the tags' group, six labels CS has no use for, goes
+    // with all of them.
+    let ids = nqp
+        .entry("windows")
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+        .and_then(|windows| {
+            windows
+                .entry(QUEST_VIEWER)
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+        })
+        .and_then(|window| {
+            window
+                .entry("ids")
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+        })
+        .ok_or("the quest viewer's ids")?;
+    for tag in VIEWER_TAGS {
+        ids.insert(tag.into(), Value::String(String::new()));
+    }
     package.replace(ValidatedAsset::toml(
         QUESTS_FILE,
         before.kind,
@@ -2645,16 +2937,17 @@ fn drive(
 }
 
 /// A layout two windows draw serves only one way: when the windows would rewrite it differently, the later keeps the
-/// look's.
+/// look's. The mall draws a copy of its own (Q-2458).
 fn shared_layouts(choices: &mut BTreeMap<String, Choice>, candidates: &BTreeMap<String, Candidate>) {
-    let mut drawn: BTreeMap<&str, (&str, &LayoutNode)> = BTreeMap::new();
+    let mut drawn: BTreeMap<String, (&str, &LayoutNode)> = BTreeMap::new();
     for (window, candidate) in candidates {
         if !matches!(choices.get(window), Some(Choice::Base { .. })) {
             continue;
         }
         let mut clash = None;
         for (id, root) in candidate.base.values() {
-            match drawn.get(id.as_str()) {
+            let id = if window == MALL { mall_copy(id) } else { id.clone() };
+            match drawn.get(&id) {
                 Some((other, drawn_root)) if *drawn_root != root => clash = Some(*other),
                 Some(_) => {}
                 None => {
@@ -2781,6 +3074,48 @@ pub(super) fn apply(
     let chat_before = chat_before.filter(|_| !lines.contains_key(CHAT));
     // MAP-198F (Q-2434): the later skill window's eight slots, put back if it keeps the look's.
     let raw = super::later_login::later_raw_table(index)?;
+    // IWN-063A (Q-2413): the later shop's basket, put back if the shop keeps the look's.
+    let basket_before = if registry.contains_key(SHOP) {
+        prepare_basket(package)?
+    } else {
+        None
+    };
+    if basket_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, basket_before.as_ref())?;
+        lines.insert(
+            SHOP.into(),
+            kept("the profile does not load with its entry's basket (MAP-198F)"),
+        );
+    }
+    let basket_before = basket_before.filter(|_| !lines.contains_key(SHOP));
+    // Q-2458: the later mall's controls, put back if the mall keeps the look's.
+    let mall_before = if registry.contains_key(MALL) {
+        prepare_mall(package)?
+    } else {
+        None
+    };
+    if mall_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, mall_before.as_ref())?;
+        lines.insert(
+            MALL.into(),
+            kept("the profile does not load with its entry's controls (MAP-198F)"),
+        );
+    }
+    let mall_before = mall_before.filter(|_| !lines.contains_key(MALL));
+    // Q-2459: the helper's options page, put back if the helper keeps the look's.
+    let options_before = if registry.contains_key(HELPER) {
+        prepare_options(package)?
+    } else {
+        None
+    };
+    if options_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, options_before.as_ref())?;
+        lines.insert(
+            HELPER.into(),
+            kept("the profile does not load with its options page (MAP-198F)"),
+        );
+    }
+    let options_before = options_before.filter(|_| !lines.contains_key(HELPER));
     let skills_before = if registry.contains_key(SKILLS)
         && later_column(SKILLS).is_some_and(|column| {
             [1, 2].iter().all(|&nation| {
@@ -3095,11 +3430,16 @@ pub(super) fn apply(
                     .get_mut(window)
                     .and_then(Value::as_table_mut)
                     .ok_or("MAP-198E: a registry entry")?;
-                let ids: BTreeMap<u32, &str> = candidate
+                // Q-2458: the mall draws its own copy of the shop's file.
+                let mall = window == MALL;
+                let own = |id: &str| if mall { mall_copy(id) } else { id.to_owned() };
+                let owned: BTreeMap<u32, String> = candidate
                     .base
                     .iter()
-                    .map(|(nation, (id, _))| (*nation, id.as_str()))
+                    .map(|(nation, (id, _))| (*nation, own(id)))
                     .collect();
+                let ids: BTreeMap<u32, &str> =
+                    owned.iter().map(|(nation, id)| (*nation, id.as_str())).collect();
                 let same = ids.values().collect::<BTreeSet<_>>().len() == 1;
                 let layout = match entry.get("layout") {
                     Some(Value::String(_)) if same => {
@@ -3115,14 +3455,21 @@ pub(super) fn apply(
                 for (id, parsed) in &candidate.rewritten {
                     let asset = package.peek(id).ok_or("listed")?;
                     let (kind, role) = (asset.kind, asset.role);
-                    package.replace(ValidatedAsset::new(crate::asset::Asset {
-                        id: id.parse()?,
+                    let written = ValidatedAsset::new(crate::asset::Asset {
+                        id: own(id).parse()?,
                         kind,
                         role,
                         bytes: layout::write(parsed)?.into_bytes(),
-                    })?)?;
+                    })?;
+                    if mall {
+                        if package.peek(&own(id)).is_none() {
+                            package.add(vec![written])?;
+                        }
+                    } else {
+                        package.replace(written)?;
+                    }
                 }
-                for (nation, (look, _)) in &candidate.look {
+                for (nation, (look, _)) in candidate.look.iter().filter(|_| !mall) {
                     if let Some((base, _)) = candidate.base.get(nation) {
                         renamed.insert(look.clone(), base.clone());
                     }
@@ -3189,6 +3536,21 @@ pub(super) fn apply(
     }
     if chat_before.is_some() && !matches!(choices.get(CHAT), Some(Choice::Base { .. })) {
         restore(package, chat_before.as_ref())?;
+    }
+    if basket_before.is_some() && !matches!(choices.get(SHOP), Some(Choice::Base { .. })) {
+        restore(package, basket_before.as_ref())?;
+    }
+    if options_before.is_some() && !matches!(choices.get(HELPER), Some(Choice::Base { .. })) {
+        restore(package, options_before.as_ref())?;
+    }
+    // Q-2458: the mall's balance string goes in after the basket's strings are settled, which share its file.
+    if mall_before.is_some() {
+        if matches!(choices.get(MALL), Some(Choice::Base { .. })) {
+            let (key, text) = windows::MALL_BALANCE;
+            set_string(package, ITEM_STRINGS, key, text)?;
+        } else {
+            restore(package, mall_before.as_ref())?;
+        }
     }
     if skills_before.is_some() && !matches!(choices.get(SKILLS), Some(Choice::Base { .. })) {
         restore(package, skills_before.as_ref())?;
@@ -3394,7 +3756,11 @@ mod tests {
     #[test]
     fn nqp_044a_q2409_the_quest_viewer_s_sections_and_the_seal_s_fourth_slot() {
         let mut package = Package::default();
-        add(&mut package, QUESTS_FILE, "[nqp.viewer]\ntags = []\n");
+        add(
+            &mut package,
+            QUESTS_FILE,
+            "[nqp.viewer]\ntags = []\n[nqp.windows.quest_viewer.ids]\nimg_tag_1 = 'img_premium1'\n",
+        );
         add(
             &mut package,
             ITEM_EXTRAS_FILE,
@@ -3410,6 +3776,11 @@ mod tests {
         assert_eq!(sections["rewards"]["per_group"].as_integer(), Some(2));
         assert_eq!(quest_viewer_names().len(), 8);
         assert!(file["nqp"]["viewer"].get("tags").is_some());
+        // Q-2467: the premium tags are "".
+        let ids = &file["nqp"]["windows"]["quest_viewer"]["ids"];
+        for tag in VIEWER_TAGS {
+            assert_eq!(ids[tag].as_str(), Some(""), "{tag}");
+        }
         let file: Table = toml::from_slice(&package.peek(ITEM_EXTRAS_FILE).unwrap().bytes).unwrap();
         let ids = &file["ixc"]["windows"]["char_seal"]["ids"];
         assert_eq!(ids["btn_slot_3"].as_str(), Some("btn_4"));
@@ -3418,6 +3789,10 @@ mod tests {
         restore(&mut package, Some(&seal)).unwrap();
         let file: Table = toml::from_slice(&package.peek(QUESTS_FILE).unwrap().bytes).unwrap();
         assert!(file["nqp"]["viewer"].get("sections").is_none());
+        assert_eq!(
+            file["nqp"]["windows"]["quest_viewer"]["ids"]["img_tag_1"].as_str(),
+            Some("img_premium1")
+        );
         let file: Table = toml::from_slice(&package.peek(ITEM_EXTRAS_FILE).unwrap().bytes).unwrap();
         assert!(
             file["ixc"]["windows"]["char_seal"]["ids"]
@@ -4484,5 +4859,124 @@ mod tests {
         let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
         assert_eq!(left, ["str_msg01", "btn_left"]);
         assert_eq!(driven.removed, BTreeSet::from(["str_msg02".to_owned()]));
+    }
+
+    /// MAP-198E item 5: every name a window's entry leaves out is gone from its written layout, at the root and inside
+    /// a group the look has, whatever it is; nothing else goes.
+    #[test]
+    fn every_name_left_out_by_name_is_gone() {
+        let control = |id: &str, kind: &str, path: &str| {
+            let extra = if kind == "text" {
+                "text = \"0\"\nfont = { role = \"ui\", size = 9.0 }\n"
+            } else {
+                ""
+            };
+            format!("[[{path}]]\nid = \"{id}\"\nkind = \"{kind}\"\nrect = [0, 0, 30, 15]\n{extra}")
+        };
+        for (window, ids) in DROPPED {
+            let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
+            for (n, id) in ids.iter().enumerate() {
+                body += &control(id, ["text", "image", "window", "button"][n % 4], "root.children");
+            }
+            body += &control("str_other", "text", "root.children");
+            body += &control("Group_kept", "window", "root.children");
+            for id in *ids {
+                body += &control(id, "text", "root.children.children");
+            }
+            let look = node(&format!(
+                "kind = \"window\"\nrect = [0, 0, 400, 400]\n{}",
+                control("Group_kept", "window", "root.children")
+            ));
+            let mut root = node(&body);
+            let mut driven = Driven::default();
+            Undriven {
+                bound: &BTreeSet::new(),
+                looks: &[&look],
+                dropped: entries_of(DROPPED, window),
+                as_drawn: &[],
+            }
+            .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
+            let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+            assert_eq!(left, ["str_other", "Group_kept"], "{window}");
+            assert!(root.children[1].children.is_empty(), "{window}");
+            assert_eq!(driven.removed.len(), ids.len() * 2, "{window}");
+        }
+    }
+
+    /// MAP-198E item 5 (Q-2470): a named group of images and unnamed texts, as a window's background with its title,
+    /// stays and is listed; one with a named text in it is left out.
+    #[test]
+    fn q_2470_a_background_with_its_title_stays() {
+        let child = |id: &str, kind: &str, path: &str| {
+            let extra = match kind {
+                "text" => "font = { role = \"ui\", size = 9.0 }\n",
+                _ => "",
+            };
+            format!("[[{path}]]\nid = \"{id}\"\nkind = \"{kind}\"\nrect = [0, 0, 30, 15]\n{extra}")
+        };
+        let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
+        for group in ["Group_Background", "Group_Named"] {
+            body += &child(group, "window", "root.children");
+            body += &child("", "image", "root.children.children");
+            body += &child(
+                if group == "Group_Named" { "str_title" } else { "" },
+                "text",
+                "root.children.children",
+            );
+        }
+        let mut root = node(&body);
+        let mut driven = Driven::default();
+        Undriven {
+            bound: &BTreeSet::new(),
+            looks: &[],
+            dropped: &[],
+            as_drawn: &[],
+        }
+        .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
+        let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(left, ["Group_Background"]);
+        assert_eq!(root.children[0].children.len(), 2);
+        assert_eq!(driven.images, BTreeSet::from(["Group_Background".to_owned()]));
+        assert_eq!(driven.removed, BTreeSet::from(["Group_Named".to_owned()]));
+    }
+
+    /// Q-2459: the helper's settings window for 2613's options page: the looting page fifth, with the familiar's loot
+    /// count and money under it, no shadow or duplicate-sound toggle, and the volume and scale sliders bound.
+    #[test]
+    fn q2459_the_later_helper_options_page() {
+        let mut window: Table = toml::from_str(include_str!("../settings/helper.toml")).unwrap();
+        assert!(edit_options(&mut window).unwrap());
+        let pages = window["pages"].as_array().unwrap();
+        let looting = &pages[4];
+        assert_eq!(pages.len(), 5);
+        assert_eq!(looting["group"].as_str(), Some(windows::LOOTING));
+        assert_eq!(looting["title"].as_str(), Some("ko.text.7357"));
+        assert_eq!(looting["selector"]["entry"].as_integer(), Some(4));
+        let controls = window["controls"].as_array().unwrap();
+        let control = |path: &str| {
+            controls
+                .iter()
+                .find(|row| row.get("control").and_then(Value::as_str) == Some(path))
+        };
+        assert!(control("group_option_grapic/btn_state_shadow").is_none());
+        assert!(control("group_option_sound/btn_state_duplication").is_none());
+        assert!(control("group_option_pet/btn_pet_count_loot").is_none());
+        let money = control("group_option_Looting/edit_pet_loot_money").unwrap();
+        assert_eq!(
+            money["commit"].as_str(),
+            Some("group_option_Looting/btn_pet_loot_money")
+        );
+        assert!(control("group_option_Looting/btn_pet_count_loot").is_some());
+        assert!(control("group_option_pet/btn_pet_balloon").is_some());
+        let scale = control("group_option_game/scroll_scale_rate").unwrap();
+        assert_eq!(
+            (scale["setting"].as_str(), scale["offset"].as_integer()),
+            (Some("ui.scale"), Some(1))
+        );
+        let music = control("group_option_sound/btn_state_bgm_vol").unwrap();
+        assert_eq!(music["setting"].as_str(), Some("audio.music_volume"));
+        // Without a familiar page nothing changes.
+        let mut other = Table::from_iter([("pages".to_owned(), Value::Array(Vec::new()))]);
+        assert!(!edit_options(&mut other).unwrap());
     }
 }

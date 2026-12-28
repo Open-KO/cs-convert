@@ -102,6 +102,9 @@ pub(super) fn changes() -> Vec<Table> {
         .collect()
 }
 
+/// MAP-499: the stun's status.
+pub(super) const STUN: i64 = 603;
+
 pub(super) fn status(id: i64) -> Option<Table> {
     let key = match id {
         3 => "ko_giant".into(),
@@ -130,7 +133,7 @@ pub(super) fn status(id: i64) -> Option<Table> {
         ("key".into(), key.into()),
         // MAP-499 (Q-2450): on a monster the stock server applies the hostile speed buff (type 6), the harm over time
         // and the stun; the heals over time and the other buff types change nothing there.
-        ("npc_effect".into(), matches!(id, 6 | 200..=299 | 603).into()),
+        ("npc_effect".into(), matches!(id, 6 | 200..=299 | STUN).into()),
         ("ends_on".into(), list(["death", "zone_change"])),
         ("repeat_friendly".into(), "refuse".into()),
         (
