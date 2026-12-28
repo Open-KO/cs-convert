@@ -823,7 +823,7 @@ pub(super) fn write(
         ("closing", "The war ends soon."),
         ("prize", "{nation}: {name} receives a prize of {amount}."),
         ("captains", "{nation} captains: {list}"),
-        ("commander_entry", "Commander {name} of {clan} has entered."),
+        ("commander_entry", "[{clan}][{name}]"),
         ("captain_killed", "{nation} captain {name} of {clan} has fallen."),
         (
             "banish",

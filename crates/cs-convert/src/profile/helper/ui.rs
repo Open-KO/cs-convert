@@ -785,8 +785,27 @@ fn commands(
     for id in 9000..=9021 {
         ensure_text(texts, strings, report, id);
     }
+    // KOP-238 (Q-2526, Q-2527): the report list's typed word, the stock program's own; without it, no row.
+    if let Some(word) = report.options.program_texts.text(REPORT_LIST_WORD) {
+        strings.insert(REPORT_LIST_WORD.into(), word.to_owned());
+        rows.push(record([
+            ("word", REPORT_LIST_WORD.into()),
+            ("action", "wkc.report_list".into()),
+            ("listed", false.into()),
+        ]));
+    } else {
+        issue(
+            report,
+            "profile/hud.toml",
+            WarningClass::Absent,
+            "KOP-238: the program gives no report list word, so no command opens the list; a key can (Q-2527)",
+        );
+    }
     Ok(rows)
 }
+
+/// KOP-238: the string id of the report list's typed word, found in the user's program (`program_text`).
+const REPORT_LIST_WORD: &str = "ko.cmd.report_list";
 
 #[cfg(test)]
 mod tests {
@@ -801,6 +820,57 @@ mod tests {
                 .unwrap()
                 .entry("hud.buffs.blink_shape")
                 .is_some()
+        );
+    }
+
+    /// KOP-238 (Q-2526, Q-2527): the report list's row carries the program's own word, and is left out, with a
+    /// warning, where the program gives none.
+    #[test]
+    fn kop_238_the_report_list_word_from_the_program() {
+        use crate::program_text::{Source, scan_files, test_entry};
+        let table = [test_entry(
+            REPORT_LIST_WORD,
+            Source::Client,
+            "Synthetic word",
+            &[],
+        )];
+        let found = scan_files(
+            &table,
+            vec![(Source::Client, "KnightOnLine.exe", b"\0Synthetic word\0".to_vec())],
+        );
+        let mut strings = Strings::new();
+        let mut report = super::super::tests::report();
+        report.options.program_texts = std::sync::Arc::new(found);
+        let rows = commands(None, &mut strings, &mut report).unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.get("action").and_then(Value::as_str) == Some("wkc.report_list"))
+            .unwrap();
+        assert_eq!(row["word"].as_str(), Some(REPORT_LIST_WORD));
+        assert_eq!(row["listed"].as_bool(), Some(false));
+        assert!(row.get("gm_level").is_none() && row.get("key").is_none());
+        assert_eq!(strings[REPORT_LIST_WORD], "Synthetic word");
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.starts_with("KOP-238"))
+        );
+
+        let mut strings = Strings::new();
+        let mut report = super::super::tests::report();
+        let rows = commands(None, &mut strings, &mut report).unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.get("action").and_then(Value::as_str) == Some("wkc.report_list"))
+        );
+        assert!(!strings.contains_key(REPORT_LIST_WORD));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.starts_with("KOP-238"))
         );
     }
 

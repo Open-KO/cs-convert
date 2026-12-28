@@ -2143,8 +2143,8 @@ fn map_480_to_527_synthetic_skill_rows() {
     write(&sources, None, &context, &mut text, &mut report, &mut package).unwrap();
     // MAP-482 and MAP-500: names as `ko.skill.<id>`; two of the fixed native-language messages in English.
     assert_eq!(text["ko.skill.101001"], "Synthetic skill");
-    assert_eq!(text["ko.extra.frozen"], "Frozen.");
-    assert_eq!(text["ko.extra.petrified"], "Turned to stone.");
+    assert_eq!(text["ko.extra.frozen"], "You are frozen.");
+    assert_eq!(text["ko.extra.petrified"], "You are petrified.");
     let skills = package_rows(&package, "skills").unwrap();
     let skill = |id: i64| {
         skills

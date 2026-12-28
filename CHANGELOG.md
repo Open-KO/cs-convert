@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+- **Engine pin** moved to `e6ba60195` of the engine's main. With it the later quest guide's hint is bound (Q-2525),
+  and the later stall window binds `text_total` (its `text_sell_money`) and `text_money`, both without samples, and
+  keeps its `close` as the registry's `close_button` (MCH-001, LAY-040, Q-2472).
+- **The later quest guide's hint** (NQP-048, Q-2525), with an engine pin that binds it: the guide's `str_text` becomes
+  `text_hint`, and `quests.guide.hint.level`, `.place` and `.name` are the client's strings 44582 to 44584.
+- **Built-in texts as the spec gives them**: the quest guide's page line `{page:int} / {pages:int}` (MAP-558); the
+  four fixed messages `ko.extra.frozen`, `.petrified`, `.unique` and `.no_pet` with `familiars.none_worn` (MAP-500,
+  MAP-751); `ko.war.commander_entry` `[{clan}][{name}]` (WAR-030).
+- **Built-in fallbacks of the quest lines** (Q-2530, MAP-558): `quests.progress.kill` and `.item`
+  `{name}: {done}/{count}`, `quests.guide.level` `Lv. {level:int}  Exp. {percent:int}%`, for a program that gives
+  none of the stock forms.
+- **The report list's command** (KOP-238, Q-2526, Q-2527): one unlisted `hud.cmd.list` row with action
+  `wkc.report_list`, its word `ko.cmd.report_list` the stock program's own (`program_text`); left out, with a warning,
+  where the program gives none. No key by default.
+- **From the 26xx hand checks** (MAP-198F): the letter page leaves out the paper over its item slot, since a letter
+  takes an item here (Q-2523); the cloak palette's file names `wkc.cloak.black_refused`, string 44692 (Q-2497).
+- **The later storage search's found mark** (Q-2522): `iwn.found.frames` are the ten pictures MAP-198F now names, by
+  the ids the index gives them, in place of the earlier choice.
+- **Engine pin** moved to `7e4115641` of the engine's main. With it, **the later target
+  bar's trail and nation emblems, and the report window's votes line** (MAP-198F): each bar keeps its trail (role 2)
+  with `hud.target.trail_rate` 40 (HUD-056, Q-2514); the frame's mark square shows the nation emblem through
+  `nation_marks`, the package's own two nation pictures (Q-2518); `wkc.report.votes = "text"` with string 30840, every
+  row's counts hidden (WKC-081A, Q-2519).
+- **The later warp list's levels line** (Q-2488, Q-2521): `warp.levels` is written with the 26xx look, in the program's
+  own wording where a byte scan finds it, else as MAP-198F gives it (the 2613 program is packed).
+- **Engine pin** moved to `366ad79cc` of the engine's main. With a 26xx client, for windows drawn from its files
+  (MAP-198F):
+  - the letter alarm keeps its group as `group_arrived`, only the sender's name on the root (CSC-131, Q-2486);
+  - the letter window keeps its search, its line of help (string 12436) and the box round the entry (CSC-132, Q-2495);
+  - the storage search binds `Edt_search` and `Btn_search`, the entry without its sample, and the picture over found
+    icons has its ten frames and part (IWN-070A, Q-2499);
+  - the cloak shop's pattern pages bind `btn_patterndown`, `btn_patternup` and `text_patternpage` (WKC-110, Q-2499);
+  - `menu.close_gaps` true (CSC-102, Q-2500) and `nqp.board.class_icon_trim` 10 (NQP-071, Q-2496);
+  - the quest guide's search binds 2613's controls under the engine's names (NQP-048, Q-2501);
+  - the warp list shows each destination's picture and levels: `warp_looks` from the look's warp table, matched by
+    name, and `nqp.warp.row_colours` (NQP-032A, Q-2488). A warp the table does not know is listed in the report.
+  - `iwn.services.ko_seal.text_needed` is written (Q-2506).
+  Each value is taken out again where its window keeps the look's.
 - **The seal's line for an empty secret** (IWN-088, MAP-422, Q-2506): `iwn.services.ko_seal.text_needed` is string
   15112, with an engine pin that takes the key; until then it is in the report's waiting keys.
 - **Later service, NPC and report windows' values** (MAP-198F), with a 26xx client, for windows drawn from its files:

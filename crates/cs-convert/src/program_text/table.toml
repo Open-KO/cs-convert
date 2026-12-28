@@ -160,6 +160,12 @@ hash = "78b69c919f75f3afbaf4bd86caac436239ece62fa2294783c4427334afa5b3b8"
 placeholders = ["name", "done", "count"]
 
 [[text]]
+id = "warp.levels"
+source = "client"
+hash = "7c5effde6568a292989c5bbb5615950317979a5af415d4f794512e83e3300857"
+placeholders = ["low", "high"]
+
+[[text]]
 id = "quests.guide.level"
 source = "client"
 hash = "d81892ea663a9b9f2051df394575e2d4d8a10caebe9ff574a896b81de3047361"
@@ -727,4 +733,10 @@ placeholders = []
 id = "name_filter.9"
 source = "server"
 hash = "7e47f05df08e73a3acf2aff76bf05940ff457e641b31e6faf305e93d2f40b0df"
+placeholders = []
+
+[[text]]
+id = "ko.cmd.report_list"
+source = "client"
+hash = "a24951897c6f2437d6d1fae7f8a1b855f10b2bce9b6283896950e2a04d17cb49"
 placeholders = []

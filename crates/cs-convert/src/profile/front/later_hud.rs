@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cs_formats::layout::{self, LayoutNode, registry};
+use cs_pack_core::AssetId;
 use cs_profile::engine::ui_bindings::{Requirement, WindowTable};
 use ko_formats::tables::uis::UiTable;
 use toml::{Table, Value};
@@ -44,6 +45,7 @@ mod clan;
 mod info;
 mod ranking;
 mod taskbar;
+mod warps;
 mod windows;
 
 /// MAP-198E rule 2, bounded as the window-fit report's `nearly` (`docs/versions/ko2613-windows.md`): at most this
@@ -127,7 +129,7 @@ struct Entry {
     rewrite: fn(&mut LayoutNode) -> Result<(), String>,
 }
 
-const ENTRIES: [Entry; 49] = [
+const ENTRIES: [Entry; 50] = [
     Entry {
         window: "hp_bar",
         names: hp_bar_names,
@@ -154,7 +156,7 @@ const ENTRIES: [Entry; 49] = [
         blank: &taskbar::BLANK,
         rewrite: rewrite_taskbar,
     },
-    // Q-2403: the windows of the later client's first batch.
+    // Q-2403: the later client's windows, first part.
     Entry {
         window: "party",
         names: windows::party_names,
@@ -257,7 +259,7 @@ const ENTRIES: [Entry; 49] = [
         blank: &[],
         rewrite: windows::rewrite_helper,
     },
-    // Q-2403: the second batch.
+    // Q-2403: the second part.
     Entry {
         window: "status",
         names: windows::status_names,
@@ -276,7 +278,7 @@ const ENTRIES: [Entry; 49] = [
         blank: &[],
         rewrite: windows::rewrite_friends,
     },
-    // Q-2403: the third batch.
+    // Q-2403: the third part.
     Entry {
         window: "mail",
         names: windows::mail_names,
@@ -350,6 +352,13 @@ const ENTRIES: [Entry; 49] = [
         rewrite: windows::rewrite_nothing,
     },
     // Q-2434: the later skill window draws pages 5 to 8 (the class pages) only.
+    // Q-2499 (IWN-070A): the storage search, without its entry's sample.
+    Entry {
+        window: STORAGE,
+        names: windows::storage_names,
+        blank: &[],
+        rewrite: windows::rewrite_storage,
+    },
     // Q-2421: the report window with the selected report's votes.
     Entry {
         window: REPORT_CHECK,
@@ -370,7 +379,7 @@ const ENTRIES: [Entry; 49] = [
         blank: &windows::SKILLS_BLANK,
         rewrite: windows::rewrite_nothing,
     },
-    // Q-2403: the fourth batch.
+    // Q-2403: the fourth part.
     Entry {
         window: "election",
         names: windows::no_names,
@@ -722,7 +731,6 @@ const DROPPED: &[(&str, &[&str])] = &[
     (SKILLS, &["string_skill_vp", "img_reaper_2"]),
     ("item_compound", &["img_result_Effect"]),
     // Q-2361: texts no binding names, which would always show their sample.
-    ("cloak_shop", &["text_patternpage"]),
     ("election_plan", &["str_textsize"]),
     ("quest_map", &["txt_title"]),
     // Q-2511: a fifth class's captions, which no class of ours shows and nothing hides.
@@ -755,12 +763,16 @@ const LABELLED: [&str; 5] = [
 /// editor's page buttons, all ten kinds being on its one page.
 /// Q-2425: the clan window's own tab, the current one, which its `tabs` don't name.
 /// Q-2459: the helper's looting page and its controls, which its settings window drives and the look has not.
+/// Q-2472: the merchant's stall window.
+const STALL_SETUP: &str = "stall_setup";
+
 const AS_DRAWN: &[(&str, &[&str])] = &[
     (
         WORLD_MAP,
         &["Group_NoteEdit/btn_left", "Group_NoteEdit/btn_right"],
     ),
     (CLAN, &[clan::OWN_TAB]),
+    (STALL_SETUP, &[windows::STALL_CLOSE]),
     (
         HELPER,
         &[
@@ -993,10 +1005,11 @@ const CAPTIONS: &[(&str, usize, &str)] = &[
         1,
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ),
+    // Q-2501, Q-2525: with the quest guide's search mode labels; the entry's hint is bound.
     (
         "helper",
         16,
-        "0340dbb1f91f905d472d60a3c360f290c1347023079fc469910cec90b754fc9d",
+        "e8a57aa22581c1d3365014819aca710b28a21c59481b9d08a30bbef9a0567f08",
     ),
     (
         "introduction",
@@ -1013,10 +1026,11 @@ const CAPTIONS: &[(&str, usize, &str)] = &[
         1,
         "3e7d104886333fd2ff52da03f28c10dacb53f2a3ce74bbd66bad3bedcd4b92a8",
     ),
+    // Q-2486: the letter alarm's own texts, which its group keeps.
     (
         "mail_alarm",
         1,
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "4202aff10ceb0bce1ae1d8b584d0b1aed755160d8af66e9071655ffe2b13c706",
     ),
     (
         "mail_read",
@@ -2241,6 +2255,8 @@ fn later_column(window: &str) -> Option<usize> {
 
 /// Q-2421 (WKC-081A): the report window, whose 2613 file shows the selected report's votes.
 const REPORT_CHECK: &str = "report_check";
+/// Q-2519: the client's string for the votes line, with the consents and the objections.
+const REPORT_VOTES_TEXT: u32 = 30840;
 /// IWN-089A (Q-2414): the service windows whose 2613 files play one run of frames for both outcomes, and their
 /// services' keys.
 const SERVICE_RUNS: [(&str, &str); 4] = [
@@ -2256,8 +2272,44 @@ const RUN_COVER: &str = "img_cover";
 /// NQP-020A (Q-2420): the windows whose 2613 files show the NPC's name, and the text that does.
 const NPC_NAMED: [&str; 4] = ["treasury", "election", "election_nominate", "map_vote"];
 const NPC_NAME: &str = "str_npcname";
+/// NQP-032A (Q-2488): the warp list's row colours by the player's level.
+const WARP_ROW_COLOURS: [(&str, i64); 3] = [
+    ("chosen", 0xffed_bf72),
+    ("open", 0xff53_cc7e),
+    ("too_low", 0xffb5_0008),
+];
 /// The profile files of the services' runs, the report window's votes and the NPC's names.
 const RUNS_FILE: &str = "profile/iwn.toml";
+/// Q-2499 (IWN-070A): the storage window, its search's controls under the engine's names, and the picture over the
+/// icons a search marks: its frames and the part of each it shows.
+const STORAGE: &str = "storage";
+const STORAGE_IDS: [(&str, &str); 2] = [("edit_search", "Edt_search"), ("btn_search", "Btn_search")];
+const FOUND_FRAMES: usize = 10;
+/// Q-2522: the found mark's pictures, numbered from 0000.
+const FOUND_PICTURES: &str = "misc/recastobject/item_search_";
+
+/// Q-2522: the found mark's ten pictures by the ids the index gives them, when the package has them all.
+fn found_frames(index: &ClientIndex, package: &Package) -> FormatResult<Option<Vec<String>>> {
+    let ids = (0..FOUND_FRAMES)
+        .map(|n| crate::texture::source_asset_id(index, &format!("{FOUND_PICTURES}{n:04}.dxt")))
+        .collect::<FormatResult<Option<Vec<AssetId>>>>()?;
+    Ok(ids
+        .filter(|ids| ids.iter().all(|id| package.peek(id.as_str()).is_some()))
+        .map(|ids| ids.iter().map(|id| id.as_str().to_owned()).collect()))
+}
+const FOUND_UV: [f64; 4] = [0.140_625, 0.140_625, 0.843_75, 0.843_75];
+/// Q-2499 (WKC-110): the cloak shop's pattern pages, under the engine's names.
+const CLOAK_SHOP: &str = "cloak_shop";
+const CLOAK_PATTERN_IDS: [(&str, &str); 3] = [
+    ("btn_pattern_prev", "btn_patterndown"),
+    ("btn_pattern_next", "btn_patternup"),
+    ("text_pattern_page", "text_patternpage"),
+];
+/// Q-2500 (CSC-102): the player menu without gaps for its hidden entries.
+const PLAYER_MENU: &str = "player_menu";
+/// Q-2496 (NQP-071): the party board's class icons, the row's height less this.
+const PARTY_BOARD: &str = "party_board";
+const CLASS_ICON_TRIM: i64 = 10;
 const REPORT_FILE: &str = "profile/wkc.toml";
 const NPC_NAMES_FILE: &str = "profile/ui/quests_party.toml";
 
@@ -2395,14 +2447,92 @@ fn prepare_later_keys(
             )?;
         }
     }
+    if registry.contains_key(windows::WARP_LIST) && windows::warp_looks_declared() {
+        put(
+            package,
+            windows::WARP_LIST,
+            NPC_NAMES_FILE,
+            &["nqp", "warp", "row_colours"],
+            Value::Table(Table::from_iter(
+                WARP_ROW_COLOURS.map(|(name, colour)| (name.to_owned(), Value::Integer(colour))),
+            )),
+        )?;
+    }
+    if registry.contains_key(STORAGE) {
+        for (engine, id) in STORAGE_IDS {
+            put(
+                package,
+                STORAGE,
+                RUNS_FILE,
+                &["windows", STORAGE, "ids", engine],
+                Value::String(id.into()),
+            )?;
+        }
+        if let Some(frames) = found_frames(index, package)? {
+            put(
+                package,
+                STORAGE,
+                RUNS_FILE,
+                &["found", "frames"],
+                Value::Array(frames.into_iter().map(Value::String).collect()),
+            )?;
+            put(
+                package,
+                STORAGE,
+                RUNS_FILE,
+                &["found", "uv"],
+                Value::Array(FOUND_UV.iter().map(|part| Value::Float(*part)).collect()),
+            )?;
+        }
+    }
+    if registry.contains_key(CLOAK_SHOP) {
+        for (engine, id) in CLOAK_PATTERN_IDS {
+            put(
+                package,
+                CLOAK_SHOP,
+                REPORT_FILE,
+                &["wkc", "windows", CLOAK_SHOP, "ids", engine],
+                Value::String(id.into()),
+            )?;
+        }
+    }
+    if registry.contains_key(PLAYER_MENU) {
+        put(
+            package,
+            PLAYER_MENU,
+            SOCIAL_FILE,
+            &["menu", "close_gaps"],
+            Value::Boolean(true),
+        )?;
+    }
+    if registry.contains_key(PARTY_BOARD) {
+        put(
+            package,
+            PARTY_BOARD,
+            NPC_NAMES_FILE,
+            &["nqp", "board", "class_icon_trim"],
+            Value::Integer(CLASS_ICON_TRIM),
+        )?;
+    }
     if registry.contains_key(REPORT_CHECK) {
+        // Q-2519: the votes line the engine writes, where the pin has it; else only the selected report's votes.
+        let text = windows::report_votes_text_declared();
         put(
             package,
             REPORT_CHECK,
             REPORT_FILE,
             &["wkc", "report", "votes"],
-            Value::String("selected".into()),
+            Value::String(if text { "text" } else { "selected" }.into()),
         )?;
+        if text {
+            put(
+                package,
+                REPORT_CHECK,
+                REPORT_FILE,
+                &["wkc", "report", "votes_text"],
+                Value::String(format!("ko.text.{REPORT_VOTES_TEXT}")),
+            )?;
+        }
     }
     for window in NPC_NAMED {
         if registry.contains_key(window) {
@@ -2451,6 +2581,28 @@ cover = "base_cover"
 cover_for = ["npc", "player", "object"]
 "#;
 
+/// Q-2518 (HUD-052A): the nation emblems drawn in the frame's mark square, by nation: 2613's own pictures.
+const NATION_MARKS: [(i64, &str); 2] = [(1, "symbol_us/s_0_1_0.dxt"), (2, "symbol_us/s_0_2_0.dxt")];
+/// Q-2514 (HUD-056): the rate at which a target bar's trail follows its value.
+const TRAIL_RATE: (&str, f64) = ("trail_rate", 40.0);
+
+/// Whether the pinned engine's `hud.target.frame` takes `nation_marks`.
+fn nation_marks_declared(frame: &Table) -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry("hud.target.frame") else {
+        return Ok(false);
+    };
+    let mut probe = frame.clone();
+    probe.insert(
+        "nation_marks".into(),
+        Value::Array(vec![Value::Table(Table::from_iter([
+            ("nation".to_owned(), Value::Integer(1)),
+            ("texture".to_owned(), Value::String("symbol_us/probe.ktx2".into())),
+        ]))]),
+    );
+    Ok(entry.ty.from_toml(&Value::Table(probe)).is_ok())
+}
+
 /// The monster templates the client's table gives a frame (its fifth column, where it isn't 0), as `target_frames`
 /// rows.
 fn monster_frames(frames: &BTreeMap<u32, i64>) -> Vec<Value> {
@@ -2468,7 +2620,11 @@ fn monster_frames(frames: &BTreeMap<u32, i64>) -> Vec<Value> {
 
 /// Q-2433: the target bar's frames in the HUD profile and the monsters' frames as the table `target_frames`, which
 /// [`restore_target_bar`] takes out again; whether they went in.
-fn prepare_target_bar(frames: Option<&BTreeMap<u32, i64>>, package: &mut Package) -> FormatResult<bool> {
+fn prepare_target_bar(
+    frames: Option<&BTreeMap<u32, i64>>,
+    marks: &[(i64, Option<AssetId>)],
+    package: &mut Package,
+) -> FormatResult<bool> {
     if package.peek(CHAT_FILE).is_none() || package.peek(TARGET_FRAMES_FILE).is_some() {
         return Ok(false);
     }
@@ -2476,10 +2632,31 @@ fn prepare_target_bar(frames: Option<&BTreeMap<u32, i64>>, package: &mut Package
         return Ok(false);
     };
     let rows = monster_frames(frames);
-    let frame: Table = toml::from_str(TARGET_FRAME)?;
+    let mut frame: Table = toml::from_str(TARGET_FRAME)?;
+    // Q-2518: the nation emblems in the mark's square, where the pin takes them and the package has both pictures.
+    let marks: Vec<Value> = marks
+        .iter()
+        .filter_map(|(nation, id)| {
+            let id = id.as_ref()?;
+            package.peek(id.as_str())?;
+            Some(Value::Table(Table::from_iter([
+                ("nation".to_owned(), Value::Integer(*nation)),
+                ("texture".to_owned(), Value::String(id.as_str().to_owned())),
+            ])))
+        })
+        .collect();
+    if marks.len() == NATION_MARKS.len() && nation_marks_declared(&frame)? {
+        frame.insert("nation_marks".into(), Value::Array(marks));
+    }
+    let trail = windows::target_trail_declared();
     edit_hud(package, |hud| {
         let mut hud = hud.clone();
-        table_at_mut(&mut hud, &["target"]).insert("frame".into(), Value::Table(frame));
+        let target = table_at_mut(&mut hud, &["target"]);
+        target.insert("frame".into(), Value::Table(frame));
+        // Q-2514 (HUD-056): the trail's rate, with the trail kept.
+        if trail {
+            target.insert(TRAIL_RATE.0.into(), Value::Float(TRAIL_RATE.1));
+        }
         hud
     })?;
     let table = Table::from_iter([("row".to_owned(), Value::Array(rows))]);
@@ -2500,6 +2677,7 @@ fn restore_target_bar(package: &mut Package) -> FormatResult<()> {
         let mut hud = hud.clone();
         if let Some(target) = hud.get_mut("target").and_then(Value::as_table_mut) {
             target.remove("frame");
+            target.remove(TRAIL_RATE.0);
         }
         hud
     })
@@ -3049,6 +3227,8 @@ fn prepare_inn(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
 /// Q-2497: the cloak palette, and the profile file of its bindings, where its picture is named inside its group.
 const PALETTE_WINDOW: &str = "cloak_palette";
 const PALETTE_FILE: &str = "profile/wkc.toml";
+/// Q-2497: the line for an all-black colour, which the shop refuses.
+const BLACK_REFUSED: (&[&str], u32) = (&["wkc", "cloak", "black_refused"], 44692);
 
 /// The palette's `img_palette` at its path in the later layout. Returns the file as it was, to be put back.
 fn prepare_palette(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
@@ -3066,6 +3246,11 @@ fn prepare_palette(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     table_at_mut(&mut doc, &["wkc", "windows", PALETTE_WINDOW, "ids"]).insert(
         windows::PALETTE.into(),
         Value::String(format!("{}/{}", windows::PALETTE_GROUP, windows::PALETTE)),
+    );
+    let (path, string) = BLACK_REFUSED;
+    table_at_mut(&mut doc, &path[..path.len() - 1]).insert(
+        path[path.len() - 1].into(),
+        Value::String(format!("ko.text.{string}")),
     );
     package.replace(ValidatedAsset::toml(PALETTE_FILE, kind, role, &doc)?)?;
     Ok(Some(before))
@@ -4004,6 +4189,24 @@ fn set_string(package: &mut Package, file: &str, id: &str, text: &str) -> Format
     )?)
 }
 
+/// The strings file of the quest guide's lines.
+const QUEST_STRINGS: &str = "strings/en/quests.toml";
+
+/// Q-2525: `quests.guide.hint.*` as the client's strings give them; a missing one leaves the layout's text.
+fn set_guide_hints(package: &mut Package) -> FormatResult<()> {
+    let (Some(texts), Some(_)) = (package.peek(STRINGS), package.peek(QUEST_STRINGS)) else {
+        return Ok(());
+    };
+    let texts: Table = toml::from_slice(&texts.bytes)?;
+    for (key, id) in windows::GUIDE_HINTS {
+        if let Some(text) = texts.get(&format!("ko.text.{id}")).and_then(Value::as_str) {
+            let text = text.to_owned();
+            set_string(package, QUEST_STRINGS, key, &text)?;
+        }
+    }
+    Ok(())
+}
+
 /// Applies MAP-198E to a later base's package: `table` is its window table read in the later layout.
 pub(super) fn apply(
     index: &ClientIndex,
@@ -4171,6 +4374,25 @@ pub(super) fn apply(
         }
         later_keys.clear();
     }
+    // NQP-032A (Q-2488): the later warp list's pictures and levels, taken out again if it keeps the look's.
+    let warps_before = if registry.contains_key(windows::WARP_LIST) && windows::warp_looks_declared() {
+        warps::prepare(index, package)?
+    } else {
+        None
+    };
+    if let Some(made) = &warps_before
+        && !made.unmatched.is_empty()
+    {
+        warn(
+            report,
+            warps::WARP_TABLE,
+            format!(
+                "Q-2488: the later warp list's warps {} have no row in warp_looks: the look's warp table does not \
+                 know their names",
+                made.unmatched.join(", ")
+            ),
+        );
+    }
     // HUD-052A (Q-2433): the later target bar's frames, put back if it keeps the look's.
     let target_before = if registry.contains_key(TARGET_BAR)
         && later_column(TARGET_BAR).is_some_and(|column| {
@@ -4178,8 +4400,13 @@ pub(super) fn apply(
                 base_layout_at(index, package, (table, raw.as_ref()), nation, column).is_some()
             })
         }) {
+        let marks = NATION_MARKS
+            .iter()
+            .map(|(nation, picture)| Ok((*nation, crate::texture::source_asset_id(index, picture)?)))
+            .collect::<FormatResult<Vec<_>>>()?;
         prepare_target_bar(
             index.later_column(MONSTERS, crate::version::TARGET_FRAME),
+            &marks,
             package,
         )?
     } else {
@@ -4618,6 +4845,12 @@ pub(super) fn apply(
             matches!(choices.get(window), Some(Choice::Base { .. }))
         })?;
     }
+    // Q-2472 (LAY-040): the stall's close button, which does what Escape does.
+    if matches!(choices.get(STALL_SETUP), Some(Choice::Base { .. }))
+        && let Some(entry) = registry.get_mut(STALL_SETUP).and_then(Value::as_table_mut)
+    {
+        entry.insert("close_button".into(), Value::String(windows::STALL_CLOSE.into()));
+    }
     let status_drawn = matches!(choices.get(PARTS[0][0]), Some(Choice::Base { .. }));
     if status_drawn {
         place_status_pages(&mut registry, &candidates);
@@ -4666,6 +4899,24 @@ pub(super) fn apply(
     }
     if target_before && !matches!(choices.get(TARGET_BAR), Some(Choice::Base { .. })) {
         restore_target_bar(package)?;
+    }
+    if warps_before.is_some() {
+        if matches!(choices.get(windows::WARP_LIST), Some(Choice::Base { .. })) {
+            // Q-2488: the levels line in the 26xx program's own wording where it was found, else MAP-198F's (Q-2521).
+            let text = report
+                .options
+                .program_texts
+                .text(warps::LEVELS)
+                .unwrap_or(warps::LEVELS_TEXT)
+                .to_owned();
+            set_string(package, warps::WARP_STRINGS, warps::LEVELS, &text)?;
+        } else {
+            package.remove(warps::WARP_LOOKS_FILE);
+        }
+    }
+    // Q-2525: the guide entry's hint by search mode, the client's strings, where the pin binds the hint.
+    if matches!(choices.get(HELPER), Some(Choice::Base { .. })) && windows::guide_hint_declared() {
+        set_guide_hints(package)?;
     }
     for key in &later_keys {
         if !matches!(choices.get(key.window), Some(Choice::Base { .. })) {
@@ -6002,8 +6253,7 @@ mod tests {
     #[test]
     fn q_2361_the_named_sample_texts_are_left_out() {
         for (window, ids) in [
-            ("cloak_shop", &["text_patternpage"][..]),
-            ("election_plan", &["str_textsize"]),
+            ("election_plan", &["str_textsize"][..]),
             ("quest_map", &["txt_title"]),
             // Q-2511: a fifth class's captions, which no class of ours shows and nothing hides.
             (
@@ -6365,8 +6615,18 @@ mod tests {
         body += "[[root.children]]\nid = \"text_yesno\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
                  text = { literal = \"x\" }\nfont = { role = \"ui\", size = 9.0 }\n";
         assert!(windows::rewrite_report_check(&mut rows.clone()).is_err());
+        // Q-2519: with the engine's votes line, every row's counts are hidden and the line keeps its text for the engine.
         let mut root = node(&body);
-        windows::rewrite_report_check(&mut root).unwrap();
+        windows::rewrite_report_check_with(&mut root, true).unwrap();
+        assert_eq!(root.children.iter().filter(|child| child.hidden).count(), 6);
+        let yesno = root
+            .children
+            .iter()
+            .find(|child| child.id == "text_yesno")
+            .unwrap();
+        assert!(matches!(&yesno.kind, layout::NodeKind::Text(text) if text.text.is_some()) && !yesno.hidden);
+        let mut root = node(&body);
+        windows::rewrite_report_check_with(&mut root, false).unwrap();
         let yesno = root
             .children
             .iter()
@@ -6412,8 +6672,17 @@ mod tests {
                 }
             }
         }
-        let mut root = node(&body);
-        windows::rewrite_target_bar(&mut root).unwrap();
+        let drawn = node(&body);
+        // Q-2514: with the engine's trail, each bar keeps its trail (role 2) as well.
+        let mut root = drawn.clone();
+        windows::rewrite_target_bar_with(&mut root, true).unwrap();
+        for (group, _) in windows::TARGET_BARS {
+            let group = &root.children[child_at(&root, group).unwrap()];
+            let roles: Vec<u32> = group.children[0].children.iter().map(|part| part.role).collect();
+            assert_eq!(roles, [0, 2, 1]);
+        }
+        let mut root = drawn;
+        windows::rewrite_target_bar_with(&mut root, false).unwrap();
         assert_eq!(root.children[0].id, "text_target");
         for (group, bar) in windows::TARGET_BARS {
             let group = &root.children[child_at(&root, group).unwrap()];
@@ -6441,9 +6710,47 @@ mod tests {
         let frames = BTreeMap::from([(9001, 0), (9002, 2), (9003, 11)]);
         let mut package = Package::default();
         add(&mut package, CHAT_FILE, "[target]\nhp_poll = 2.0\n");
-        assert!(prepare_target_bar(Some(&frames), &mut package).unwrap());
-        assert!(!prepare_target_bar(Some(&frames), &mut package).unwrap());
+        // Q-2518: the emblems' ids as the index maps them; written only when the package has both.
+        let marks: Vec<(i64, Option<AssetId>)> =
+            [(1, "ko/symbol/nation_1.ktx2"), (2, "ko/symbol/nation_2.ktx2")]
+                .map(|(nation, id)| (nation, Some(id.parse().unwrap())))
+                .to_vec();
+        package
+            .add(vec![crate::look::tests::texture(
+                marks[0].1.as_ref().unwrap().as_str(),
+                9,
+            )])
+            .unwrap();
+        assert!(prepare_target_bar(Some(&frames), &marks, &mut package).unwrap());
         let hud: Table = toml::from_slice(&package.peek(CHAT_FILE).unwrap().bytes).unwrap();
+        assert!(hud["target"]["frame"].get("nation_marks").is_none());
+        restore_target_bar(&mut package).unwrap();
+        package
+            .add(vec![crate::look::tests::texture(
+                marks[1].1.as_ref().unwrap().as_str(),
+                9,
+            )])
+            .unwrap();
+        assert!(prepare_target_bar(Some(&frames), &marks, &mut package).unwrap());
+        assert!(!prepare_target_bar(Some(&frames), &marks, &mut package).unwrap());
+        let hud: Table = toml::from_slice(&package.peek(CHAT_FILE).unwrap().bytes).unwrap();
+        let written: Vec<(i64, &str)> = hud["target"]["frame"]["nation_marks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| {
+                (
+                    mark["nation"].as_integer().unwrap(),
+                    mark["texture"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [(1, "ko/symbol/nation_1.ktx2"), (2, "ko/symbol/nation_2.ktx2")]
+        );
+        // Q-2514: the trail's rate, taken out with the frame.
+        assert_eq!(hud["target"]["trail_rate"].as_float(), Some(40.0));
         let schema = cs_profile::engine::profile_schema().unwrap();
         schema
             .entry("hud.target.frame")
@@ -6479,9 +6786,87 @@ mod tests {
         restore_target_bar(&mut package).unwrap();
         assert!(package.peek(TARGET_FRAMES_FILE).is_none());
         let hud: Table = toml::from_slice(&package.peek(CHAT_FILE).unwrap().bytes).unwrap();
-        assert!(hud["target"].get("frame").is_none());
+        assert!(hud["target"].get("frame").is_none() && hud["target"].get("trail_rate").is_none());
         assert_eq!(hud["target"]["hp_poll"].as_float(), Some(2.0));
         assert_eq!(hud["later"].as_bool(), Some(true));
+    }
+
+    /// Q-2522: the found mark's frames are the ten pictures the stock client names (any case), and only when the
+    /// package has every one.
+    #[test]
+    fn q2522_the_found_mark_s_frames() {
+        let client = crate::test_support::Client::new();
+        for n in 0..FOUND_FRAMES {
+            client.file(&format!("Misc/RecastObject/Item_Search_{n:04}.dxt"), b"x");
+        }
+        let index = client.index();
+        let mut package = Package::default();
+        let ids: Vec<String> = (0..FOUND_FRAMES)
+            .map(|n| format!("misc/recastobject/item_search_{n:04}.ktx2"))
+            .collect();
+        for id in &ids[1..] {
+            package.add(vec![crate::look::tests::texture(id, 9)]).unwrap();
+        }
+        assert_eq!(found_frames(&index, &package).unwrap(), None);
+        package
+            .add(vec![crate::look::tests::texture(&ids[0], 9)])
+            .unwrap();
+        assert_eq!(found_frames(&index, &package).unwrap(), Some(ids));
+        assert_eq!(
+            found_frames(&crate::test_support::Client::new().index(), &package).unwrap(),
+            None
+        );
+    }
+
+    /// Q-2497: the palette's file names the line for an all-black colour, which the pinned engine takes.
+    #[test]
+    fn q2497_the_palette_s_black_refused_line() {
+        let mut package = Package::default();
+        add(&mut package, PALETTE_FILE, "[wkc.cloak]\ngrade = 'ko.text.1'\n");
+        assert!(prepare_palette(&mut package).unwrap().is_some());
+        let doc: Table = toml::from_slice(&package.peek(PALETTE_FILE).unwrap().bytes).unwrap();
+        let line = &doc["wkc"]["cloak"]["black_refused"];
+        assert_eq!(line.as_str(), Some("ko.text.44692"));
+        assert_eq!(doc["wkc"]["cloak"]["grade"].as_str(), Some("ko.text.1"));
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        schema
+            .entry("wkc.cloak.black_refused")
+            .unwrap()
+            .ty
+            .from_toml(line)
+            .unwrap();
+    }
+
+    /// Q-2525: the guide's hints by mode are the client's strings; one the client lacks is not written.
+    #[test]
+    fn q2525_the_guide_s_hints() {
+        let mut package = Package::default();
+        for (id, text) in [
+            (
+                STRINGS,
+                "\"ko.text.44582\" = 'level'\n\"ko.text.44584\" = 'name'\n",
+            ),
+            (
+                QUEST_STRINGS,
+                "\"quests.guide.page\" = '{page:int} / {pages:int}'\n",
+            ),
+        ] {
+            let table: Table = toml::from_str(text).unwrap();
+            package
+                .add(vec![
+                    ValidatedAsset::toml(id, AssetKind::Strings, Role::Client, &table).unwrap(),
+                ])
+                .unwrap();
+        }
+        set_guide_hints(&mut package).unwrap();
+        let strings: Table = toml::from_slice(&package.peek(QUEST_STRINGS).unwrap().bytes).unwrap();
+        assert_eq!(strings["quests.guide.hint.level"].as_str(), Some("level"));
+        assert_eq!(strings["quests.guide.hint.name"].as_str(), Some("name"));
+        assert!(strings.get("quests.guide.hint.place").is_none());
+        assert_eq!(
+            strings["quests.guide.page"].as_str(),
+            Some("{page:int} / {pages:int}")
+        );
     }
 
     /// Q-2504: the later inn menu's seal row and the seal turned on, both put back with the files as they were.

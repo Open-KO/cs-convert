@@ -401,7 +401,7 @@ pub(crate) fn write(
     if skill_strings {
         entries.insert(
             "ko.extra.unique".into(),
-            "That has no effect on unique monsters.".into(),
+            "This cannot be used on unique monsters.".into(),
         );
     }
     let text_rows = texts.map_or(0, |table| table.rows.len());
@@ -1683,7 +1683,7 @@ fn companion_texts(
     {
         write_absent_text(id, STOCK, entries, report);
     }
-    let no_pet = "No pet equipped.";
+    let no_pet = "No pet is equipped.";
     entries.insert("ko.extra.no_pet".into(), no_pet.into());
     let mut familiar = BTreeMap::from([("familiars.none_worn".into(), no_pet.into())]);
     for (key, id) in [
@@ -3513,12 +3513,12 @@ mod tests {
         assert_eq!(text("ko.text.4321"), "Synthetic {name}");
         assert_eq!(text("ko.text.4323"), "Synthetic {value}");
         assert_eq!(text("ko.text.6086"), "Synthetic {price}");
-        assert_eq!(text("ko.extra.unique"), "That has no effect on unique monsters.");
+        assert_eq!(text("ko.extra.unique"), "This cannot be used on unique monsters.");
         let mut entries = BTreeMap::new();
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
         let (familiar, _) = companion_texts(&mut entries, &mut report);
-        assert_eq!(entries["ko.extra.no_pet"], "No pet equipped.");
-        assert_eq!(familiar["familiars.none_worn"], "No pet equipped.");
+        assert_eq!(entries["ko.extra.no_pet"], "No pet is equipped.");
+        assert_eq!(familiar["familiars.none_worn"], "No pet is equipped.");
     }
 
     // MAP-456 (MAP-221, SET-063): the frame and version line's `%.1f` and `%.3f` become `{fps:float:1}` and

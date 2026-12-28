@@ -444,12 +444,25 @@ fn uis_035a_the_later_lists_keep_their_rows() {
             vec![],
         )
     }));
-    let mut root = layout([0, 0, 382, 574], children);
-    rewrite_warp_list(&mut root).unwrap();
+    let drawn = layout([0, 0, 382, 574], children);
+    let mut root = drawn.clone();
+    rewrite_warp_list_with(&mut root, false).unwrap();
     assert_eq!(root.children.len(), 10);
     assert_eq!(ids_of(&root)[..2], ["Text_Agreement", "str_warp0"]);
     assert_eq!(warp_list_rows().len(), 9);
-    assert_eq!(warp_list_names().last().map(String::as_str), Some(WARP_SELECT));
+    assert!(warp_list_names().contains(&WARP_SELECT.to_owned()));
+    assert_eq!(
+        warp_list_names().contains(&"img_zone".to_owned()),
+        warp_looks_declared()
+    );
+    // Q-2488 (NQP-032A): the picture and the level text are the engine's, the text without its sample.
+    let mut root = drawn;
+    rewrite_warp_list_with(&mut root, true).unwrap();
+    assert_eq!(
+        ids_of(&root)[..3],
+        ["Text_Agreement", "img_picture", "txt_levels"]
+    );
+    assert!(matches!(&at(&root, "txt_levels").kind, layout::NodeKind::Text(text) if text.text.is_none()));
 
     let mut root = layout(
         [0, 0, 382, 574],
@@ -813,18 +826,33 @@ fn map_198f_the_later_services_hide_their_own_animation() {
     assert_eq!(SERVICE_BLANK.len(), 42);
     assert!(EXCHANGE_BLANK.contains(&"text_prompt_sub") && FAMILIAR_SERVICE_BLANK.contains(&"img_final_1"));
 
+    // Q-2486: the group stays as `group_arrived`, at its place with the window's size, its texts and picture in it;
+    // only the sender's name moves to the root, at the same place on the screen.
     let mut root = layout(
-        [0, 0, 300, 200],
-        vec![n(
-            "window",
-            "group_Mail",
-            [3, 0, 3, 0],
-            vec![n("text", "str_username", [92, 24, 238, 41], vec![])],
-        )],
+        [-3, 0, 303, 205],
+        vec![
+            n(
+                "window",
+                "group_Mail",
+                [3, 0, 3, 0],
+                vec![
+                    n("text", "", [27, 24, 89, 41], vec![]),
+                    n("text", "str_username", [92, 24, 238, 41], vec![]),
+                    n("text", "", [68, 67, 274, 86], vec![]),
+                    n("text", "", [32, 100, 271, 136], vec![]),
+                    image([0, 0, 10, 10]),
+                ],
+            ),
+            n("text", "str_text", [34, 59, 271, 139], vec![]),
+        ],
     );
     rewrite_mail_alarm(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["str_username"]);
-    assert_eq!(root.children[0].rect, [95, 24, 241, 41]);
+    assert_eq!(ids_of(&root), ["group_arrived", "str_username", "str_text"]);
+    assert_eq!(at(&root, "str_username").rect, [95, 24, 241, 41]);
+    let arrived = at(&root, "group_arrived");
+    assert_eq!(arrived.rect, [3, 0, 309, 205]);
+    assert_eq!(arrived.children.len(), 4);
+    assert_eq!(arrived.children[0].rect, [27, 24, 89, 41]);
 }
 
 #[test]
@@ -901,10 +929,14 @@ fn map_198f_the_later_mail_texts_name_the_client_s_strings() {
                 ],
             ),
             group("group_remove_item", &["str_title", "str_remove_pagemailcount"]),
-            group(
-                "group_mailsend",
-                &["str_title", "str_to_title", "str_to", "str_warning"],
-            ),
+            {
+                let mut send = group(
+                    "group_mailsend",
+                    &["str_title", "str_to_title", "str_to", "str_warning"],
+                );
+                send.3.push(n("image", "img_hide_item", [0, 0, 10, 10], vec![]));
+                send
+            },
         ],
     );
     assert!(
@@ -912,12 +944,11 @@ fn map_198f_the_later_mail_texts_name_the_client_s_strings() {
             .iter()
             .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
     );
-    // The search box's art round the entry goes with it; other art stays.
+    // Q-2495: the search stays, with the box round its entry and its line of help.
     rewrite_mail(&mut root).unwrap();
-    assert_eq!(ids_of(at(&root, "group_receive_item")), ["str_title", ""]);
     assert_eq!(
-        at(&root, "group_receive_item").children[1].rect,
-        [28, 56, 322, 87]
+        ids_of(at(&root, "group_receive_item")),
+        ["str_title", "str_notice", "edit_search", "btn_search", "", "", ""]
     );
     let string = |group: &str, id: &str| match &at(at(&root, group), id).kind {
         layout::NodeKind::Text(layout::Text {
@@ -928,6 +959,80 @@ fn map_198f_the_later_mail_texts_name_the_client_s_strings() {
     };
     assert_eq!(string("group_remove_item", "str_title"), "ko.text.12439");
     assert_eq!(string("group_mailsend", "str_warning"), "ko.text.12442");
+    assert_eq!(string("group_receive_item", "str_notice"), "ko.text.12436");
+    // Q-2523: the paper over the item slot is left out.
+    assert_eq!(
+        ids_of(at(&root, "group_mailsend")),
+        ["str_title", "str_to_title", "str_to", "str_warning"]
+    );
+
+    // Q-2499: the storage search's entry loses its sample text.
+    let mut root = layout(
+        [0, 0, 300, 400],
+        vec![
+            n("entry", "Edt_search", [146, 300, 236, 322], vec![]),
+            n("button", "Btn_search", [237, 299, 261, 323], vec![]),
+        ],
+    );
+    if let layout::NodeKind::Entry(entry) = &mut root.children[0].kind {
+        entry.text.text = Some(layout::TextValue::Literal("x".into()));
+    }
+    assert_eq!(storage_names(), ["Edt_search", "Btn_search"]);
+    rewrite_storage(&mut root).unwrap();
+    assert!(
+        matches!(&at(&root, "Edt_search").kind, layout::NodeKind::Entry(entry) if entry.text.text.is_none())
+    );
+    assert!(rewrite_storage(&mut layout([0, 0, 1, 1], vec![])).is_err());
+
+    // Q-2501: the quest guide's search controls under the engine's names; a guide without them is left alone.
+    let mut guide = layout(
+        [0, 0, 300, 300],
+        vec![
+            n("button", "btn_enable", [0, 0, 1, 1], vec![]),
+            n("button", "btn_disable", [0, 0, 1, 1], vec![]),
+            n(
+                "window",
+                "base_searchoption",
+                [0, 0, 1, 1],
+                vec![
+                    n("button", "btn_lv", [0, 0, 1, 1], vec![]),
+                    n("button", "btn_local", [0, 0, 1, 1], vec![]),
+                    n("button", "btn_name", [0, 0, 1, 1], vec![]),
+                ],
+            ),
+            n(
+                "window",
+                "base_search",
+                [0, 0, 1, 1],
+                vec![n("window", "lst_search", [0, 0, 1, 1], vec![])],
+            ),
+            n("entry", "edit_page", [0, 0, 1, 1], vec![]),
+            n("text", "str_text", [0, 0, 1, 1], vec![]),
+        ],
+    );
+    // Q-2525: the entry's hint keeps its name until the pin binds it.
+    let mut kept = guide.clone();
+    rename_guide_search(&mut kept, false).unwrap();
+    assert_eq!(ids_of(&kept).last(), Some(&"str_text"));
+    rename_guide_search(&mut guide, true).unwrap();
+    assert_eq!(
+        ids_of(&guide),
+        [
+            "btn_modes_open",
+            "btn_modes_close",
+            "group_modes",
+            "group_matches",
+            "edit_page",
+            "text_hint"
+        ]
+    );
+    assert_eq!(
+        ids_of(at(&guide, "group_modes")),
+        ["btn_mode_level", "btn_mode_place", "btn_mode_name"]
+    );
+    assert_eq!(ids_of(at(&guide, "group_matches")), ["list_matches"]);
+    let mut bare = layout([0, 0, 1, 1], vec![]);
+    rename_guide_search(&mut bare, true).unwrap();
 }
 
 #[test]
@@ -1037,11 +1142,11 @@ fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
     rewrite_stall_setup(&mut root).unwrap();
     assert_eq!(
         ids_of(&root),
-        ["st0", "a0", "edit_message", "text_sell_money", "text_money"]
+        ["st0", "a0", "edit_message", "text_total", "text_money"]
     );
     assert_eq!(at(&root, "a0").rect, [11, 22, 13, 24]);
-    // Q-2472: the total and the money are empty.
-    for id in ["text_sell_money", "text_money"] {
+    // Q-2472: the total, under the engine's name, and the money are empty.
+    for id in ["text_total", "text_money"] {
         assert!(
             matches!(&at(&root, id).kind, layout::NodeKind::Text(text) if text.text.is_none()),
             "{id}"

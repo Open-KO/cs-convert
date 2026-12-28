@@ -1122,13 +1122,12 @@ pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> 
     }
     let quests = &mut groups.last_mut().expect("quest aliases").1;
     for (key, value) in [
-        ("quests.progress.kill", "{name}: {done}/{count} defeated"),
-        ("quests.progress.item", "{name}: {done}/{count} collected"),
-        ("quests.guide.page", "Page {page:int} of {pages:int}"),
-        (
-            "quests.guide.level",
-            "Level {level:int}, {percent:int}% to next level",
-        ),
+        // MAP-558: the page as the stock client formats it. The other three are the stock program's (`program_text`);
+        // these are MAP-558's fallbacks of our own for when the program gives none (Q-2530).
+        ("quests.progress.kill", "{name}: {done}/{count}"),
+        ("quests.progress.item", "{name}: {done}/{count}"),
+        ("quests.guide.page", "{page:int} / {pages:int}"),
+        ("quests.guide.level", "Lv. {level:int}  Exp. {percent:int}%"),
     ] {
         quests.insert(key.into(), value.into());
     }
@@ -1675,6 +1674,15 @@ mod tests {
         assert_eq!(party["party.result.full"], "");
         assert_eq!(party["party.invite_failed"], "{name} not invited");
         assert_eq!(groups["reset"]["reset.result.ok"], "reset");
+        // MAP-558 (Q-2530): the guide's page line, as the stock client formats it, and the fallbacks of the others.
+        let quests = &groups["quests"];
+        assert_eq!(quests["quests.guide.page"], "{page:int} / {pages:int}");
+        assert_eq!(
+            quests["quests.guide.level"],
+            "Lv. {level:int}  Exp. {percent:int}%"
+        );
+        assert_eq!(quests["quests.progress.kill"], "{name}: {done}/{count}");
+        assert_eq!(quests["quests.progress.item"], "{name}: {done}/{count}");
     }
 
     // TST-044 (Q-1504): KOP-183's quest choice label keys: the viewer's accept and close buttons, the quest menu's

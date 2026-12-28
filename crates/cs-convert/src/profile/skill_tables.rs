@@ -1448,8 +1448,8 @@ pub(crate) fn write(
             "MAP-508: continuance item 810022000 has no converted client row",
         );
     }
-    text.insert("ko.extra.frozen".into(), "Frozen.".into());
-    text.insert("ko.extra.petrified".into(), "Turned to stone.".into());
+    text.insert("ko.extra.frozen".into(), "You are frozen.".into());
+    text.insert("ko.extra.petrified".into(), "You are petrified.".into());
     Ok(())
 }
 

@@ -505,17 +505,35 @@ pub(super) const POINTS_TITLE: &str = "img_title_realmpoint";
 /// report's votes, and the agreement line 2613's file has none of.
 const REPORT_ROWS: [&str; 4] = ["text_agree1", "text_agree2", "text_opposite1", "text_opposite2"];
 pub(super) const REPORT_CHECK_BLANK: [&str; 1] = ["text_agreement"];
-/// `report_check` (Q-2519): the selected report's votes line, which 2613's client writes and the engine does not yet;
-/// blank, so that no sample shows.
+/// `report_check` (Q-2519): the selected report's votes line, which 2613's client writes; blank until the engine does,
+/// so that no sample shows.
 const REPORT_VOTES: &str = "text_yesno";
+/// `report_check` (Q-2519): with the votes line written (`wkc.report.votes = "text"`), every row's counts are hidden.
+const REPORT_FIRST_ROWS: [&str; 2] = ["text_agree0", "text_opposite0"];
 
-pub(super) fn report_check_names() -> Vec<String> {
-    REPORT_ROWS.iter().map(|id| (*id).to_owned()).collect()
+/// Whether the pinned engine writes the report window's votes line (WKC-081A's `"text"`).
+pub(super) fn report_votes_text_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("wkc.report.votes_text").is_some())
 }
 
-/// `report_check`: the other rows' vote counts are hidden, and the votes line is blank.
+pub(super) fn report_check_names() -> Vec<String> {
+    let first = REPORT_FIRST_ROWS.iter().filter(|_| report_votes_text_declared());
+    REPORT_ROWS
+        .iter()
+        .chain(first)
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
+/// `report_check`: the other rows' vote counts are hidden, and the votes line is blank; with the line written, every
+/// row's counts are hidden and the line is the engine's.
 pub(super) fn rewrite_report_check(root: &mut LayoutNode) -> Result<(), String> {
-    for id in REPORT_ROWS {
+    rewrite_report_check_with(root, report_votes_text_declared())
+}
+
+pub(super) fn rewrite_report_check_with(root: &mut LayoutNode, votes_text: bool) -> Result<(), String> {
+    let first = REPORT_FIRST_ROWS.iter().filter(|_| votes_text);
+    for id in REPORT_ROWS.iter().chain(first) {
         let at = child_at(root, id)?;
         root.children[at].hidden = true;
     }
@@ -523,7 +541,9 @@ pub(super) fn rewrite_report_check(root: &mut LayoutNode) -> Result<(), String> 
     let layout::NodeKind::Text(text) = &mut root.children[at].kind else {
         return Err(format!("`{REPORT_VOTES}` is not a text"));
     };
-    text.text = None;
+    if !votes_text {
+        text.text = None;
+    }
     Ok(())
 }
 
@@ -554,7 +574,18 @@ pub(super) fn target_bar_names() -> Vec<String> {
 /// `target_bar` (Q-2433): the name becomes `text_target`; in each bar group the first layer becomes a progress bar of
 /// its back (picture role 0) and its fill (role 1), without the trailing fill drawn under it (role 2), and the other
 /// layers go.
+/// Whether the pinned engine draws a target bar's trail (HUD-056, Q-2514).
+pub(super) fn target_trail_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("hud.target.trail_rate").is_some())
+}
+
 pub(super) fn rewrite_target_bar(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_target_bar_with(root, target_trail_declared())
+}
+
+/// The bars keep their back and fill, and with the engine's trail (UIS-036 role 2) the trail too (Q-2514).
+pub(super) fn rewrite_target_bar_with(root: &mut LayoutNode, trail: bool) -> Result<(), String> {
+    let layers: u32 = if trail { 3 } else { 2 };
     rename(root, TARGET_NAME.0, TARGET_NAME.1)?;
     for (group, bar) in TARGET_BARS {
         let at = child_at(root, group)?;
@@ -564,9 +595,9 @@ pub(super) fn rewrite_target_bar(root: &mut LayoutNode) -> Result<(), String> {
             direction: layout::FillDirection::Right,
         };
         kept.children
-            .retain(|part| matches!(part.kind, layout::NodeKind::Image { .. }) && part.role < 2);
-        if kept.children.len() != 2 {
-            return Err(format!("`{}/{bar}` has no back and fill", group.id));
+            .retain(|part| matches!(part.kind, layout::NodeKind::Image { .. }) && part.role < layers);
+        if kept.children.len() != layers as usize {
+            return Err(format!("`{}/{bar}` has not its {layers} layers", group.id));
         }
         group.children = vec![kept];
     }
@@ -663,14 +694,26 @@ pub(super) fn rewrite_resurrection(root: &mut LayoutNode) -> Result<(), String> 
     lift(root, "group_bottom")
 }
 
+pub(super) const WARP_LIST: &str = "warp_list";
+
 pub(super) fn warp_list_names() -> Vec<String> {
     let mut names = ids("str_warp", WARP_ROWS);
     names.push(WARP_SELECT.into());
+    if warp_looks_declared() {
+        names.extend(WARP_LOOKS.iter().map(|(id, _)| (*id).to_owned()));
+    }
     names
 }
 
-/// `warp_list`: the zone picture and the level text, which nothing fills (Q-2408).
+/// `warp_list`: the zone picture and the level text, which nothing fills without NQP-032A (Q-2408).
 const WARP_OUT: [&str; 2] = ["img_zone", "str_level"];
+/// NQP-032A (Q-2488): the zone picture and the level text, as the engine binds them.
+const WARP_LOOKS: [(&str, &str); 2] = [("img_zone", "img_picture"), ("str_level", "txt_levels")];
+
+/// Whether the pinned engine has NQP-032A's warp pictures and levels.
+pub(super) fn warp_looks_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("nqp.warp.row_colours").is_some())
+}
 
 /// `warp_list`'s rows (UIS-035A, Q-2408): the nine name texts, the selection bar on the chosen one.
 const WARP_ROWS: usize = 9;
@@ -687,15 +730,31 @@ pub(super) fn warp_list_rows() -> Vec<ListRow> {
         .collect()
 }
 
-/// `warp_list`: the rows stay as drawn; the zone picture and level text are left out.
+/// `warp_list`: the rows stay as drawn. With NQP-032A the zone picture and the level text are the engine's, the
+/// text's sample gone (Q-2488); without it they are left out.
 pub(super) fn rewrite_warp_list(root: &mut LayoutNode) -> Result<(), String> {
+    rewrite_warp_list_with(root, warp_looks_declared())
+}
+
+pub(super) fn rewrite_warp_list_with(root: &mut LayoutNode, looks: bool) -> Result<(), String> {
     for id in ids("str_warp", WARP_ROWS) {
         let at = child_at(root, &id)?;
         if !matches!(root.children[at].kind, layout::NodeKind::Text(_)) {
             return Err(format!("`{id}` is not a text"));
         }
     }
-    remove_ids(root, &WARP_OUT);
+    if !looks {
+        remove_ids(root, &WARP_OUT);
+        return Ok(());
+    }
+    for (id, engine) in WARP_LOOKS {
+        let at = child_at(root, id)?;
+        let child = &mut root.children[at];
+        child.id = engine.to_owned();
+        if let layout::NodeKind::Text(text) = &mut child.kind {
+            text.text = None;
+        }
+    }
     Ok(())
 }
 
@@ -794,8 +853,58 @@ pub(super) fn rewrite_helper(root: &mut LayoutNode) -> Result<(), String> {
         title.id = String::new();
         button.children.push(title);
     }
+    rename_guide_search(guide, guide_hint_declared())?;
     let options = child_at(root, OPTIONS)?;
     rewrite_options(&mut root.children[options])
+}
+
+/// `helper` (NQP-048, Q-2501): the quest guide's search controls in 2613's file, under the engine's names, each with
+/// the group it is in (none: the guide itself).
+const GUIDE_SEARCH: [(Option<&str>, &str, &str); 9] = [
+    (None, "btn_enable", "btn_modes_open"),
+    (None, "btn_disable", "btn_modes_close"),
+    (Some("base_searchoption"), "btn_lv", "btn_mode_level"),
+    (Some("base_searchoption"), "btn_local", "btn_mode_place"),
+    (Some("base_searchoption"), "btn_name", "btn_mode_name"),
+    (Some("base_search"), "lst_search", "list_matches"),
+    (None, "base_searchoption", "group_modes"),
+    (None, "base_search", "group_matches"),
+    (None, "edit_page", "edit_page"),
+];
+
+/// `helper` (NQP-048, Q-2525): the guide entry's hint in 2613's file and its engine name, bound where the pin has it,
+/// and the strings of its three search modes.
+const GUIDE_HINT: (&str, &str) = ("str_text", "text_hint");
+pub(super) const GUIDE_HINTS: [(&str, u32); 3] = [
+    ("quests.guide.hint.level", 44582),
+    ("quests.guide.hint.place", 44583),
+    ("quests.guide.hint.name", 44584),
+];
+
+/// Whether the pinned engine binds the guide entry's hint.
+pub(super) fn guide_hint_declared() -> bool {
+    cs_profile::engine::ui_bindings::foundation::GUIDE_SEARCH.contains(&GUIDE_HINT.1)
+}
+
+/// The guide's search controls under the engine's names, with its hint where `hint`; a guide without them is left as
+/// it is.
+pub(super) fn rename_guide_search(guide: &mut LayoutNode, hint: bool) -> Result<(), String> {
+    if hint && guide.children.iter().any(|child| child.id == GUIDE_HINT.0) {
+        rename(guide, GUIDE_HINT.0, GUIDE_HINT.1)?;
+    }
+    for (group, from, to) in GUIDE_SEARCH {
+        let parent = match group {
+            Some(group) => match guide.children.iter().position(|child| child.id == group) {
+                Some(at) => &mut guide.children[at],
+                None => continue,
+            },
+            None => &mut *guide,
+        };
+        if parent.children.iter().any(|child| child.id == from) {
+            rename(parent, from, to)?;
+        }
+    }
+    Ok(())
 }
 
 /// `helper`'s options page (Q-2459): the buttons with no setting go with the captions in their box, the frame-rate
@@ -1137,15 +1246,19 @@ pub(super) fn rewrite_service(root: &mut LayoutNode) -> Result<(), String> {
     Ok(())
 }
 
+/// `mail` (Q-2523): the paper over the new letter's item slot, which 2613 never takes away; a letter takes an item here.
+const MAIL_SEND: &str = "group_mailsend";
+const MAIL_ITEM_COVER: &str = "img_hide_item";
+
 pub(super) fn mail_names() -> Vec<String> {
-    let mut names = vec!["group_mailsend".to_owned()];
+    let mut names = vec![MAIL_SEND.to_owned(), format!("{MAIL_SEND}/{MAIL_ITEM_COVER}")];
     names.extend(MAIL_TEXTS.iter().map(|(path, _)| (*path).to_owned()));
     names.extend(MAIL_SEARCH.iter().map(|id| format!("{MAIL_SEARCH_GROUP}/{id}")));
     names
 }
 
-/// `mail` (Q-2419): the sample texts and the client's strings they name.
-const MAIL_TEXTS: [(&str, u32); 7] = [
+/// `mail` (Q-2419): the sample texts and the client's strings they name; the search's line of help (Q-2495).
+const MAIL_TEXTS: [(&str, u32); 8] = [
     ("group_receive_item/str_title", 12439),
     ("group_remove_item/str_title", 12439),
     ("group_mailsend/str_title", 12439),
@@ -1153,35 +1266,23 @@ const MAIL_TEXTS: [(&str, u32); 7] = [
     ("group_mailsend/str_to", 12440),
     ("group_mailsend/str_to_title", 12441),
     ("group_mailsend/str_warning", 12442),
+    ("group_receive_item/str_notice", 12436),
 ];
 
-/// `mail`: the received tab's search, which cs leaves out, with its line of help and the box drawn round its entry
-/// (Q-2424).
+/// `mail`: the received tab's search (CSC-132, Q-2495), which stays with its line of help and the box drawn round its
+/// entry.
 const MAIL_SEARCH_GROUP: &str = "group_receive_item";
 const MAIL_SEARCH: [&str; 3] = ["edit_search", "btn_search", "str_notice"];
 
-fn overlaps(a: [i32; 4], b: [i32; 4]) -> bool {
-    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-}
-
-/// `mail`: its sample texts name the client's strings, and the received tab's search goes with its box.
+/// `mail`: its sample texts name the client's strings.
 pub(super) fn rewrite_mail(root: &mut LayoutNode) -> Result<(), String> {
     for (path, string) in MAIL_TEXTS {
         let (group, id) = path.split_once('/').ok_or("a path in a group")?;
         let at = child_at(root, group)?;
         set_text(&mut root.children[at], id, Some(program_text(string)))?;
     }
-    let at = child_at(root, MAIL_SEARCH_GROUP)?;
-    let group = &mut root.children[at];
-    let entry = group.children[child_at(group, MAIL_SEARCH[0])?].rect;
-    for id in MAIL_SEARCH {
-        take(group, id)?;
-    }
-    group.children.retain(|child| {
-        !(child.id.is_empty()
-            && matches!(child.kind, layout::NodeKind::Image { .. })
-            && overlaps(child.rect, entry))
-    });
+    let at = child_at(root, MAIL_SEND)?;
+    take(&mut root.children[at], MAIL_ITEM_COVER)?;
     Ok(())
 }
 
@@ -1199,9 +1300,37 @@ pub(super) fn mail_alarm_names() -> Vec<String> {
     vec![MAIL_GROUP.into(), format!("{MAIL_GROUP}/str_username")]
 }
 
-/// `mail_alarm`: the sender's name on the root.
+/// `mail_alarm` (CSC-131, Q-2486): the group the client shows for a new letter only.
+const MAIL_ARRIVED: &str = "group_arrived";
+const MAIL_SENDER: &str = "str_username";
+
+/// `mail_alarm`: the sender's name on the root; the group stays, as `group_arrived` at its place with the window's
+/// size, since the file gives it none.
 pub(super) fn rewrite_mail_alarm(root: &mut LayoutNode) -> Result<(), String> {
-    lift(root, MAIL_GROUP)
+    move_out(root, MAIL_GROUP, MAIL_SENDER)?;
+    let [x0, y0, x1, y1] = root.rect;
+    let at = child_at(root, MAIL_GROUP)?;
+    let group = &mut root.children[at];
+    group.id = MAIL_ARRIVED.to_owned();
+    let [x, y, ..] = group.rect;
+    group.rect = [x, y, x + (x1 - x0), y + (y1 - y0)];
+    Ok(())
+}
+
+/// `storage` (IWN-070A, Q-2499): the search, whose entry's sample text goes.
+const STORAGE_SEARCH: [&str; 2] = ["Edt_search", "Btn_search"];
+
+pub(super) fn storage_names() -> Vec<String> {
+    STORAGE_SEARCH.iter().map(|id| (*id).to_owned()).collect()
+}
+
+pub(super) fn rewrite_storage(root: &mut LayoutNode) -> Result<(), String> {
+    let at = child_at(root, STORAGE_SEARCH[0])?;
+    let layout::NodeKind::Entry(entry) = &mut root.children[at].kind else {
+        return Err(format!("`{}` is not an entry", STORAGE_SEARCH[0]));
+    };
+    entry.text.text = None;
+    Ok(())
 }
 
 /// `party_board`: its drop-down groups, the list each gets as the profile names it, and the number of rows.
@@ -1383,7 +1512,7 @@ pub(super) fn rewrite_familiar_state(root: &mut LayoutNode) -> Result<(), String
 const FAMILIAR_STATE_PICTURE: [i32; 2] = [44, 44];
 const FAMILIAR_ITEMS_PICTURE: [i32; 2] = [45, 45];
 
-/// The event strips' buttons and the one label text each has in the later layouts (MAP-198F, batch 4).
+/// The event strips' buttons and the one label text each has in the later layouts (MAP-198F).
 const STRIPS: [(&str, &str, &str); 3] = [
     ("event_strip_notice", "btn_notice", "txt"),
     ("event_strip_premium", "btn_premium", "text"),
@@ -1546,15 +1675,19 @@ pub(super) fn rewrite_stall_setup(root: &mut LayoutNode) -> Result<(), String> {
     for group in STALL_GROUPS {
         lift(root, group)?;
     }
-    // Q-2472: the stall's total and the player's money are empty until the engine writes them.
+    // Q-2472: the stall's total and the player's money, which the engine writes, without their samples; the total
+    // under the engine's name.
     for id in STALL_SAMPLES {
         set_text(root, id, None)?;
     }
-    Ok(())
+    rename(root, STALL_TOTAL.0, STALL_TOTAL.1)
 }
 
-/// The stall's total and money texts, whose samples nothing writes yet (Q-2472).
+/// The stall's total and money texts, whose samples the engine writes over (Q-2472).
 const STALL_SAMPLES: [&str; 2] = ["text_sell_money", "text_money"];
+const STALL_TOTAL: (&str, &str) = ("text_sell_money", "text_total");
+/// `stall_setup` (Q-2472, LAY-040): its close button once its groups are lifted, which the registry names.
+pub(super) const STALL_CLOSE: &str = "close";
 
 /// `room`: what the later chat room lacks: the label before the room's name, the drag strip and the secret button's
 /// label (an icon now).

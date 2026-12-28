@@ -361,6 +361,10 @@ fn shipped_table_holds_hashes_ids_and_placeholders() {
         "familiars.none_worn",
         "ko.setup.title",
         "ko.social.alliance_total",
+        // Q-2488: the 26xx warp list's levels line.
+        "warp.levels",
+        // Q-2526: the report list's typed word.
+        "ko.cmd.report_list",
         "ko.war.temple.upcoming",
         "ko.war.notice@wrapper",
         "ko.war.keeper.90@template_inner",

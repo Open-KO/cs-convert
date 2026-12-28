@@ -386,13 +386,13 @@ fn rewritten(id: &str, bytes: &[u8], renamed: &BTreeMap<String, String>) -> Form
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cs_pack_core::{AssetKind, Role};
 
     use super::*;
 
     /// A 1 × 1 texture whose one texel is `grey`.
-    fn texture(id: &str, grey: u8) -> ValidatedAsset {
+    pub(crate) fn texture(id: &str, grey: u8) -> ValidatedAsset {
         use cs_formats::texture::{
             ColorSpace, Metadata, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape,
             WriteTexture,
