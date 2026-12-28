@@ -128,7 +128,9 @@ pub(super) fn status(id: i64) -> Option<Table> {
     let mut row = Table::from_iter([
         ("id".into(), id.into()),
         ("key".into(), key.into()),
-        ("npc_effect".into(), (id == 6).into()),
+        // MAP-499 (Q-2450): on a monster the stock server applies the hostile speed buff (type 6), the harm over time
+        // and the stun; the heals over time and the other buff types change nothing there.
+        ("npc_effect".into(), matches!(id, 6 | 200..=299 | 603).into()),
         ("ends_on".into(), list(["death", "zone_change"])),
         ("repeat_friendly".into(), "refuse".into()),
         (

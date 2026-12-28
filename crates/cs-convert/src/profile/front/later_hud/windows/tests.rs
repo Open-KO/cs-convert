@@ -312,7 +312,7 @@ fn map_198f_the_later_exit_menu_is_its_small_panel() {
 }
 
 #[test]
-fn map_198f_the_later_lists_are_made_of_their_rows() {
+fn uis_035a_the_later_lists_keep_their_rows() {
     let row = |k: i32| {
         n(
             "window",
@@ -334,14 +334,21 @@ fn map_198f_the_later_lists_are_made_of_their_rows() {
     ));
     let mut root = layout([0, -1, 356, 298], children);
     rewrite_resurrection(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["text_explanation_0", "List_item", "btn_ok"]);
-    let list = &root.children[1];
-    assert_eq!(list.rect, [7, 102, 294, 226]);
-    let layout::NodeKind::List { row_colour, .. } = list.kind else {
-        panic!("not a list");
-    };
-    assert_eq!(row_colour, 4294967040);
+    assert_eq!(
+        ids_of(&root),
+        [
+            "text_explanation_0",
+            "group_0",
+            "group_1",
+            "group_2",
+            "group_3",
+            "btn_ok"
+        ]
+    );
     assert_eq!(at(&root, "btn_ok").rect, [110, 243, 197, 276]);
+    let rows = resurrection_rows();
+    assert_eq!(rows.len(), 4);
+    assert!(resurrection_names().contains(&"group_3/btn".to_owned()));
 
     let mut children = vec![
         n("text", "Text_Agreement", [59, 361, 325, 465], vec![]),
@@ -358,9 +365,10 @@ fn map_198f_the_later_lists_are_made_of_their_rows() {
     }));
     let mut root = layout([0, 0, 382, 574], children);
     rewrite_warp_list(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["Text_Agreement", "List_Infos"]);
-    assert_eq!(root.children[1].rect, [204, 93, 341, 290]);
-    assert!(matches!(root.children[1].kind, layout::NodeKind::List { .. }));
+    assert_eq!(root.children.len(), 10);
+    assert_eq!(ids_of(&root)[..2], ["Text_Agreement", "str_warp0"]);
+    assert_eq!(warp_list_rows().len(), 9);
+    assert_eq!(warp_list_names().last().map(String::as_str), Some(WARP_SELECT));
 
     let mut root = layout(
         [0, 0, 382, 574],
@@ -415,13 +423,6 @@ fn map_198f_the_later_helper_titles_are_their_buttons_labels() {
     assert_eq!(button.children[1].rect, [13, 8, 210, 24]);
     assert!(matches!(button.children[1].kind, layout::NodeKind::Text(_)));
     assert_eq!(QUEST_COMPLETE_BLANK[9], "group_9/img_msg_9");
-}
-
-#[test]
-fn map_198f_the_later_warp_list_is_named_as_the_profile_maps_it() {
-    let values: toml::Table = toml::from_str(include_str!("../../../npc_values.toml")).unwrap();
-    let ids = values["nqp"]["windows"]["warp_list"]["ids"].as_table().unwrap();
-    assert_eq!(ids["list_warps"].as_str(), Some(WARPS));
 }
 
 #[test]
@@ -911,4 +912,35 @@ fn map_198f_the_later_ladder_headings_name_the_client_s_strings() {
         text(at(at(&root, "EL_base"), "el_title_rank")),
         Some(program_text(44570))
     );
+}
+
+/// WKC-001 (Q-2427): the later war board's nation texts take the pictures' IDs and the nations' strings, and its rows 3
+/// to 8 of the heroes and battle kings are left out.
+#[test]
+fn q2427_the_later_war_board_s_nations_and_rows() {
+    let mut root = layout(
+        [0, 0, 600, 400],
+        vec![
+            n("text", "str_karu", [0, 0, 10, 10], vec![]),
+            n("text", "str_elmo", [0, 0, 10, 10], vec![]),
+            n("window", "WarHero_base", [0, 0, 300, 400], vec![]),
+        ],
+    );
+    assert!(
+        vote_board_names()
+            .iter()
+            .all(|name| super::super::has_path(&root, &name.split('/').collect::<Vec<_>>()))
+    );
+    rewrite_vote_board(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["img_karu", "img_elmo", "WarHero_base"]);
+    let text = |node: &LayoutNode| match &node.kind {
+        layout::NodeKind::Text(text) => text.text.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(text(at(&root, "img_karu")), Some(program_text(11901)));
+    assert_eq!(text(at(&root, "img_elmo")), Some(program_text(11902)));
+    for group in ["WarHero", "BattleKing"] {
+        assert!(VOTE_BLANK.contains(&format!("{group}_base/{group}_id_8").as_str()));
+        assert!(!VOTE_BLANK.contains(&format!("{group}_base/{group}_id_2").as_str()));
+    }
 }

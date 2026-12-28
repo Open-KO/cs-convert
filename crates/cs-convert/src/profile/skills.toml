@@ -34,6 +34,10 @@ busy_through_action = true
 repeat_statuses = ["ko_buff_5", "ko_buff_6", "ko_heal_over_time_0"]
 # KOP-040 (Q-1293): the stock archery auto-attack prints the too-far text once per interval and stays on.
 auto_attack_on_fail = "continue"
+# KOP-040 (SKS-036, SKS-039; Q-2436): a weapon changed during a cast doesn't end it, and an automatic cast already
+# casting when its target dies or vanishes still fires.
+weapon_at_fire = false
+auto_attack_target_lost = "fires"
 # MAP-525 (SKS-035, Q-1605): the stock client rolled the cast interruption on every basic or monster strike naming
 # the caster and on arrow and lightning skill hits only (the skill rows' `interrupts_casts` flag, MAP-482).
 interrupt_on = "strikes_and_flagged"

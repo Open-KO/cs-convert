@@ -95,7 +95,7 @@ fn take(parent: &mut LayoutNode, id: &str) -> Result<LayoutNode, String> {
 }
 
 /// Puts the children of the root's group `id` in its place, at their places in the root.
-fn lift(root: &mut LayoutNode, id: &str) -> Result<(), String> {
+pub(super) fn lift(root: &mut LayoutNode, id: &str) -> Result<(), String> {
     let at = child_at(root, id)?;
     let group = root.children.remove(at);
     let [dx, dy, ..] = group.rect;
@@ -116,7 +116,7 @@ fn move_out(root: &mut LayoutNode, parent: &str, id: &str) -> Result<(), String>
     Ok(())
 }
 
-fn rename(parent: &mut LayoutNode, from: &str, to: &str) -> Result<(), String> {
+pub(super) fn rename(parent: &mut LayoutNode, from: &str, to: &str) -> Result<(), String> {
     let at = child_at(parent, from)?;
     parent.children[at].id = to.to_owned();
     Ok(())
@@ -124,7 +124,7 @@ fn rename(parent: &mut LayoutNode, from: &str, to: &str) -> Result<(), String> {
 
 /// Removes the root's children whose IDs are in `out` or, for an ID ending in a letter, start with it and go on with
 /// a digit.
-fn remove_ids(parent: &mut LayoutNode, out: &[&str]) {
+pub(super) fn remove_ids(parent: &mut LayoutNode, out: &[&str]) {
     parent.children.retain(|child| {
         let id = child.id.to_ascii_lowercase();
         !out.iter().any(|out| {
@@ -385,45 +385,80 @@ const EXIT_LABELS: [(&str, u32); 3] = [("btn_chr", 44641), ("btn_exit", 44642), 
 const LABEL: &str = "text";
 
 /// A text naming the client's program text `id`.
-fn program_text(id: u32) -> layout::TextValue {
+pub(super) fn program_text(id: u32) -> layout::TextValue {
     layout::TextValue::Id(cs_formats::strings::StringId(format!("ko.text.{id}")))
 }
 
 pub(super) fn resurrection_names() -> Vec<String> {
     let mut names: Vec<String> = ids("group_", 4);
-    names.extend([
-        "group_0/text_msg".into(),
-        "group_bottom".into(),
-        "group_bottom/btn_ok".into(),
-    ]);
+    for row in resurrection_rows() {
+        names.push(row.label);
+        names.extend(row.button);
+    }
+    names.extend(["group_bottom".into(), "group_bottom/btn_ok".into()]);
     names
 }
 
-/// `resurrection`: the list made of the four rows, with the first row's text's font and colour, and `btn_ok` on the
-/// root.
+/// `resurrection`'s rows (UIS-035A, Q-2408): each group, its text and its button.
+const RESURRECTION_ROWS: usize = 4;
+
+/// `resurrection`'s list rows: `group_<i>`'s `text_msg`, pressed by its `btn`, hidden with the group.
+pub(super) fn resurrection_rows() -> Vec<ListRow> {
+    (0..RESURRECTION_ROWS)
+        .map(|row| ListRow {
+            label: format!("group_{row}/text_msg"),
+            button: Some(format!("group_{row}/btn")),
+            group: Some(format!("group_{row}")),
+        })
+        .collect()
+}
+
+/// `resurrection`: the rows stay as drawn, and `btn_ok` is on the root.
 pub(super) fn rewrite_resurrection(root: &mut LayoutNode) -> Result<(), String> {
-    let (at, rect, rows) = take_rows(root, &ids("group_", 4))?;
-    let sample = &rows[0].children[child_at(&rows[0], "text_msg")?];
-    root.children.insert(at, list_like("List_item", sample, rect)?);
     lift(root, "group_bottom")
 }
 
 pub(super) fn warp_list_names() -> Vec<String> {
-    ids("str_warp", 9)
+    let mut names = ids("str_warp", WARP_ROWS);
+    names.push(WARP_SELECT.into());
+    names
 }
-
-/// The warp list's list, as the profile's `nqp.windows.warp_list.ids` names it.
-const WARPS: &str = "List_Infos";
 
 /// `warp_list`: the zone picture and the level text, which nothing fills (Q-2408).
 const WARP_OUT: [&str; 2] = ["img_zone", "str_level"];
 
-/// `warp_list`: the list made of the nine name texts, and the zone picture and level text left out.
+/// `warp_list`'s rows (UIS-035A, Q-2408): the nine name texts, the selection bar on the chosen one.
+const WARP_ROWS: usize = 9;
+pub(super) const WARP_SELECT: &str = "img_select";
+
+/// `warp_list`'s list rows: the name texts, each pressed itself.
+pub(super) fn warp_list_rows() -> Vec<ListRow> {
+    (0..WARP_ROWS)
+        .map(|row| ListRow {
+            label: format!("str_warp{row}"),
+            button: None,
+            group: None,
+        })
+        .collect()
+}
+
+/// `warp_list`: the rows stay as drawn; the zone picture and level text are left out.
 pub(super) fn rewrite_warp_list(root: &mut LayoutNode) -> Result<(), String> {
-    let (at, rect, texts) = take_rows(root, &ids("str_warp", 9))?;
-    root.children.insert(at, list_like(WARPS, &texts[0], rect)?);
+    for id in ids("str_warp", WARP_ROWS) {
+        let at = child_at(root, &id)?;
+        if !matches!(root.children[at].kind, layout::NodeKind::Text(_)) {
+            return Err(format!("`{id}` is not a text"));
+        }
+    }
     remove_ids(root, &WARP_OUT);
     Ok(())
+}
+
+/// One row of a list made of controls (UIS-035A): its label, and the button and group it has, as paths.
+pub(super) struct ListRow {
+    pub(super) label: String,
+    pub(super) button: Option<String>,
+    pub(super) group: Option<String>,
 }
 
 pub(super) fn quest_complete_names() -> Vec<String> {
@@ -537,7 +572,11 @@ const FRIEND_LEGEND: [(&str, u32); 3] = [("uitext_0", 200020), ("uitext_1", 2000
 const FRIEND_COUNT: &str = "str_num";
 
 /// Sets the text of `parent`'s text child `id`.
-fn set_text(parent: &mut LayoutNode, id: &str, value: Option<layout::TextValue>) -> Result<(), String> {
+pub(super) fn set_text(
+    parent: &mut LayoutNode,
+    id: &str,
+    value: Option<layout::TextValue>,
+) -> Result<(), String> {
     let at = child_at(parent, id)?;
     let layout::NodeKind::Text(text) = &mut parent.children[at].kind else {
         return Err(format!("`{id}` is not a text"));
@@ -1184,6 +1223,79 @@ pub(super) fn rewrite_ranking_ladder(root: &mut LayoutNode) -> Result<(), String
     }
     Ok(())
 }
+
+/// `vote_board` (Q-2427): the nations' texts, which stand for their pictures, as the IDs `wkc.windows.vote_board.ids`
+/// gives the pictures, and their strings.
+const VOTE_NATIONS: [(&str, &str, u32); 2] =
+    [("str_karu", "img_karu", 11901), ("str_elmo", "img_elmo", 11902)];
+
+pub(super) fn vote_board_names() -> Vec<String> {
+    VOTE_NATIONS
+        .iter()
+        .map(|(from, _, _)| (*from).to_owned())
+        .collect()
+}
+
+pub(super) fn rewrite_vote_board(root: &mut LayoutNode) -> Result<(), String> {
+    for (from, to, string) in VOTE_NATIONS {
+        rename(root, from, to)?;
+        set_text(root, to, Some(program_text(string)))?;
+    }
+    Ok(())
+}
+
+/// `vote_board` (Q-2427): rows 3 to 8 of the war heroes and the battle kings, which the later layout has three rows
+/// of.
+pub(super) const VOTE_BLANK: [&str; 48] = [
+    "WarHero_base/WarHero_mark_3",
+    "WarHero_base/WarHero_id_3",
+    "WarHero_base/WarHero_clan_3",
+    "WarHero_base/WarHero_work_3",
+    "WarHero_base/WarHero_mark_4",
+    "WarHero_base/WarHero_id_4",
+    "WarHero_base/WarHero_clan_4",
+    "WarHero_base/WarHero_work_4",
+    "WarHero_base/WarHero_mark_5",
+    "WarHero_base/WarHero_id_5",
+    "WarHero_base/WarHero_clan_5",
+    "WarHero_base/WarHero_work_5",
+    "WarHero_base/WarHero_mark_6",
+    "WarHero_base/WarHero_id_6",
+    "WarHero_base/WarHero_clan_6",
+    "WarHero_base/WarHero_work_6",
+    "WarHero_base/WarHero_mark_7",
+    "WarHero_base/WarHero_id_7",
+    "WarHero_base/WarHero_clan_7",
+    "WarHero_base/WarHero_work_7",
+    "WarHero_base/WarHero_mark_8",
+    "WarHero_base/WarHero_id_8",
+    "WarHero_base/WarHero_clan_8",
+    "WarHero_base/WarHero_work_8",
+    "BattleKing_base/BattleKing_mark_3",
+    "BattleKing_base/BattleKing_id_3",
+    "BattleKing_base/BattleKing_clan_3",
+    "BattleKing_base/BattleKing_work_3",
+    "BattleKing_base/BattleKing_mark_4",
+    "BattleKing_base/BattleKing_id_4",
+    "BattleKing_base/BattleKing_clan_4",
+    "BattleKing_base/BattleKing_work_4",
+    "BattleKing_base/BattleKing_mark_5",
+    "BattleKing_base/BattleKing_id_5",
+    "BattleKing_base/BattleKing_clan_5",
+    "BattleKing_base/BattleKing_work_5",
+    "BattleKing_base/BattleKing_mark_6",
+    "BattleKing_base/BattleKing_id_6",
+    "BattleKing_base/BattleKing_clan_6",
+    "BattleKing_base/BattleKing_work_6",
+    "BattleKing_base/BattleKing_mark_7",
+    "BattleKing_base/BattleKing_id_7",
+    "BattleKing_base/BattleKing_clan_7",
+    "BattleKing_base/BattleKing_work_7",
+    "BattleKing_base/BattleKing_mark_8",
+    "BattleKing_base/BattleKing_id_8",
+    "BattleKing_base/BattleKing_clan_8",
+    "BattleKing_base/BattleKing_work_8",
+];
 
 /// `election`: the main page's sub-lines no page writes (Q-2420).
 pub(super) const ELECTION_BLANK: [&str; 2] = ["textsub_half01", "textsub_half02"];

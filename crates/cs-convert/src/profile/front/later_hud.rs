@@ -30,11 +30,19 @@ use crate::{
     report::Report,
     writer::Package,
 };
+use added::{ADDED, Place, SOCIAL_FILE, STATUS};
+use alliance::ALLIANCE;
 use chat::{CHAT, CHAT_FILE, chat_names, chat_profile, rewrite_chat};
+use clan::CLAN;
+use ranking::RANKING_BOARD;
 use taskbar::{TASK_BAR, rewrite_taskbar, taskbar_names};
 
+mod added;
+mod alliance;
 mod chat;
+mod clan;
 mod info;
+mod ranking;
 mod taskbar;
 mod windows;
 
@@ -56,6 +64,31 @@ const PARTS: &[&[&str]] = &[
     ],
     &["world_map", "world_map_1280", "world_map_1600"],
 ];
+
+/// MAP-198F (Q-2425, Q-2447): the window drawn in `page`'s stead, if any: an added window shown in the stead of pages.
+/// With it drawn they keep the look's and are not opened, and they don't hold back the windows they change with (rule
+/// 4).
+fn replaced_by(choices: &BTreeMap<String, Choice>, page: &str) -> Option<&'static str> {
+    ADDED
+        .iter()
+        .find(|added| {
+            added.replaces.contains(&page) && matches!(choices.get(added.window), Some(Choice::Base { .. }))
+        })
+        .map(|added| added.window)
+}
+
+/// The pages a drawn later window replaces keep the look's.
+fn keep_replaced(choices: &mut BTreeMap<String, Choice>) {
+    for added in &ADDED {
+        for page in added.replaces {
+            if let Some(by) = replaced_by(choices, page)
+                && let Some(choice) = choices.get_mut(*page)
+            {
+                *choice = Choice::Look(format!("`{by}` is shown in its stead (MAP-198F)"));
+            }
+        }
+    }
+}
 
 /// A width variant draws the bindings of the window it is a variant of.
 const VARIANTS: &[(&str, &str)] = &[("world_map_1280", "world_map"), ("world_map_1600", "world_map")];
@@ -94,7 +127,7 @@ struct Entry {
     rewrite: fn(&mut LayoutNode) -> Result<(), String>,
 }
 
-const ENTRIES: [Entry; 39] = [
+const ENTRIES: [Entry; 45] = [
     Entry {
         window: "hp_bar",
         names: hp_bar_names,
@@ -158,6 +191,51 @@ const ENTRIES: [Entry; 39] = [
         names: windows::warp_list_names,
         blank: &[],
         rewrite: windows::rewrite_warp_list,
+    },
+    // NQP-044A (Q-2409): the sections stand for the shared rows, and the client shows `group_middle` only without
+    // them; the premium tags have no counterpart (Q-2403: "" where the engine can do without a control).
+    Entry {
+        window: QUEST_VIEWER,
+        names: quest_viewer_names,
+        blank: &VIEWER_BLANK,
+        rewrite: windows::rewrite_nothing,
+    },
+    // HLP-073A (Q-2411): the note editor holds the kind buttons, so the kind panel and its button are ""; the finder
+    // has twelve rows. The variants take this entry, being bound as the map.
+    Entry {
+        window: WORLD_MAP,
+        names: world_map_names,
+        blank: &WORLD_MAP_BLANK,
+        rewrite: windows::rewrite_nothing,
+    },
+    // CSC-052 (Q-2447): the alliance window the step adds; the shared fields take CSC-052's names.
+    Entry {
+        window: ALLIANCE,
+        names: alliance::alliance_names,
+        blank: &[],
+        rewrite: alliance::rewrite_alliance,
+    },
+    // CSC-025 (Q-2425): the clan window the step adds; the page's fields take their names, its labels their texts.
+    Entry {
+        window: CLAN,
+        names: clan::clan_names,
+        blank: &[],
+        rewrite: clan::rewrite_clan,
+    },
+    // WKC-001 (Q-2427): the war board; its nations' texts stand for their pictures, and it has three rows of heroes and
+    // battle kings.
+    Entry {
+        window: "vote_board",
+        names: windows::vote_board_names,
+        blank: &windows::VOTE_BLANK,
+        rewrite: windows::rewrite_vote_board,
+    },
+    // CSC-090A (Q-2432): the ranking board the step adds; its labels take their texts.
+    Entry {
+        window: RANKING_BOARD,
+        names: ranking::board_names,
+        blank: &[],
+        rewrite: ranking::rewrite_board,
     },
     Entry {
         window: "quest_complete",
@@ -605,6 +683,8 @@ const DROPPED: &[(&str, &[&str])] = &[
     ("whisper_folded", &["base_on"]),
     ("whisper_open", &["top_bar_on"]),
     ("minimap", &["Group_Battle"]),
+    // Q-2448: the message box's second line, which no binding writes; the variants are bound as the map.
+    (WORLD_MAP, &["str_msg02"]),
     // Q-2419: voice chat, which CS lacks, and a result picture no binding shows.
     ("party", &["img_voice_play"]),
     ("item_compound", &["img_result_Effect"]),
@@ -635,6 +715,17 @@ const LABELLED: [&str; 5] = [
     "story_top",
     "story_middle",
     "story_bottom",
+];
+
+/// Q-2411: named controls that stay as drawn though nothing drives them, by the window they are bound as: the note
+/// editor's page buttons, all ten kinds being on its one page.
+/// Q-2425: the clan window's own tab, the current one, which its `tabs` don't name.
+const AS_DRAWN: &[(&str, &[&str])] = &[
+    (
+        WORLD_MAP,
+        &["Group_NoteEdit/btn_left", "Group_NoteEdit/btn_right"],
+    ),
+    (CLAN, &[clan::OWN_TAB]),
 ];
 
 /// MAP-198F (Q-2403): the buttons of other windows whose labels the engine writes, by window: the helper's quest guide
@@ -1080,6 +1171,7 @@ struct Undriven<'a> {
     bound: &'a BTreeSet<Vec<usize>>,
     looks: &'a [&'a LayoutNode],
     dropped: &'a [&'a str],
+    as_drawn: &'a [&'a str],
 }
 
 impl Undriven<'_> {
@@ -1100,11 +1192,15 @@ impl Undriven<'_> {
             at.push(index);
             names.push(child.id.clone());
             let path: Vec<&str> = names.iter().map(String::as_str).collect();
-            let driven_here = parts
-                || child.id.is_empty()
-                || self.bound.iter().any(|node| node.starts_with(at))
-                || self.looks.iter().any(|look| has_path(look, &path));
+            let bound_here =
+                parts || child.id.is_empty() || self.bound.iter().any(|node| node.starts_with(at));
             let joined = path.join("/");
+            // Q-2448: a control dropped by name goes though the look has one at its path; one bound stays.
+            let dropped = !bound_here && self.dropped.iter().any(|id| child.id.eq_ignore_ascii_case(id));
+            let driven_here = !dropped
+                && (bound_here
+                    || self.looks.iter().any(|look| has_path(look, &path))
+                    || self.as_drawn.contains(&joined.as_str()));
             let pictures = match child.kind {
                 layout::NodeKind::Image { .. } => true,
                 layout::NodeKind::Window { .. } => only_images(child),
@@ -1112,7 +1208,7 @@ impl Undriven<'_> {
             };
             if driven_here {
                 self.leave_out(child, at, names, driven);
-            } else if self.dropped.iter().any(|id| child.id.eq_ignore_ascii_case(id)) {
+            } else if dropped {
                 gone.push(index);
                 driven.removed.insert(joined);
             } else if pictures {
@@ -1480,9 +1576,20 @@ fn base_layout(
 
 /// MAP-198F (Q-2433, Q-2434): windows whose later layout is in another column of the later window table than their
 /// own, by MAP-198's numbers: the later client kept the old file in the old column and put the redesign in a new one.
-/// The skill window's column 267 (Q-2434) waits for its tabs' mapping: its file has one nation's tab buttons and the
-/// other's labels, so the classes' tabs and pictures miss there, and the window keeps its own column until then.
-const LATER_COLUMNS: [(&str, usize); 1] = [("confirm_box", 100)];
+/// The skill window's column 267 (Q-2434) has one set of tabs and one of labels for both nations (Q-2444).
+/// Q-2445: the world map's 1280 and 1600 files are leftovers of the old design, which the later client no longer
+/// opens; every width takes the 1024 file, column 147. Q-2425, Q-2447: the clan and alliance windows, which the step
+/// adds.
+const LATER_COLUMNS: [(&str, usize); 7] = [
+    ("confirm_box", 100),
+    (SKILLS, 267),
+    ("world_map_1280", WORLD_MAP_COLUMN),
+    ("world_map_1600", WORLD_MAP_COLUMN),
+    (ALLIANCE, alliance::COLUMN),
+    (CLAN, clan::COLUMN),
+    (RANKING_BOARD, ranking::COLUMN),
+];
+const WORLD_MAP_COLUMN: usize = 147;
 
 fn later_column(window: &str) -> Option<usize> {
     LATER_COLUMNS
@@ -1506,6 +1613,30 @@ fn base_layout_at(
     let cell = raw?.rows.get(&nation)?.get(column - 1)?.string_bytes()?;
     let path = ko_formats::text::decode_cp949(cell).ok()?;
     layout_id(index, package, path.as_ref()).filter(|_| !path.is_empty())
+}
+
+/// The client's key of the layout at `column` of `nation`'s row, as [`base_layout_at`] finds it.
+fn layout_key_at(
+    index: &ClientIndex,
+    (table, raw): (&UiTable, Option<&ko_formats::tbl::Table>),
+    nation: u32,
+    column: usize,
+) -> Option<String> {
+    let path = if column <= ko_formats::tables::uis::COLUMN_COUNT {
+        table
+            .rows
+            .iter()
+            .find(|row| row.nation == nation)?
+            .path(column)?
+            .to_owned()
+    } else {
+        let cell = raw?.rows.get(&nation)?.get(column - 1)?.string_bytes()?;
+        ko_formats::text::decode_cp949(cell).ok()?.into_owned()
+    };
+    if path.is_empty() {
+        return None;
+    }
+    index.lookup(&path).map(|file| file.key().to_owned())
 }
 
 /// A layout path of the later client as the package's layout id, when the package holds it.
@@ -1594,7 +1725,8 @@ fn table_order(package: &Package, window: &str) -> FormatResult<Vec<usize>> {
 fn parts(choices: &mut BTreeMap<String, Choice>, registry: &Table) {
     for group in PARTS {
         let keeper = group.iter().find(|window| {
-            !matches!(choices.get(**window), Some(Choice::Base { .. }))
+            replaced_by(choices, window).is_none()
+                && !matches!(choices.get(**window), Some(Choice::Base { .. }))
                 && (choices.contains_key(**window) || registry.contains_key(**window))
         });
         if let Some(keeper) = keeper {
@@ -1625,6 +1757,29 @@ fn follow_variants(entry: &mut Value, renamed: &BTreeMap<String, String>) {
         {
             *id = base.clone();
         }
+    }
+}
+
+/// Q-2445: when every width takes one layout, the world map is that one window, centred as MAP-210 places it, and
+/// its width variants' entries go.
+fn collapse_variants(registry: &mut Table) {
+    let Some(entry) = registry.get_mut(WORLD_MAP).and_then(Value::as_table_mut) else {
+        return;
+    };
+    let layouts: BTreeSet<&str> = entry
+        .get("place")
+        .and_then(|place| place.get("by_width"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|variant| variant.get("layout").and_then(Value::as_str))
+        .collect();
+    if layouts.len() != 1 {
+        return;
+    }
+    entry.insert("place".into(), Value::String("centre".into()));
+    for (variant, _) in VARIANTS {
+        registry.remove(*variant);
     }
 }
 
@@ -1785,10 +1940,36 @@ fn prepare_chat(
 const SKILLS: &str = "skills";
 const SKILLS_FILE: &str = "profile/skills.toml";
 const SKILLS_SLOTS: i64 = 8;
+/// Q-2444: the later file's tabs are nation 2's, buttons 13 to 24; nation 1's family trees, on 1 to 12, take those.
+const SKILL_TREES_FILE: &str = "tables/skill_trees.toml";
+const SKILL_TABS_MOVED: std::ops::RangeInclusive<i64> = 1..=12;
+const SKILL_TAB_SHIFT: i64 = 12;
+/// Q-2444: the later file's labels are nation 1's and show for both nations' families: nation 2's label names, by
+/// family, and nation 1's. Any other picture `show` names is a banner, which the file has not.
+const SKILL_LABELS: [(&str, &str); 4] = [
+    ("img_blade_", "img_berserker_"),
+    ("img_ranger_", "img_hunter_"),
+    ("img_mage_", "img_sorcerer_"),
+    ("img_cleric_", "img_shaman_"),
+];
 
+/// A `show` row's control as the later file has it: a family's label under nation 1's name, a control that is no
+/// picture as it is, and `None` for a banner.
+fn later_show_control(control: &str) -> Option<String> {
+    for (from, to) in SKILL_LABELS {
+        if let Some(rest) = control.strip_prefix(from) {
+            return Some(format!("{to}{rest}"));
+        }
+        if control.starts_with(to) {
+            return Some(control.to_owned());
+        }
+    }
+    (!control.starts_with("img_")).then(|| control.to_owned())
+}
 /// The skill window's values for the later layout: `slots`, the ids of the slots past those the file names, as the
 /// file names its first (`slot_<i>` the area `<i>`, `slot_name_<i>` the text `string_list_<i>`), and its entry's
-/// blanks. Returns the file as it was, to be put back.
+/// blanks; nation 1's tabs left out, its trees on nation 2's, and `show` with the file's labels only (Q-2444).
+/// Returns the files as they were, to be put back.
 fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     let Some(asset) = package.peek(SKILLS_FILE) else {
         return Ok(None);
@@ -1820,13 +2001,492 @@ fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     for id in windows::SKILLS_BLANK {
         ids.insert(id.to_owned(), Value::String(String::new()));
     }
+    for button in SKILL_TABS_MOVED {
+        ids.remove(&format!("tab_{button}"));
+    }
+    if let Some(rows) = window.get_mut("show").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut() {
+            if let Some(controls) = row.get_mut("controls").and_then(Value::as_array_mut) {
+                let later: Vec<Value> = controls
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(later_show_control)
+                    .map(Value::String)
+                    .collect();
+                *controls = later;
+            }
+        }
+        rows.retain(|row| {
+            row.get("controls")
+                .and_then(Value::as_array)
+                .is_some_and(|controls| !controls.is_empty())
+        });
+    }
+    let mut saved = vec![before];
+    if let Some(asset) = package.peek(SKILL_TREES_FILE) {
+        saved.push(Saved {
+            id: SKILL_TREES_FILE,
+            kind: asset.kind,
+            role: asset.role,
+            bytes: asset.bytes.clone(),
+        });
+        let mut trees: Table = toml::from_slice(&asset.bytes)?;
+        for row in trees
+            .get_mut("row")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(Value::Integer(button)) = row.get_mut("button")
+                && SKILL_TABS_MOVED.contains(button)
+            {
+                *button += SKILL_TAB_SHIFT;
+            }
+        }
+        let (kind, role) = (saved[1].kind, saved[1].role);
+        package.replace(ValidatedAsset::toml(SKILL_TREES_FILE, kind, role, &trees)?)?;
+    }
     package.replace(ValidatedAsset::toml(
         SKILLS_FILE,
+        saved[0].kind,
+        saved[0].role,
+        &file,
+    )?)?;
+    Ok(Some(saved))
+}
+
+/// NQP-044A (Q-2409): the quest viewer, its profile file, and its later layout's sections: the requirements and the
+/// rewards, each a heading and its groups of two entries. The third heading, the second kind of rewards and the
+/// premium tags have no counterpart in CS and are left out.
+const QUEST_VIEWER: &str = "quest_viewer";
+const QUESTS_FILE: &str = "profile/ui/quests_party.toml";
+const VIEWER_SECTIONS: [(&str, &str, [&str; 3]); 2] = [
+    ("needs", "group_middle_0", ["group_0", "group_1", "group_2"]),
+    (
+        "rewards",
+        "group_middle_1",
+        ["requital_0", "requital_1", "requital_2"],
+    ),
+];
+const VIEWER_PER_GROUP: i64 = 2;
+/// The quest viewer's controls the later layout leaves out: the heading the sections replace, and the premium tags
+/// and their shades (Q-2409).
+const VIEWER_BLANK: [&str; 9] = [
+    "group_middle",
+    "img_tag_1",
+    "img_tag_2",
+    "img_tag_3",
+    "img_tag_4",
+    "img_shade_1",
+    "img_shade_2",
+    "img_shade_3",
+    "img_shade_4",
+];
+
+/// HLP-073A (Q-2411): the world map, its note kinds' file, and the later layout's kinds: each kind's number, its
+/// button in the note editor, and its picture.
+const WORLD_MAP: &str = "world_map";
+const HELPER_FILE: &str = "profile/ui/helper.toml";
+const NOTE_EDITOR: (&str, &str) = ("grp_note_edit", "Group_NoteEdit");
+const NOTE_KINDS: [(i64, &str, &str); 10] = [
+    (0, "btn_memo", "ui/mark_memo.dxt"),
+    (3, "btn_knight", "ui/mark_knight00.dxt"),
+    (5, "btn_mob2", "ui/mark_mob02.dxt"),
+    (6, "btn_mob3", "ui/mark_mob03.dxt"),
+    (10, "btn_knight3", "ui/mark_knight03.dxt"),
+    (13, "btn_flag3", "ui/mark_flag03.dxt"),
+    (15, "btn_dead", "ui/mark_death.dxt"),
+    (17, "btn_el", "ui/mark_elmo.dxt"),
+    (18, "btn_ka", "ui/mark_karu.dxt"),
+    (19, "btn_none", "ui/mark_none.dxt"),
+];
+const NOTE_KIND_SIZE: i64 = 32;
+/// The kind panel and its button, and the finder's rows past its twelve.
+const WORLD_MAP_BLANK: [&str; 22] = [
+    "grp_kind",
+    "grp_note_edit/btn_kind",
+    "grp_finder/txt_find_12",
+    "grp_finder/txt_find_13",
+    "grp_finder/txt_find_14",
+    "grp_finder/txt_find_15",
+    "grp_finder/txt_find_16",
+    "grp_finder/txt_find_17",
+    "grp_finder/txt_find_18",
+    "grp_finder/txt_find_19",
+    "grp_finder/txt_find_20",
+    "grp_finder/txt_find_21",
+    "grp_finder/txt_find_22",
+    "grp_finder/txt_find_23",
+    "grp_finder/txt_find_24",
+    "grp_finder/txt_find_25",
+    "grp_finder/txt_find_26",
+    "grp_finder/txt_find_27",
+    "grp_finder/txt_find_28",
+    "grp_finder/txt_find_29",
+    "grp_finder/txt_find_30",
+    "grp_finder/txt_find_31",
+];
+
+/// The note editor's kind buttons, as the later layout has them.
+fn world_map_names() -> Vec<String> {
+    NOTE_KINDS
+        .iter()
+        .map(|(_, button, _)| format!("{}/{button}", NOTE_EDITOR.1))
+        .collect()
+}
+
+/// The world map's note kinds for the later layout, each its button in the editor; `None` (nothing changed) when a
+/// picture is not in the package. Returns the file as it was, to be put back.
+fn prepare_world_map(index: &ClientIndex, package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let mut kinds = Vec::new();
+    for (kind, button, picture) in NOTE_KINDS {
+        let Some(image) =
+            crate::texture::source_asset_id(index, picture)?.filter(|id| package.asset(id).is_some())
+        else {
+            return Ok(None);
+        };
+        let mut row = Table::new();
+        row.insert("kind".into(), Value::Integer(kind));
+        row.insert("image".into(), Value::String(image.to_string()));
+        row.insert("size".into(), Value::Integer(NOTE_KIND_SIZE));
+        row.insert(
+            "button".into(),
+            Value::String(format!("{}/{button}", NOTE_EDITOR.0)),
+        );
+        kinds.push(Value::Table(row));
+    }
+    let Some(asset) = package.peek(HELPER_FILE) else {
+        return Ok(None);
+    };
+    let before = Saved {
+        id: HELPER_FILE,
+        kind: asset.kind,
+        role: asset.role,
+        bytes: asset.bytes.clone(),
+    };
+    let mut file: Table = toml::from_slice(&asset.bytes)?;
+    let Some(map) = ["hlp", WORLD_MAP]
+        .iter()
+        .try_fold(&mut file, |table, key| table.get_mut(*key)?.as_table_mut())
+    else {
+        return Ok(None);
+    };
+    map.insert("note_kinds".into(), Value::Array(kinds));
+    package.replace(ValidatedAsset::toml(
+        HELPER_FILE,
         before.kind,
         before.role,
         &file,
     )?)?;
     Ok(Some(vec![before]))
+}
+
+/// The quest viewer's sections' headings and groups.
+fn quest_viewer_names() -> Vec<String> {
+    VIEWER_SECTIONS
+        .iter()
+        .flat_map(|(_, heading, groups)| std::iter::once(*heading).chain(groups.iter().copied()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The quest viewer's `nqp.viewer.sections` for the later layout. Returns the file as it was, to be put back.
+fn prepare_quest_viewer(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(asset) = package.peek(QUESTS_FILE) else {
+        return Ok(None);
+    };
+    let before = Saved {
+        id: QUESTS_FILE,
+        kind: asset.kind,
+        role: asset.role,
+        bytes: asset.bytes.clone(),
+    };
+    let mut file: Table = toml::from_slice(&asset.bytes)?;
+    let Some(nqp) = file.get_mut("nqp").and_then(Value::as_table_mut) else {
+        return Ok(None);
+    };
+    let viewer = nqp
+        .entry("viewer")
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+        .ok_or("the quest viewer's values")?;
+    let mut sections = Table::new();
+    for (name, heading, groups) in VIEWER_SECTIONS {
+        let mut section = Table::new();
+        section.insert("heading".into(), Value::String(heading.into()));
+        section.insert(
+            "groups".into(),
+            Value::Array(
+                groups
+                    .iter()
+                    .map(|group| Value::String((*group).into()))
+                    .collect(),
+            ),
+        );
+        section.insert("per_group".into(), Value::Integer(VIEWER_PER_GROUP));
+        sections.insert(name.into(), Value::Table(section));
+    }
+    viewer.insert("sections".into(), Value::Table(sections));
+    package.replace(ValidatedAsset::toml(
+        QUESTS_FILE,
+        before.kind,
+        before.role,
+        &file,
+    )?)?;
+    Ok(Some(vec![before]))
+}
+
+/// Q-2427: the character seal's fourth slot, which only the later layout has; an `ids` value makes the binding
+/// required, so it is written for that layout only.
+const CHAR_SEAL: &str = "char_seal";
+const ITEM_EXTRAS_FILE: &str = "profile/ui/item_extras.toml";
+const CHAR_SEAL_IDS: [(&str, &str); 1] = [("btn_slot_3", "btn_4")];
+
+/// The character seal's `ids` for the later layout. Returns the file as it was, to be put back.
+fn prepare_char_seal(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(asset) = package.peek(ITEM_EXTRAS_FILE) else {
+        return Ok(None);
+    };
+    let before = Saved {
+        id: ITEM_EXTRAS_FILE,
+        kind: asset.kind,
+        role: asset.role,
+        bytes: asset.bytes.clone(),
+    };
+    let mut file: Table = toml::from_slice(&asset.bytes)?;
+    let Some(ids) = ["ixc", "windows", CHAR_SEAL, "ids"]
+        .iter()
+        .try_fold(&mut file, |table, key| table.get_mut(*key)?.as_table_mut())
+    else {
+        return Ok(None);
+    };
+    for (id, path) in CHAR_SEAL_IDS {
+        ids.insert(id.into(), Value::String(path.into()));
+    }
+    package.replace(ValidatedAsset::toml(
+        ITEM_EXTRAS_FILE,
+        before.kind,
+        before.role,
+        &file,
+    )?)?;
+    Ok(Some(vec![before]))
+}
+
+/// The profile file the added windows' values go in, as it was before any of them, and the windows added, each with the
+/// string ID prefix of its layout's literals.
+struct AddedBefore {
+    social: Saved,
+    windows: Vec<(&'static str, String)>,
+}
+
+impl AddedBefore {
+    fn has(&self, window: &str) -> bool {
+        self.windows.iter().any(|(added, _)| *added == window)
+    }
+}
+
+/// MAP-198F (Q-2425, Q-2432, Q-2447): adds each window of [`ADDED`] whose keys the engine declares, when the later
+/// window table has the window's column for each nation (`status`'s, for one at its place): its registry entry, in
+/// `registry` and the package, and its values in the profile. One the profile doesn't load with is taken out again,
+/// with a report line.
+fn prepare_added(
+    index: &ClientIndex,
+    package: &mut Package,
+    tables: (&UiTable, Option<&ko_formats::tbl::Table>),
+    registry: &mut Table,
+    (kind, role): (cs_pack_core::AssetKind, cs_pack_core::Role),
+    lines: &mut BTreeMap<String, LaterWindow>,
+) -> FormatResult<Option<AddedBefore>> {
+    let Some(asset) = package.peek(SOCIAL_FILE) else {
+        return Ok(None);
+    };
+    let social = Saved {
+        id: SOCIAL_FILE,
+        kind: asset.kind,
+        role: asset.role,
+        bytes: asset.bytes.clone(),
+    };
+    let status = registry.get(STATUS).cloned();
+    let mut windows = Vec::new();
+    for added in &ADDED {
+        if !(added.declared)() || registry.contains_key(added.window) {
+            continue;
+        }
+        let (base, nations): (Table, Vec<u32>) = match (added.place, &status) {
+            (Place::Status, Some(Value::Table(entry))) => (
+                entry.clone(),
+                registry_layouts(&Value::Table(entry.clone()))
+                    .into_keys()
+                    .collect(),
+            ),
+            (Place::Status, _) => continue,
+            (Place::Centre, _) => (added::centred(), vec![1, 2]),
+        };
+        let layouts: Option<BTreeMap<u32, String>> = nations
+            .iter()
+            .map(|&nation| {
+                Some((
+                    nation,
+                    base_layout_at(index, package, tables, nation, added.column)?,
+                ))
+            })
+            .collect();
+        let Some(layouts) = layouts.filter(|layouts| !layouts.is_empty()) else {
+            continue;
+        };
+        let Some(prefix) = nations
+            .first()
+            .and_then(|&nation| layout_key_at(index, tables, nation, added.column))
+            .map(|key| crate::strings::layout_prefix(&key))
+        else {
+            continue;
+        };
+        let current: Table = toml::from_slice(&package.peek(SOCIAL_FILE).ok_or("listed")?.bytes)?;
+        let Some(with) = (added.values)(&current, &prefix) else {
+            continue;
+        };
+        let was = current;
+        package.replace(ValidatedAsset::toml(
+            SOCIAL_FILE,
+            social.kind,
+            social.role,
+            &with,
+        )?)?;
+        registry.insert(added.window.into(), added::registry_entry(&base, layouts));
+        package.replace(ValidatedAsset::toml(registry::ASSET_ID, kind, role, registry)?)?;
+        if Engine::load(package, &BTreeMap::new()).is_err() {
+            registry.remove(added.window);
+            package.replace(ValidatedAsset::toml(registry::ASSET_ID, kind, role, registry)?)?;
+            package.replace(ValidatedAsset::toml(SOCIAL_FILE, social.kind, social.role, &was)?)?;
+            lines.insert(
+                added.window.into(),
+                LaterWindow {
+                    layout: Source::Look,
+                    kept: Some(
+                        "it is not added: the profile does not load with its values (MAP-198F)".into(),
+                    ),
+                    ..LaterWindow::default()
+                },
+            );
+            continue;
+        }
+        windows.push((added.window, prefix));
+    }
+    Ok((!windows.is_empty()).then_some(AddedBefore { social, windows }))
+}
+
+/// Keeps the added windows `drawn` names and takes the others out of `registry`, with the profile as it was before
+/// any and the values of those kept.
+fn settle_added(
+    package: &mut Package,
+    registry: &mut Table,
+    before: &AddedBefore,
+    drawn: impl Fn(&str) -> bool,
+) -> FormatResult<()> {
+    if before.windows.iter().all(|(window, _)| drawn(window)) {
+        return Ok(());
+    }
+    let mut social: Table = toml::from_slice(&before.social.bytes)?;
+    for (window, prefix) in &before.windows {
+        if drawn(window) {
+            let added = added::added(window).ok_or("an added window")?;
+            social = (added.values)(&social, prefix).ok_or("its values applied before")?;
+        } else {
+            registry.remove(*window);
+        }
+    }
+    package.replace(ValidatedAsset::toml(
+        SOCIAL_FILE,
+        before.social.kind,
+        before.social.role,
+        &social,
+    )?)
+}
+
+/// Q-2425, Q-2447: the windows added at `status`'s place are drawn only with it, whose later tab controls their `tabs`
+/// name.
+fn with_status(choices: &mut BTreeMap<String, Choice>) {
+    if matches!(choices.get(STATUS), Some(Choice::Base { .. })) {
+        return;
+    }
+    for added in ADDED.iter().filter(|added| added.place == Place::Status) {
+        if let Some(choice @ Choice::Base { .. }) = choices.get_mut(added.window) {
+            *choice = Choice::Look(format!(
+                "it is not added: it opens from `{STATUS}`, which keeps the look's layout"
+            ));
+        }
+    }
+}
+
+/// A window, its list binding, the list's rows and its selection image.
+type RowList = (
+    &'static str,
+    &'static str,
+    fn() -> Vec<windows::ListRow>,
+    Option<&'static str>,
+);
+
+/// UIS-035A (Q-2408): the later layouts' lists made of rows of controls, by window: the list binding, its rows and
+/// the selection image.
+const ROW_LISTS: [RowList; 2] = [
+    ("resurrection", "List_item", windows::resurrection_rows, None),
+    (
+        "warp_list",
+        "list_warps",
+        windows::warp_list_rows,
+        Some(windows::WARP_SELECT),
+    ),
+];
+
+/// `hud` with `windows.<window>.rows.<list>` for each window of [`ROW_LISTS`] that `drawn` names, and without it for
+/// the others (with their `windows.<window>` table where that is left empty).
+fn with_rows(hud: &Table, drawn: impl Fn(&str) -> bool) -> Table {
+    let mut hud = hud.clone();
+    let tables = hud.entry("windows").or_insert_with(|| Value::Table(Table::new()));
+    let Some(tables) = tables.as_table_mut() else {
+        return hud;
+    };
+    for (window, list, rows, select) in ROW_LISTS {
+        if drawn(window) {
+            let mut lists = Table::new();
+            let mut binding = Table::new();
+            let rows = rows()
+                .into_iter()
+                .map(|row| {
+                    let mut value = Table::new();
+                    value.insert("label".into(), Value::String(row.label));
+                    if let Some(button) = row.button {
+                        value.insert("button".into(), Value::String(button));
+                    }
+                    if let Some(group) = row.group {
+                        value.insert("group".into(), Value::String(group));
+                    }
+                    Value::Table(value)
+                })
+                .collect();
+            binding.insert("rows".into(), Value::Array(rows));
+            if let Some(select) = select {
+                binding.insert("select".into(), Value::String(select.into()));
+            }
+            lists.insert(list.into(), Value::Table(binding));
+            if let Some(table) = tables
+                .entry(window)
+                .or_insert_with(|| Value::Table(Table::new()))
+                .as_table_mut()
+            {
+                table.insert("rows".into(), Value::Table(lists));
+            }
+        } else if let Some(table) = tables.get_mut(window).and_then(Value::as_table_mut) {
+            table.remove("rows");
+            if table.is_empty() {
+                tables.remove(window);
+            }
+        }
+    }
+    if tables.is_empty() {
+        hud.remove("windows");
+    }
+    hud
 }
 
 /// Replaces the package's `hud.toml` with `edit` of it.
@@ -1933,7 +2593,12 @@ fn drive(
         Undriven {
             bound: &bound,
             looks: &looks,
-            dropped: entries_of(DROPPED, of.window),
+            // A width variant's are the window's it is bound as.
+            dropped: match entries_of(DROPPED, of.window) {
+                [] => entries_of(DROPPED, of.bound_as),
+                own => own,
+            },
+            as_drawn: entries_of(AS_DRAWN, of.bound_as),
         }
         .leave_out(&mut parsed.root, &mut Vec::new(), &mut Vec::new(), &mut driven);
         if PLACED_WORDS.contains(&of.window)
@@ -2134,6 +2799,62 @@ pub(super) fn apply(
         );
     }
     let skills_before = skills_before.filter(|_| !lines.contains_key(SKILLS));
+    // NQP-044A (Q-2409): the later quest viewer's sections, put back if it keeps the look's.
+    let viewer_before = if registry.contains_key(QUEST_VIEWER) {
+        prepare_quest_viewer(package)?
+    } else {
+        None
+    };
+    if viewer_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, viewer_before.as_ref())?;
+        lines.insert(
+            QUEST_VIEWER.into(),
+            kept("the profile does not load with its entry's quest viewer sections (MAP-198F)"),
+        );
+    }
+    let viewer_before = viewer_before.filter(|_| !lines.contains_key(QUEST_VIEWER));
+    // HLP-073A (Q-2411): the later world map's note kinds, put back if it keeps the look's.
+    let map_before = if registry.contains_key(WORLD_MAP) {
+        prepare_world_map(index, package)?
+    } else {
+        None
+    };
+    if map_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, map_before.as_ref())?;
+        lines.insert(
+            WORLD_MAP.into(),
+            kept("the profile does not load with its entry's note kinds (MAP-198F)"),
+        );
+    }
+    let map_before = map_before.filter(|_| !lines.contains_key(WORLD_MAP));
+    // Q-2427: the later character seal's fourth slot, put back if it keeps the look's.
+    let seal_before = if registry.contains_key(CHAR_SEAL) {
+        prepare_char_seal(package)?
+    } else {
+        None
+    };
+    // MAP-198F (Q-2425, Q-2447): the later clan and alliance windows, which the look lacks, added at `status`'s place
+    // with their values; taken out again if they aren't drawn.
+    let added_before = prepare_added(
+        index,
+        package,
+        (table, raw.as_ref()),
+        &mut registry,
+        (kind, role),
+        &mut lines,
+    )?;
+    // Q-2432: the task bar's rank button opens the board, while both are drawn.
+    let rank_button = taskbar_before.is_some()
+        && added_before
+            .as_ref()
+            .is_some_and(|before| before.has(RANKING_BOARD));
+    if rank_button {
+        edit_hud(package, |hud| taskbar::with_rank_button(hud, RANKING_BOARD))?;
+    }
+    // UIS-035A (Q-2408): the later lists' rows, for the choice; set again for the windows drawn once it is made.
+    edit_hud(package, |hud| {
+        with_rows(hud, |window| registry.contains_key(window))
+    })?;
     let engine = match Engine::load(package, &BTreeMap::new()) {
         Ok(engine) => engine,
         Err(error) => {
@@ -2222,7 +2943,9 @@ pub(super) fn apply(
                 continue;
             }
         }
-        let own = ENTRIES.iter().find(|own| own.window == window);
+        let own = ENTRIES
+            .iter()
+            .find(|own| own.window == window || own.window == bound_as);
         if let Some(own) = own {
             match entry_applied(package, own, &mut base, &mut rewritten)? {
                 Ok(()) => {}
@@ -2232,7 +2955,10 @@ pub(super) fn apply(
                 }
             }
         }
-        let look = read(look)?;
+        // Q-2447: the alliance window has no look's layout, so nothing it lacks is kept for one; its own layouts stand
+        // in for the choice.
+        let added = added::added(window).is_some();
+        let look = if added { BTreeMap::new() } else { read(look)? };
         let driven = drive(
             package,
             &engine,
@@ -2245,6 +2971,7 @@ pub(super) fn apply(
             &mut base,
             &mut rewritten,
         )?;
+        let look = if added { base.clone() } else { look };
         candidates.insert(
             window.clone(),
             Candidate {
@@ -2268,6 +2995,8 @@ pub(super) fn apply(
         .collect();
     shared_layouts(&mut choices, &candidates);
     parts(&mut choices, &registry);
+    with_status(&mut choices);
+    keep_replaced(&mut choices);
 
     // MAP-198E rule 2: the paths left out, by the window whose bindings they are, written where the engine reads them.
     let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -2332,6 +3061,20 @@ pub(super) fn apply(
         }
     }
     parts(&mut choices, &registry);
+    with_status(&mut choices);
+    keep_replaced(&mut choices);
+    if rank_button && !matches!(choices.get(RANKING_BOARD), Some(Choice::Base { .. })) {
+        edit_hud(package, taskbar::without_rank_button)?;
+        if let Some(candidate) = candidates.get_mut(TASK_BAR) {
+            let (group, button) = ranking::RANK_BUTTON;
+            for parsed in candidate.rewritten.values_mut() {
+                if let Ok(at) = child_at(&parsed.root, group) {
+                    windows::remove_ids(&mut parsed.root.children[at], &[button]);
+                }
+            }
+            candidate.driven.removed.insert(format!("{group}/{button}"));
+        }
+    }
     settled.retain(|window, _| {
         choices.iter().any(|(other, choice)| {
             candidates[other].bound_as == *window && matches!(choice, Choice::Base { .. })
@@ -2414,10 +3157,16 @@ pub(super) fn apply(
         let (file, id, text) = taskbar::EXP_STRING;
         set_string(package, file, id, text)?;
     }
-    if matches!(choices.get("world_map"), Some(Choice::Base { .. }))
-        && let Some(entry) = registry.get_mut("world_map")
+    if matches!(choices.get(WORLD_MAP), Some(Choice::Base { .. }))
+        && let Some(entry) = registry.get_mut(WORLD_MAP)
     {
         follow_variants(entry, &renamed);
+        collapse_variants(&mut registry);
+    }
+    if let Some(before) = &added_before {
+        settle_added(package, &mut registry, before, |window| {
+            matches!(choices.get(window), Some(Choice::Base { .. }))
+        })?;
     }
     let status_drawn = matches!(choices.get(PARTS[0][0]), Some(Choice::Base { .. }));
     if status_drawn {
@@ -2444,6 +3193,15 @@ pub(super) fn apply(
     if skills_before.is_some() && !matches!(choices.get(SKILLS), Some(Choice::Base { .. })) {
         restore(package, skills_before.as_ref())?;
     }
+    if viewer_before.is_some() && !matches!(choices.get(QUEST_VIEWER), Some(Choice::Base { .. })) {
+        restore(package, viewer_before.as_ref())?;
+    }
+    if seal_before.is_some() && !matches!(choices.get(CHAR_SEAL), Some(Choice::Base { .. })) {
+        restore(package, seal_before.as_ref())?;
+    }
+    if map_before.is_some() && !matches!(choices.get(WORLD_MAP), Some(Choice::Base { .. })) {
+        restore(package, map_before.as_ref())?;
+    }
     if let Some(before) = taskbar_before.as_ref().filter(|_| !taskbar_drawn) {
         edit_hud(package, |hud| taskbar::without_taskbar_values(hud, before))?;
     }
@@ -2454,6 +3212,12 @@ pub(super) fn apply(
             hud
         })?;
     }
+    // After every put-back above, which may restore `hud.toml` as it was before the rows.
+    edit_hud(package, |hud| {
+        with_rows(hud, |window| {
+            matches!(choices.get(window), Some(Choice::Base { .. }))
+        })
+    })?;
     for (file, doc) in with_blanks(package, &settled)? {
         let asset = package.peek(&file).ok_or("listed")?;
         let (kind, role) = (asset.kind, asset.role);
@@ -2561,14 +3325,27 @@ mod tests {
     #[test]
     fn map_198f_newer_columns_and_the_later_skill_window_s_slots() {
         assert_eq!(later_column("confirm_box"), Some(100));
-        assert_eq!(later_column(SKILLS), None);
+        assert_eq!(later_column(SKILLS), Some(267));
         assert_eq!(later_column("inventory"), None);
         let mut package = Package::default();
         add(
             &mut package,
             SKILLS_FILE,
-            "[window]\npages = 7\nids = { slot_0 = '0', slot_name_0 = 'string_list_0', spend_1 = 'btn_0' }\n",
+            "[window]\npages = 7\nids = { slot_0 = '0', slot_name_0 = 'string_list_0', spend_1 = 'btn_0', \
+             tab_1 = 'a', tab_12 = 'b', tab_13 = 'c' }\n\
+             show = [{ classes = [101], controls = ['img_public'] }, \
+             { classes = [206], controls = ['img_blade', 'img_blade_0', 'img_master', 'string_7'] }, \
+             { classes = [105], controls = ['img_berserker_2'] }]\n",
         );
+        let trees: Table = toml::from_str(
+            "[[row]]\nbutton = 0\n[[row]]\nbutton = 3\n[[row]]\nbutton = 13\n[[row]]\nbutton = 25\n",
+        )
+        .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml(SKILL_TREES_FILE, AssetKind::Table, Role::Client, &trees).unwrap(),
+            ])
+            .unwrap();
         let before = prepare_skills(&mut package).unwrap().unwrap();
         let file: Table = toml::from_slice(&package.peek(SKILLS_FILE).unwrap().bytes).unwrap();
         let window = &file["window"];
@@ -2578,9 +3355,125 @@ mod tests {
         assert_eq!(window["ids"]["slot_name_6"].as_str(), Some("string_list_6"));
         assert_eq!(window["ids"]["spend_1"].as_str(), Some(""));
         assert_eq!(window["ids"]["page_points_4"].as_str(), Some(""));
+        assert!(window["ids"].get("tab_1").is_none() && window["ids"].get("tab_12").is_none());
+        assert_eq!(window["ids"]["tab_13"].as_str(), Some("c"));
+        let show: Vec<Vec<&str>> = window["show"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row["controls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            show,
+            [vec!["img_berserker_0", "string_7"], vec!["img_berserker_2"]]
+        );
+        let trees: Table = toml::from_slice(&package.peek(SKILL_TREES_FILE).unwrap().bytes).unwrap();
+        let buttons: Vec<i64> = trees["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["button"].as_integer())
+            .collect();
+        assert_eq!(buttons, [0, 15, 13, 25]);
         restore(&mut package, Some(&before)).unwrap();
         let file: Table = toml::from_slice(&package.peek(SKILLS_FILE).unwrap().bytes).unwrap();
         assert!(file["window"].get("slots").is_none());
+        let trees: Table = toml::from_slice(&package.peek(SKILL_TREES_FILE).unwrap().bytes).unwrap();
+        assert_eq!(trees["row"][1]["button"].as_integer(), Some(3));
+    }
+
+    /// NQP-044A (Q-2409) and Q-2427: the later quest viewer's sections, and the character seal's fourth slot, are
+    /// written for the later layouts and put back with the file as it was.
+    #[test]
+    fn nqp_044a_q2409_the_quest_viewer_s_sections_and_the_seal_s_fourth_slot() {
+        let mut package = Package::default();
+        add(&mut package, QUESTS_FILE, "[nqp.viewer]\ntags = []\n");
+        add(
+            &mut package,
+            ITEM_EXTRAS_FILE,
+            "[ixc.windows.char_seal.ids]\nbtn_slot_0 = 'btn_1'\n",
+        );
+        let viewer = prepare_quest_viewer(&mut package).unwrap().unwrap();
+        let seal = prepare_char_seal(&mut package).unwrap().unwrap();
+        let file: Table = toml::from_slice(&package.peek(QUESTS_FILE).unwrap().bytes).unwrap();
+        let sections = &file["nqp"]["viewer"]["sections"];
+        assert_eq!(sections["needs"]["heading"].as_str(), Some("group_middle_0"));
+        assert_eq!(sections["needs"]["groups"].as_array().map(Vec::len), Some(3));
+        assert_eq!(sections["rewards"]["groups"][2].as_str(), Some("requital_2"));
+        assert_eq!(sections["rewards"]["per_group"].as_integer(), Some(2));
+        assert_eq!(quest_viewer_names().len(), 8);
+        assert!(file["nqp"]["viewer"].get("tags").is_some());
+        let file: Table = toml::from_slice(&package.peek(ITEM_EXTRAS_FILE).unwrap().bytes).unwrap();
+        let ids = &file["ixc"]["windows"]["char_seal"]["ids"];
+        assert_eq!(ids["btn_slot_3"].as_str(), Some("btn_4"));
+        assert_eq!(ids["btn_slot_0"].as_str(), Some("btn_1"));
+        restore(&mut package, Some(&viewer)).unwrap();
+        restore(&mut package, Some(&seal)).unwrap();
+        let file: Table = toml::from_slice(&package.peek(QUESTS_FILE).unwrap().bytes).unwrap();
+        assert!(file["nqp"]["viewer"].get("sections").is_none());
+        let file: Table = toml::from_slice(&package.peek(ITEM_EXTRAS_FILE).unwrap().bytes).unwrap();
+        assert!(
+            file["ixc"]["windows"]["char_seal"]["ids"]
+                .get("btn_slot_3")
+                .is_none()
+        );
+    }
+
+    /// Q-2445, HLP-073A: the world map's widths that all take one layout make one window, centred, without its
+    /// variants' entries; the kinds are the note editor's ten buttons, and the variants are bound as the map.
+    #[test]
+    fn q2445_one_layout_at_every_width_and_the_editor_s_kinds() {
+        let registry = |second: &str| -> Table {
+            toml::from_str(&format!(
+                "[world_map]\nplace = {{ by_width = [{{ min_width = 0, layout = 'ui/a.cslayout' }}, \
+                 {{ min_width = 1280, layout = '{second}' }}] }}\n[world_map_1280]\nplace = 'centre'\n\
+                 [world_map_1600]\nplace = 'centre'\n[other]\n"
+            ))
+            .unwrap()
+        };
+        let mut one = registry("ui/a.cslayout");
+        collapse_variants(&mut one);
+        assert_eq!(one["world_map"]["place"].as_str(), Some("centre"));
+        assert!(!one.contains_key("world_map_1280") && !one.contains_key("world_map_1600"));
+        assert!(one.contains_key("other"));
+        let mut two = registry("ui/b.cslayout");
+        collapse_variants(&mut two);
+        assert_eq!(two, registry("ui/b.cslayout"));
+        assert_eq!(later_column("world_map_1600"), Some(147));
+        assert_eq!(later_column(WORLD_MAP), None);
+        let names = world_map_names();
+        assert_eq!(names.len(), 10);
+        assert!(names.contains(&"Group_NoteEdit/btn_memo".to_owned()));
+        assert_eq!(entries_of(AS_DRAWN, WORLD_MAP).len(), 2);
+        assert_eq!(entries_of(DROPPED, WORLD_MAP), ["str_msg02"]);
+    }
+
+    /// UIS-035A (Q-2408): the later lists' rows are written for the windows drawn and taken out for the others.
+    #[test]
+    fn uis_035a_q2408_the_later_lists_rows() {
+        let hud: Table =
+            toml::from_str("[windows.warp_list.ids]\nx = 'y'\n[windows.resurrection]\nrows = {}\n").unwrap();
+        let both = with_rows(&hud, |_| true);
+        let rows = &both["windows"]["resurrection"]["rows"]["List_item"]["rows"];
+        assert_eq!(rows.as_array().map(Vec::len), Some(4));
+        assert_eq!(rows[3]["button"].as_str(), Some("group_3/btn"));
+        assert_eq!(rows[0]["group"].as_str(), Some("group_0"));
+        let warps = &both["windows"]["warp_list"]["rows"]["list_warps"];
+        assert_eq!(warps["rows"][8]["label"].as_str(), Some("str_warp8"));
+        assert!(warps["rows"][0].get("button").is_none());
+        assert_eq!(warps["select"].as_str(), Some("img_select"));
+        assert_eq!(both["windows"]["warp_list"]["ids"]["x"].as_str(), Some("y"));
+        let none = with_rows(&both, |_| false);
+        assert!(none["windows"].get("resurrection").is_none());
+        assert_eq!(none["windows"]["warp_list"].as_table().map(Table::len), Some(1));
+        assert!(with_rows(&Table::new(), |_| false).is_empty());
     }
 
     /// A window the default profile binds with buttons, images and texts only (15 of them).
@@ -3321,6 +4214,32 @@ mod tests {
             Choice::Look("it changes with `status_page`, which keeps the look's layout".into())
         );
 
+        // MAP-198F (Q-2447): with the alliance window drawn its pages keep the look's, and the rest of `status`'s group
+        // draws the later layouts all the same; without it they change with the group again.
+        let mut choices = BTreeMap::from([
+            ("status".to_owned(), base()),
+            ("status_page".to_owned(), base()),
+            ("friends".to_owned(), base()),
+            ("alliance_leader".to_owned(), base()),
+            (
+                "alliance_member".to_owned(),
+                Choice::Look("its own reason".into()),
+            ),
+            (ALLIANCE.to_owned(), base()),
+        ]);
+        parts(&mut choices, &registry);
+        keep_replaced(&mut choices);
+        for page in ["alliance_leader", "alliance_member"] {
+            assert_eq!(
+                choices[page],
+                Choice::Look(format!("`{ALLIANCE}` is shown in its stead (MAP-198F)"))
+            );
+        }
+        assert_eq!((&choices["status"], &choices["status_page"]), (&base(), &base()));
+        choices.insert(ALLIANCE.into(), Choice::Look("it is not added".into()));
+        parts(&mut choices, &registry);
+        assert!(matches!(choices["status"], Choice::Look(_)));
+
         let mut entry: Value = toml::from_str::<Table>(
             "place = { by_width = [{ min_width = 0, layout = 'ui/a.cslayout' }, { min_width = 1280, layout = 'ui/b.cslayout' }] }",
         )
@@ -3531,11 +4450,39 @@ mod tests {
                 bound: &BTreeSet::new(),
                 looks: &[],
                 dropped: entries_of(DROPPED, window),
+                as_drawn: &[],
             }
             .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
             let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
             assert_eq!(left, ["str_other"], "{window}");
             assert_eq!(driven.removed.len(), ids.len(), "{window}");
         }
+        // Q-2448: a text dropped by name goes though the look has one at its path; a bound one stays, and a page
+        // button that stays as drawn is kept.
+        let text = |id: &str| {
+            format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, 0, 30, 15]\ntext = \"0\"\n\
+                 font = {{ role = \"ui\", size = 9.0 }}\n"
+            )
+        };
+        let body = format!(
+            "kind = \"window\"\nrect = [0, 0, 400, 400]\n{}{}[[root.children]]\nid = \"btn_left\"\n\
+             kind = \"button\"\nrect = [0, 0, 10, 10]\n",
+            text("str_msg02"),
+            text("str_msg01")
+        );
+        let look = node(&body);
+        let mut root = node(&body);
+        let mut driven = Driven::default();
+        Undriven {
+            bound: &BTreeSet::from([vec![1]]),
+            looks: &[&look],
+            dropped: &["str_msg02", "str_msg01"],
+            as_drawn: &[],
+        }
+        .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
+        let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(left, ["str_msg01", "btn_left"]);
+        assert_eq!(driven.removed, BTreeSet::from(["str_msg02".to_owned()]));
     }
 }

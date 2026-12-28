@@ -156,6 +156,14 @@ fn catalogs_and_schema_refusals() {
     assert_eq!(layer(601), Some(2));
     assert_eq!(layer(201), Some(1));
     assert_eq!(layer(602), Some(0));
+    // MAP-499 (Q-2450): the speed buff, burns and poisons, and the stun act on monsters; nothing else does.
+    let on_monsters = |id| catalog::status(id).unwrap()["npc_effect"].as_bool();
+    for id in [6, 200, 201, 202, 215, 603] {
+        assert_eq!(on_monsters(id), Some(true), "{id}");
+    }
+    for id in [5, 28, 40, 101, 102, 114, 601, 602] {
+        assert_eq!(on_monsters(id), Some(false), "{id}");
+    }
     let trees = catalog::trees();
     assert!(
         trees

@@ -292,10 +292,36 @@ fn buttons(current: &[Value]) -> Vec<Value> {
     rows.push(button("btn_change", "taskbar_state", "long"));
     rows.push(button("btn_uishow", "taskbar_state", "folded"));
     rows.push(button("btn_clanadvence", "window", "clan"));
-    // Q-2432: `btn_rank` opens `ranking_board` (CSC-090A); until the engine has it the button is left out (item 5),
-    // not bound to the arena's ladder.
+    // Q-2432: `btn_rank` opens `ranking_board` (CSC-090A) when the step adds it (`with_rank_button`); without it the
+    // button is left out (item 5), not bound to the arena's ladder.
     rows.push(button("btn_event", "window", "notice"));
     rows
+}
+
+/// The rank button's control.
+const RANK: &str = "btn_rank";
+
+/// The task bar's button rows in `hud`.
+fn button_rows(hud: &mut Table) -> Option<&mut Vec<Value>> {
+    hud.get_mut("taskbar")?.get_mut("buttons")?.as_array_mut()
+}
+
+/// Q-2432: `hud` with the rank button opening `board`.
+pub(super) fn with_rank_button(hud: &Table, board: &str) -> Table {
+    let mut hud = hud.clone();
+    if let Some(buttons) = button_rows(&mut hud) {
+        buttons.push(button(RANK, "window", board));
+    }
+    hud
+}
+
+/// Q-2432: `hud` without the rank button, the board not being drawn.
+pub(super) fn without_rank_button(hud: &Table) -> Table {
+    let mut hud = hud.clone();
+    if let Some(buttons) = button_rows(&mut hud) {
+        buttons.retain(|row| row.get("control").and_then(Value::as_str) != Some(RANK));
+    }
+    hud
 }
 
 /// MAP-198F `task_bar`: `hud` (the package's `hud.toml`) with the later bar's placement, states, experience, mouse and
@@ -434,8 +460,17 @@ mod tests {
         assert_eq!(controls[..2], ["btn_04", "btn_question"]);
         assert_eq!(buttons[1]["show_when"], strings(["helper_locked"]));
         assert_eq!(controls.len(), 2 + 8);
-        // Q-2432: the rank button waits for `ranking_board`.
+        // Q-2432: the rank button waits for `ranking_board`, which binds it.
         assert!(!controls.contains(&"btn_rank"));
+        let with = with_rank_button(&values, "ranking_board");
+        let rank = with["taskbar"]["buttons"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(rank, button("btn_rank", "window", "ranking_board"));
+        assert_eq!(without_rank_button(&with), values);
         assert_eq!(taskbar["exp_bars"].as_array().unwrap().len(), 2);
         assert_eq!(taskbar["hit"].as_array().unwrap().len(), 7);
         let notices: Vec<&str> = taskbar["notices"]

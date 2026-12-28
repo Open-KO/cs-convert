@@ -234,6 +234,15 @@ pub(crate) fn write(
                     // MAP-423 (Q-1413): the loot lines name the receiver and item; the money line the own credit.
                     (_, 3413) => Some(&["receiver", "item"]),
                     (_, 6067) => Some(&["count"]),
+                    // MAP-198F (Q-2447): the later alliance window's clan count (CSC-052 `count_text`) and its removal
+                    // question (`remove_confirm.message`).
+                    (_, 30033) => Some(&["count"]),
+                    (_, 8710) => Some(&["clan"]),
+                    // MAP-198F (Q-2425): the later clan window's members online (CSC-025 `online_text`) and the hours
+                    // and days since a member's last login (`last_text`).
+                    (_, 30024 | 30011 | 30010) => Some(&["count"]),
+                    // MAP-198F (Q-2432): the ranking board's own place (CSC-090A `own.text`).
+                    (_, 43593) => Some(&["place"]),
                     // MAP-423 (Q-1412, Q-1413): the player's own loot line and the sale question name the item.
                     (_, 6069 | 11500) => Some(&["item"]),
                     // MAP-423: the worn-out, broken and expired lines name the item; the shop lines the price.

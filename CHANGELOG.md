@@ -2,8 +2,52 @@
 
 ## Unreleased
 
-- **A later client's confirmation box** draws the redesign it put in a new column of its window table (Q-2433). The
-  skill window's redesign (Q-2434), eight skills to a page, is prepared and waits for its tabs' mapping.
+- **Engine pin** moved to `84101920c`, the engine's main, which has the shop basket (IWN-063A).
+- **A later client's war board** (WKC-001, Q-2427): `vote_board` draws the later layout by an entry of its own. Its
+  nations' texts take the IDs `wkc.windows.vote_board.ids` gives the nation pictures, and texts 11901 and 11902; the
+  later layout has three rows of war heroes and battle kings, and rows 3 to 8 of both are left out with "".
+- **A later client's ranking board** (CSC-090A, Q-2432): the later-window step adds `ranking_board`, which the look
+  has none of, centred with the later window table's column 337, and writes `rankings.board`: rankings 2 and 1
+  with their titles and information, the top three, eight rows, the own place (text 43593, `{place}`)
+  or the own-place control's own text without one, the change and its arrows, the scroll bar and the title chooser.
+  Its labels take their program texts. With the board drawn the later task bar's rank button opens it; without it
+  the button is still left out.
+- **A later client's clan window** (CSC-025, Q-2425): the later-window step adds `clan_window`, which the look has
+  none of, at `status`'s place with the later window table's column 273, and writes `clans.window` (five member rows,
+  KOP-189's class rows with 2613's picture numbers, the online and last-login texts, the notice and the note),
+  `clans.notice_max` 200 and `clans.note_max` 20 (Q-2452). Its labels take their program texts, the editors' hints
+  over the empty entries are left out, and the page's fields take their names. Like the alliance window it is drawn only with `status`, and `clan` and `clan_alt` then keep the look's.
+  Texts 30024, 30011 and 30010 name their printf code `{count}`.
+- **Burns, poisons and stuns act on monsters** (MAP-499, Q-2450): the statuses' harm over time rows and `ko_stun`
+  have `npc_effect = true`, so a burn or poison hurts a monster at each tick and a lightning spell makes it faint. The
+  heals over time and the other buff types stay as they were.
+- **Casts and lost targets** (SKS-036, SKS-039, Q-2436): the KO profile has `skills.weapon_at_fire = false` (a weapon
+  changed during a cast doesn't end it) and `skills.auto_attack_target_lost = "fires"`.
+- **Engine pin** moved to `6f99152a3`, which declares both, then to `3c976455c`, which has `alliances.window`: a 2613
+  package now draws the alliance window.
+- **A later client's alliance window** (CSC-052, Q-2447): with an engine that declares `alliances.window`, the
+  later-window step adds `alliance_window`, which the look has none of, at `status`'s place with the later window
+  table's column 274, and writes `alliances.window` (four clans of four officers, the count, the notice and its editor,
+  the removal question), the officers' duties 1 and 2, four officers per clan, a notice of at most 200 bytes and the
+  notice's result row. It is drawn only with `status`; otherwise both go again. With it drawn, `alliance_leader` and
+  `alliance_member`, which it is shown in the stead of, keep the look's and don't hold back the rest of `status`. Texts
+  30033 and 8710 name their printf codes `{count}` and `{clan}`. With today's engine the step does nothing.
+- **A later client's resurrection and warp lists** are made of their own row controls (UIS-035A, Q-2408), as the
+  engine now draws such lists: each row keeps its place and look in the layout, where the converter built one list
+  in their stead.
+- **The 2613 windows document** counts 157 of 200 windows drawing 2613's layout, with the three on newer columns.
+- **The character seal's fourth slot comes back to 1534 packages' content check**: its `ids` value, 2613's fourth
+  button (Q-2427), made the slot required in 1534's layout, which has three, and the check refused the package. It is
+  written only while the seal draws 2613's layout.
+- **A later client's quest viewer** draws its own layout, with the requirements and the rewards in sections of
+  their own (NQP-044A, Q-2409); its third section and the premium tags have no counterpart and are left out.
+- **The engine pin moves to 0e92b7c8**, with lists made of row controls (UIS-035A), the viewer's sections and note
+  kinds chosen in the map's note editor (HLP-073A).
+- **A later client's confirmation box and skill window** draw the redesigns it put in new columns of its window table
+  (Q-2433, Q-2434). The skill window has eight skills to a page and one set of tabs and labels for both nations
+  (Q-2444): nation 1's trees take nation 2's tab buttons, and each class shows its family's labels.
+- **A later client's world map draws its own layout at every width** (Q-2445), centred, with the ten note kinds
+  chosen in its note editor (HLP-073A); its message box's unbound second line is left out (Q-2448).
 - **The later windows' check expands a class-dependent window for every class**, by nation, as the content check
   does; it took the creation classes only, so a master class's controls went unchecked.
 - **The later task bar's "Daily Rank" button** is left out until the engine has its own ranking board (Q-2432): it

@@ -6,25 +6,32 @@ in-game windows were all the 1534 look's (CONV-072, Q-2300); what a package draw
 
 ## What a 2613 package draws (0.1.20)
 
-Since 0.1.20 a 2613 package draws 2613's own layout for each window MAP-198E and MAP-198F let it (Q-2400 to
-Q-2429); the others keep the 1534 look's. Each converted package's report says, window by window, which layout it
-draws and why (`later_windows`). In the 2613 trial at engine 95ac9461, 152 of the registry's 200 windows draw 2613's
-layout. The 48 others keep the look's, listed here once:
+Since 0.1.20 a 2613 package draws 2613's own layout for each window MAP-198E and MAP-198F let it (Q-2400 to Q-2448); the
+others keep the 1534 look's. Each converted package's report says, window by window, which layout it draws and why
+(`later_windows`). In the 2613 trial at engine 84101920, 157 of the registry's 203 windows draw 2613's layout. Three of
+them the 1534 look has no window for: the clan window (`clan_window`, CSC-025, Q-2425) and the alliance window
+(`alliance_window`, CSC-052, Q-2447), which the step adds at `status`'s place with columns 273 and 274 and draws only
+with `status`, and the ranking board (`ranking_board`, CSC-090A, Q-2432), added centred with column 337, which the task
+bar's rank button opens. The clan window's optional grade pictures (`image_grade00` to `04`) are not in 2613's layout;
+check-content names each once. Three take a newer column of 2613's window table than their own: `confirm_box` (100,
+Q-2433), `skills` (267, with one set of tabs and labels for both nations, Q-2434, Q-2444) and the world map's 1280 and
+1600 widths, which take the 1024 file (147) as one centred window (Q-2445). The 46 others keep the look's, listed here
+once:
 
-- **No 2613 column (37):** `confirm_box`, `mall` and `settings`, and 34 windows the registry names after their 1534
-  files, which 2613's window table has no column for.
+- **No 2613 column (36):** `mall` and `settings`, and 34 windows the registry names after their 1534 files, which
+  2613's window table has no column for.
 - **Nothing bound (5):** `character_create_legacy`, `character_select_legacy`, `check_button`, `loading_moon` and
   `tooltip`: the engine binds no controls in them, so neither layout serves better.
-- **Waiting for an engine rule (6):**
-  - `vote_board`: a nation's text standing for its picture (Q-2427);
-  - `report_check`: the selected report's votes (WKC-081A, Q-2421);
-  - `quest_viewer`: NQP-044A;
-  - `world_map`, `world_map_1280`, `world_map_1600`: HLP-073A (MAP-198E rule 4 keeps the three together).
+- **Shown by an added window instead (4):** `clan` and `clan_alt` (the clan window) and `alliance_leader` and
+  `alliance_member` (the alliance window), which keep the look's and are not opened while it is drawn (MAP-198F,
+  Q-2425, Q-2447).
+- **Waiting for an engine rule (1):** `report_check`, the selected report's votes (WKC-081A, Q-2421).
 
 Some windows that draw 2613's layout leave controls out until the engine has their rule: the NPC's name heading
 (NQP-020A), the cloak palette's colour entries (WKC-108A), the friends count (CSC-110A), the item services'
-animation (IWN-089A) and the shop's basket (IWN-063A). 2613's clan window is a window of its own (CSC-025, Q-2425);
-until the engine has it, `clan` and `clan_alt` draw the 2613 files of their own columns.
+animation (IWN-089A) and the shop's basket (IWN-063A). 2613's clan window is a window of its own (CSC-025, Q-2425), drawn in the
+stead of `clan` and `clan_alt`. The war board (`vote_board`, Q-2427) draws its three rows of war heroes and battle
+kings, rows 3 to 8 left out with "".
 
 ## How it was made
 

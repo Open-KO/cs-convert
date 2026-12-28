@@ -228,6 +228,15 @@ pub fn referenced_asset_id(
     Ok(Some(MappedSource::new(context.index, source)?.id(record)?))
 }
 
+/// The asset ID a client texture is converted to, by the index alone, for a caller that checks the package has it.
+/// `None` when the client has no such file.
+pub fn source_asset_id(index: &ClientIndex, reference: &str) -> FormatResult<Option<AssetId>> {
+    let Some(file) = index.lookup(reference) else {
+        return Ok(None);
+    };
+    Ok(Some(MappedSource::new(index, file.key())?.id(None)?))
+}
+
 const PAIRED: &str =
     "kept the stock extension as <stem>.<ext>.ktx2 beside a texture of the same asset ID (Q-1212)";
 const MIXED_USE: &str = "character and non-character uses share one texture at the highest quality their groups \

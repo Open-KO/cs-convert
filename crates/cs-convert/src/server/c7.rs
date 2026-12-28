@@ -653,7 +653,9 @@ mod tests {
                 .all(|key| !key.starts_with("base_chr_select") && !key.starts_with("base_release"))
         );
         assert_eq!(ids["btn_slot_0"].as_str(), Some("btn_1"));
-        assert_eq!(ids["btn_slot_3"].as_str(), Some("btn_4"));
+        // Q-2427: the fourth slot is the later layout's only, which names it (MAP-198F); naming it here would make
+        // it required in a layout without it.
+        assert!(!ids.contains_key("btn_slot_3"));
         assert_eq!(ids["btn_cancel"].as_str(), Some("btn_cancle"));
         assert_eq!(ids["base_pick"].as_str(), Some("base_chr_select"));
     }

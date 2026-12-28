@@ -1247,6 +1247,27 @@ fn sanitize_quest_references(
     Ok(())
 }
 
+/// KOP-189 (51o §4.6.2): the eight class rows, nation 2's four and then the other rows, which hold any nation: each its
+/// classes, its nations and its group. In each the warrior, rogue and mage rows list their base and master classes, and
+/// the priest row, last, holds every other class.
+pub(crate) fn class_rows() -> Vec<(Vec<i64>, Vec<i64>, i64)> {
+    [vec![2], vec![]]
+        .into_iter()
+        .flat_map(|nations| {
+            (0..4).map(move |group| {
+                let classes = if group < 3 {
+                    [100, 200]
+                        .into_iter()
+                        .flat_map(|base| [base + 1 + group, base + 5 + 2 * group, base + 6 + 2 * group])
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (classes, nations.clone(), group)
+            })
+        })
+        .collect()
+}
 fn bind_client_assets(
     context: &ConversionContext<'_>,
     report: &mut ServerReport,
@@ -1283,30 +1304,19 @@ fn bind_client_assets(
     if missing.is_empty() {
         let mut party_icons = Vec::new();
         let mut board_icons = Vec::new();
-        for (nations, row) in [(vec![2], 0), (vec![], 4)] {
-            // `pictures` holds each nation's four in turn, whatever the client's numbers (Q-2426).
-            for group in 0..4 {
-                let asset = &pictures[row + group];
-                let group = i64::try_from(group).expect("four groups");
-                let classes: Vec<i64> = if group < 3 {
-                    [100, 200]
-                        .into_iter()
-                        .flat_map(|base| [base + 1 + group, base + 5 + 2 * group, base + 6 + 2 * group])
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                party_icons.push(Value::Table(fields([
-                    ("image", asset.clone().into()),
-                    ("classes", classes.into()),
-                    ("nations", nations.clone().into()),
-                ])));
-                board_icons.push(Value::Table(fields([
-                    ("image", asset.clone().into()),
-                    ("group", group.into()),
-                    ("nations", nations.clone().into()),
-                ])));
-            }
+        // `pictures` holds each nation's four in turn, whatever the client's numbers (Q-2426).
+        for (at, (classes, nations, group)) in class_rows().into_iter().enumerate() {
+            let asset = &pictures[at];
+            party_icons.push(Value::Table(fields([
+                ("image", asset.clone().into()),
+                ("classes", classes.into()),
+                ("nations", nations.clone().into()),
+            ])));
+            board_icons.push(Value::Table(fields([
+                ("image", asset.clone().into()),
+                ("group", group.into()),
+                ("nations", nations.clone().into()),
+            ])));
         }
         nqp["party"]
             .as_table_mut()
