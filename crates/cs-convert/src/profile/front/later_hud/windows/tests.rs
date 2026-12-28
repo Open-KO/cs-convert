@@ -793,7 +793,7 @@ fn map_198f_the_later_familiar_cells_are_named_as_the_look_s() {
 }
 
 #[test]
-fn map_198f_the_later_services_leave_their_own_animation_out() {
+fn map_198f_the_later_services_hide_their_own_animation() {
     let mut root = layout(
         [0, 0, 423, 675],
         vec![
@@ -807,7 +807,9 @@ fn map_198f_the_later_services_leave_their_own_animation_out() {
         ],
     );
     rewrite_service(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["btn_ok"]);
+    // Q-2414: the run shows it (IWN-089A).
+    assert_eq!(ids_of(&root), ["btn_ok", "group_fx"]);
+    assert!(at(&root, "group_fx").hidden && !at(&root, "btn_ok").hidden);
     assert_eq!(SERVICE_BLANK.len(), 42);
     assert!(EXCHANGE_BLANK.contains(&"text_prompt_sub") && FAMILIAR_SERVICE_BLANK.contains(&"img_final_1"));
 
@@ -842,7 +844,8 @@ fn map_198f_the_later_seal_takes_an_entry_and_the_familiar_its_picture() {
     );
     assert!(seal_names().iter().all(|name| root.find_child(name).is_some()));
     rewrite_seal(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["str_finname", "edit_name"]);
+    assert_eq!(ids_of(&root), ["str_finname", "edit_name", "group_fx"]);
+    assert!(at(&root, "group_fx").hidden);
     assert!(at(&root, "str_finname").hidden);
     assert!(matches!(&at(&root, "str_finname").kind, layout::NodeKind::Text(text) if text.text.is_none()));
     let entry = at(&root, "edit_name");
@@ -1168,4 +1171,91 @@ fn map_198f_q2458_the_later_mall_is_the_shops_points_shop() {
     );
     assert_eq!(window["ids"]["btn_gold"].as_str(), Some(""));
     assert_eq!(window["search"].as_array().map(Vec::len), Some(2));
+}
+
+/// Q-2497: the palette group keeps its picture without the area over it; the button's label and the two notes are
+/// their strings; a layout without the picture is refused.
+#[test]
+fn q2497_the_later_palette_keeps_its_group_and_takes_its_strings() {
+    let palette = || {
+        layout(
+            [0, 0, 281, 452],
+            vec![
+                n("text", "notice", [11, 307, 268, 341], vec![]),
+                n("text", "notice2", [7, 350, 274, 369], vec![]),
+                n(
+                    "button",
+                    "apply",
+                    [101, 417, 178, 439],
+                    vec![n("text", "text", [0, 0, 77, 22], vec![])],
+                ),
+                n(
+                    "window",
+                    "palette",
+                    [13, 46, 269, 302],
+                    vec![
+                        n("image", "img_palette", [0, 0, 255, 255], vec![]),
+                        n("area", "", [0, 0, 256, 256], vec![]),
+                    ],
+                ),
+            ],
+        )
+    };
+    let mut root = palette();
+    rewrite_cloak_palette(&mut root).unwrap();
+    let group = at(&root, "palette");
+    let ids: Vec<&str> = group.children.iter().map(|child| child.id.as_str()).collect();
+    assert_eq!(ids, ["img_palette"]);
+    let text = |node: &LayoutNode| match &node.kind {
+        layout::NodeKind::Text(text) => text.text.clone(),
+        _ => None,
+    };
+    assert_eq!(text(at(at(&root, "apply"), "text")), Some(program_text(44431)));
+    assert_eq!(text(at(&root, "notice")), Some(program_text(44690)));
+    assert_eq!(text(at(&root, "notice2")), Some(program_text(44691)));
+    let mut root = palette();
+    root.children[3].children.remove(0);
+    assert!(rewrite_cloak_palette(&mut root).is_err());
+}
+
+/// Q-2507: the cloak shop's two buttons take their strings; a layout without them is refused.
+#[test]
+fn q2507_the_later_cloak_shop_s_button_labels() {
+    let shop = || {
+        layout(
+            [0, 0, 500, 480],
+            vec![
+                n(
+                    "button",
+                    "btn_cancel",
+                    [251, 431, 348, 460],
+                    vec![n("text", "text", [0, 0, 97, 29], vec![])],
+                ),
+                n(
+                    "button",
+                    "btn_purchase",
+                    [136, 431, 233, 460],
+                    vec![n("text", "text", [0, 0, 97, 29], vec![])],
+                ),
+            ],
+        )
+    };
+    let mut root = shop();
+    rewrite_cloak_shop(&mut root).unwrap();
+    let text = |node: &LayoutNode| match &node.kind {
+        layout::NodeKind::Text(text) => text.text.clone(),
+        _ => None,
+    };
+    assert_eq!(
+        text(at(at(&root, "btn_purchase"), "text")),
+        Some(program_text(43864))
+    );
+    assert_eq!(
+        text(at(at(&root, "btn_cancel"), "text")),
+        Some(program_text(44430))
+    );
+    assert_eq!(cloak_shop_names(), ["btn_purchase/text", "btn_cancel/text"]);
+    let mut root = shop();
+    root.children.remove(0);
+    assert!(rewrite_cloak_shop(&mut root).is_err());
 }

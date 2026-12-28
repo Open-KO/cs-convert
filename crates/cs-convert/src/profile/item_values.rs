@@ -36,6 +36,9 @@ pub(crate) fn waiting() -> FormatResult<BTreeMap<String, Value>> {
             format!("{}, confirm_layout_nation {}", SEAL_CONFIRM.0, SEAL_CONFIRM.1).into(),
         );
     }
+    if !text_needed_declared()? {
+        waiting.insert("iwn.services.ko_seal.text_needed".into(), SEAL_TEXT_NEEDED.into());
+    }
     if !tooltip_extras_declared()? {
         waiting.insert(
             "tooltip.lines.extras".into(),
@@ -120,6 +123,30 @@ fn seal_confirm_declared() -> FormatResult<bool> {
     Ok(entry.ty.from_toml(&with_seal_confirm(&services)?).is_ok())
 }
 
+/// IWN-088 (Q-2506, MAP-422): the stock seal window's line for an empty secret, printed in `iwn.fail_colour`.
+const SEAL_TEXT_NEEDED: &str = "ko.text.15112";
+
+/// `services` with the seal service's line for an empty secret (Q-2506).
+fn with_text_needed(services: &Value) -> FormatResult<Value> {
+    let mut services = services.clone();
+    services
+        .get_mut("ko_seal")
+        .and_then(Value::as_table_mut)
+        .ok_or("iwn.services has no ko_seal")?
+        .insert("text_needed".into(), SEAL_TEXT_NEEDED.into());
+    Ok(services)
+}
+
+/// Q-2506: whether the pinned engine's services take `text_needed`.
+fn text_needed_declared() -> FormatResult<bool> {
+    let schema = cs_profile::engine::profile_schema()?;
+    let Some(entry) = schema.entry("iwn.services") else {
+        return Ok(false);
+    };
+    let services = values()?.remove("iwn.services").ok_or("no iwn.services")?;
+    Ok(entry.ty.from_toml(&with_text_needed(&services)?).is_ok())
+}
+
 /// IWN-051 (Q-2019): the `extras` row marks where the seal and familiar rows go. The ko1534 tooltip puts it after
 /// body line 4 and before body line 6, where the stock client writes them (51m lines 5′ and 5).
 const EXTRAS_BEFORE: &str = "line6";
@@ -178,6 +205,11 @@ pub(super) fn write(
         && let Some(services) = values.get_mut("iwn.services")
     {
         *services = with_seal_confirm(services)?;
+    }
+    if text_needed_declared()?
+        && let Some(services) = values.get_mut("iwn.services")
+    {
+        *services = with_text_needed(services)?;
     }
     if tooltip_extras_declared()?
         && let Some(lines) = values.get_mut("tooltip.lines").and_then(Value::as_array_mut)
@@ -732,7 +764,7 @@ mod tests {
                 "iwn.money_lines.reasons",
                 "reasons",
                 Value::Array(
-                    ["seal", "fee", "service", "script", "quest"]
+                    ["seal", "fee", "service", "script", "quest", "war"]
                         .map(Value::from)
                         .into(),
                 ),
@@ -791,7 +823,7 @@ mod tests {
         crate::profile::assert_values(
             &profile,
             r#"
-            "iwn.money_lines.reasons" = ["seal", "fee", "service", "script", "quest"]
+            "iwn.money_lines.reasons" = ["seal", "fee", "service", "script", "quest", "war"]
             "iwn.money_lines.gain_colour" = 0xFF6565FF
             "iwn.money_lines.loss_colour" = 0xFFFF3B3B
             "#,
@@ -1477,6 +1509,32 @@ mod tests {
         let declared = seal_confirm_declared().unwrap();
         assert_eq!(
             waiting().unwrap().contains_key("iwn.services.ko_seal.confirm_at"),
+            !declared
+        );
+    }
+
+    // Q-2506 (IWN-088, MAP-422): the seal service prints string 15112 for an empty secret, and only it; the pinned
+    // engine takes the key exactly when the report does not hold it. A client without the string gets it empty
+    // (MAP-499A).
+    #[test]
+    fn q_2506_seal_names_its_line_for_an_empty_secret() {
+        let services = values().unwrap().remove("iwn.services").unwrap();
+        let with = with_text_needed(&services).unwrap();
+        assert_eq!(with["ko_seal"]["text_needed"].as_str(), Some("ko.text.15112"));
+        let mut seal = with["ko_seal"].as_table().unwrap().clone();
+        seal.remove("text_needed");
+        assert_eq!(Value::Table(seal), services["ko_seal"]);
+        for (key, service) in with.as_table().unwrap() {
+            if key != "ko_seal" {
+                assert!(service.get("text_needed").is_none(), "{key}");
+                assert_eq!(service, &services[key.as_str()], "{key}");
+            }
+        }
+        let declared = text_needed_declared().unwrap();
+        assert_eq!(
+            waiting()
+                .unwrap()
+                .contains_key("iwn.services.ko_seal.text_needed"),
             !declared
         );
     }

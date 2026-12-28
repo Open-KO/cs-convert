@@ -27,6 +27,11 @@ fn row<const N: usize>(fields: [(&str, Value); N]) -> Table {
 
 // MAP-635 reserves rows 0 through 8 for the stock zone rules.
 const ARENA_HOSTILITY: i32 = 9;
+/// KOP-237: the duel's two point rectangles in 480's middle, for the challenger and the accepting target.
+const DUEL_POINTS: &str = "[[120.0, -115.0, 120.0, -115.0], [135.0, -115.0, 135.0, -115.0]]";
+/// KOP-237 (Q-2508): the point rectangle a clan challenge that only moves sends the other members to: the stock
+/// server's, 1 m outside area 30. The two take the duel's points.
+const MEMBERS_POINT: &str = "[128.0, -125.0, 128.0, -125.0]";
 
 fn hostility() -> Vec<Table> {
     [
@@ -580,13 +585,23 @@ pub(super) fn write(
             Value::Array(vec!["war".into(), "public".into()]),
         ),
     ]);
-    profile.insert(
-        "clan_battle".into(),
-        Value::Table(row([(
+    // KOP-237 (Q-2490, Q-2508): accepting a clan challenge only moves both clans to 480, as the stock server does:
+    // the two to the duel's points and the other members to the stock point, where they walk to a ring. Without 480
+    // the battle is fought in the arena rooms.
+    let clan_battle = if zones.zone_servers.contains_key(&480) {
+        let mut table: Table = toml::from_str(&format!(
+            "places = {DUEL_POINTS}\nmembers_place = {MEMBERS_POINT}"
+        ))?;
+        table.insert("zones".into(), Value::Array(vec![480.into()]));
+        table.insert("mode".into(), "move".into());
+        table
+    } else {
+        row([(
             "zones",
             Value::Array(vec![510.into(), 520.into(), 530.into(), 540.into(), 550.into()]),
-        )])),
-    );
+        )])
+    };
+    profile.insert("clan_battle".into(), Value::Table(clan_battle));
     profile.insert(
         "board".into(),
         Value::Table(row([(
@@ -739,12 +754,15 @@ pub(super) fn write(
         .filter(|&zone| !matches!(zone, 300 | 480 | 610) && Some(zone) != zones.frontier_zone)
         .map(|id| i64::from(id).into())
         .collect();
-    let mut duel: Table = toml::from_str(
-        "same_zone = true\nmax_seconds = 300\nareas = [[120.0, -115.0, 120.0, -115.0], [135.0, -115.0, 135.0, -115.0]]",
-    )?;
+    let mut duel: Table = toml::from_str(&format!("same_zone = true\nareas = {DUEL_POINTS}"))?;
     duel.insert("zones".into(), Value::Array(eligible_duels));
+    // KOP-237 (Q-2490): accepting only moves the two to 480's middle (area 30), where nobody can be struck, and they
+    // walk to a ring; `move` refuses a time limit beside it. Without 480 they fight where they stand, for 300 s.
     if zones.zone_servers.contains_key(&480) {
         duel.insert("arenas".into(), Value::Array(vec![480.into()]));
+        duel.insert("mode".into(), "move".into());
+    } else {
+        duel.insert("max_seconds".into(), 300.into());
     }
     profile.insert("duel".into(), Value::Table(duel));
     // KOP-235 (Q-1192): the stock client never opens the map vote, so `ruler.map_vote` stays unset and war 1 stays
@@ -1334,11 +1352,14 @@ const REPLIES: &[ReplyGroup] = &[
             ("invalid", 10230),
         ],
     ),
+    // Q-2509, Q-2510: a create, join or watch that succeeds shows nothing, as the stock client; without the row the
+    // client fell back to `other`, a refusal.
     (
         "ArenaResult",
         &["create"],
         "box",
         &[
+            ("ok", 0),
             ("not_allowed", 7020),
             ("wrong_zone", 7021),
             ("full", 7022),
@@ -1352,6 +1373,7 @@ const REPLIES: &[ReplyGroup] = &[
         &["join", "spectate"],
         "box",
         &[
+            ("ok", 0),
             ("not_allowed", 7040),
             ("wrong_zone", 7041),
             ("busy", 7042),
@@ -1368,7 +1390,10 @@ const REPLIES: &[ReplyGroup] = &[
         "DuelState",
         &[],
         "info",
+        // Q-2509: an accepted duel answers both with `none`/`ok`, which shows nothing; without the row the client
+        // falls back to `other`, a refusal.
         &[
+            ("ok", 0),
             ("declined", 10954),
             ("cancelled", 10954),
             ("wrong_zone", 10956),
@@ -1377,7 +1402,8 @@ const REPLIES: &[ReplyGroup] = &[
         ],
     ),
     ("ReportResult", &[], "box", &[("ok", 11513), ("other", 11516)]),
-    ("ReportVoteResult", &[], "box", &[("other", 11527)]),
+    // Q-2509: a vote that succeeds shows nothing; `other` is the failure.
+    ("ReportVoteResult", &[], "box", &[("ok", 0), ("other", 11527)]),
     (
         "CloakResult",
         &[],
@@ -1402,7 +1428,7 @@ fn reply_bindings() -> Table {
                 if id != 0 {
                     binding.insert("text".into(), format!("ko.text.{id}").into());
                 }
-                if show == "info" {
+                if show == "info" && id != 0 {
                     let colour = match (message, code) {
                         ("DuelState", _) => 0xffff3b3b_u32,
                         (_, "ok") => 0xffffff00_u32,
@@ -1776,6 +1802,17 @@ mod tests {
             replies["DuelState"]["wrong_zone"]["text"].as_str(),
             Some("ko.text.10956")
         );
+        // Q-2509: an accepted duel, a successful arena create, join or watch and a successful vote show nothing.
+        let nothing = Value::Table(row([("show", "none".into())]));
+        for reply in [
+            &replies["DuelState"],
+            &replies["ArenaResult"]["create"],
+            &replies["ArenaResult"]["join"],
+            &replies["ArenaResult"]["spectate"],
+            &replies["ReportVoteResult"],
+        ] {
+            assert_eq!(reply["ok"], nothing);
+        }
         let mut package = Package::default();
         write_cloak_ui(&mut package).unwrap();
         write_war_ui(&mut package).unwrap();
@@ -1842,6 +1879,11 @@ mod tests {
             assert_eq!(profile.str(key), Some(id));
         }
         assert_eq!(profile.str("wkc.siege.fee_prompt"), None);
+        // WKC-071 (Q-2505): the player's own refusal or withdrawal prints nothing.
+        assert_eq!(
+            profile.get("wkc.duel.own_answer_text"),
+            Some(&cs_profile::ProfileValue::Bool(false))
+        );
         let pages = profile.list("wkc.map_vote.pages").unwrap();
         assert_eq!(pages.len(), 8);
         let document: Table = toml::from_slice(&asset.bytes).unwrap();
@@ -2802,6 +2844,16 @@ layout = "ui_us/fixture_map_1280.cslayout"
         assert_eq!(duel["same_zone"].as_bool(), Some(true));
         assert_eq!(ints(&duel["zones"]), [110, 210, 510, 520, 530, 620]);
         assert_eq!(ints(&duel["arenas"]), [480]);
+        // KOP-237 (Q-2490, Q-2508): with 480, accepting only moves, without a time limit or hostility; so does a clan
+        // challenge, to the duel's points, the other members to the stock point.
+        let clan_battle = &profile["clan_battle"];
+        assert_eq!(ints(&clan_battle["zones"]), [480]);
+        assert_eq!(clan_battle["mode"].as_str(), Some("move"));
+        assert_eq!(clan_battle["places"], duel["areas"]);
+        assert_eq!(clan_battle["members_place"].as_array().map(Vec::len), Some(4));
+        assert!(clan_battle.get("areas").is_none() && clan_battle.get("members_area").is_none());
+        assert_eq!(duel["mode"].as_str(), Some("move"));
+        assert!(duel.get("max_seconds").is_none() && duel.get("hostility").is_none());
         let areas: Vec<Vec<f64>> = duel["areas"]
             .as_array()
             .unwrap()

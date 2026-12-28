@@ -63,6 +63,8 @@ colour = 0xffffff00
 in_party = "ko.text.10959"
 challenged = "ko.text.10950"
 waiting = "ko.text.10951"
+# WKC-071 (Q-2505): a player who refuses or withdraws a challenge reads nothing; the other one does.
+own_answer_text = false
 
 [wkc.arena]
 chat_colour = 0xffff00ff

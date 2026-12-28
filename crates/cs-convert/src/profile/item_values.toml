@@ -142,7 +142,8 @@
 # MAP-423 (IWN-097, Q-1932): a line for each change of carried money with one of these reasons (the stock server's
 # gold-change message follows seals, fees and script and quest coin changes), in the 1534 client's gain and loss colours.
 # IWN-097 (Q-2249): every item service that takes a fee prints the coins line, as stock does.
-"iwn.money_lines.reasons" = ["seal", "fee", "service", "script", "quest"]
+# IWN-097 (Q-2507): so do a cloak bought, the king's payments and refunds, siege fees and event prizes (`war`).
+"iwn.money_lines.reasons" = ["seal", "fee", "service", "script", "quest", "war"]
 "iwn.money_lines.gain_colour" = 0xFF6565FF
 "iwn.money_lines.loss_colour" = 0xFFFF3B3B
 # MAP-404 and MAP-172 (Q-1216): AUD-043's bag, money and repair sounds.

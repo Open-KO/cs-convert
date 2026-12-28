@@ -512,6 +512,7 @@ mod tests {
         assert_eq!(skills["auto_attack_gap"].as_float(), Some(0.15));
         assert_eq!(skills["miss_resets_cooldown"].as_bool(), Some(false));
         assert_eq!(skills["cooldown_tolerance"].as_float(), Some(0.1));
+        assert_eq!(skills["ground_flight_hits"].as_str(), Some("first"));
         let schema = cs_profile::engine::profile_schema().unwrap();
         for (key, value) in [
             ("skills.window.ids", &skills["window"]["ids"]),
@@ -525,6 +526,7 @@ mod tests {
             ("skills.auto_attack_gap", &skills["auto_attack_gap"]),
             ("skills.miss_resets_cooldown", &skills["miss_resets_cooldown"]),
             ("skills.cooldown_tolerance", &skills["cooldown_tolerance"]),
+            ("skills.ground_flight_hits", &skills["ground_flight_hits"]),
         ] {
             schema.entry(key).unwrap().ty.from_toml(value).unwrap();
         }

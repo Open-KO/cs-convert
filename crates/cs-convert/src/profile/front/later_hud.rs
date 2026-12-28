@@ -127,7 +127,7 @@ struct Entry {
     rewrite: fn(&mut LayoutNode) -> Result<(), String>,
 }
 
-const ENTRIES: [Entry; 46] = [
+const ENTRIES: [Entry; 49] = [
     Entry {
         window: "hp_bar",
         names: hp_bar_names,
@@ -350,6 +350,20 @@ const ENTRIES: [Entry; 46] = [
         rewrite: windows::rewrite_nothing,
     },
     // Q-2434: the later skill window draws pages 5 to 8 (the class pages) only.
+    // Q-2421: the report window with the selected report's votes.
+    Entry {
+        window: REPORT_CHECK,
+        names: windows::report_check_names,
+        blank: &windows::REPORT_CHECK_BLANK,
+        rewrite: windows::rewrite_report_check,
+    },
+    // Q-2433: the target bar of frames, from its own column.
+    Entry {
+        window: TARGET_BAR,
+        names: windows::target_bar_names,
+        blank: &windows::TARGET_BAR_BLANK,
+        rewrite: windows::rewrite_target_bar,
+    },
     Entry {
         window: SKILLS,
         names: windows::no_names,
@@ -398,6 +412,12 @@ const ENTRIES: [Entry; 46] = [
         names: windows::clan_donations_names,
         blank: &[],
         rewrite: windows::rewrite_clan_donations,
+    },
+    Entry {
+        window: "cloak_shop",
+        names: windows::cloak_shop_names,
+        blank: &[],
+        rewrite: windows::rewrite_cloak_shop,
     },
     Entry {
         window: "cloak_palette",
@@ -699,26 +719,26 @@ const DROPPED: &[(&str, &[&str])] = &[
     // Q-2470 keeps a group of pictures and unnamed texts; the third heading is the quest viewer's all the same.
     (QUEST_VIEWER, &["premium", "text_page", "group_middle_2"]),
     // Q-2434: the skill book's two sample texts and the second reaper tab's label, whose tab is gone.
-    (SKILLS, &["string_skill_level", "string_skill_vp", "img_reaper_2"]),
+    (SKILLS, &["string_skill_vp", "img_reaper_2"]),
     ("item_compound", &["img_result_Effect"]),
     // Q-2361: texts no binding names, which would always show their sample.
     ("cloak_shop", &["text_patternpage"]),
     ("election_plan", &["str_textsize"]),
     ("quest_map", &["txt_title"]),
-    ("char_seal_info", &["str_15", "str_16"]),
-    ("info_box", &["img_background2", "text_version"]),
-    // Q-2420: the NPC's name as a heading, until the engine writes it (NQP-020A).
-    ("treasury", &["str_npcname"]),
-    // Q-2420: the election's impeachment list, which no page shows.
-    ("election", &["str_npcname", "ImperachmentList"]),
-    ("election_nominate", &["str_npcname"]),
-    ("map_vote", &["str_npcname"]),
-    // Q-2422: the palette's colour entries and their notes, until the engine takes them (WKC-108A).
-    // Its background, which holds the entries' one-letter captions, goes with them (Q-2470).
+    // Q-2511: a fifth class's captions, which no class of ours shows and nothing hides.
     (
-        "cloak_palette",
-        &["edit_r", "edit_g", "edit_b", "apply", "notice", "notice2", "bg"],
+        "char_seal_info",
+        &[
+            "str_15",
+            "str_16",
+            "str_skill_1_5",
+            "str_skill_2_5",
+            "str_skill_3_5",
+        ],
     ),
+    ("info_box", &["img_background2", "text_version"]),
+    // Q-2420: the election's impeachment list, which no page shows.
+    ("election", &["ImperachmentList"]),
 ];
 
 /// MAP-198E item 6 (Q-2353): the dialogue, prompt and story windows, whose buttons get their labels from the game, so
@@ -754,6 +774,489 @@ const AS_DRAWN: &[(&str, &[&str])] = &[
 
 /// MAP-198F (Q-2403): the buttons of other windows whose labels the engine writes, by window: the helper's quest guide
 /// titles (NQP's `btn_title<i>`), whose texts its entry moves into them.
+/// Q-2509, Q-2511: the files whose names write texts (value texts, the war windows' bindings), as item 6 counts them.
+const NAMING_FILES: [&str; 2] = ["profile/ui/settings.toml", "profile/wkc.toml"];
+
+/// Every string in the profile files of [`NAMING_FILES`], in lower case: the control names they give.
+fn naming_names(package: &Package) -> FormatResult<BTreeSet<String>> {
+    fn strings(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::String(text) => {
+                out.insert(text.to_ascii_lowercase());
+            }
+            Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+            Value::Table(table) => table.values().for_each(|item| strings(item, out)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    for file in NAMING_FILES {
+        if let Some(asset) = package.peek(file) {
+            strings(&Value::Table(toml::from_slice(&asset.bytes)?), &mut names);
+        }
+    }
+    Ok(names)
+}
+
+/// Q-2511: each later window's texts reviewed as captions, which show their file text as drawn: their count and the
+/// SHA-256 of their paths, sorted and one per line, so that the list itself stays out of the source. A window whose
+/// texts differ is reported with all of them.
+/// The 2613 client's, as Q-2511 rules them.
+const CAPTIONS: &[(&str, usize, &str)] = &[
+    (
+        "alliance_window",
+        6,
+        "1c7ae96f54f4cd529950836f5937b9b9395cfe7d242e5f8b17265b8103aaf2e6",
+    ),
+    (
+        "arena_count",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "arena_create",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "arena_list",
+        6,
+        "16d89755c8ffb0f99f8a718623b64f8e86e50d84e6576535e6930a80e91ba237",
+    ),
+    (
+        "arena_lobby",
+        2,
+        "4325dc51577bbaab85437d274ec0b2223898ce41f08e4f268ce850d94af2c5b1",
+    ),
+    (
+        "arena_message",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "arena_password",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "board_party_dialog",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "board_seeker_dialog",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_admin",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_collect",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_guard",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_rate",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_rate_message",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "castle_tariff",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "catapult",
+        1,
+        "1f79647d49da60df266371cbe63d90df722910ba178902e442ab9e2d06374f80",
+    ),
+    (
+        "char_seal",
+        5,
+        "a20c737720497473c6e382d52d10ea422d32a0bf29eb691b9f4791eab035a2e7",
+    ),
+    (
+        "char_seal_info",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "char_seal_items",
+        2,
+        "cacc278991df276a530cfafdd5a16f8f75e6851c8a9bee033e62bcf1e9183931",
+    ),
+    (
+        "chat",
+        1,
+        "55ddd9f062b2d9f7757977df0e44a0642ea5faf41b8b536da55f4cc30f40a1f9",
+    ),
+    (
+        "clan_donations",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "clan_points",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "clan_points_method",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "clan_transfer",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "clan_window",
+        2,
+        "04e441cafcfdf833c01ee4cd87fcda2f0fd47cad2dc052d62ccc72f3995f3779",
+    ),
+    (
+        "class_change",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "cloak_list",
+        1,
+        "2aa79162b979a7e1f8ee69a8158e7088e44e636e03a20987a0b980bacb12f64a",
+    ),
+    (
+        "cloak_palette",
+        1,
+        "307e4fffa41c91ab383ba72b286f80a1b0ef582c90614827eeb75f2f85ed2970",
+    ),
+    (
+        "command_list",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "command_prompt",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "companion_commands",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "election_list",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "election_nominate",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "election_plan",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "familiar_items",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "familiar_service",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "familiar_state",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "familiar_vitals",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "helper",
+        16,
+        "0340dbb1f91f905d472d60a3c360f290c1347023079fc469910cec90b754fc9d",
+    ),
+    (
+        "introduction",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "item_seal",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "mail",
+        1,
+        "3e7d104886333fd2ff52da03f28c10dacb53f2a3ce74bbd66bad3bedcd4b92a8",
+    ),
+    (
+        "mail_alarm",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "mail_read",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "mall",
+        1,
+        "aba0dd38bc3c55767aba4ede43f23614d3120cca5674435149aa696d3c5636cf",
+    ),
+    (
+        "minimap",
+        1,
+        "d5e8e42596ed9da7d6d7fda78cf26c331b4e32f85e14cf55b92decf4ff1abb9f",
+    ),
+    (
+        "name_change_confirm",
+        1,
+        "b07e0bc5339562e71b809814292904b13ab01e83edda38e059d5fccd7e5f86b7",
+    ),
+    (
+        "notice",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "npc_menu",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "npc_menu_anvil",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "npc_menu_change",
+        3,
+        "715d2e10c95428347c775daf0ed471f2f41e324f6930bacefa69c031e34db982",
+    ),
+    (
+        "npc_menu_rental",
+        2,
+        "1a433ed412624f96b9a4f9a691a045f9f22eefbcc2e840661eaa6f2c720d3833",
+    ),
+    (
+        "npc_prompt",
+        1,
+        "7c96fca9b30e8ec7392919d721cea218822d326539020887f0392e471ce70358",
+    ),
+    (
+        "party",
+        9,
+        "778e5e1b329553f9176b1e657f442e87e3d2df9b98ac6324acd05a2b233c5228",
+    ),
+    (
+        "party_board",
+        2,
+        "a9a75a266694bbc1d89802f04067b776801ea6ab63202bdbad0931061a72c4d5",
+    ),
+    (
+        "quest_tracker",
+        1,
+        "64e6dfd2622a9ebaf16bdeb1059988392d7fe9a82909e99814e12df89c8f156b",
+    ),
+    (
+        "quest_viewer",
+        2,
+        "877e6001494f859fd9d5aaff78b5dd95b986aa6cd9e64d6c4c03be6aa0ee81fe",
+    ),
+    // Q-2519: the window's labels, once `text_yesno` is blank.
+    (
+        "report_check",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "resurrection",
+        2,
+        "4db562067ed7a7a6dfbd1722619aab3ea53e172b5dc4778f7480bd100305c7e0",
+    ),
+    (
+        "room_create",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "room_enter",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "ruler_choice",
+        1,
+        "c88a0973103689a8237f3ec22dc19b6dd3cffde9d283d6e1726c788522505e3e",
+    ),
+    (
+        "sale_board",
+        5,
+        "4fac7f5e8d162ba5c2cb801def64fbc379ce60cd4607291ee33ec868a5cf3fc3",
+    ),
+    (
+        "sale_board_edit",
+        3,
+        "cdcc45ed82b1dd4ef6ebff4b79ada74e410e308faece06e15e584bb6ad286796",
+    ),
+    (
+        "sale_board_memo",
+        3,
+        "159ca9e7601b042dae821fd0ef6f76cb56eaba7204fce4692453229ebe33d018",
+    ),
+    (
+        "sale_board_select",
+        3,
+        "6c1956526cf804c9ac6926b342d1f061aa9a1850ad3de429701a902f234666ec",
+    ),
+    (
+        "shop",
+        4,
+        "28883308061a52b3acf2a60945414c91f350346697b03ad11442a646c7e0b95b",
+    ),
+    (
+        "siege_applicants",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "siege_defenders",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "siege_schedule",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "skills",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "stall_advert",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "stall_buy",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "stall_count",
+        1,
+        "edba693657d244cabe164f45d8809672f879b604f60007264c95e6bb148320e6",
+    ),
+    (
+        "stall_price",
+        1,
+        "2aa79162b979a7e1f8ee69a8158e7088e44e636e03a20987a0b980bacb12f64a",
+    ),
+    (
+        "stall_setup",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "status",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "status_page",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "storage",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "symbol_preview",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "symbol_source",
+        1,
+        "2aa79162b979a7e1f8ee69a8158e7088e44e636e03a20987a0b980bacb12f64a",
+    ),
+    (
+        "tax_rate",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "trade",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "vote_board",
+        31,
+        "b1e94a57aa74de6792e39b416296ad2265f662bf57509621d14461c4c8024712",
+    ),
+    (
+        "warp_list",
+        1,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ),
+    (
+        "world_map",
+        7,
+        "230e057de1fde8c34d1f3c3d7b56b3f6ca9e0eb1c7ecde5e7991a4f105202011",
+    ),
+    (
+        "world_map_1280",
+        7,
+        "230e057de1fde8c34d1f3c3d7b56b3f6ca9e0eb1c7ecde5e7991a4f105202011",
+    ),
+    (
+        "world_map_1600",
+        7,
+        "230e057de1fde8c34d1f3c3d7b56b3f6ca9e0eb1c7ecde5e7991a4f105202011",
+    ),
+];
+
+/// The count and SHA-256 (hex) of `paths`, as [`CAPTIONS`] keeps them.
+fn caption_digest(paths: &BTreeSet<String>) -> (usize, String) {
+    use sha2::{Digest, Sha256};
+    let joined: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let digest = Sha256::digest(joined.join("\n").as_bytes());
+    (
+        paths.len(),
+        digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+    )
+}
+
 const LABELLED_BUTTONS: &[(&str, &[&str])] = &[
     ("helper", &["btn_title0", "btn_title1", "btn_title2"]),
     // The seal window's slots: the engine writes each slot's caption, its character's name, level and class.
@@ -1155,6 +1658,8 @@ struct Driven {
     korean_rest: Vec<String>,
     /// The wrapped texts lower than one line, made single-line (MAP-198E item 7).
     single_line: BTreeSet<String>,
+    /// Q-2509: the visible texts with file text that nothing writes or names: neither the engine nor an entry.
+    samples: BTreeSet<String>,
 }
 
 /// The index paths of the nodes `window`'s bindings find in `root`, hide-only ones included, for each of `nations`
@@ -1256,9 +1761,70 @@ impl Undriven<'_> {
             at.pop();
             names.pop();
         }
+        // Q-2504: at the root, a left-out button's caption goes with it: an unbound text whose name is the button's
+        // with another prefix.
+        if names.is_empty() {
+            let buttons: Vec<String> = gone
+                .iter()
+                .filter(|&&index| matches!(node.children[index].kind, layout::NodeKind::Button { .. }))
+                .map(|&index| node.children[index].id.clone())
+                .collect();
+            for (index, child) in node.children.iter().enumerate() {
+                let caption = matches!(child.kind, layout::NodeKind::Text(_))
+                    && !gone.contains(&index)
+                    && !self.bound.iter().any(|node| node.first() == Some(&index))
+                    && buttons.iter().any(|button| captions(button, &child.id));
+                if caption {
+                    gone.push(index);
+                    driven.removed.insert(child.id.clone());
+                }
+            }
+            gone.sort_unstable();
+        }
         for index in gone.into_iter().rev() {
             node.children.remove(index);
         }
+    }
+}
+
+/// Whether `text` is `button`'s caption (Q-2504): the same name after the first `_`, with another prefix.
+fn captions(button: &str, text: &str) -> bool {
+    let rest = |id: &str| {
+        id.split_once('_')
+            .map(|(prefix, rest)| (prefix.to_ascii_lowercase(), rest.to_ascii_lowercase()))
+    };
+    match (rest(button), rest(text)) {
+        (Some((a, name)), Some((b, other))) => a != b && !name.is_empty() && name == other,
+        _ => false,
+    }
+}
+
+/// Q-2507: the paths of the buttons in `node` whose labels are all empty texts, below `names`.
+fn blank_buttons(node: &LayoutNode, names: &mut Vec<String>, found: &mut Vec<String>) {
+    for child in &node.children {
+        names.push(child.id.clone());
+        let labels: Vec<&layout::Text> = child
+            .children
+            .iter()
+            .filter_map(|label| match &label.kind {
+                layout::NodeKind::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        let empty = |text: &&layout::Text| match &text.text {
+            None => true,
+            Some(layout::TextValue::Literal(literal)) => literal.trim().is_empty(),
+            Some(layout::TextValue::Id(_)) => false,
+        };
+        if matches!(child.kind, layout::NodeKind::Button { .. })
+            && !child.id.is_empty()
+            && !labels.is_empty()
+            && labels.iter().all(empty)
+        {
+            found.push(names.join("/"));
+        }
+        blank_buttons(child, names, found);
+        names.pop();
     }
 }
 
@@ -1294,6 +1860,10 @@ struct Texts<'a> {
     labelled: bool,
     /// The bound buttons whose labels the engine writes in a window that is not [`LABELLED`].
     buttons: &'a [&'a str],
+    /// Q-2511: the control names the profile's value texts and the war windows' bindings give, in lower case.
+    named: &'a BTreeSet<String>,
+    /// NQP-020A (Q-2420): the root text `nqp.npc_names` names for the window, which the engine writes at each opening.
+    npc_name: Option<&'a str>,
 }
 
 /// What a control's ancestors give the texts below it.
@@ -1305,6 +1875,10 @@ struct Held<'a> {
     in_entry: bool,
     /// Under a bound button whose label the engine writes.
     labelled: bool,
+    /// Under a control the file hides.
+    hidden: bool,
+    /// Under a bound button, whose label the engine writes into every text below it (Q-2511).
+    under_button: bool,
 }
 
 impl<'a> Texts<'a> {
@@ -1318,6 +1892,7 @@ impl<'a> Texts<'a> {
         held: Held<'a>,
         driven: &mut Driven,
     ) {
+        let node_ids: Vec<String> = node.children.iter().map(|child| child.id.clone()).collect();
         for (index, child) in node.children.iter_mut().enumerate() {
             at.push(index);
             names.push(child.id.clone());
@@ -1329,9 +1904,34 @@ impl<'a> Texts<'a> {
                     .find(|(id, _)| child.id.eq_ignore_ascii_case(id))
                     .copied()
                     .or(held.entry),
+                hidden: held.hidden || child.hidden,
                 ..held
             };
-            let written = bound || held.in_entry || held.labelled;
+            let written = bound
+                || held.in_entry
+                || held.labelled
+                || (names.len() == 1 && self.npc_name.is_some_and(|id| child.id.eq_ignore_ascii_case(id)));
+            // Q-2511: a name the profile gives writes the last of the siblings that share it (LAY-030).
+            let last = !node_ids[index + 1..]
+                .iter()
+                .any(|other| !child.id.is_empty() && other.eq_ignore_ascii_case(&child.id));
+            let path = names.join("/").to_ascii_lowercase();
+            let named = last
+                && !child.id.is_empty()
+                && (self.named.contains(&child.id.to_ascii_lowercase()) || self.named.contains(&path));
+            // Q-2509: a visible text the engine does not write, with file text no entry names, is a sample or a
+            // caption, which the report names.
+            if let layout::NodeKind::Text(text) = &child.kind
+                && !named
+                && !held.under_button
+                && let Some(layout::TextValue::Literal(literal)) = &text.text
+                && !literal.trim().is_empty()
+                && !written
+                && !held.hidden
+                && held.entry.is_none()
+            {
+                driven.samples.insert(names.join("/"));
+            }
             if let layout::NodeKind::Text(text) = &mut child.kind
                 && let Some(layout::TextValue::Literal(literal)) = &text.text
                 && has_hangul(literal)
@@ -1359,6 +1959,7 @@ impl<'a> Texts<'a> {
                 layout::NodeKind::Entry(_) => held.in_entry |= bound,
                 // As the engine's labels, which stop at a nested button.
                 layout::NodeKind::Button { .. } => {
+                    held.under_button |= bound;
                     held.labelled = bound
                         && (self.labelled || self.buttons.iter().any(|id| child.id.eq_ignore_ascii_case(id)));
                 }
@@ -1618,8 +2219,9 @@ fn base_layout(
 /// Q-2445: the world map's 1280 and 1600 files are leftovers of the old design, which the later client no longer
 /// opens; every width takes the 1024 file, column 147. Q-2425, Q-2447: the clan and alliance windows, which the step
 /// adds.
-const LATER_COLUMNS: [(&str, usize); 8] = [
+const LATER_COLUMNS: [(&str, usize); 9] = [
     ("confirm_box", 100),
+    (TARGET_BAR, 283),
     (MALL, windows::SHOP_COLUMN),
     (SKILLS, 267),
     ("world_map_1280", WORLD_MAP_COLUMN),
@@ -1635,6 +2237,272 @@ fn later_column(window: &str) -> Option<usize> {
         .iter()
         .find(|(name, _)| *name == window)
         .map(|(_, column)| *column)
+}
+
+/// Q-2421 (WKC-081A): the report window, whose 2613 file shows the selected report's votes.
+const REPORT_CHECK: &str = "report_check";
+/// IWN-089A (Q-2414): the service windows whose 2613 files play one run of frames for both outcomes, and their
+/// services' keys.
+const SERVICE_RUNS: [(&str, &str); 4] = [
+    ("item_upgrade", "ko_upgrade"),
+    ("item_exchange", "ko_exchange"),
+    ("item_seal", "ko_seal"),
+    ("familiar_service", "familiar"),
+];
+/// IWN-089A: the group of a service window's frames, the stem of their names and its cover picture.
+const RUN_GROUP: &str = "group_fx";
+const RUN_FRAME: &str = "group_img_load_";
+const RUN_COVER: &str = "img_cover";
+/// NQP-020A (Q-2420): the windows whose 2613 files show the NPC's name, and the text that does.
+const NPC_NAMED: [&str; 4] = ["treasury", "election", "election_nominate", "map_vote"];
+const NPC_NAME: &str = "str_npcname";
+/// The profile files of the services' runs, the report window's votes and the NPC's names.
+const RUNS_FILE: &str = "profile/iwn.toml";
+const REPORT_FILE: &str = "profile/wkc.toml";
+const NPC_NAMES_FILE: &str = "profile/ui/quests_party.toml";
+
+/// NQP-020A (Q-2420): the text `nqp.npc_names` names for `window`.
+fn npc_name_of(package: &Package, window: &str) -> FormatResult<Option<String>> {
+    let Some(asset) = package.peek(NPC_NAMES_FILE) else {
+        return Ok(None);
+    };
+    let doc: Table = toml::from_slice(&asset.bytes)?;
+    Ok(doc
+        .get("nqp")
+        .and_then(|nqp| nqp.get("npc_names"))
+        .and_then(|names| names.get(window))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+/// MAP-198F: a value a later window's entry puts into a profile file, taken out again where the window keeps the
+/// look's. Only the key itself goes, since other steps edit the same files.
+struct LaterKey {
+    window: &'static str,
+    file: &'static str,
+    path: Vec<String>,
+}
+
+/// Puts `value` at `path` of the profile file `file`, unless the file is missing or already has a value there.
+fn put_key(package: &mut Package, file: &'static str, path: &[&str], value: Value) -> FormatResult<bool> {
+    let Some(asset) = package.peek(file) else {
+        return Ok(false);
+    };
+    let (kind, role) = (asset.kind, asset.role);
+    let mut doc: Table = toml::from_slice(&asset.bytes)?;
+    let Some((last, parents)) = path.split_last() else {
+        return Ok(false);
+    };
+    let table = table_at_mut(&mut doc, parents);
+    if table.contains_key(*last) {
+        return Ok(false);
+    }
+    table.insert((*last).to_owned(), value);
+    package.replace(ValidatedAsset::toml(file, kind, role, &doc)?)?;
+    Ok(true)
+}
+
+/// Takes the value [`put_key`] put in out again.
+fn take_key(package: &mut Package, key: &LaterKey) -> FormatResult<()> {
+    let Some(asset) = package.peek(key.file) else {
+        return Ok(());
+    };
+    let (kind, role) = (asset.kind, asset.role);
+    let mut doc: Table = toml::from_slice(&asset.bytes)?;
+    let Some((last, parents)) = key.path.split_last() else {
+        return Ok(());
+    };
+    let mut table = &mut doc;
+    for parent in parents {
+        let Some(next) = table.get_mut(parent).and_then(Value::as_table_mut) else {
+            return Ok(());
+        };
+        table = next;
+    }
+    table.remove(last);
+    package.replace(ValidatedAsset::toml(key.file, kind, role, &doc)?)
+}
+
+/// IWN-089A (Q-2414): a service window's run, from its layout: the group [`RUN_GROUP`], its frames in the order of
+/// their numbers, and the cover picture in it where there is one.
+fn service_run(root: &LayoutNode) -> Option<Table> {
+    let group = root.children.iter().find(|child| child.id == RUN_GROUP)?;
+    let mut frames: Vec<(u32, String)> = group
+        .children
+        .iter()
+        .filter_map(|child| {
+            let number = child.id.strip_prefix(RUN_FRAME)?.parse().ok()?;
+            Some((number, format!("{RUN_GROUP}/{}", child.id)))
+        })
+        .collect();
+    if frames.is_empty() {
+        return None;
+    }
+    frames.sort();
+    let mut run = Table::from_iter([
+        ("group".to_owned(), Value::String(RUN_GROUP.into())),
+        (
+            "frames".to_owned(),
+            Value::Array(frames.into_iter().map(|(_, path)| Value::String(path)).collect()),
+        ),
+    ]);
+    if group.children.iter().any(|child| child.id == RUN_COVER) {
+        run.insert("cover".into(), Value::String(format!("{RUN_GROUP}/{RUN_COVER}")));
+    }
+    Some(run)
+}
+
+/// MAP-198F (Q-2414, Q-2420, Q-2421): the values the later service windows, the NPC's windows and the report window
+/// need with their 2613 files, put in for the windows the registry has; each is taken out again where its window keeps
+/// the look's.
+fn prepare_later_keys(
+    index: &ClientIndex,
+    package: &mut Package,
+    tables: (&UiTable, Option<&ko_formats::tbl::Table>),
+    registry: &Table,
+) -> FormatResult<Vec<LaterKey>> {
+    let mut keys = Vec::new();
+    let mut put =
+        |package: &mut Package, window: &'static str, file: &'static str, path: &[&str], value: Value| {
+            if put_key(package, file, path, value)? {
+                keys.push(LaterKey {
+                    window,
+                    file,
+                    path: path.iter().map(|part| (*part).to_owned()).collect(),
+                });
+            }
+            FormatResult::Ok(())
+        };
+    for (window, service) in SERVICE_RUNS {
+        let Some(id) = registry
+            .contains_key(window)
+            .then(|| later_column(window).or_else(|| crate::layout::window_column(window)))
+            .flatten()
+            .and_then(|column| base_layout_at(index, package, tables, 1, column))
+        else {
+            continue;
+        };
+        let Some(asset) = package.peek(&id) else {
+            continue;
+        };
+        if let Some(run) = service_run(&layout::read(&asset.bytes)?.root) {
+            put(
+                package,
+                window,
+                RUNS_FILE,
+                &["services", service, "run"],
+                Value::Table(run),
+            )?;
+        }
+    }
+    if registry.contains_key(REPORT_CHECK) {
+        put(
+            package,
+            REPORT_CHECK,
+            REPORT_FILE,
+            &["wkc", "report", "votes"],
+            Value::String("selected".into()),
+        )?;
+    }
+    for window in NPC_NAMED {
+        if registry.contains_key(window) {
+            put(
+                package,
+                window,
+                NPC_NAMES_FILE,
+                &["nqp", "npc_names", window],
+                Value::String(NPC_NAME.into()),
+            )?;
+        }
+    }
+    Ok(keys)
+}
+
+/// Q-2433: the target bar, which draws 2613's frames from column 283 (HUD-052A).
+const TARGET_BAR: &str = "target_bar";
+/// The client table whose fifth column gives a monster template its frame (`version::TARGET_FRAME`), and the table it
+/// becomes.
+const MONSTERS: &str = "data/mob_us.tbl";
+const TARGET_FRAMES_FILE: &str = "tables/target_frames.toml";
+/// `hud.target.frame` for 2613's target bar (MAP-198F, Q-2433): its twelve frames, by what is selected, and its three
+/// bars ([`windows::TARGET_BARS`]).
+const TARGET_FRAME: &str = r#"
+frames = ["frame_0", "frame_1", "frame_2", "frame_3", "frame_4", "frame_5", "frame_6", "frame_7", "frame_8", "frame_9",
+    "frame_10", "frame_11"]
+object = 3
+npc = 3
+monster = 0
+unranked = 4
+king = 11
+players = [
+    { marks = [20, 30], frame = 10 },
+    { marks = [21, 31], frame = 9 },
+    { marks = [22, 32], frame = 8 },
+    { marks = [23, 33], frame = 7 },
+    { marks = [24, 34], frame = 6 },
+]
+mark = "mark_pos"
+bars = [
+    { frames = [2], for = ["monster"], bar = "base_mon_hp_level_long/grpg_level_0" },
+    { for = ["monster"], bar = "base_mon_hp_level/grpg_level_0" },
+    { bar = "base_player_hp_state/state_0" },
+]
+cover = "base_cover"
+cover_for = ["npc", "player", "object"]
+"#;
+
+/// The monster templates the client's table gives a frame (its fifth column, where it isn't 0), as `target_frames`
+/// rows.
+fn monster_frames(frames: &BTreeMap<u32, i64>) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|(_, frame)| **frame != 0)
+        .map(|(template, frame)| {
+            Value::Table(Table::from_iter([
+                ("template".to_owned(), Value::Integer(i64::from(*template))),
+                ("frame".to_owned(), Value::Integer(*frame)),
+            ]))
+        })
+        .collect()
+}
+
+/// Q-2433: the target bar's frames in the HUD profile and the monsters' frames as the table `target_frames`, which
+/// [`restore_target_bar`] takes out again; whether they went in.
+fn prepare_target_bar(frames: Option<&BTreeMap<u32, i64>>, package: &mut Package) -> FormatResult<bool> {
+    if package.peek(CHAT_FILE).is_none() || package.peek(TARGET_FRAMES_FILE).is_some() {
+        return Ok(false);
+    }
+    let Some(frames) = frames else {
+        return Ok(false);
+    };
+    let rows = monster_frames(frames);
+    let frame: Table = toml::from_str(TARGET_FRAME)?;
+    edit_hud(package, |hud| {
+        let mut hud = hud.clone();
+        table_at_mut(&mut hud, &["target"]).insert("frame".into(), Value::Table(frame));
+        hud
+    })?;
+    let table = Table::from_iter([("row".to_owned(), Value::Array(rows))]);
+    package.add(vec![ValidatedAsset::toml(
+        TARGET_FRAMES_FILE,
+        cs_pack_core::AssetKind::Table,
+        cs_pack_core::Role::Client,
+        &table,
+    )?])?;
+    Ok(true)
+}
+
+/// Takes out what [`prepare_target_bar`] put in: `hud.target.frame` alone, since later steps edit the same file, and
+/// `target_frames`.
+fn restore_target_bar(package: &mut Package) -> FormatResult<()> {
+    package.remove(TARGET_FRAMES_FILE);
+    edit_hud(package, |hud| {
+        let mut hud = hud.clone();
+        if let Some(target) = hud.get_mut("target").and_then(Value::as_table_mut) {
+            target.remove("frame");
+        }
+        hud
+    })
 }
 
 /// The base layout at `column`: one of 1534's columns from the read table, a later one from the client's own (`raw`),
@@ -2118,6 +2986,91 @@ fn prepare_options(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
 }
 
 /// Q-2458: the later mall's controls in the profile; the file as it was, to put back if the mall keeps the look's.
+/// Q-2504: the inn menu, its menu row in the NPC menus table, and the seal's row there with the later layout: the
+/// button, its caption and the seal's action (IXC-040), which the profile turns on (MAP-862).
+const INN: &str = "npc_menu_inn";
+const MENUS_FILE: &str = "tables/npc_menus.toml";
+const INN_SEAL: [(&str, &str); 3] = [
+    ("control", "btn_chr_seal"),
+    ("label_control", "Text_chr_seal"),
+    ("action", "char_seal"),
+];
+const SEAL_FILE: &str = "profile/item_extras.toml";
+
+/// The inn's seal row and the seal turned on. Returns the files as they were, to be put back.
+fn prepare_inn(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let (Some(menus), Some(seal)) = (package.peek(MENUS_FILE), package.peek(SEAL_FILE)) else {
+        return Ok(None);
+    };
+    let before: Vec<Saved> = [(MENUS_FILE, menus), (SEAL_FILE, seal)]
+        .into_iter()
+        .map(|(id, asset)| Saved {
+            id,
+            kind: asset.kind,
+            role: asset.role,
+            bytes: asset.bytes.clone(),
+        })
+        .collect();
+    let mut doc: Table = toml::from_slice(&menus.bytes)?;
+    let Some(choices) = doc
+        .get_mut("row")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("window").and_then(Value::as_str) == Some(INN))
+        .and_then(|row| row.get_mut("choices"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(None);
+    };
+    choices.push(Value::Table(
+        INN_SEAL
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), Value::String((*value).to_owned())))
+            .collect(),
+    ));
+    package.replace(ValidatedAsset::toml(
+        MENUS_FILE,
+        before[0].kind,
+        before[0].role,
+        &doc,
+    )?)?;
+    let mut extras: Table = toml::from_slice(&before[1].bytes)?;
+    table_at_mut(&mut extras, &["char_seal"]).insert("enabled".into(), Value::Boolean(true));
+    package.replace(ValidatedAsset::toml(
+        SEAL_FILE,
+        before[1].kind,
+        before[1].role,
+        &extras,
+    )?)?;
+    Ok(Some(before))
+}
+
+/// Q-2497: the cloak palette, and the profile file of its bindings, where its picture is named inside its group.
+const PALETTE_WINDOW: &str = "cloak_palette";
+const PALETTE_FILE: &str = "profile/wkc.toml";
+
+/// The palette's `img_palette` at its path in the later layout. Returns the file as it was, to be put back.
+fn prepare_palette(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(file) = package.peek(PALETTE_FILE) else {
+        return Ok(None);
+    };
+    let before = vec![Saved {
+        id: PALETTE_FILE,
+        kind: file.kind,
+        role: file.role,
+        bytes: file.bytes.clone(),
+    }];
+    let (kind, role) = (file.kind, file.role);
+    let mut doc: Table = toml::from_slice(&file.bytes)?;
+    table_at_mut(&mut doc, &["wkc", "windows", PALETTE_WINDOW, "ids"]).insert(
+        windows::PALETTE.into(),
+        Value::String(format!("{}/{}", windows::PALETTE_GROUP, windows::PALETTE)),
+    );
+    package.replace(ValidatedAsset::toml(PALETTE_FILE, kind, role, &doc)?)?;
+    Ok(Some(before))
+}
+
 fn prepare_mall(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     let Some(file) = package.peek(MALL_FILE) else {
         return Ok(None);
@@ -2263,6 +3216,9 @@ fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     for button in SKILL_TABS_MOVED {
         ids.remove(&format!("tab_{button}"));
     }
+    // Q-2498: the required level line, which the tooltip rule writes once it names the line's control.
+    let (control, text) = SKILL_LEVEL_LINE;
+    ids.insert(control.into(), Value::String(text.into()));
     if let Some(rows) = window.get_mut("show").and_then(Value::as_array_mut) {
         for row in rows.iter_mut() {
             if let Some(controls) = row.get_mut("controls").and_then(Value::as_array_mut) {
@@ -2282,6 +3238,22 @@ fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
         });
     }
     let mut saved = vec![before];
+    if let Some(asset) = package.peek(TOOLTIP_RULE) {
+        let source = String::from_utf8(asset.bytes.clone())?;
+        let (kind, role) = (asset.kind, asset.role);
+        saved.push(Saved {
+            id: TOOLTIP_RULE,
+            kind,
+            role,
+            bytes: asset.bytes.clone(),
+        });
+        package.replace(ValidatedAsset::source(
+            TOOLTIP_RULE,
+            kind,
+            role,
+            name_level_line(&source)?,
+        )?)?;
+    }
     if let Some(asset) = package.peek(SKILL_TREES_FILE) {
         saved.push(Saved {
             id: SKILL_TREES_FILE,
@@ -2302,7 +3274,8 @@ fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
                 *button += SKILL_TAB_SHIFT;
             }
         }
-        let (kind, role) = (saved[1].kind, saved[1].role);
+        let last = saved.last().ok_or("pushed")?;
+        let (kind, role) = (last.kind, last.role);
         package.replace(ValidatedAsset::toml(SKILL_TREES_FILE, kind, role, &trees)?)?;
     }
     package.replace(ValidatedAsset::toml(
@@ -2312,6 +3285,25 @@ fn prepare_skills(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
         &file,
     )?)?;
     Ok(Some(saved))
+}
+
+/// Q-2498: the later skill window's required level line, its tooltip control and the text it is bound to; the rule
+/// that writes it, and the rule's line that names no control until the later step names this one.
+const SKILL_LEVEL_LINE: (&str, &str) = ("tip_6", "string_skill_level");
+const TOOLTIP_RULE: &str = "profile/rules/skill_tooltip.luau";
+const NO_LEVEL_LINE: &str = "local LEVEL_LINE = nil";
+
+/// The tooltip rule `source` with its level line named, refused unless the rule has exactly one line to name.
+fn name_level_line(source: &str) -> Result<String, String> {
+    if source.matches(NO_LEVEL_LINE).count() != 1 {
+        return Err(format!(
+            "the skill tooltip rule has no single `{NO_LEVEL_LINE}` (Q-2498)"
+        ));
+    }
+    Ok(source.replace(
+        NO_LEVEL_LINE,
+        &format!("local LEVEL_LINE = \"{}\"", SKILL_LEVEL_LINE.0),
+    ))
 }
 
 /// NQP-044A (Q-2409): the quest viewer, its profile file, and its later layout's sections: the requirements and the
@@ -2902,6 +3894,8 @@ fn drive(
         }
         // The texts once the undriven controls are gone, so the index paths are those the engine finds.
         let bound = bound_nodes(bindings, &classes, of.bound_as, &nations, &parsed.root);
+        let named = naming_names(package)?;
+        let npc_name = npc_name_of(package, of.window)?;
         let mut entries = entries_of(TEXTS, of.window).to_vec();
         entries.extend(entries_of(LOOK_WORDS, of.window).iter().filter_map(|id| {
             looks
@@ -2915,6 +3909,8 @@ fn drive(
             entries: &entries,
             labelled: LABELLED.contains(&of.window),
             buttons: entries_of(LABELLED_BUTTONS, of.window),
+            named: &named,
+            npc_name: npc_name.as_deref(),
         }
         .name(
             &mut parsed.root,
@@ -3088,6 +4084,34 @@ pub(super) fn apply(
         );
     }
     let basket_before = basket_before.filter(|_| !lines.contains_key(SHOP));
+    // Q-2504: the later inn menu's seal row, put back if the menu keeps the look's.
+    let inn_before = if registry.contains_key(INN) {
+        prepare_inn(package)?
+    } else {
+        None
+    };
+    if inn_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, inn_before.as_ref())?;
+        lines.insert(
+            INN.into(),
+            kept("the profile does not load with its entry's controls (MAP-198F)"),
+        );
+    }
+    let inn_before = inn_before.filter(|_| !lines.contains_key(INN));
+    // Q-2497: the later palette's picture inside its group, put back if the palette keeps the look's.
+    let palette_before = if registry.contains_key(PALETTE_WINDOW) {
+        prepare_palette(package)?
+    } else {
+        None
+    };
+    if palette_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, palette_before.as_ref())?;
+        lines.insert(
+            PALETTE_WINDOW.into(),
+            kept("the profile does not load with its entry's controls (MAP-198F)"),
+        );
+    }
+    let palette_before = palette_before.filter(|_| !lines.contains_key(PALETTE_WINDOW));
     // Q-2458: the later mall's controls, put back if the mall keeps the look's.
     let mall_before = if registry.contains_key(MALL) {
         prepare_mall(package)?
@@ -3134,6 +4158,41 @@ pub(super) fn apply(
         );
     }
     let skills_before = skills_before.filter(|_| !lines.contains_key(SKILLS));
+    // MAP-198F (Q-2414, Q-2420, Q-2421): the later service, NPC and report windows' values, taken out again where the
+    // window keeps the look's.
+    let mut later_keys = prepare_later_keys(index, package, (table, raw.as_ref()), &registry)?;
+    if !later_keys.is_empty() && Engine::load(package, &BTreeMap::new()).is_err() {
+        for key in &later_keys {
+            take_key(package, key)?;
+            lines.insert(
+                key.window.into(),
+                kept("the profile does not load with its entry's values (MAP-198F)"),
+            );
+        }
+        later_keys.clear();
+    }
+    // HUD-052A (Q-2433): the later target bar's frames, put back if it keeps the look's.
+    let target_before = if registry.contains_key(TARGET_BAR)
+        && later_column(TARGET_BAR).is_some_and(|column| {
+            [1, 2].iter().all(|&nation| {
+                base_layout_at(index, package, (table, raw.as_ref()), nation, column).is_some()
+            })
+        }) {
+        prepare_target_bar(
+            index.later_column(MONSTERS, crate::version::TARGET_FRAME),
+            package,
+        )?
+    } else {
+        false
+    };
+    if target_before && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore_target_bar(package)?;
+        lines.insert(
+            TARGET_BAR.into(),
+            kept("the profile does not load with its entry's frames (MAP-198F)"),
+        );
+    }
+    let target_before = target_before && !lines.contains_key(TARGET_BAR);
     // NQP-044A (Q-2409): the later quest viewer's sections, put back if it keeps the look's.
     let viewer_before = if registry.contains_key(QUEST_VIEWER) {
         prepare_quest_viewer(package)?
@@ -3495,6 +4554,50 @@ pub(super) fn apply(
                     },
                 );
                 strings.extend(candidate.driven.strings.clone());
+                // Q-2509, Q-2511: a kept text with file text that nothing writes or names, unless the window's texts
+                // are those reviewed as captions.
+                let samples = &candidate.driven.samples;
+                let (count, digest) = caption_digest(samples);
+                let reviewed = CAPTIONS
+                    .iter()
+                    .any(|(name, n, hash)| name == window && *n == count && *hash == digest);
+                if !samples.is_empty() && !reviewed {
+                    let samples: Vec<&str> = samples.iter().map(String::as_str).collect();
+                    let id = candidate.base.values().next().map_or("", |(id, _)| id.as_str());
+                    warn(
+                        report,
+                        id,
+                        format!(
+                            "Q-2509: the later {window}'s texts `{}` show their file text, which nothing writes \
+                             ({count}, {digest})",
+                            samples.join("`, `")
+                        ),
+                    );
+                }
+                // Q-2507: a kept button whose labels are all empty, which no one writes.
+                if !LABELLED.contains(&window.as_str()) {
+                    let written = entries_of(LABELLED_BUTTONS, window);
+                    for (id, root) in candidate
+                        .base
+                        .values()
+                        .map(|(id, root)| (id, root))
+                        .collect::<BTreeMap<_, _>>()
+                    {
+                        let mut blank = Vec::new();
+                        blank_buttons(root, &mut Vec::new(), &mut blank);
+                        blank.retain(|path| !written.contains(&path.as_str()));
+                        if !blank.is_empty() {
+                            warn(
+                                report,
+                                id,
+                                format!(
+                                    "Q-2507: the later {window}'s buttons `{}` are drawn with empty labels",
+                                    blank.join("`, `")
+                                ),
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -3543,6 +4646,12 @@ pub(super) fn apply(
     if options_before.is_some() && !matches!(choices.get(HELPER), Some(Choice::Base { .. })) {
         restore(package, options_before.as_ref())?;
     }
+    if inn_before.is_some() && !matches!(choices.get(INN), Some(Choice::Base { .. })) {
+        restore(package, inn_before.as_ref())?;
+    }
+    if palette_before.is_some() && !matches!(choices.get(PALETTE_WINDOW), Some(Choice::Base { .. })) {
+        restore(package, palette_before.as_ref())?;
+    }
     // Q-2458: the mall's balance string goes in after the basket's strings are settled, which share its file.
     if mall_before.is_some() {
         if matches!(choices.get(MALL), Some(Choice::Base { .. })) {
@@ -3554,6 +4663,14 @@ pub(super) fn apply(
     }
     if skills_before.is_some() && !matches!(choices.get(SKILLS), Some(Choice::Base { .. })) {
         restore(package, skills_before.as_ref())?;
+    }
+    if target_before && !matches!(choices.get(TARGET_BAR), Some(Choice::Base { .. })) {
+        restore_target_bar(package)?;
+    }
+    for key in &later_keys {
+        if !matches!(choices.get(key.window), Some(Choice::Base { .. })) {
+            take_key(package, key)?;
+        }
     }
     if viewer_before.is_some() && !matches!(choices.get(QUEST_VIEWER), Some(Choice::Base { .. })) {
         restore(package, viewer_before.as_ref())?;
@@ -3708,9 +4825,22 @@ mod tests {
                 ValidatedAsset::toml(SKILL_TREES_FILE, AssetKind::Table, Role::Client, &trees).unwrap(),
             ])
             .unwrap();
+        let rule = "local LEVEL_LINE = nil\nreturn {}\n";
+        package
+            .add(vec![
+                ValidatedAsset::source(TOOLTIP_RULE, AssetKind::Script, Role::Client, rule.into()).unwrap(),
+            ])
+            .unwrap();
         let before = prepare_skills(&mut package).unwrap().unwrap();
         let file: Table = toml::from_slice(&package.peek(SKILLS_FILE).unwrap().bytes).unwrap();
         let window = &file["window"];
+        // Q-2498: the level line is bound, and the tooltip rule names it.
+        assert_eq!(window["ids"]["tip_6"].as_str(), Some("string_skill_level"));
+        assert_eq!(
+            package.peek(TOOLTIP_RULE).unwrap().bytes,
+            b"local LEVEL_LINE = \"tip_6\"\nreturn {}\n"
+        );
+        assert!(name_level_line("return {}").is_err());
         assert_eq!(window["slots"].as_integer(), Some(8));
         assert_eq!(window["pages"].as_integer(), Some(7));
         assert_eq!(window["ids"]["slot_7"].as_str(), Some("7"));
@@ -3747,6 +4877,7 @@ mod tests {
         restore(&mut package, Some(&before)).unwrap();
         let file: Table = toml::from_slice(&package.peek(SKILLS_FILE).unwrap().bytes).unwrap();
         assert!(file["window"].get("slots").is_none());
+        assert_eq!(package.peek(TOOLTIP_RULE).unwrap().bytes, rule.as_bytes());
         let trees: Table = toml::from_slice(&package.peek(SKILL_TREES_FILE).unwrap().bytes).unwrap();
         assert_eq!(trees["row"][1]["button"].as_integer(), Some(3));
     }
@@ -4291,6 +5422,64 @@ mod tests {
         assert!(has_hangul("\u{3131}") && !has_hangul("Bag 1"));
     }
 
+    /// Q-2509: a visible text with file text that nothing writes or names is collected; a bound one, one an entry
+    /// names, an empty one and one under a hidden control are not.
+    #[test]
+    fn q2509_texts_that_show_their_file_text() {
+        let text = |id: &str, literal: &str, extra: &str| {
+            format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n{extra}\
+                 text = {{ literal = \"{literal}\" }}\nfont = {{ role = \"ui\", size = 9.0 }}\n"
+            )
+        };
+        let mut body = String::from("kind = \"window\"\nrect = [0, 0, 100, 100]\n");
+        body += &text("str_sample", "Name", "");
+        body += &text("str_bound", "Name", "");
+        body += &text("str_named", "Name", "");
+        body += &text("str_empty", " ", "");
+        body += &text("str_hidden", "Name", "hidden = true\n");
+        body += "[[root.children]]\nid = \"Group_off\"\nkind = \"window\"\nrect = [0, 0, 10, 10]\nhidden = true\n\
+                 [[root.children.children]]\nid = \"str_inner\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
+                 text = { literal = \"Name\" }\nfont = { role = \"ui\", size = 9.0 }\n";
+        // Q-2511: a name the profile gives writes a text, the last of two siblings that share it; so does a bound
+        // button's label for every text below it.
+        body += &text("str_value", "Name", "");
+        body += &text("str_dup", "Name", "");
+        body += &text("STR_DUP", "Name", "");
+        body += "[[root.children]]\nid = \"btn_row\"\nkind = \"button\"\nrect = [0, 0, 10, 10]\n\
+                 [[root.children.children]]\nid = \"str_label\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
+                 text = { literal = \"Name\" }\nfont = { role = \"ui\", size = 9.0 }\n";
+        let mut root = node(&body);
+        let mut driven = Driven::default();
+        Texts {
+            bound: &BTreeSet::from([vec![1], vec![9]]),
+            window: "helper",
+            entries: &[("str_named", "Name")],
+            labelled: false,
+            buttons: &[],
+            named: &BTreeSet::from(["str_value".to_owned(), "str_dup".to_owned()]),
+            npc_name: None,
+        }
+        .name(
+            &mut root,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            Held::default(),
+            &mut driven,
+        );
+        assert_eq!(
+            driven.samples,
+            BTreeSet::from(["str_sample".to_owned(), "str_dup".to_owned()])
+        );
+        let (count, digest) = caption_digest(&driven.samples);
+        assert_eq!(count, 2);
+        assert_eq!(digest.len(), 64);
+        assert_ne!(
+            digest,
+            caption_digest(&BTreeSet::from(["str_sample".to_owned()])).1
+        );
+    }
+
     /// MAP-198E item 6 (Q-2353): the text inside a bound entry is the engine's, and so is every text under a bound
     /// button in a window whose button labels the engine writes; elsewhere such a text is a sample.
     #[test]
@@ -4314,6 +5503,8 @@ mod tests {
                 entries: &[],
                 labelled,
                 buttons: &[],
+                named: &BTreeSet::new(),
+                npc_name: None,
             }
             .name(
                 root,
@@ -4335,6 +5526,8 @@ mod tests {
             entries: &[],
             labelled: false,
             buttons: &["BTN_answer"],
+            named: &BTreeSet::new(),
+            npc_name: None,
         }
         .name(
             &mut root,
@@ -4353,6 +5546,8 @@ mod tests {
             entries: &[],
             labelled: true,
             buttons: &[],
+            named: &BTreeSet::new(),
+            npc_name: None,
         }
         .name(
             &mut root,
@@ -4810,7 +6005,17 @@ mod tests {
             ("cloak_shop", &["text_patternpage"][..]),
             ("election_plan", &["str_textsize"]),
             ("quest_map", &["txt_title"]),
-            ("char_seal_info", &["str_15", "str_16"]),
+            // Q-2511: a fifth class's captions, which no class of ours shows and nothing hides.
+            (
+                "char_seal_info",
+                &[
+                    "str_15",
+                    "str_16",
+                    "str_skill_1_5",
+                    "str_skill_2_5",
+                    "str_skill_3_5",
+                ],
+            ),
         ] {
             let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
             for id in ids.iter().chain(&["str_other"]) {
@@ -4938,6 +6143,374 @@ mod tests {
         assert_eq!(root.children[0].children.len(), 2);
         assert_eq!(driven.images, BTreeSet::from(["Group_Background".to_owned()]));
         assert_eq!(driven.removed, BTreeSet::from(["Group_Named".to_owned()]));
+    }
+
+    /// Q-2504: a left-out button's caption at the root goes with it; another button's, a bound one's and a nested one
+    /// stay.
+    #[test]
+    fn q2504_a_left_out_button_takes_its_caption() {
+        let child = |id: &str, kind: &str, path: &str| {
+            let extra = match kind {
+                "text" => "font = { role = \"ui\", size = 9.0 }\n",
+                _ => "",
+            };
+            format!("[[{path}]]\nid = \"{id}\"\nkind = \"{kind}\"\nrect = [0, 0, 30, 15]\n{extra}")
+        };
+        let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
+        for (id, kind) in [
+            ("btn_chr_seal", "button"),
+            ("Text_chr_seal", "text"),
+            ("btn_seal", "button"),
+            ("Text_seal", "text"),
+            ("Text_other", "text"),
+            ("Group_row", "window"),
+        ] {
+            body += &child(id, kind, "root.children");
+        }
+        body += &child("Text_row", "text", "root.children.children");
+        let mut root = node(&body);
+        let mut driven = Driven::default();
+        Undriven {
+            bound: &BTreeSet::from([vec![2], vec![3], vec![5]]),
+            looks: &[],
+            dropped: &[],
+            as_drawn: &[],
+        }
+        .leave_out(&mut root, &mut Vec::new(), &mut Vec::new(), &mut driven);
+        let left: Vec<&str> = root.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(left, ["btn_seal", "Text_seal", "Text_other", "Group_row"]);
+        assert_eq!(
+            driven.removed,
+            BTreeSet::from(["btn_chr_seal".to_owned(), "Text_chr_seal".to_owned()])
+        );
+        assert!(captions("btn_chr_seal", "Text_CHR_seal"));
+        assert!(
+            !captions("btn_chr_seal", "btn_chr_seal")
+                && !captions("btn_x", "Text_y")
+                && !captions("btn", "text")
+        );
+    }
+
+    /// Q-2507: a named button whose labels are all empty is found, at its path; one with a string, one without a
+    /// label and an unnamed one are not.
+    #[test]
+    fn q2507_buttons_with_empty_labels() {
+        let mut body = String::from("kind = \"window\"\nrect = [0, 0, 400, 400]\n");
+        let text = "kind = \"text\"\nrect = [0, 0, 30, 15]\nfont = { role = \"ui\", size = 9.0 }\n";
+        for (id, label) in [
+            ("btn_blank", Some("")),
+            ("btn_named", Some("ko.text.1")),
+            ("btn_bare", None),
+            ("", Some("")),
+        ] {
+            body += &format!("[[root.children]]\nid = \"{id}\"\nkind = \"button\"\nrect = [0, 0, 30, 15]\n");
+            match label {
+                Some("") => body += &format!("[[root.children.children]]\nid = \"text\"\n{text}"),
+                Some(string) => {
+                    body +=
+                        &format!("[[root.children.children]]\nid = \"text\"\n{text}text = \"{string}\"\n");
+                }
+                None => {}
+            }
+        }
+        let root = node(&body);
+        let mut found = Vec::new();
+        blank_buttons(&root, &mut Vec::new(), &mut found);
+        assert_eq!(found, ["btn_blank"]);
+    }
+
+    /// NQP-020A (Q-2420): the root text `nqp.npc_names` names is the engine's, so its Korean sample is no reason to
+    /// keep the look's; the same name further down is not.
+    #[test]
+    fn q2420_the_npc_s_name_text_is_written() {
+        let korean = "text = { literal = \"\\uAC00\" }\nfont = { role = \"ui\", size = 9.0 }\n";
+        let body = format!(
+            "kind = \"window\"\nrect = [0, 0, 300, 300]\n[[root.children]]\nid = \"str_npcname\"\nkind = \"text\"\n\
+             rect = [0, 0, 10, 10]\n{korean}[[root.children]]\nid = \"group\"\nkind = \"window\"\n\
+             rect = [0, 0, 10, 10]\n[[root.children.children]]\nid = \"str_npcname\"\nkind = \"text\"\n\
+             rect = [0, 0, 10, 10]\n{korean}"
+        );
+        let mut root = node(&body);
+        let mut driven = Driven::default();
+        Texts {
+            bound: &BTreeSet::new(),
+            window: "treasury",
+            entries: &[],
+            labelled: false,
+            buttons: &[],
+            named: &BTreeSet::new(),
+            npc_name: Some(NPC_NAME),
+        }
+        .name(
+            &mut root,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            Held::default(),
+            &mut driven,
+        );
+        assert_eq!(driven.korean.as_deref(), Some("group/str_npcname"));
+        assert!(driven.korean_rest.is_empty());
+        let mut package = Package::default();
+        add(
+            &mut package,
+            NPC_NAMES_FILE,
+            "[nqp.npc_names]\ntreasury = 'str_npcname'\n",
+        );
+        assert_eq!(
+            npc_name_of(&package, "treasury").unwrap().as_deref(),
+            Some(NPC_NAME)
+        );
+        assert_eq!(npc_name_of(&package, "map_vote").unwrap(), None);
+    }
+
+    /// IWN-089A (Q-2414): a service window's run is its `group_fx`, the frames in their numbers' order and the cover
+    /// where the group has one; a window without the group has none.
+    #[test]
+    fn q2414_a_later_service_window_s_run() {
+        let mut body = String::from(
+            "kind = \"window\"\nrect = [0, 0, 300, 300]\n[[root.children]]\nid = \"group_fx\"\nkind = \"window\"\n\
+             rect = [0, 0, 100, 100]\n",
+        );
+        for id in [
+            "group_img_load_10",
+            "group_img_load_2",
+            "img_cover",
+            "group_img_load_0",
+            "other",
+        ] {
+            body += &format!(
+                "[[root.children.children]]\nid = \"{id}\"\nkind = \"window\"\nrect = [0, 0, 10, 10]\n"
+            );
+        }
+        let run = service_run(&node(&body)).unwrap();
+        assert_eq!(run["group"].as_str(), Some("group_fx"));
+        let frames: Vec<&str> = run["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                "group_fx/group_img_load_0",
+                "group_fx/group_img_load_2",
+                "group_fx/group_img_load_10"
+            ]
+        );
+        assert_eq!(run["cover"].as_str(), Some("group_fx/img_cover"));
+        let without = node("kind = \"window\"\nrect = [0, 0, 300, 300]\n");
+        assert!(service_run(&without).is_none());
+    }
+
+    /// MAP-198F: a later key goes in once and comes out alone, keeping what other steps wrote to the file since.
+    #[test]
+    fn later_keys_come_out_alone() {
+        let mut package = Package::default();
+        add(
+            &mut package,
+            REPORT_FILE,
+            "[wkc.report]\nfields = { target = 'ko.text.1' }\n",
+        );
+        let path = ["wkc", "report", "votes"];
+        assert!(put_key(&mut package, REPORT_FILE, &path, Value::String("selected".into())).unwrap());
+        assert!(!put_key(&mut package, REPORT_FILE, &path, Value::String("rows".into())).unwrap());
+        let doc: Table = toml::from_slice(&package.peek(REPORT_FILE).unwrap().bytes).unwrap();
+        assert_eq!(doc["wkc"]["report"]["votes"].as_str(), Some("selected"));
+        // Another step's value in the same table, written after.
+        assert!(
+            put_key(
+                &mut package,
+                REPORT_FILE,
+                &["wkc", "report", "later"],
+                Value::Boolean(true)
+            )
+            .unwrap()
+        );
+        let key = LaterKey {
+            window: REPORT_CHECK,
+            file: REPORT_FILE,
+            path: path.iter().map(|part| (*part).to_owned()).collect(),
+        };
+        take_key(&mut package, &key).unwrap();
+        let doc: Table = toml::from_slice(&package.peek(REPORT_FILE).unwrap().bytes).unwrap();
+        assert!(doc["wkc"]["report"].get("votes").is_none());
+        assert_eq!(
+            doc["wkc"]["report"]["fields"]["target"].as_str(),
+            Some("ko.text.1")
+        );
+        assert_eq!(doc["wkc"]["report"]["later"].as_bool(), Some(true));
+        assert!(!put_key(&mut package, "profile/missing.toml", &path, Value::Boolean(true)).unwrap());
+    }
+
+    /// Q-2421: the report window's other rows' vote counts are hidden; the first row's stays. Q-2519: the votes line
+    /// is blank and stays visible.
+    #[test]
+    fn q2421_the_later_report_window_s_rows() {
+        let mut body = String::from("kind = \"window\"\nrect = [0, 0, 300, 300]\n");
+        for id in [
+            "text_agree0",
+            "text_agree1",
+            "text_agree2",
+            "text_opposite0",
+            "text_opposite1",
+            "text_opposite2",
+        ] {
+            body += &format!(
+                "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
+                 font = {{ role = \"ui\", size = 9.0 }}\n"
+            );
+        }
+        let rows = node(&body);
+        body += "[[root.children]]\nid = \"text_yesno\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
+                 text = { literal = \"x\" }\nfont = { role = \"ui\", size = 9.0 }\n";
+        assert!(windows::rewrite_report_check(&mut rows.clone()).is_err());
+        let mut root = node(&body);
+        windows::rewrite_report_check(&mut root).unwrap();
+        let yesno = root
+            .children
+            .iter()
+            .find(|child| child.id == "text_yesno")
+            .unwrap();
+        assert!(matches!(&yesno.kind, layout::NodeKind::Text(text) if text.text.is_none()) && !yesno.hidden);
+        let hidden: Vec<&str> = root
+            .children
+            .iter()
+            .filter(|child| child.hidden)
+            .map(|child| child.id.as_str())
+            .collect();
+        assert_eq!(
+            hidden,
+            ["text_agree1", "text_agree2", "text_opposite1", "text_opposite2"]
+        );
+    }
+
+    /// Q-2433: the later target bar's name is `text_target`, and each bar group keeps its first layer as a progress bar
+    /// of its back and fill, without the trailing fill or the other layers.
+    #[test]
+    fn q2433_the_later_target_bar_s_bars() {
+        let image = |role: u32| {
+            format!(
+                "[[root.children.children.children]]\nkind = \"image\"\nrect = [0, 0, 20, 4]\nrole = {role}\n\
+                 texture = \"ui/bar.ktx2\"\nuv = [0.0, 0.0, 20.0, 4.0]\n"
+            )
+        };
+        let mut body = String::from(
+            "kind = \"window\"\nrect = [0, 0, 300, 100]\n[[root.children]]\nid = \"name\"\nkind = \"text\"\n\
+             rect = [0, 0, 100, 10]\nfont = { role = \"ui\", size = 9.0 }\n",
+        );
+        for (group, bar) in windows::TARGET_BARS {
+            body +=
+                &format!("[[root.children]]\nid = \"{group}\"\nkind = \"window\"\nrect = [10, 20, 30, 24]\n");
+            let other = format!("{}1", bar.trim_end_matches('0'));
+            for id in [other.as_str(), bar] {
+                body += &format!(
+                    "[[root.children.children]]\nid = \"{id}\"\nkind = \"window\"\nrect = [0, 0, 20, 4]\n"
+                );
+                for role in [0, 2, 1] {
+                    body += &image(role);
+                }
+            }
+        }
+        let mut root = node(&body);
+        windows::rewrite_target_bar(&mut root).unwrap();
+        assert_eq!(root.children[0].id, "text_target");
+        for (group, bar) in windows::TARGET_BARS {
+            let group = &root.children[child_at(&root, group).unwrap()];
+            assert_eq!(group.children.len(), 1);
+            let kept = &group.children[0];
+            assert_eq!(kept.id, bar);
+            assert!(matches!(
+                kept.kind,
+                layout::NodeKind::Progress {
+                    direction: layout::FillDirection::Right
+                }
+            ));
+            let roles: Vec<u32> = kept.children.iter().map(|part| part.role).collect();
+            assert_eq!(roles, [0, 1]);
+        }
+        let names = windows::target_bar_names();
+        assert_eq!(names[0], "name");
+        assert_eq!(names.len(), 4);
+    }
+
+    /// Q-2433 (HUD-052A): the target bar's frames in the HUD profile, as the engine reads them, and `target_frames`
+    /// from the monster table's fifth column where it isn't 0; both taken out again.
+    #[test]
+    fn q2433_the_later_target_bar_s_frames() {
+        let frames = BTreeMap::from([(9001, 0), (9002, 2), (9003, 11)]);
+        let mut package = Package::default();
+        add(&mut package, CHAT_FILE, "[target]\nhp_poll = 2.0\n");
+        assert!(prepare_target_bar(Some(&frames), &mut package).unwrap());
+        assert!(!prepare_target_bar(Some(&frames), &mut package).unwrap());
+        let hud: Table = toml::from_slice(&package.peek(CHAT_FILE).unwrap().bytes).unwrap();
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        schema
+            .entry("hud.target.frame")
+            .unwrap()
+            .ty
+            .from_toml(&hud["target"]["frame"])
+            .unwrap();
+        assert_eq!(
+            hud["target"]["frame"]["frames"].as_array().map(Vec::len),
+            Some(12)
+        );
+        assert_eq!(hud["target"]["hp_poll"].as_float(), Some(2.0));
+        let frames: Table = toml::from_slice(&package.peek(TARGET_FRAMES_FILE).unwrap().bytes).unwrap();
+        let frames: Vec<(i64, i64)> = frames["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["template"].as_integer().unwrap(),
+                    row["frame"].as_integer().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(frames, [(9002, 2), (9003, 11)]);
+        // A later edit of the same file stays when the frames go.
+        edit_hud(&mut package, |hud| {
+            let mut hud = hud.clone();
+            hud.insert("later".into(), Value::Boolean(true));
+            hud
+        })
+        .unwrap();
+        restore_target_bar(&mut package).unwrap();
+        assert!(package.peek(TARGET_FRAMES_FILE).is_none());
+        let hud: Table = toml::from_slice(&package.peek(CHAT_FILE).unwrap().bytes).unwrap();
+        assert!(hud["target"].get("frame").is_none());
+        assert_eq!(hud["target"]["hp_poll"].as_float(), Some(2.0));
+        assert_eq!(hud["later"].as_bool(), Some(true));
+    }
+
+    /// Q-2504: the later inn menu's seal row and the seal turned on, both put back with the files as they were.
+    #[test]
+    fn q2504_the_later_inn_menu_s_seal_row() {
+        let mut package = Package::default();
+        let menus: Table = toml::from_str(
+            "[[row]]\nid = 3\nwindow = 'npc_menu_inn'\nchoices = [{ control = 'btn_seal', action = 'none' }]\n",
+        )
+        .unwrap();
+        package
+            .add(vec![
+                ValidatedAsset::toml(MENUS_FILE, AssetKind::Table, Role::Client, &menus).unwrap(),
+            ])
+            .unwrap();
+        add(&mut package, SEAL_FILE, "[char_seal]\nenabled = false\n");
+        let before = prepare_inn(&mut package).unwrap().unwrap();
+        let menus: Table = toml::from_slice(&package.peek(MENUS_FILE).unwrap().bytes).unwrap();
+        let seal = &menus["row"][0]["choices"][1];
+        assert_eq!(seal["control"].as_str(), Some("btn_chr_seal"));
+        assert_eq!(seal["label_control"].as_str(), Some("Text_chr_seal"));
+        assert_eq!(seal["action"].as_str(), Some("char_seal"));
+        let extras: Table = toml::from_slice(&package.peek(SEAL_FILE).unwrap().bytes).unwrap();
+        assert_eq!(extras["char_seal"]["enabled"].as_bool(), Some(true));
+        restore(&mut package, Some(&before)).unwrap();
+        let menus: Table = toml::from_slice(&package.peek(MENUS_FILE).unwrap().bytes).unwrap();
+        assert_eq!(menus["row"][0]["choices"].as_array().map(Vec::len), Some(1));
+        let extras: Table = toml::from_slice(&package.peek(SEAL_FILE).unwrap().bytes).unwrap();
+        assert_eq!(extras["char_seal"]["enabled"].as_bool(), Some(false));
     }
 
     /// Q-2459: the helper's settings window for 2613's options page: the looting page fifth, with the familiar's loot

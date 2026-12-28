@@ -12,6 +12,13 @@ local function item_name(number)
     return row and row.name
 end
 
+-- Q-2498: the control of the required level line that a skill outside the base tree adds, named by the later step
+-- where the look binds it; with none the line is not written.
+local LEVEL_LINE = nil
+-- 51q §3: the master tree's page, whose level line counts 60 more.
+local MASTER_PAGE = 8
+local MASTER_LEVELS = 60
+
 local function line(control, string, args)
     return {control = control, string = string, args = args or {}}
 end
@@ -21,8 +28,10 @@ return {skill_tooltip = function(character, skill)
     if not main then return {} end
     local mp, weapon = main.mana_cost or 0, weapons[main.weapon_family]
     -- The ladder forms show no required level.
-    local required = if character.form == 30060 or character.form == 30061 then 0 else main.required_level or 0
-    local base_tree = (main.class_page or 0) % 10 == 0
+    local ladder = character.form == 30060 or character.form == 30061
+    local required = if ladder then 0 else main.required_level or 0
+    local page = (main.class_page or 0) % 10
+    local base_tree = page == 0
     local item = item_name(main.consumed_item or 0)
     local stone_name = item_name(stone(main) or 0)
     local lines = {}
@@ -36,5 +45,9 @@ return {skill_tooltip = function(character, skill)
     table.insert(lines, if item then line("tip_4", text(4329), {name = {string = item}}) else line("tip_4", text(4330)))
     table.insert(lines, if stone_name then line("tip_5", text(4321), {name = {string = stone_name}})
         else line("tip_5", text(4322)))
+    if LEVEL_LINE and not base_tree then
+        local level = if page == MASTER_PAGE and not ladder then required + MASTER_LEVELS else required
+        table.insert(lines, line(LEVEL_LINE, text(4324), {value = level}))
+    end
     return lines
 end}

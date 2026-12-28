@@ -1332,6 +1332,8 @@ clear_on_zone = true
 boxes_take_keys = false
 
 [clans.war]
+# KOP-215 (Q-2505): a chief who refuses or withdraws a clan challenge reads nothing; the other one does.
+own_answer_text = false
 checks = [
     { kind = "battle", fail_when = "me:in_party", text = "ko.text.10959" },
     { kind = "battle", fail_when = "!me:clan_duty:1", text = "ko.text.10958" },
@@ -1343,7 +1345,8 @@ states = [
     { kind = "war", state = "declined", text = "ko.text.6905", show = "box" },
     { kind = "war", state = "record", result = "won", text = "ko.social.war_record_won", show = "line", colour = 0xffffff00, channel = "public" },
     { kind = "war", state = "record", result = "lost", text = "ko.social.war_record_lost", show = "line", colour = 0xffffff00, channel = "public" },
-    { kind = "battle", state = "begun", text = "ko.text.7100", show = "box" },
+    # KOP-237 (Q-2490): accepting a clan challenge only moves both clans, so `battle` / `begun` has no row: 7100 belongs
+    # to another match notice.
     { kind = "battle", state = "ended", result = "won", text = "ko.text.7101", show = "line", colour = 0xffffff00 },
     { kind = "battle", state = "ended", result = "lost", text = "ko.text.7102", show = "line", colour = 0xffffff00 },
     { kind = "battle", state = "declined", text = "ko.text.10954", show = "line", colour = 0xffff3b3b },
@@ -1361,10 +1364,10 @@ pub(crate) fn strings(entries: &BTreeMap<String, String>) -> BTreeMap<String, St
 
 pub(crate) fn text_ids() -> impl Iterator<Item = u32> {
     [
-        1101, 6500, 6501, 6503, 6912, 7100, 7101, 7102, 10954, 10958, 10959, 2714, 2715, 2716, 2717, 2718,
-        2720, 6910, 6911, 6913, 6914, 6915, 12401, 12404, 12405, 15700, 15701, 15702, 15724, 16003, 16004,
-        1916, 8015, 8016, 8600, 8601, 8602, 8604, 8605, 8606, 8607, 8608, 8609, 8610, 8800, 8801, 8802,
-        11512, 12801, 12813, 12815, 12817, 15731, 15734, 7617,
+        1101, 6500, 6501, 6503, 6912, 7101, 7102, 10954, 10958, 10959, 2714, 2715, 2716, 2717, 2718, 2720,
+        6910, 6911, 6913, 6914, 6915, 12401, 12404, 12405, 15700, 15701, 15702, 15724, 16003, 16004, 1916,
+        8015, 8016, 8600, 8601, 8602, 8604, 8605, 8606, 8607, 8608, 8609, 8610, 8800, 8801, 8802, 11512,
+        12801, 12813, 12815, 12817, 15731, 15734, 7617,
     ]
     .into_iter()
     .chain(
@@ -1917,6 +1920,15 @@ mod tests {
         assert_eq!(
             data["clans"]["war"]["states"][4]["text"].as_str(),
             Some("ko.social.war_record_won")
+        );
+        // KOP-215 (Q-2505): the player's own refusal or withdrawal prints nothing.
+        assert_eq!(data["clans"]["war"]["own_answer_text"].as_bool(), Some(false));
+        // KOP-237 (Q-2490): accepting a clan challenge only moves both clans, so its `begun` shows nothing.
+        let states = data["clans"]["war"]["states"].as_array().unwrap();
+        assert!(
+            !states.iter().any(|row| {
+                row["kind"].as_str() == Some("battle") && row["state"].as_str() == Some("begun")
+            })
         );
     }
 

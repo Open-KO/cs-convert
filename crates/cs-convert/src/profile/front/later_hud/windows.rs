@@ -501,6 +501,78 @@ const SHOP_HEADING: &str = "text_title";
 /// `shop`: the points shop's title picture, which `iwn.shop.titles` hides in every other shop (Q-2413).
 pub(super) const POINTS_TITLE: &str = "img_title_realmpoint";
 
+/// `report_check` (Q-2421, WKC-081A): the rows' vote counts after the first, which show nothing with the selected
+/// report's votes, and the agreement line 2613's file has none of.
+const REPORT_ROWS: [&str; 4] = ["text_agree1", "text_agree2", "text_opposite1", "text_opposite2"];
+pub(super) const REPORT_CHECK_BLANK: [&str; 1] = ["text_agreement"];
+/// `report_check` (Q-2519): the selected report's votes line, which 2613's client writes and the engine does not yet;
+/// blank, so that no sample shows.
+const REPORT_VOTES: &str = "text_yesno";
+
+pub(super) fn report_check_names() -> Vec<String> {
+    REPORT_ROWS.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// `report_check`: the other rows' vote counts are hidden, and the votes line is blank.
+pub(super) fn rewrite_report_check(root: &mut LayoutNode) -> Result<(), String> {
+    for id in REPORT_ROWS {
+        let at = child_at(root, id)?;
+        root.children[at].hidden = true;
+    }
+    let at = child_at(root, REPORT_VOTES)?;
+    let layout::NodeKind::Text(text) = &mut root.children[at].kind else {
+        return Err(format!("`{REPORT_VOTES}` is not a text"));
+    };
+    text.text = None;
+    Ok(())
+}
+
+/// `target_bar` (Q-2433): the name, and the three bars HUD-052A chooses among, each a group of the bar's layers of which
+/// the first is kept.
+pub(super) const TARGET_BARS: [(&str, &str); 3] = [
+    ("base_mon_hp_level_long", "grpg_level_0"),
+    ("base_mon_hp_level", "grpg_level_0"),
+    ("base_player_hp_state", "state_0"),
+];
+/// `target_bar`: the 1534 bar and its slower layers, which 2613's frames have none of; with frames `pro_target` is
+/// optional (HUD-052A).
+pub(super) const TARGET_BAR_BLANK: [&str; 4] = [
+    "pro_target",
+    "Progress_HP_slow",
+    "Progress_HP_drop",
+    "Progress_HP_lasting",
+];
+/// `target_bar`: the name text, which HUD-054 binds as `text_target`.
+const TARGET_NAME: (&str, &str) = ("name", "text_target");
+
+pub(super) fn target_bar_names() -> Vec<String> {
+    std::iter::once(TARGET_NAME.0.to_owned())
+        .chain(TARGET_BARS.iter().map(|(group, bar)| format!("{group}/{bar}")))
+        .collect()
+}
+
+/// `target_bar` (Q-2433): the name becomes `text_target`; in each bar group the first layer becomes a progress bar of
+/// its back (picture role 0) and its fill (role 1), without the trailing fill drawn under it (role 2), and the other
+/// layers go.
+pub(super) fn rewrite_target_bar(root: &mut LayoutNode) -> Result<(), String> {
+    rename(root, TARGET_NAME.0, TARGET_NAME.1)?;
+    for (group, bar) in TARGET_BARS {
+        let at = child_at(root, group)?;
+        let group = &mut root.children[at];
+        let mut kept = take(group, bar)?;
+        kept.kind = layout::NodeKind::Progress {
+            direction: layout::FillDirection::Right,
+        };
+        kept.children
+            .retain(|part| matches!(part.kind, layout::NodeKind::Image { .. }) && part.role < 2);
+        if kept.children.len() != 2 {
+            return Err(format!("`{}/{bar}` has no back and fill", group.id));
+        }
+        group.children = vec![kept];
+    }
+    Ok(())
+}
+
 pub(super) fn trade_names() -> Vec<String> {
     vec!["img_trade_other_normal".into(), "img_trade_other_down".into()]
 }
@@ -1047,16 +1119,21 @@ pub(super) const MAIL_BLANK: [&str; 3] = [
 /// `familiar_items`: the places 2613's familiar lacks; it has four.
 pub(super) const FAMILIAR_ITEMS_BLANK: [&str; 3] = ["area_place_4", "area_place_5", "area_place_6"];
 
-/// The item services' own animation, a group of pictures only, which item 5 would keep on the screen.
-const SERVICE_ANIMATION: [&str; 1] = ["group_fx"];
+/// The item services' own animation, a group of pictures only, which item 5 would keep on the screen; IWN-089A's run
+/// shows it (Q-2414).
+const SERVICE_ANIMATION: &str = "group_fx";
 
 pub(super) fn no_names() -> Vec<String> {
     Vec::new()
 }
 
-/// The item services: their own animation left out.
+/// The item services: their own animation hidden until a run shows it (IWN-089A, Q-2414).
 pub(super) fn rewrite_service(root: &mut LayoutNode) -> Result<(), String> {
-    remove_ids(root, &SERVICE_ANIMATION);
+    for child in &mut root.children {
+        if child.id.eq_ignore_ascii_case(SERVICE_ANIMATION) {
+            child.hidden = true;
+        }
+    }
     Ok(())
 }
 
@@ -1387,16 +1464,53 @@ pub(super) fn rewrite_clan_donations(root: &mut LayoutNode) -> Result<(), String
     move_out(root, DONATION_LIST, DONATION_SCROLL)
 }
 
-/// `cloak_palette`: the palette picture, in a group of its own in the later layout.
-const PALETTE_GROUP: &str = "palette";
-const PALETTE: &str = "img_palette";
+/// `cloak_palette` (Q-2497): the palette picture, in a group of its own in the later layout, which stays its parent;
+/// the button whose label is the colour's, and the two notes, with their strings.
+pub(super) const PALETTE_GROUP: &str = "palette";
+pub(super) const PALETTE: &str = "img_palette";
+const PALETTE_APPLY: (&str, &str, u32) = ("apply", "text", 44431);
+const PALETTE_NOTES: [(&str, u32); 2] = [("notice", 44690), ("notice2", 44691)];
 
 pub(super) fn cloak_palette_names() -> Vec<String> {
     vec![PALETTE_GROUP.into(), format!("{PALETTE_GROUP}/{PALETTE}")]
 }
 
+/// The palette group keeps its picture but not the unnamed area over it, as the engine takes the click on the picture;
+/// the button's label and the notes are their strings.
 pub(super) fn rewrite_cloak_palette(root: &mut LayoutNode) -> Result<(), String> {
-    move_out(root, PALETTE_GROUP, PALETTE)
+    let at = child_at(root, PALETTE_GROUP)?;
+    let group = &mut root.children[at];
+    child_at(group, PALETTE)?;
+    group
+        .children
+        .retain(|child| !(child.id.is_empty() && matches!(child.kind, layout::NodeKind::Area { .. })));
+    let (button, label, id) = PALETTE_APPLY;
+    let at = child_at(root, button)?;
+    set_text(&mut root.children[at], label, Some(program_text(id)))?;
+    for (note, id) in PALETTE_NOTES {
+        set_text(root, note, Some(program_text(id)))?;
+    }
+    Ok(())
+}
+
+/// `cloak_shop` (Q-2507): the two buttons whose labels are empty in the later layout and written by the client, and
+/// their strings.
+const CLOAK_SHOP_LABELS: [(&str, &str, u32); 2] =
+    [("btn_purchase", "text", 43864), ("btn_cancel", "text", 44430)];
+
+pub(super) fn cloak_shop_names() -> Vec<String> {
+    CLOAK_SHOP_LABELS
+        .iter()
+        .map(|(button, label, _)| format!("{button}/{label}"))
+        .collect()
+}
+
+pub(super) fn rewrite_cloak_shop(root: &mut LayoutNode) -> Result<(), String> {
+    for (button, label, id) in CLOAK_SHOP_LABELS {
+        let at = child_at(root, button)?;
+        set_text(&mut root.children[at], label, Some(program_text(id)))?;
+    }
+    Ok(())
 }
 
 /// `help`: the menu's rows, whose texts the later layout holds inside their buttons; the look has them beside.

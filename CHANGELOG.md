@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- **The seal's line for an empty secret** (IWN-088, MAP-422, Q-2506): `iwn.services.ko_seal.text_needed` is string
+  15112, with an engine pin that takes the key; until then it is in the report's waiting keys.
+- **Later service, NPC and report windows' values** (MAP-198F), with a 26xx client, for windows drawn from its files:
+  - the upgrade, seal and familiar service windows play one run of frames for both outcomes (IWN-089A, Q-2414):
+    `iwn.services.<key>.run` is the file's `group_fx` with its frames in order and its cover where it has one;
+  - the treasury, election, nomination and map vote windows show the NPC's name (NQP-020A, Q-2420): `nqp.npc_names`
+    names their `str_npcname`, no longer left out;
+  - the report window shows the selected report's votes (WKC-081A, Q-2421): `wkc.report.votes = "selected"`, the other
+    rows' counts hidden and the agreement line left out; its votes line `text_yesno` is blank until the engine writes
+    it (Q-2519), and its labels are reviewed captions.
+  Each value is taken out again where its window keeps the look's.
+- **The later target bar draws 2613's frames** (MAP-198F, HUD-052A, Q-2433): with a 26xx client the target bar takes
+  column 283 of the later window table. `hud.target.frame` chooses one of its twelve frames and three bars by what is
+  selected, and the table `target_frames` gives monster templates their frame from the client's monster table. The
+  name text is `text_target`; each bar keeps its back and fill. Both are taken out again where the bar keeps the
+  look's.
+- **Engine pin** moved to `038ebc74e`, the engine's main, which has the own-answer keys (WKC-071, KOP-215, Q-2505)
+  and the trade window's second coin button (IWN-083, Q-2495).
+- **A player who refuses or withdraws a challenge reads nothing** (Q-2505), in every version:
+  `wkc.duel.own_answer_text` and `clans.war.own_answer_text` are false; the other player still reads the answer.
+- **Engine pin** moved to `95fdeb6df`, the engine's main, which has the clan battle's places (WAR-082, Q-2508).
+- **A successful arena create, join or watch and a successful report vote show nothing** (Q-2509), in every version:
+  `ArenaResult` and `ReportVoteResult` have `ok` rows with `show = "none"`, so the client no longer shows the `other`
+  row's refusal.
+- **Clan challenges only move** (KOP-237, Q-2490, Q-2508), in every version with zone 480: accepting moves the two to
+  the duel's points and the other members to the stock point, where they walk to a ring (`clan_battle.mode = move`,
+  `places`, `members_place`, `zones` = [480]); the battle's start shows no notice.
+- **Sample texts in later windows are reported** (Q-2509, Q-2511): for each window drawn from a later client, the
+  report names the visible texts that show their file text though nothing writes or names them (a binding, an entry,
+  a name in `ui/settings.toml` or `wkc.toml`, or a bound button's label), unless they are the window's reviewed
+  captions. The later `char_seal_info` leaves out its fifth class's three skill captions.
+- **An accepted duel shows nothing** (Q-2509), in every version: `wkc.codes.DuelState` has an `ok` row with
+  `show = "none"`, so the client no longer falls back to the `other` row's refusal.
+- **Engine pin** moved to `531e50727`, the engine's main, which has the duel's modes (WAR-081).
+- **Duels only move** (KOP-237, Q-2490), in every version with zone 480: accepting moves the two to 480's middle, where
+  nobody can be struck, and they walk to a ring (`duel.mode = move`); the duel has no time limit.
+- **The later inn menu's seal row** (MAP-198F, Q-2504): with the 26xx look the inn menu keeps its seal button, bound to
+  the seal window with its caption as label, and the seal is turned on. In every later window, a left-out button's
+  caption at the root is left out with it.
+- **The later cloak shop's button labels** (MAP-198F, Q-2507): the purchase and cancel buttons take their strings. The
+  report names any later window's kept button whose labels are all empty.
+- **A coins line for war payments** (MAP-423, Q-2507), in every version: `iwn.money_lines.reasons` adds `war`, for a
+  cloak bought, the king's payments and refunds, siege fees and event prizes.
+- **The later cloak palette** (MAP-198F, Q-2497): its colour entries, button and notes now draw from the later
+  layout, with their strings; the palette group stays the picture's parent, without the area over it.
+- **The required level line** (MAP-198F, Q-2498): with the 26xx look, a skill outside the base tree adds the later
+  skill window's level line (60 more for the master tree, 0 in the ladder forms). Other looks are unchanged.
+- **Engine pin** moved to `f27e080c8`, the engine's main, which has the flying spells' keys (SKS-036, SKS-038).
+- **Flying spells** (KOP-163, Q-2464, Q-2465): `skills.ground_flight_hits = "first"`, so a flying area spell that
+  touches an enemy goes off there and hurts only that one, and `skill_cost` gives `at_landing` for a skill with a
+  flying effect that isn't an arrow, which pays when its flight lands.
 - **Party invitations in the clan battle zone** (KOP-181, Q-2492): in zone 480 both players must stand in one clan
   ring and neither in its middle, else the region refuses; in a ring they must be of one clan. The zone tests now
   come before the clan-only one.

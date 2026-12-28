@@ -848,6 +848,8 @@ const KO2145_TABLES: &[VersionTable] = &[
 /// 51b §5.6: the later `Item_Org` column whose non-zero value makes a hand item load a skeletal plug (2145's column
 /// 40).
 pub const SKELETAL_PLUG: &str = "skeletal_plug";
+/// MAP-198F (Q-2433): the later monster table's column of target bar frames (HUD-052A).
+pub const TARGET_FRAME: &str = "target_frame";
 
 /// CONV-070: the 2613 layouts, which the Steam client's tables also have (`docs/versions/ko2613.md`,
 /// `docs/versions/usko-steam.md`). Column numbers are from 0. As 2145's but for the base table and the zone
@@ -1171,6 +1173,7 @@ const NPC_SHOUTS_2613: VersionTable = VersionTable {
 };
 
 /// 51g §2.35A (Q-2315): the unique flag (3) is a `u8`; the version's 4 (0–4) and 5 (1–200) are added and left out.
+/// MAP-198F (Q-2433): 4 is the target bar's frame, kept by name.
 const MOBS_2613: VersionTable = VersionTable {
     file: "data/mob_us.tbl",
     layout: "u32 s u32 2×u8 i32",
@@ -1179,7 +1182,7 @@ const MOBS_2613: VersionTable = VersionTable {
     moved: &[],
     derived: &[],
     shifted: &[],
-    named: &[],
+    named: &[(TARGET_FRAME, 4)],
     key_times: 1,
 };
 
@@ -3359,6 +3362,59 @@ mod tests {
             assert_eq!(adaptation.fill[column], Fill::Column(column));
         }
         assert!(!KO2613_TABLES.iter().any(|table| table.file == "data/uis_us.tbl"));
+    }
+
+    /// MAP-198F (Q-2433): 2613's monster table keeps its target bar frames by name, the rows read in 1534's layout.
+    #[test]
+    fn q2433_the_later_monster_table_keeps_its_frames() {
+        use ko_formats::tbl::Cell;
+
+        let client = tempfile::tempdir().unwrap();
+        write_program(client.path());
+        let items = crate::studio::expand::layout(KO2613_TABLES[0].layout).unwrap();
+        let mobs = crate::studio::expand::layout(MOBS_2613.layout).unwrap();
+        for (file, bytes) in [
+            (
+                "data/Item_Org_us.tbl",
+                crate::test_support::later_tbl(
+                    &items,
+                    &[items
+                        .iter()
+                        .enumerate()
+                        .map(|(index, column)| later_cell(*column, index))
+                        .collect()],
+                ),
+            ),
+            (
+                "data/Mob_us.tbl",
+                crate::test_support::later_tbl(
+                    &mobs,
+                    &[(500, 0), (501, 3)]
+                        .into_iter()
+                        .map(|(key, frame)| {
+                            vec![
+                                Cell::U32(key),
+                                Cell::String(b"m".to_vec()),
+                                Cell::U32(7),
+                                Cell::U8(0),
+                                Cell::U8(frame),
+                                Cell::I32(1),
+                            ]
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+            ),
+        ] {
+            let path = client.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let mut index = ClientIndex::build(client.path()).unwrap();
+        index.set_later(LaterLayouts::Ko2613);
+        assert_eq!(
+            index.later_column("data/mob_us.tbl", TARGET_FRAME),
+            Some(&BTreeMap::from([(500, 0), (501, 3)]))
+        );
     }
 
     #[test]

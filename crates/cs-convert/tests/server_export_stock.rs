@@ -530,10 +530,11 @@ fn assert_kop_values(package: &Path) {
 "level.single_step" = true
 "level.cap_at_row" = true
 "level.skip_pending_rewards" = true
-"clan_battle.zones" = [510, 520, 530, 540, 550]
+"clan_battle.zones" = [480]
+"clan_battle.mode" = "move"
 "points.min" = 0
 "points.max" = 4294967295
-"duel.max_seconds" = 300
+"duel.mode" = "move"
 "arena.rooms" = 16
 "arena.group_size" = 16
 "report.charge_max" = 30

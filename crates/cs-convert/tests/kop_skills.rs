@@ -90,6 +90,7 @@ fn signature(rule: &rules::Rule) -> RuleSignature {
                 ("item", option(uint())),
                 ("item_count", short()),
                 ("on_effect", option(ValueType::Bool)),
+                ("at_landing", option(ValueType::Bool)),
             ],
         ),
         "skill_timing" => (
@@ -441,6 +442,9 @@ fn tables() -> Tables {
     tables.add(
         "ko/skill_magic_main",
         [
+            // Q-2498: a base skill and a master tree skill of the same class as 7.
+            (19, numbers([("required_level", 10), ("class_page", 1030)])),
+            (20, numbers([("required_level", 5), ("class_page", 1038)])),
             (
                 7,
                 Value::record([
@@ -519,6 +523,15 @@ fn tables() -> Tables {
                     ("second_detail_type", 4),
                     ("target_kind", 7),
                 ]),
+            ),
+            // KOP-163 (Q-2465): a spell with a flying effect (first type 3) and an arrow with one (2).
+            (
+                17,
+                numbers([("first_detail_type", 3), ("projectile_effect", 191)]),
+            ),
+            (
+                18,
+                numbers([("first_detail_type", 2), ("projectile_effect", 191)]),
             ),
             // KOP-170: the special stun ids need their own main rows.
             (106820, Value::record([("skill_level", int(0))])),
@@ -1924,6 +1937,24 @@ fn kop_163_a_single_target_status_skill_pays_when_it_takes_hold() {
     }
 }
 
+/// KOP-163 (Q-2465): a skill with a flying effect pays when the flight lands (`at_landing`), unless it is an arrow
+/// (first type 2); a spell without a flight, a melee skill and one without a client main row pay at fire.
+#[test]
+fn kop_163_a_flying_spell_pays_when_it_lands() {
+    let mut host = host();
+    let player = caster(equipment([]));
+    for (id, at_landing) in [(17, true), (18, false), (9, false), (8, false), (99, false)] {
+        let skill = complete_view(skill(id), [("mp_cost", int(30))]);
+        let result = call(&mut host, "skill_cost", &[player.clone(), skill]);
+        assert_eq!(
+            result.field("at_landing").and_then(|value| value.as_bool()),
+            Some(at_landing),
+            "{id}"
+        );
+        assert_eq!(field(&result, "mp"), 30, "{id}");
+    }
+}
+
 /// KOP-098 (Q-2390): a cast with a cast time fires its cast clip's blend later (`fire_delay`, the `ko/cast_strike`
 /// row's `blend`); an instant skill, a clip without a row and an NPC have none.
 #[test]
@@ -2142,5 +2173,41 @@ fn kop_171_kop_220_reset_discount_follows_the_last_winner() {
             Some(price),
             "nation {nation}"
         );
+    }
+}
+
+/// Q-2498: with the later step's level line named, a skill outside the base tree adds `tip_6`, text 4324 with
+/// `tip_2`'s value, 60 more for the master tree and 0 in the ladder forms; a base skill adds none, and the rule as
+/// converted (1534's look) writes none at all.
+#[test]
+fn q_2498_the_required_level_line() {
+    let named = [("local LEVEL_LINE = nil", "local LEVEL_LINE = \"tip_6\"")];
+    let level_line = |host: &mut ScriptHost, character: &Value, id: i64| {
+        let Value::List(lines) = call(host, "skill_tooltip", &[character.clone(), skill(id)]) else {
+            panic!("expected tooltip lines");
+        };
+        let value = |control: &str| {
+            lines
+                .iter()
+                .find(|line| line.field("control") == Some(text(control)))
+                .map(|line| {
+                    let args = line.field("args").unwrap();
+                    (line.field("string").unwrap(), args.field("value"))
+                })
+        };
+        (value("tip_2"), value("tip_6"))
+    };
+    let player = caster(equipment([]));
+    let ladder = view([("class", int(103)), ("form", int(30060))]);
+    let mut host = host_with(Side::Client, &named);
+    let level = |n: i64| Some((text("ko.text.4324"), Some(int(n))));
+    let points = |n: i64| Some((text("ko.text.4325"), Some(int(n))));
+    assert_eq!(level_line(&mut host, &player, 19), (level(10), None));
+    assert_eq!(level_line(&mut host, &player, 7), (points(12), level(12)));
+    assert_eq!(level_line(&mut host, &player, 20), (points(5), level(65)));
+    assert_eq!(level_line(&mut host, &ladder, 20), (points(0), level(0)));
+    let mut converted = host_for(Side::Client);
+    for id in [19, 7, 20] {
+        assert_eq!(level_line(&mut converted, &player, id).1, None, "{id}");
     }
 }
