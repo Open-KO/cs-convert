@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Party invitations in the clan battle zone** (KOP-181, Q-2492): in zone 480 both players must stand in one clan
+  ring and neither in its middle, else the region refuses; in a ring they must be of one clan. The zone tests now
+  come before the clan-only one.
 - **The chat room's title background is hidden** (Q-2478), in every version: the stock clients hide it whenever the
   window shows.
 - **A warp name in another spelling** (Q-2488): a client that spells a warp's English name otherwise takes its own

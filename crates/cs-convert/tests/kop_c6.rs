@@ -327,15 +327,15 @@ fn party_band_level_checks_and_invitations() {
             &[inviter.clone(), invitee.clone(), Value::Bool(only)],
         )
     };
-    let elmorad = player(2, 20, 10);
+    let nation_2 = player(2, 20, 10);
     assert_eq!(
-        allowed(&mut host, &twenty, &elmorad, false),
+        allowed(&mut host, &twenty, &nation_2, false),
         Value::enum_name("nation")
     );
     for zone in [210, 550] {
         let (a, b) = (
             with(&twenty, [("zone", int(zone))]),
-            with(&elmorad, [("zone", int(zone))]),
+            with(&nation_2, [("zone", int(zone))]),
         );
         assert_eq!(allowed(&mut host, &a, &b, false), Value::enum_name("ok"));
     }
@@ -361,8 +361,7 @@ fn party_band_level_checks_and_invitations() {
         Value::enum_name("ok")
     );
 
-    // KOP-181 (Q-1141): 300 refuses players of different clans, no clan counting as one id; 480 refuses unless both
-    // are in the same clan.
+    // KOP-181 (Q-1141): 300 refuses players of different clans, no clan counting as one id.
     let in_zone = |view: &Value, zone: i64| with(view, [("zone", int(zone))]);
     let clan_5 = |view: &Value, zone: i64| with(view, [("zone", int(zone)), ("clan", clan(5))]);
     let clan_6 = |view: &Value, zone: i64| with(view, [("zone", int(zone)), ("clan", clan(6))]);
@@ -371,9 +370,6 @@ fn party_band_level_checks_and_invitations() {
         (clan_5(&twenty, 300), in_zone(&fifteen, 300), "clan_zone"),
         (clan_5(&twenty, 300), clan_5(&fifteen, 300), "ok"),
         (in_zone(&twenty, 300), in_zone(&fifteen, 300), "ok"),
-        (in_zone(&twenty, 480), in_zone(&fifteen, 480), "clan_zone"),
-        (clan_5(&twenty, 480), clan_6(&fifteen, 480), "clan_zone"),
-        (clan_5(&twenty, 480), clan_5(&fifteen, 480), "ok"),
         (clan_5(&twenty, 20), clan_6(&fifteen, 20), "ok"),
     ] {
         assert_eq!(
@@ -382,6 +378,68 @@ fn party_band_level_checks_and_invitations() {
             "{inviter:?} invites {invitee:?}"
         );
     }
+
+    // KOP-181 (Q-2492): in 480 both must stand in one clan ring (area 38 or 39) and neither in the middle (30), else
+    // the region refuses; in a ring they must be of one clan. The nation test comes first, the clan-only one after.
+    let at = |view: &Value, clan_of: Option<i64>, areas: &[i64]| {
+        let mut fields = vec![
+            ("zone", int(480)),
+            (
+                "areas",
+                Value::List(areas.iter().map(|&code| int(code)).collect()),
+            ),
+        ];
+        if let Some(id) = clan_of {
+            fields.push(("clan", clan(id)));
+        }
+        with(view, fields)
+    };
+    for (inviter, invitee, code) in [
+        (
+            at(&twenty, Some(5), &[42]),
+            at(&fifteen, Some(5), &[42]),
+            "region",
+        ),
+        (
+            at(&twenty, Some(5), &[38]),
+            at(&fifteen, Some(5), &[39]),
+            "region",
+        ),
+        (at(&twenty, Some(5), &[]), at(&fifteen, Some(5), &[]), "region"),
+        (at(&twenty, Some(5), &[38]), at(&fifteen, Some(5), &[38]), "ok"),
+        (at(&twenty, Some(5), &[39]), at(&fifteen, Some(5), &[39]), "ok"),
+        (
+            at(&twenty, Some(5), &[38]),
+            at(&fifteen, Some(6), &[38]),
+            "clan_zone",
+        ),
+        (at(&twenty, None, &[38]), at(&fifteen, None, &[38]), "clan_zone"),
+        (
+            at(&twenty, Some(5), &[38, 30]),
+            at(&fifteen, Some(5), &[38]),
+            "region",
+        ),
+        (
+            at(&twenty, Some(5), &[38]),
+            at(&nation_2, Some(5), &[38]),
+            "nation",
+        ),
+    ] {
+        assert_eq!(
+            allowed(&mut host, &inviter, &invitee, false),
+            Value::enum_name(code),
+            "{inviter:?} invites {invitee:?}"
+        );
+    }
+    assert_eq!(
+        allowed(
+            &mut host,
+            &at(&ten_clan, None, &[42]),
+            &at(&fifteen, None, &[42]),
+            true
+        ),
+        Value::enum_name("region")
+    );
 }
 
 /// KOP-216 (51k §3.11 (1), NQS-071, NQS-140; Q-1667): a beginner helper (state bit 16) whose level-up awards stat
