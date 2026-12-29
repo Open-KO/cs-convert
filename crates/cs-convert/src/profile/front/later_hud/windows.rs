@@ -685,6 +685,7 @@ pub(super) fn resurrection_rows() -> Vec<ListRow> {
             label: format!("group_{row}/text_msg"),
             button: Some(format!("group_{row}/btn")),
             group: Some(format!("group_{row}")),
+            marks: Vec::new(),
         })
         .collect()
 }
@@ -726,6 +727,7 @@ pub(super) fn warp_list_rows() -> Vec<ListRow> {
             label: format!("str_warp{row}"),
             button: None,
             group: None,
+            marks: Vec::new(),
         })
         .collect()
 }
@@ -763,6 +765,8 @@ pub(super) struct ListRow {
     pub(super) label: String,
     pub(super) button: Option<String>,
     pub(super) group: Option<String>,
+    /// UIS-035A (Q-2482): the controls the row shows by its entry's state, by state.
+    pub(super) marks: Vec<(&'static str, String)>,
 }
 
 pub(super) fn quest_complete_names() -> Vec<String> {
@@ -989,13 +993,47 @@ pub(super) fn pressed_states(button: &LayoutNode) -> Result<Vec<LayoutNode>, Str
         .collect())
 }
 
-/// `friends`: the rows the list is made of, and the selection bar on the first.
+/// `friends`: the rows of the list, and the selection bar (UIS-035A, Q-2482).
 const FRIEND_ROWS: usize = 11;
-const FRIEND_CHOICE: &str = "img_choice";
+pub(super) const FRIEND_CHOICE: &str = "img_choice";
+/// `friends`: each row's name, and its marks by the friend's state.
+const FRIEND_NAME: &str = "strname";
+const FRIEND_MARKS: [(&str, &str); 3] = [
+    ("online", "icon_on"),
+    ("party", "icon_party"),
+    ("offline", "icon_off"),
+];
+/// `friends.colours` with 2613's page (Q-2482).
+pub(super) const FRIEND_COLOURS: [(&str, i64); 3] = [
+    ("party", 0xffa1_9d87),
+    ("online", 0xffa1_9d87),
+    ("offline", 0xff13_4949),
+];
+
+/// `friends`' list rows: each group, its name and its three marks.
+pub(super) fn friends_rows() -> Vec<ListRow> {
+    ids("base_friend", FRIEND_ROWS)
+        .into_iter()
+        .map(|group| ListRow {
+            label: format!("{group}/{FRIEND_NAME}"),
+            button: None,
+            marks: FRIEND_MARKS
+                .iter()
+                .map(|(state, id)| (*state, format!("{group}/{id}")))
+                .collect(),
+            group: Some(group),
+        })
+        .collect()
+}
 
 pub(super) fn friends_names() -> Vec<String> {
-    let mut names = ids("base_friend", FRIEND_ROWS);
-    names.extend(["base_friend0/strname".into(), FRIEND_CHOICE.into()]);
+    let mut names = Vec::new();
+    for row in friends_rows() {
+        names.extend(row.group);
+        names.push(row.label);
+        names.extend(row.marks.into_iter().map(|(_, path)| path));
+    }
+    names.push(FRIEND_CHOICE.into());
     names.extend(FRIEND_LEGEND.iter().map(|(id, _)| (*id).to_owned()));
     names.push(FRIEND_COUNT.into());
     names
@@ -1020,18 +1058,19 @@ pub(super) fn set_text(
     Ok(())
 }
 
-/// `friends`: `List_Friends` made of the rows, with the first row's name text's font and colour, and the selection bar
-/// left out; the legend takes its strings and the count is emptied.
+/// `friends`: the rows and the selection bar stay as drawn (UIS-035A, Q-2482); the legend takes its strings and the
+/// count is emptied.
 pub(super) fn rewrite_friends(root: &mut LayoutNode) -> Result<(), String> {
     for (id, string) in FRIEND_LEGEND {
         set_text(root, id, Some(program_text(string)))?;
     }
     set_text(root, FRIEND_COUNT, None)?;
-    take(root, FRIEND_CHOICE)?;
-    let (at, rect, rows) = take_rows(root, &ids("base_friend", FRIEND_ROWS))?;
-    let sample = &rows[0].children[child_at(&rows[0], "strname")?];
-    root.children.insert(at, list_like("List_Friends", sample, rect)?);
-    Ok(())
+    for row in friends_rows() {
+        let group = row.group.as_deref().unwrap_or_default();
+        let at = child_at(root, group)?;
+        child_at(&root.children[at], FRIEND_NAME)?;
+    }
+    child_at(root, FRIEND_CHOICE).map(|_| ())
 }
 
 /// The item services' animation (IWN-089), all optional: the result shows at once without it.

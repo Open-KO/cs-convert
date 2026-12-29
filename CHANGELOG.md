@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Quests without a guide row** (MAP-545, Q-2546): a quest whose helper row names no guide row (-1, or one the guide
+  table lacks) is never in the guide: `shown` becomes `no_guide` and `no_journal` becomes `hidden`, so the guide lists
+  no untitled quest.
+- **The later inventory's search tooltip** (MAP-198F, Q-2545): `Btn_search`'s tooltip is string 43200, the title of
+  the box it opens, in place of the tooltip from 2613's file.
+- **The later upgrade animation's cover fade** (MAP-198F, IWN-089A, Q-2544): a service run with a cover gets
+  `fade = 5` once the engine takes it; a run without a cover gets none.
+- **Engine pin** moved to `1c10e7ac3` of the engine's main. With it the inventory's search is declared, so the later
+  inventory keeps `Btn_search` with its box's strings and the found mark (IWN-021A, Q-2538).
+- **The later friends page's rows** (MAP-198F, UIS-035A, Q-2482): `List_Friends` is the page's eleven rows as drawn,
+  `base_friend0` to `base_friend10` with `strname` and the marks `icon_on`, `icon_party` and `icon_off` by the friend's
+  state, and `img_choice` as the selection, instead of a list made in their place; `friends.colours` takes 2613's two
+  name colours.
+- **Engine pin** moved to `c733e298e` of the engine's main. With it `wkc.report.reported` is declared, so the reported
+  player's box names who reported and when (MAP-649, Q-2533).
+- **The later inventory's search** (MAP-198F, IWN-021A, Q-2538): once the engine declares it, `inventory` keeps
+  `Btn_search` as `btn_search`, with `iwn.inventory.search_title` and `.search_text` the strings 43200 and 43201, and
+  `iwn.found.*` as for `storage`; until then the button is left out as before.
+- **The reported player's box** (MAP-649, Q-2533): text 11517's two `%s` are `{reporter}` and `{date}`, and
+  `wkc.report.reported` names it once the engine declares the key; until then the box shows the bare charge.
 - **Engine pin** moved to `e6ba60195` of the engine's main. With it the later quest guide's hint is bound (Q-2525),
   and the later stall window binds `text_total` (its `text_sell_money`) and `text_money`, both without samples, and
   keeps its `close` as the registry's `close_button` (MCH-001, LAY-040, Q-2472).

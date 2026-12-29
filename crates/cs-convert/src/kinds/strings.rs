@@ -276,6 +276,8 @@ pub(crate) fn write(
                     (_, 11518) => Some(&["name"]),
                     (_, 11519) => Some(&["reporter"]),
                     (_, 11521) => Some(&["date"]),
+                    // MAP-649 (Q-2533): the reported player's box names who reported and when.
+                    (_, 11517) => Some(&["reporter", "date"]),
                     (_, 6501 | 6506 | 2733) => Some(&["cost"]),
                     (_, 2736) => Some(&["count", "max"]),
                     // MAP-423 (IWN-097, Q-1932): the money lines name the absolute change.
@@ -3005,6 +3007,22 @@ mod tests {
                 report.warnings
             );
         }
+    }
+
+    // MAP-649 (Q-2533): the reported player's box names who reported and when, in the stock order.
+    #[test]
+    fn q2533_the_reported_box_names_reporter_and_date() {
+        let (package, report) =
+            convert_texts(&[(11517, "Synthetic %s at %s")], &[], true, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        assert_eq!(table.get("ko.text.11517"), Some("Synthetic {reporter} at {date}"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.reason.contains("11517"))
+        );
     }
 
     // KOP-213 (CSC-084, CSC-180): a server conversion writes `clans.symbol.confirm` from text 7617 into the clans

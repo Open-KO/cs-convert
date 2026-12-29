@@ -1545,6 +1545,13 @@ btn_close = "btn_cancel"
 
 const WAR_UI: &str = include_str!("war_ui.toml");
 
+/// MAP-649 (Q-2533): the reported player's box, with `{reporter}` and `{date}`.
+const REPORT_REPORTED: &str = "ko.text.11517";
+
+fn report_reported_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("wkc.report.reported").is_some())
+}
+
 fn write_war_ui(package: &mut Package) -> FormatResult<()> {
     let mut profile: Table = toml::from_str(WAR_UI)?;
     let maps = profile["wkc"]["war_map"].as_array_mut().expect("war maps");
@@ -1590,6 +1597,13 @@ fn write_war_ui(package: &mut Package) -> FormatResult<()> {
         .as_table_mut()
         .expect("arena profile group")
         .insert("stadium_picture".into(), Value::Table(pictures));
+    // MAP-649 (Q-2533): the reported player's box, once the engine declares it; without it the box shows the charge.
+    if report_reported_declared() {
+        profile["wkc"]["report"]
+            .as_table_mut()
+            .expect("report profile group")
+            .insert("reported".into(), REPORT_REPORTED.into());
+    }
     package.merge_toml("profile/wkc.toml", AssetKind::Profile, Role::Client, &profile)?;
     // MAP-408, WKC-030: suppress the zero-points warning in the configured hostility rows.
     // Q-1600: national points 0 or less (the stock test is `<= 0`), shown in an OK box (IWN-033, 51m §2A.5).
@@ -2893,6 +2907,14 @@ layout = "ui_us/fixture_map_1280.cslayout"
             (file.to_owned(), asset.bytes.clone())
         });
         crate::profile::load_written(&["wkc"], &files)
+    }
+
+    /// MAP-649 (Q-2533): the reported player's box is written exactly when the engine declares it.
+    #[test]
+    fn q2533_the_reported_player_s_box() {
+        let profile = written_wkc();
+        let expected = report_reported_declared().then_some(REPORT_REPORTED);
+        assert_eq!(profile.str("wkc.report.reported"), expected);
     }
 
     /// KOP-238 (MAP-649): the siege, ruler, treasury, arena, report and question values the row lists, read back

@@ -2055,6 +2055,28 @@ fn single_line_low_texts(node: &mut LayoutNode, path: &mut Vec<String>, changed:
 /// MAP-198E rule 3 (Q-2345): the later inventory's destroy panel moved into its drop area. The five controls keep their
 /// place on the window and their order; the three lines become one text with the first line's font, colour and
 /// alignment, the rectangle that holds all three and more than one line allowed. The emptied group is left out.
+/// Q-2545: the inventory's search button, whose tooltip from 2613's file is the title of the box it opens.
+const SEARCH_BUTTON: &str = "Btn_search";
+const SEARCH_TOOLTIP: u32 = 43200;
+
+/// MAP-198E rule 3 and Q-2545: the inventory's destroy panel moved, and its search button's tooltip named.
+fn rewrite_inventory(root: &mut LayoutNode) -> Result<(), String> {
+    move_destroy_panel(root)?;
+    name_search_tooltip(root);
+    Ok(())
+}
+
+/// Q-2545: the search button's tooltip is string [`SEARCH_TOOLTIP`], where the layout has the button.
+fn name_search_tooltip(root: &mut LayoutNode) {
+    if let Some(button) = root
+        .children
+        .iter_mut()
+        .find(|child| child.id.eq_ignore_ascii_case(SEARCH_BUTTON))
+    {
+        button.tooltip = Some(windows::program_text(SEARCH_TOOLTIP));
+    }
+}
+
 fn move_destroy_panel(root: &mut LayoutNode) -> Result<(), String> {
     let find = |root: &LayoutNode, id: &str| {
         root.children
@@ -2269,6 +2291,38 @@ const SERVICE_RUNS: [(&str, &str); 4] = [
 const RUN_GROUP: &str = "group_fx";
 const RUN_FRAME: &str = "group_img_load_";
 const RUN_COVER: &str = "img_cover";
+/// IWN-089A (Q-2544): the steps over which a run's cover fades in and out, where the run has one.
+const RUN_FADE: (&str, i64) = ("fade", 5);
+
+/// Whether the pinned engine's service runs take `extra` beside a group, frames and a cover.
+fn run_accepts(extra: Option<(&str, Value)>) -> bool {
+    let Ok(schema) = cs_profile::engine::profile_schema() else {
+        return false;
+    };
+    let Some(entry) = schema.entry("iwn.services") else {
+        return false;
+    };
+    let mut run = Table::from_iter([
+        ("group".to_owned(), Value::String(RUN_GROUP.into())),
+        (
+            "frames".to_owned(),
+            Value::Array(vec![Value::String(format!("{RUN_GROUP}/{RUN_FRAME}0"))]),
+        ),
+        (
+            "cover".to_owned(),
+            Value::String(format!("{RUN_GROUP}/{RUN_COVER}")),
+        ),
+    ]);
+    run.extend(extra.map(|(key, value)| (key.to_owned(), value)));
+    let service = Table::from_iter([("run".to_owned(), Value::Table(run))]);
+    let services = Table::from_iter([("probe".to_owned(), Value::Table(service))]);
+    entry.ty.from_toml(&Value::Table(services)).is_ok()
+}
+
+/// Whether the pinned engine has Q-2544's cover fade.
+fn run_fade_declared() -> bool {
+    run_accepts(Some((RUN_FADE.0, Value::Integer(RUN_FADE.1))))
+}
 /// NQP-020A (Q-2420): the windows whose 2613 files show the NPC's name, and the text that does.
 const NPC_NAMED: [&str; 4] = ["treasury", "election", "election_nominate", "map_vote"];
 const NPC_NAME: &str = "str_npcname";
@@ -2298,8 +2352,30 @@ fn found_frames(index: &ClientIndex, package: &Package) -> FormatResult<Option<V
         .map(|ids| ids.iter().map(|id| id.as_str().to_owned()).collect()))
 }
 const FOUND_UV: [f64; 4] = [0.140_625, 0.140_625, 0.843_75, 0.843_75];
+/// Q-2538 (IWN-021A): the inventory's search, once the engine declares it: its button under the engine's name and
+/// the box's title and line, as paths in the item windows' file.
+const INVENTORY_SEARCH: [(&[&str], &str); 3] = [
+    (&["windows", INVENTORY, "ids", "btn_search"], "Btn_search"),
+    (&["inventory", "search_title"], "ko.text.43200"),
+    (&["inventory", "search_text"], "ko.text.43201"),
+];
+
+fn inventory_search_declared() -> bool {
+    cs_profile::engine::profile_schema()
+        .is_ok_and(|schema| schema.entry("iwn.inventory.search_title").is_some())
+}
+
+/// The window the found mark's pictures are put in for: the storage window's search, else the inventory's (Q-2538).
+fn found_owner(registry: &Table, inventory_search: bool) -> Option<&'static str> {
+    [(STORAGE, true), (INVENTORY, inventory_search)]
+        .into_iter()
+        .find(|(window, searches)| *searches && registry.contains_key(*window))
+        .map(|(window, _)| window)
+}
 /// Q-2499 (WKC-110): the cloak shop's pattern pages, under the engine's names.
 const CLOAK_SHOP: &str = "cloak_shop";
+/// Q-2482: the friends page, with 2613's name colours.
+const FRIENDS: &str = "friends";
 const CLOAK_PATTERN_IDS: [(&str, &str); 3] = [
     ("btn_pattern_prev", "btn_patterndown"),
     ("btn_pattern_next", "btn_patternup"),
@@ -2376,8 +2452,8 @@ fn take_key(package: &mut Package, key: &LaterKey) -> FormatResult<()> {
 }
 
 /// IWN-089A (Q-2414): a service window's run, from its layout: the group [`RUN_GROUP`], its frames in the order of
-/// their numbers, and the cover picture in it where there is one.
-fn service_run(root: &LayoutNode) -> Option<Table> {
+/// their numbers, and the cover picture in it where there is one, with its fade when `fade` (Q-2544).
+fn service_run(root: &LayoutNode, fade: bool) -> Option<Table> {
     let group = root.children.iter().find(|child| child.id == RUN_GROUP)?;
     let mut frames: Vec<(u32, String)> = group
         .children
@@ -2400,6 +2476,9 @@ fn service_run(root: &LayoutNode) -> Option<Table> {
     ]);
     if group.children.iter().any(|child| child.id == RUN_COVER) {
         run.insert("cover".into(), Value::String(format!("{RUN_GROUP}/{RUN_COVER}")));
+        if fade {
+            run.insert(RUN_FADE.0.into(), Value::Integer(RUN_FADE.1));
+        }
     }
     Some(run)
 }
@@ -2425,6 +2504,7 @@ fn prepare_later_keys(
             }
             FormatResult::Ok(())
         };
+    let fade = run_fade_declared();
     for (window, service) in SERVICE_RUNS {
         let Some(id) = registry
             .contains_key(window)
@@ -2437,7 +2517,7 @@ fn prepare_later_keys(
         let Some(asset) = package.peek(&id) else {
             continue;
         };
-        if let Some(run) = service_run(&layout::read(&asset.bytes)?.root) {
+        if let Some(run) = service_run(&layout::read(&asset.bytes)?.root, fade) {
             put(
                 package,
                 window,
@@ -2468,22 +2548,41 @@ fn prepare_later_keys(
                 Value::String(id.into()),
             )?;
         }
-        if let Some(frames) = found_frames(index, package)? {
-            put(
-                package,
-                STORAGE,
-                RUNS_FILE,
-                &["found", "frames"],
-                Value::Array(frames.into_iter().map(Value::String).collect()),
-            )?;
-            put(
-                package,
-                STORAGE,
-                RUNS_FILE,
-                &["found", "uv"],
-                Value::Array(FOUND_UV.iter().map(|part| Value::Float(*part)).collect()),
-            )?;
+    }
+    let inventory_search = inventory_search_declared();
+    if inventory_search && registry.contains_key(INVENTORY) {
+        for (path, value) in INVENTORY_SEARCH {
+            put(package, INVENTORY, RUNS_FILE, path, Value::String(value.into()))?;
         }
+    }
+    if let Some(owner) = found_owner(registry, inventory_search)
+        && let Some(frames) = found_frames(index, package)?
+    {
+        put(
+            package,
+            owner,
+            RUNS_FILE,
+            &["found", "frames"],
+            Value::Array(frames.into_iter().map(Value::String).collect()),
+        )?;
+        put(
+            package,
+            owner,
+            RUNS_FILE,
+            &["found", "uv"],
+            Value::Array(FOUND_UV.iter().map(|part| Value::Float(*part)).collect()),
+        )?;
+    }
+    if registry.contains_key(FRIENDS) {
+        put(
+            package,
+            FRIENDS,
+            SOCIAL_FILE,
+            &["friends", "colours"],
+            Value::Table(Table::from_iter(
+                windows::FRIEND_COLOURS.map(|(state, colour)| (state.to_owned(), Value::Integer(colour))),
+            )),
+        )?;
     }
     if registry.contains_key(CLOAK_SHOP) {
         for (engine, id) in CLOAK_PATTERN_IDS {
@@ -3897,8 +3996,15 @@ type RowList = (
 
 /// UIS-035A (Q-2408): the later layouts' lists made of rows of controls, by window: the list binding, its rows and
 /// the selection image.
-const ROW_LISTS: [RowList; 2] = [
+const ROW_LISTS: [RowList; 3] = [
     ("resurrection", "List_item", windows::resurrection_rows, None),
+    // Q-2482: the friends page's rows with their marks.
+    (
+        "friends",
+        "List_Friends",
+        windows::friends_rows,
+        Some(windows::FRIEND_CHOICE),
+    ),
     (
         "warp_list",
         "list_warps",
@@ -3929,6 +4035,13 @@ fn with_rows(hud: &Table, drawn: impl Fn(&str) -> bool) -> Table {
                     }
                     if let Some(group) = row.group {
                         value.insert("group".into(), Value::String(group));
+                    }
+                    if !row.marks.is_empty() {
+                        let marks = row
+                            .marks
+                            .into_iter()
+                            .map(|(state, path)| (state.to_owned(), Value::String(path)));
+                        value.insert("marks".into(), Value::Table(Table::from_iter(marks)));
                     }
                     Value::Table(value)
                 })
@@ -4539,7 +4652,7 @@ pub(super) fn apply(
         let mut rewritten = BTreeMap::new();
         let moved: Option<(Rewrite, &str)> = match window.as_str() {
             INVENTORY => Some((
-                move_destroy_panel,
+                rewrite_inventory,
                 "its destroy panel cannot be moved (MAP-198E rule 3)",
             )),
             POPUP => Some((
@@ -5226,9 +5339,25 @@ mod tests {
         assert_eq!(warps["rows"][8]["label"].as_str(), Some("str_warp8"));
         assert!(warps["rows"][0].get("button").is_none());
         assert_eq!(warps["select"].as_str(), Some("img_select"));
+        // Q-2482: the friends rows carry their marks, and the selection bar.
+        let friends = &both["windows"]["friends"]["rows"]["List_Friends"];
+        assert_eq!(friends["rows"].as_array().map(Vec::len), Some(11));
+        assert_eq!(
+            friends["rows"][4]["marks"]["party"].as_str(),
+            Some("base_friend4/icon_party")
+        );
+        assert_eq!(friends["rows"][4]["group"].as_str(), Some("base_friend4"));
+        assert_eq!(friends["select"].as_str(), Some("img_choice"));
+        assert!(rows[0].get("marks").is_none());
+        let written = toml::to_string(&with_rows(&Table::new(), |_| true))
+            .unwrap()
+            .into_bytes();
+        let profile = crate::profile::load_written(&["hud"], &[("profile/hud.toml".to_owned(), written)]);
+        assert!(crate::profile::is_written(&profile, "hud.windows.friends.rows"));
         assert_eq!(both["windows"]["warp_list"]["ids"]["x"].as_str(), Some("y"));
         let none = with_rows(&both, |_| false);
         assert!(none["windows"].get("resurrection").is_none());
+        assert!(none["windows"].get("friends").is_none());
         assert_eq!(none["windows"]["warp_list"].as_table().map(Table::len), Some(1));
         assert!(with_rows(&Table::new(), |_| false).is_empty());
     }
@@ -6132,6 +6261,28 @@ mod tests {
         assert_eq!(text.colour, 4294901760);
         assert_eq!(text.font.size, 9.0);
 
+        // Q-2545: the search button's tooltip is the box's title, where the layout has the button.
+        let with_button = source.clone().replacen(
+            "[[root.children]]\nid = \"base_samma\"",
+            "[[root.children]]\nid = \"Btn_search\"\nkind = \"button\"\nrect = [0, 0, 24, 24]\n\
+             [[root.children]]\nid = \"base_samma\"",
+            1,
+        );
+        let mut parsed = layout::read(with_button.as_bytes()).unwrap();
+        rewrite_inventory(&mut parsed.root).unwrap();
+        let root = layout::read(layout::write(&parsed).unwrap().as_bytes())
+            .unwrap()
+            .root;
+        let button = root
+            .children
+            .iter()
+            .find(|child| child.id == "Btn_search")
+            .unwrap();
+        assert_eq!(button.tooltip, Some(windows::program_text(SEARCH_TOOLTIP)));
+        let mut parsed = layout::read(source.as_bytes()).unwrap();
+        rewrite_inventory(&mut parsed.root).unwrap();
+        assert!(parsed.root.children.iter().all(|child| child.tooltip.is_none()));
+
         // A panel holding anything else is not moved.
         let other = source.clone() + &control("img_other", "image", "[0, 0, 1, 1]");
         let mut parsed = layout::read(other.as_bytes()).unwrap();
@@ -6532,7 +6683,7 @@ mod tests {
                 "[[root.children.children]]\nid = \"{id}\"\nkind = \"window\"\nrect = [0, 0, 10, 10]\n"
             );
         }
-        let run = service_run(&node(&body)).unwrap();
+        let run = service_run(&node(&body), false).unwrap();
         assert_eq!(run["group"].as_str(), Some("group_fx"));
         let frames: Vec<&str> = run["frames"]
             .as_array()
@@ -6549,8 +6700,22 @@ mod tests {
             ]
         );
         assert_eq!(run["cover"].as_str(), Some("group_fx/img_cover"));
+        assert!(run.get("fade").is_none());
         let without = node("kind = \"window\"\nrect = [0, 0, 300, 300]\n");
-        assert!(service_run(&without).is_none());
+        assert!(service_run(&without, true).is_none());
+        // Q-2544: the cover's fade, with the cover only.
+        let faded = service_run(&node(&body), true).unwrap();
+        assert_eq!(faded["fade"].as_integer(), Some(5));
+        let uncovered = node(&body.replace("img_cover", "img_other"));
+        assert!(service_run(&uncovered, true).unwrap().get("fade").is_none());
+    }
+
+    /// Q-2544: the probe for the cover's fade takes a plain run and refuses a field the engine lacks, so it tells
+    /// whether the pinned engine has the fade.
+    #[test]
+    fn q2544_the_run_fade_probe() {
+        assert!(run_accepts(None));
+        assert!(!run_accepts(Some(("not_a_run_field", Value::Integer(1)))));
     }
 
     /// MAP-198F: a later key goes in once and comes out alone, keeping what other steps wrote to the file since.
@@ -6815,6 +6980,40 @@ mod tests {
         assert_eq!(
             found_frames(&crate::test_support::Client::new().index(), &package).unwrap(),
             None
+        );
+    }
+
+    /// Q-2538: the found mark goes with the storage window's search, else with the inventory's once it is declared.
+    #[test]
+    fn q2538_the_found_mark_s_owner() {
+        let registry = |windows: &[&str]| {
+            Table::from_iter(
+                windows
+                    .iter()
+                    .map(|w| ((*w).to_owned(), Value::Table(Table::new()))),
+            )
+        };
+        assert_eq!(found_owner(&registry(&[STORAGE, INVENTORY]), true), Some(STORAGE));
+        assert_eq!(found_owner(&registry(&[INVENTORY]), true), Some(INVENTORY));
+        assert_eq!(found_owner(&registry(&[INVENTORY]), false), None);
+        assert_eq!(found_owner(&registry(&[]), true), None);
+        let keys: Vec<String> = INVENTORY_SEARCH
+            .iter()
+            .map(|(path, _)| format!("iwn.{}", path.join(".")))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "iwn.windows.inventory.ids.btn_search",
+                "iwn.inventory.search_title",
+                "iwn.inventory.search_text"
+            ]
+        );
+        // The pin either declares both texts or neither.
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        assert_eq!(
+            schema.entry("iwn.inventory.search_text").is_some(),
+            inventory_search_declared()
         );
     }
 

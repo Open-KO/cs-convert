@@ -85,6 +85,15 @@ fn union(a: &[i64], b: &[i64]) -> Vec<i64> {
         .collect()
 }
 
+/// MAP-545 (Q-2546): `list` for a quest the guide does not show.
+fn out_of_guide(list: &'static str) -> &'static str {
+    match list {
+        "shown" => "no_guide",
+        "no_journal" => "hidden",
+        other => other,
+    }
+}
+
 fn key(id: i64) -> Option<u32> {
     u32::try_from(id).ok().filter(|&value| value > 0)
 }
@@ -684,12 +693,15 @@ impl Sources {
                 .reduce(|a, b| union(&a, &b))
                 .unwrap_or_default()
         };
+        let guide = key(read(17)).and_then(|id| self.guides.get(&id).map(|row| (id, row)));
         let list = match (read(7), read(3)) {
             (2, 100) => "hidden",
             (2, _) => "no_journal",
             (3, _) | (_, 100) => "no_guide",
             _ => "shown",
         };
+        // MAP-545 (Q-2546): a quest without a guide row is never in the guide.
+        let list = if guide.is_some() { list } else { out_of_guide(list) };
         let npc = |row: &[Cell]| {
             key(number(row, 9))
                 .and_then(|id| id.checked_add(100_000))
@@ -755,7 +767,7 @@ impl Sources {
         if let Some(location) = offered.and_then(|row| self.location(number(row, 18))) {
             quest.insert("location".into(), location);
         }
-        if let Some(guide) = key(read(17)).and_then(|id| self.guides.get(&id).map(|row| (id, row))) {
+        if let Some(guide) = guide {
             for (field, suffix, column) in [
                 ("title", "title", 4),
                 ("summary", "summary", 5),
@@ -2445,7 +2457,8 @@ list = "hidden""#,
                 .collect::<Vec<_>>(),
             [50, 300]
         );
-        assert_eq!(list.as_deref(), Some("shown"));
+        // The fixture's quest 50 has no guide row, so it is out of the guide (Q-2546).
+        assert_eq!(list.as_deref(), Some("no_guide"));
         assert!(rows[0].get("level_min").is_some(), "{:?}", rows[0]);
         assert_eq!(events, [GRADUATION_EVENT, BEGINNER_LOGIN_EVENT]);
     }
@@ -2757,6 +2770,39 @@ list = "hidden""#,
 
     // TST-044 (Q-1142, Q-1154): MAP-545's `list_order` is the key of the first state-4 row; `offer_sound` is column 4
     // of the offer's talk row, 0 without a sound.
+    /// MAP-545 (Q-2546): a quest without a guide row (-1, or one the guide table lacks) is out of the guide, so no
+    /// quest the guide lists is untitled.
+    #[test]
+    fn q2546_a_quest_without_a_guide_row_is_out_of_the_guide() {
+        let mut source = sources();
+        source.guides.insert(5, row(6, &[(2, 1), (3, 10)]));
+        let mut text = BTreeMap::new();
+        let mut listed = |state: i32, guide: i32| {
+            let offer = row(18, &[(1, 30), (7, state), (11, 4), (17, guide)]);
+            let (quest, _) = source
+                .convert(
+                    300,
+                    &[&offer],
+                    &BTreeSet::new(),
+                    &events::Dialogue::default(),
+                    &mut text,
+                    &mut |_| {},
+                )
+                .unwrap();
+            (
+                quest["list"].as_str().unwrap().to_owned(),
+                quest["title"].as_str().unwrap().to_owned(),
+            )
+        };
+        assert_eq!(listed(1, 5), ("shown".into(), "ko.quest_guide.5.title".into()));
+        assert_eq!(listed(2, 5).0, "no_journal");
+        for guide in [-1, 0, 6] {
+            assert_eq!(listed(1, guide), ("no_guide".into(), UNTITLED.into()));
+            assert_eq!(listed(2, guide).0, "hidden");
+            assert_eq!(listed(3, guide).0, "no_guide");
+        }
+    }
+
     #[test]
     fn map_545_list_order_and_offer_sound() {
         let source = sources();

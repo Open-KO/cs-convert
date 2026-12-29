@@ -670,7 +670,7 @@ fn map_198f_the_later_status_tabs_have_a_copy_for_the_current_tab() {
 }
 
 #[test]
-fn map_198f_the_later_friends_list_is_made_of_its_rows() {
+fn map_198f_the_later_friends_rows_stay_as_drawn_q2482() {
     let mut children = vec![
         n("image", "img_choice", [43, 140, 282, 162], vec![]),
         n("button", "btn_add", [64, 411, 171, 447], vec![]),
@@ -681,7 +681,9 @@ fn map_198f_the_later_friends_list_is_made_of_its_rows() {
             &format!("base_friend{k}"),
             [43, 140 + 22 * k, 282, 162 + 22 * k],
             vec![
-                image([26, 2, 44, 20]),
+                n("image", "icon_on", [26, 2, 44, 20], vec![]),
+                n("image", "icon_party", [26, 2, 44, 20], vec![]),
+                n("image", "icon_off", [26, 2, 44, 20], vec![]),
                 n("text", "strname", [47, 0, 221, 22], vec![]),
             ],
         )
@@ -704,9 +706,30 @@ fn map_198f_the_later_friends_list_is_made_of_its_rows() {
     assert_eq!(text("str_num"), None);
     root.children
         .retain(|child| !matches!(child.kind, layout::NodeKind::Text(_)));
-    assert_eq!(ids_of(&root), ["btn_add", "List_Friends"]);
-    assert_eq!(root.children[1].rect, [43, 140, 282, 382]);
-    assert!(matches!(root.children[1].kind, layout::NodeKind::List { .. }));
+    let mut expected = vec!["img_choice".to_owned(), "btn_add".to_owned()];
+    expected.extend((0..11).map(|k| format!("base_friend{k}")));
+    assert_eq!(ids_of(&root), expected);
+    assert_eq!(at(&root, "base_friend10").children.len(), 4);
+    let rows = friends_rows();
+    assert_eq!(rows.len(), 11);
+    assert_eq!(rows[10].label, "base_friend10/strname");
+    assert_eq!(rows[10].group.as_deref(), Some("base_friend10"));
+    assert_eq!(
+        rows[0].marks,
+        [
+            ("online", "base_friend0/icon_on".to_owned()),
+            ("party", "base_friend0/icon_party".to_owned()),
+            ("offline", "base_friend0/icon_off".to_owned()),
+        ]
+    );
+    // A layout without a row's name is refused.
+    let at10 = root
+        .children
+        .iter()
+        .position(|child| child.id == "base_friend10")
+        .unwrap();
+    root.children[at10].children.pop();
+    assert!(rewrite_friends(&mut root).is_err());
 }
 
 #[test]
