@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Engine pin** moved to `7576fde15` of the engine's main. With it `skills.sight_ground` and `aim.cast_clears_target`
+  are declared, so every client version's skills file has them (SKC-043, INP-066; Q-2563, Q-2564).
+- **A placed skill's sight test** (SKC-043, Q-2563): `skills.sight_ground = false` for every client version, as the
+  stock client tests a skill placed on the ground for its range only; it waits until the engine declares the key.
+- **The click that places a skill** (INP-066, Q-2564): `aim.cast_clears_target = true` for every client version, as the
+  stock client clears the target with it; it waits until the engine declares the key.
+- **The later familiar pages' model view** (FAM-032A, Q-2567): `fam.preview` with a white light at the viewer's left
+  and the world's support light kept on, for the later look only; one key for both pages, taken out only where both
+  keep the look's layout. It waits until the engine declares the key.
+- **The later familiar pages' model** (MAP-198F, FAM-032A, Q-2416): where the engine draws the familiar's model in an
+  area, `fam.model_area` names `area_pet` for `familiar_state` and `familiar_items` and their `img_familiar` is "", with
+  no picture made in the area; where a page keeps the look's layout, the look's values come back.
+- **The later options page's frame-rate slider** (MAP-198F, SET-053, Q-2459): where the engine's settings take
+  `max_none`, `group_option_grapic/scroll_frame` and the caption over it stay, bound as a `slider` of `video.frame_cap`
+  with `positions` [30, 120] and `max_none`; without it they go as before.
 - **Engine pin** moved to `4bfc0468e` of the engine's main. With it the report list's page texts are declared, so
   the list reads "1 / 1" (KOP-238, Q-2555).
 - **The report list's pages** (KOP-238, Q-2555), once the engine declares them: `wkc.report.page_text` and

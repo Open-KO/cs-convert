@@ -3,6 +3,8 @@
 range_margin = 2.0
 range_caster_radius = true
 range_margin_ground = 1.0
+# Q-2563 (SKC-043): a skill placed on the ground is tested for its range only, with no sight test.
+sight_ground = false
 area_skip_protected = true
 # Q-2388: a skill that misses keeps its cooldown.
 miss_resets_cooldown = false
@@ -75,6 +77,8 @@ reset_discount = 0
 marker_effects = [{ nation = 1, effect = 10039 }, { nation = 2, effect = 10036 }]
 retrigger = "restart"
 ordinary_press = true
+# Q-2564 (INP-066): the click that places a skill clears the target.
+cast_clears_target = true
 
 [skills.window]
 blocked_by = ["trade"]

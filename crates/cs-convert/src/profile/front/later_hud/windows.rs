@@ -794,15 +794,33 @@ const SUB_MENU_TEXT: (&str, &str) = ("group_help_sub_menu", "txt_default");
 const LIST_TEXT: (&str, &str) = ("group_questlist", "txt_default");
 
 /// The helper's options page (Q-2459): its group, the buttons that go with the captions in their own box, the
-/// frame-rate slider that goes with the caption over it until the engine's `max_none` (SET-053), the looting page and
-/// its button that goes, and the sliders bound to settings.
+/// frame-rate slider, which goes with the caption over it unless the engine takes `max_none` (SET-053), the looting
+/// page and its button that goes, and the sliders bound to settings.
 pub(super) const OPTIONS: &str = "group_option";
 const OPTIONS_OUT: [(&str, &str); 3] = [
     ("group_option_game", "btn_state_cpu"),
     ("group_option_grapic", "Btn_Dx"),
     ("group_option_grapic", "btn_state_equipmenteffect"),
 ];
-const FRAME_SLIDER: (&str, &str) = ("group_option_grapic", "scroll_frame");
+pub(super) const FRAME_SLIDER: (&str, &str) = ("group_option_grapic", "scroll_frame");
+
+/// Whether the pinned engine's settings take a slider whose last position means none (SET-053's `max_none`), as the
+/// frame-rate slider needs.
+pub(super) fn frame_slider_declared() -> bool {
+    const PROBE: &str = "[[window]]\nname = 'probe'\ncontrols = [{ control = 'x', kind = 'slider', \
+                         setting = 'video.frame_cap', positions = [30, 120], max_none = true }]\n";
+    let (Ok(schema), Ok(tables)) = (
+        cs_profile::engine::profile_schema(),
+        cs_profile::engine::engine_tables(),
+    ) else {
+        return false;
+    };
+    let profile = cs_profile::Profile::defaults(&schema, &tables);
+    let Ok(windows) = layout::registry::read(b"[probe]\n") else {
+        return false;
+    };
+    cs_profile::engine::settings::parse(PROBE.as_bytes(), &profile, &windows).is_ok()
+}
 /// How far over a slider its caption ends, at most.
 const CAPTION_GAP: i32 = 12;
 pub(super) const LOOTING: &str = "group_option_Looting";
@@ -863,7 +881,7 @@ pub(super) fn rewrite_helper(root: &mut LayoutNode) -> Result<(), String> {
     }
     rename_guide_search(guide, guide_hint_declared())?;
     let options = child_at(root, OPTIONS)?;
-    rewrite_options(&mut root.children[options])
+    rewrite_options(&mut root.children[options], frame_slider_declared())
 }
 
 /// `helper` (NQP-048, Q-2501): the quest guide's search controls in 2613's file, under the engine's names, each with
@@ -915,9 +933,9 @@ pub(super) fn rename_guide_search(guide: &mut LayoutNode, hint: bool) -> Result<
     Ok(())
 }
 
-/// `helper`'s options page (Q-2459): the buttons with no setting go with the captions in their box, the frame-rate
-/// slider with the caption just over it, and the looting page's own button.
-fn rewrite_options(options: &mut LayoutNode) -> Result<(), String> {
+/// `helper`'s options page (Q-2459): the buttons with no setting go with the captions in their box, and the looting
+/// page's own button; the frame-rate slider with the caption just over it unless `frame` (SET-053).
+fn rewrite_options(options: &mut LayoutNode, frame: bool) -> Result<(), String> {
     let inside = |rect: [i32; 4], within: [i32; 4]| {
         rect[0] >= within[0] && rect[1] >= within[1] && rect[2] <= within[2] && rect[3] <= within[3]
     };
@@ -930,11 +948,15 @@ fn rewrite_options(options: &mut LayoutNode) -> Result<(), String> {
     for (group, id, caption) in OPTIONS_OUT
         .iter()
         .map(|&(group, id)| (group, id, inside as fn([i32; 4], [i32; 4]) -> bool))
-        .chain([(
-            FRAME_SLIDER.0,
-            FRAME_SLIDER.1,
-            over as fn([i32; 4], [i32; 4]) -> bool,
-        )])
+        .chain(
+            [(
+                FRAME_SLIDER.0,
+                FRAME_SLIDER.1,
+                over as fn([i32; 4], [i32; 4]) -> bool,
+            )]
+            .into_iter()
+            .filter(|_| !frame),
+        )
     {
         let at = child_at(options, group)?;
         let group = &mut options.children[at];
@@ -1453,7 +1475,7 @@ pub(super) fn rewrite_familiar_items(root: &mut LayoutNode) -> Result<(), String
         ));
     };
     panel.children[text].id = "text_msg".into();
-    add_picture(root, FAMILIAR_ITEMS_PICTURE)
+    familiar_picture(root, FAMILIAR_ITEMS_PICTURE)
 }
 
 pub(super) fn familiar_items_names() -> Vec<String> {
@@ -1516,10 +1538,24 @@ pub(super) fn rewrite_seal(root: &mut LayoutNode) -> Result<(), String> {
     Ok(())
 }
 
-/// The familiar's picture in the later layouts' model area, as the look's (Q-2416): until the engine draws the model
-/// there, an image the look's size, centred in it.
-const MODEL_AREA: &str = "area_pet";
+/// The familiar's picture in the later layouts' model area, as the look's (Q-2416): where the engine draws the model
+/// there (FAM-032A), the area alone; with an engine that doesn't, an image the look's size, centred in it.
+pub(super) const MODEL_AREA: &str = "area_pet";
 const PICTURE: &str = "img_pet";
+
+/// Whether the pinned engine draws the familiar's model in an area (FAM-032A's `fam.model_area`).
+pub(super) fn model_area_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("fam.model_area").is_some())
+}
+
+/// The familiar's picture, unless the engine draws the model in the area.
+fn familiar_picture(root: &mut LayoutNode, size: [i32; 2]) -> Result<(), String> {
+    if model_area_declared() {
+        child_at(root, MODEL_AREA).map(|_| ())
+    } else {
+        add_picture(root, size)
+    }
+}
 
 pub(super) fn familiar_state_names() -> Vec<String> {
     vec![MODEL_AREA.into()]
@@ -1546,9 +1582,9 @@ fn add_picture(root: &mut LayoutNode, [width, height]: [i32; 2]) -> Result<(), S
     Ok(())
 }
 
-/// `familiar_state`: the familiar's picture.
+/// `familiar_state`: the familiar's model area, or its picture.
 pub(super) fn rewrite_familiar_state(root: &mut LayoutNode) -> Result<(), String> {
-    add_picture(root, FAMILIAR_STATE_PICTURE)
+    familiar_picture(root, FAMILIAR_STATE_PICTURE)
 }
 
 /// The look's picture sizes: the familiar window's and the inventory's.

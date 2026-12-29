@@ -2411,6 +2411,17 @@ struct LaterKey {
     path: Vec<String>,
     /// The value the key replaced, put back when it is taken out.
     before: Option<Value>,
+    /// The other windows that use the key: it stays while any of them is drawn with the later layout.
+    with: Vec<&'static str>,
+}
+
+impl LaterKey {
+    /// Whether any of the key's windows is drawn with the later layout, as `later` says of each.
+    fn used(&self, later: impl Fn(&str) -> bool) -> bool {
+        std::iter::once(self.window)
+            .chain(self.with.iter().copied())
+            .any(later)
+    }
 }
 
 /// Sets `path` of the profile file `file` to `value`, replacing what is there; the value it replaced, or `None` when
@@ -2494,32 +2505,44 @@ fn put_key(package: &mut Package, file: &'static str, path: &[&str], value: Valu
     Ok(true)
 }
 
-/// Takes the value [`put_key`] put in out again.
+/// Takes the value [`put_key`] put in out again; a table it leaves empty, which held only that value, goes too.
 fn take_key(package: &mut Package, key: &LaterKey) -> FormatResult<()> {
     let Some(asset) = package.peek(key.file) else {
         return Ok(());
     };
     let (kind, role) = (asset.kind, asset.role);
     let mut doc: Table = toml::from_slice(&asset.bytes)?;
-    let Some((last, parents)) = key.path.split_last() else {
+    if !take_at(&mut doc, &key.path, key.before.as_ref()) {
         return Ok(());
-    };
-    let mut table = &mut doc;
-    for parent in parents {
-        let Some(next) = table.get_mut(parent).and_then(Value::as_table_mut) else {
-            return Ok(());
-        };
-        table = next;
-    }
-    match &key.before {
-        Some(before) => {
-            table.insert(last.clone(), before.clone());
-        }
-        None => {
-            table.remove(last);
-        }
     }
     package.replace(ValidatedAsset::toml(key.file, kind, role, &doc)?)
+}
+
+/// Puts `before` back at `path` of `table`, or takes the value there out and then each table that leaves empty;
+/// `false` when a table on the way is missing.
+fn take_at(table: &mut Table, path: &[String], before: Option<&Value>) -> bool {
+    let Some((first, rest)) = path.split_first() else {
+        return false;
+    };
+    if rest.is_empty() {
+        match before {
+            Some(before) => {
+                table.insert(first.clone(), before.clone());
+            }
+            None => {
+                table.remove(first);
+            }
+        }
+        return true;
+    }
+    let Some(next) = table.get_mut(first).and_then(Value::as_table_mut) else {
+        return false;
+    };
+    let taken = take_at(next, rest, before);
+    if taken && before.is_none() && next.is_empty() {
+        table.remove(first);
+    }
+    taken
 }
 
 /// IWN-089A (Q-2414): a service window's run, from its layout: the group [`RUN_GROUP`], its frames in the order of
@@ -2572,6 +2595,7 @@ fn prepare_later_keys(
                     file,
                     path: path.iter().map(|part| (*part).to_owned()).collect(),
                     before: None,
+                    with: Vec::new(),
                 });
             }
             FormatResult::Ok(())
@@ -2719,6 +2743,102 @@ fn prepare_later_keys(
     if registry.contains_key(QUEST_TRACKER) && tracker_pages_declared() {
         keys.extend(prepare_tracker(package)?);
     }
+    if windows::model_area_declared() {
+        let present: Vec<&'static str> = FAMILIAR_PAGES
+            .into_iter()
+            .filter(|window| registry.contains_key(*window))
+            .collect();
+        keys.extend(prepare_model_area(
+            package,
+            &present,
+            familiar_preview_declared(),
+        )?);
+    }
+    Ok(keys)
+}
+
+/// FAM-032A (Q-2416): the familiar pages whose model stands in their area in the later layouts, and their file.
+const FAMILIAR_PAGES: [&str; 2] = ["familiar_state", "familiar_items"];
+const COMPANIONS_FILE: &str = "profile/ui/companions.toml";
+
+/// Whether the pinned engine gives the familiar pages' model a view of their own (FAM-032A's `fam.preview`).
+fn familiar_preview_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("fam.preview").is_some())
+}
+
+/// FAM-032A (Q-2567): the later familiar pages' model view, with a white light at the viewer's left and the world's
+/// support light kept on.
+fn familiar_preview() -> Value {
+    let float = |value: f64| Value::Float(value);
+    let light = Table::from_iter([
+        (
+            "position".to_owned(),
+            Value::Array(vec![float(-2.0), float(0.0), float(5.0)]),
+        ),
+        ("by_height".to_owned(), float(2.0)),
+        ("colour".to_owned(), Value::Integer(0xFFFF_FFFF)),
+        ("attenuation".to_owned(), float(0.3)),
+        ("range".to_owned(), float(100.0)),
+        ("support".to_owned(), Value::Boolean(true)),
+    ]);
+    Value::Table(Table::from_iter([
+        ("fit".to_owned(), float(1.25)),
+        ("fit_form".to_owned(), float(1.25)),
+        ("pitch".to_owned(), float(11.31)),
+        ("turn".to_owned(), float(0.0)),
+        ("filter".to_owned(), Value::String("point".into())),
+        ("light".to_owned(), Value::Table(light)),
+    ]))
+}
+
+/// FAM-032A (Q-2416): each later familiar page's model area, and no picture for the familiar; each key comes out
+/// again, with the look's value back, where the page keeps the look's layout. With `preview` (Q-2567), the pages'
+/// model view too, one key for them all, taken out only where every page keeps the look's.
+fn prepare_model_area(
+    package: &mut Package,
+    windows: &[&'static str],
+    preview: bool,
+) -> FormatResult<Vec<LaterKey>> {
+    let mut keys = Vec::new();
+    if let Some((&first, rest)) = windows.split_first()
+        && preview
+        && put_key(package, COMPANIONS_FILE, &["fam", "preview"], familiar_preview())?
+    {
+        keys.push(LaterKey {
+            window: first,
+            file: COMPANIONS_FILE,
+            path: vec!["fam".into(), "preview".into()],
+            before: None,
+            with: rest.to_vec(),
+        });
+    }
+    for &window in windows {
+        let area = ["fam", "model_area", window];
+        if put_key(
+            package,
+            COMPANIONS_FILE,
+            &area,
+            Value::String(windows::MODEL_AREA.into()),
+        )? {
+            keys.push(LaterKey {
+                window,
+                file: COMPANIONS_FILE,
+                path: area.iter().map(|part| (*part).to_owned()).collect(),
+                before: None,
+                with: Vec::new(),
+            });
+        }
+        let picture = ["fam", "windows", window, "ids", "img_familiar"];
+        if let Some(before) = set_key(package, COMPANIONS_FILE, &picture, Value::String(String::new()))? {
+            keys.push(LaterKey {
+                window,
+                file: COMPANIONS_FILE,
+                path: picture.iter().map(|part| (*part).to_owned()).collect(),
+                before,
+                with: Vec::new(),
+            });
+        }
+    }
     Ok(keys)
 }
 
@@ -2740,6 +2860,7 @@ fn prepare_tracker(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
                 file: NPC_NAMES_FILE,
                 path: path.iter().map(|part| (*part).to_owned()).collect(),
                 before,
+                with: Vec::new(),
             });
         }
     }
@@ -3236,8 +3357,13 @@ const OPTIONS_ABSENT: [&str; 2] = [
     "group_option_sound/btn_state_duplication",
 ];
 
-/// Q-2459: the sliders and value of 2613's options page, each bound to a setting.
+/// Q-2459: the sliders and value of 2613's options page, each bound to a setting; the frame-rate slider where the
+/// engine takes `max_none` (SET-053).
 fn options_controls() -> Vec<Value> {
+    options_controls_with(windows::frame_slider_declared())
+}
+
+fn options_controls_with(frame: bool) -> Vec<Value> {
     let row = |pairs: &[(&str, Value)]| {
         Value::Table(
             pairs
@@ -3257,7 +3383,21 @@ fn options_controls() -> Vec<Value> {
             ("scale", Value::Float(0.01)),
         ])
     };
-    vec![
+    let frame_slider = row(&[
+        ("kind", s("slider")),
+        (
+            "control",
+            s(&format!(
+                "{}/{}",
+                windows::FRAME_SLIDER.0,
+                windows::FRAME_SLIDER.1
+            )),
+        ),
+        ("setting", s("video.frame_cap")),
+        ("positions", range(30, 120)),
+        ("max_none", Value::Boolean(true)),
+    ]);
+    let mut controls = vec![
         volume("group_option_sound/btn_state_bgm_vol", "audio.music_volume"),
         volume(
             "group_option_sound/btn_state_effectsound_vol",
@@ -3277,7 +3417,11 @@ fn options_controls() -> Vec<Value> {
             ("setting", s("ui.scale")),
             ("format", s("ko.settings.number")),
         ]),
-    ]
+    ];
+    if frame {
+        controls.push(frame_slider);
+    }
+    controls
 }
 
 /// Q-2459: [`prepare_options`]'s change to the helper's settings window; `false` (nothing changed) without a familiar
@@ -5131,7 +5275,7 @@ pub(super) fn apply(
         set_guide_hints(package)?;
     }
     for key in &later_keys {
-        if !matches!(choices.get(key.window), Some(Choice::Base { .. })) {
+        if !key.used(|window| matches!(choices.get(window), Some(Choice::Base { .. }))) {
             take_key(package, key)?;
         }
     }
@@ -6817,6 +6961,99 @@ mod tests {
         assert!(!run_accepts(Some(("not_a_run_field", Value::Integer(1)))));
     }
 
+    /// FAM-032A (Q-2416): the later familiar pages' model area goes in and the familiar's picture is "", and taking them
+    /// out puts the look's back as they were.
+    #[test]
+    fn q2416_the_later_familiar_model_s_keys_go_back() {
+        let look = "[fam.windows.familiar_state.ids]\nimg_familiar = 'img_pet'\n\
+                    [fam.windows.familiar_items.ids]\nimg_familiar = 'img_pet'\n";
+        let mut package = Package::default();
+        add(&mut package, COMPANIONS_FILE, look);
+        let before: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        let keys = prepare_model_area(&mut package, &FAMILIAR_PAGES, false).unwrap();
+        assert_eq!(keys.len(), 4);
+        let doc: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        for window in FAMILIAR_PAGES {
+            assert_eq!(doc["fam"]["model_area"][window].as_str(), Some("area_pet"));
+            assert_eq!(
+                doc["fam"]["windows"][window]["ids"]["img_familiar"].as_str(),
+                Some("")
+            );
+        }
+        // One page kept with the look's layout gets the look's values back; the other keeps the later ones.
+        for key in keys.iter().filter(|key| key.window == "familiar_items") {
+            take_key(&mut package, key).unwrap();
+        }
+        let doc: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        assert!(doc["fam"]["model_area"].get("familiar_items").is_none());
+        assert_eq!(
+            doc["fam"]["windows"]["familiar_items"]["ids"]["img_familiar"].as_str(),
+            Some("img_pet")
+        );
+        assert_eq!(
+            doc["fam"]["model_area"]["familiar_state"].as_str(),
+            Some("area_pet")
+        );
+        for key in keys.iter().filter(|key| key.window == "familiar_state") {
+            take_key(&mut package, key).unwrap();
+        }
+        // The model area's table, which only these keys were in, goes with them.
+        let after: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        assert_eq!(after, before);
+        // Without the file nothing is written.
+        assert!(
+            prepare_model_area(&mut Package::default(), &FAMILIAR_PAGES, false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// FAM-032A (Q-2567): the later familiar pages' model view is one key for both pages: it stays while either page
+    /// is drawn with the later layout, and goes when both keep the look's.
+    #[test]
+    fn q2567_the_later_familiar_model_s_view_is_shared() {
+        let mut package = Package::default();
+        add(
+            &mut package,
+            COMPANIONS_FILE,
+            "[fam.windows.familiar_state.ids]\nimg_familiar = 'img_pet'\n",
+        );
+        let before: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        let keys = prepare_model_area(&mut package, &FAMILIAR_PAGES, true).unwrap();
+        assert_eq!(keys.len(), 5);
+        let doc: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        let preview = &doc["fam"]["preview"];
+        assert_eq!(preview["fit"].as_float(), Some(1.25));
+        assert_eq!(preview["pitch"].as_float(), Some(11.31));
+        assert_eq!(preview["filter"].as_str(), Some("point"));
+        assert_eq!(preview["light"]["colour"].as_integer(), Some(0xFFFF_FFFF));
+        assert_eq!(preview["light"]["by_height"].as_float(), Some(2.0));
+        assert_eq!(preview["light"]["support"].as_bool(), Some(true));
+        let view = keys.iter().find(|key| key.path == ["fam", "preview"]).unwrap();
+        assert!(view.used(|window| window == "familiar_items"));
+        assert!(view.used(|window| window == "familiar_state"));
+        assert!(!view.used(|_| false));
+        // Only familiar_state drawn with the later layout: familiar_items' own keys go, the shared view stays.
+        for key in keys
+            .iter()
+            .filter(|key| !key.used(|window| window == "familiar_state"))
+        {
+            take_key(&mut package, key).unwrap();
+        }
+        let doc: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        assert!(doc["fam"].get("preview").is_some());
+        assert!(doc["fam"]["model_area"].get("familiar_items").is_none());
+        assert_eq!(
+            doc["fam"]["model_area"]["familiar_state"].as_str(),
+            Some("area_pet")
+        );
+        for key in &keys {
+            take_key(&mut package, key).unwrap();
+        }
+        let after: Table = toml::from_slice(&package.peek(COMPANIONS_FILE).unwrap().bytes).unwrap();
+        assert_eq!(after, before);
+    }
+
     /// NQP-049A (Q-2545): the later tracker's names and values replace the look's, and taking them out puts the look's
     /// back as they were.
     #[test]
@@ -6877,6 +7114,7 @@ mod tests {
             file: REPORT_FILE,
             path: path.iter().map(|part| (*part).to_owned()).collect(),
             before: None,
+            with: Vec::new(),
         };
         take_key(&mut package, &key).unwrap();
         let doc: Table = toml::from_slice(&package.peek(REPORT_FILE).unwrap().bytes).unwrap();
@@ -7271,6 +7509,21 @@ mod tests {
         );
         let music = control("group_option_sound/btn_state_bgm_vol").unwrap();
         assert_eq!(music["setting"].as_str(), Some("audio.music_volume"));
+        // SET-053: the frame-rate slider, where the engine takes `max_none`.
+        let frame = control("group_option_grapic/scroll_frame");
+        assert_eq!(frame.is_some(), windows::frame_slider_declared());
+        let rows = options_controls_with(true);
+        let frame = rows
+            .iter()
+            .find(|row| {
+                row.get("control").and_then(Value::as_str) == Some("group_option_grapic/scroll_frame")
+            })
+            .unwrap();
+        assert_eq!(frame["kind"].as_str(), Some("slider"));
+        assert_eq!(frame["setting"].as_str(), Some("video.frame_cap"));
+        assert_eq!(frame["positions"], Value::from(vec![30, 120]));
+        assert_eq!(frame["max_none"].as_bool(), Some(true));
+        assert_eq!(options_controls_with(false).len(), rows.len() - 1);
         // Without a familiar page nothing changes.
         let mut other = Table::from_iter([("pages".to_owned(), Value::Array(Vec::new()))]);
         assert!(!edit_options(&mut other).unwrap());

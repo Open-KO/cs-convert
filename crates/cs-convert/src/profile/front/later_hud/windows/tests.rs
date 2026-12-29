@@ -518,17 +518,30 @@ fn map_198f_the_later_helper_titles_are_their_buttons_labels() {
     assert_eq!(button.children[1].rect, [13, 8, 210, 24]);
     assert!(matches!(button.children[1].kind, layout::NodeKind::Text(_)));
     assert_eq!(QUEST_COMPLETE_BLANK[9], "group_9/img_msg_9");
-    // Q-2459: the buttons with no setting go with the captions in their box, the frame-rate slider with the caption
-    // over it, and the looting page's own button; the captions beside them stay.
+    // Q-2459: the buttons with no setting go with the captions in their box, and the looting page's own button; the
+    // captions beside them stay. SET-053: the frame-rate slider and the caption over it stay where the engine takes
+    // `max_none`, and go with an engine that doesn't.
+    let mut without = layout([0, 0, 600, 500], vec![later_options()]);
+    rewrite_options(&mut without.children[0], false).unwrap();
+    assert_eq!(
+        ids_of(at(&without.children[0], "group_option_grapic")),
+        ["btn_font_clean", "", "", "scroll_sight"]
+    );
+    let mut with = layout([0, 0, 600, 500], vec![later_options()]);
+    rewrite_options(&mut with.children[0], true).unwrap();
+    let grapic = at(&with.children[0], "group_option_grapic");
+    assert_eq!(
+        ids_of(grapic),
+        ["btn_font_clean", "", "", "scroll_frame", "", "scroll_sight"]
+    );
+    assert_eq!(grapic.children[2].rect, [207, 23, 355, 35]);
+    assert!(frame_slider_declared());
     let options = at(&root, OPTIONS);
     assert_eq!(
         ids_of(at(options, "group_option_game")),
         ["btn_state_seed", "", "scroll_scale_rate", "txt_ScaleRate"]
     );
-    assert_eq!(
-        ids_of(at(options, "group_option_grapic")),
-        ["btn_font_clean", "", "", "scroll_sight"]
-    );
+    assert_eq!(ids_of(at(options, "group_option_grapic")), ids_of(grapic));
     assert_eq!(
         ids_of(at(options, LOOTING)),
         [
@@ -805,6 +818,13 @@ fn map_198f_the_later_familiar_cells_are_named_as_the_look_s() {
     ]);
     let mut root = layout([0, 0, 360, 420], children);
     rewrite_familiar_items(&mut root).unwrap();
+    // FAM-032A: the engine draws the model in `area_pet`, so the familiar has no picture; with an engine that doesn't,
+    // the picture as the look's.
+    assert!(model_area_declared());
+    assert!(!ids_of(&root).contains(&"img_pet"));
+    let area = child_at(&root, "area_pet").unwrap();
+    assert_eq!(ids_of(&root)[area + 1], "count_0");
+    add_picture(&mut root, FAMILIAR_ITEMS_PICTURE).unwrap();
     let ids = ids_of(&root);
     assert_eq!(ids[0], "place_3");
     assert_eq!(ids[1], "bag_0");
@@ -913,6 +933,8 @@ fn map_198f_the_later_seal_takes_an_entry_and_the_familiar_its_picture() {
         vec![n("area", "area_pet", [25, 26, 129, 167], vec![])],
     );
     rewrite_familiar_state(&mut root).unwrap();
+    assert_eq!(ids_of(&root), ["area_pet"]);
+    add_picture(&mut root, FAMILIAR_STATE_PICTURE).unwrap();
     assert_eq!(ids_of(&root), ["area_pet", "img_pet"]);
     assert_eq!(at(&root, "img_pet").rect, [55, 74, 99, 118]);
     assert!(matches!(

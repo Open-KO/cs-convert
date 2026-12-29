@@ -292,6 +292,24 @@ mod tests {
             .unwrap();
     }
 
+    // SKC-043 (Q-2563): a placed skill has no sight test with KO; INP-066 (Q-2564): the click that places it clears
+    // the target. Each is written once the pinned schema declares its key, and waits until then.
+    #[test]
+    fn skc_043_inp_066_placed_skills_q_2563_q_2564() {
+        let file = "profile/skills.toml";
+        let mut package = crate::writer::Package::default();
+        super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
+        let bytes = package.asset(&file.parse().unwrap()).unwrap().bytes.clone();
+        let profile = crate::profile::load_written(&["skills"], &[(file.to_owned(), bytes)]);
+        let schema = cs_profile::engine::profile_schema().unwrap();
+        let waiting = super::waiting().unwrap();
+        for (key, value) in [("skills.sight_ground", false), ("aim.cast_clears_target", true)] {
+            let declared = schema.entry(key).is_some();
+            assert_eq!(profile.bool(key), declared.then_some(value), "{key}");
+            assert_eq!(waiting.contains_key(key), !declared, "{key}");
+        }
+    }
+
     // MAP-504 (Q-2395 to Q-2397): the aim values, read back through the pinned loader; a marker row whose effect the
     // client's effect table lacks is left out and reported.
     #[test]
@@ -318,12 +336,11 @@ mod tests {
         assert_eq!(options.aim_marker_effects, rows);
         assert_eq!(options.aim_retrigger, AimRetrigger::Restart);
         assert_eq!(read(&package).bool("aim.ordinary_press"), Some(true));
-        assert!(
-            !super::waiting()
-                .unwrap()
-                .keys()
-                .any(|key| key.starts_with("aim."))
-        );
+        // These three are declared; a newer aim key may wait for the engine.
+        let waiting = super::waiting().unwrap();
+        for key in ["aim.marker_effects", "aim.retrigger", "aim.ordinary_press"] {
+            assert!(!waiting.contains_key(key), "{key}");
+        }
 
         let mut package = crate::writer::Package::default();
         let row = |id: i64| {
