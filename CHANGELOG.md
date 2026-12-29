@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Engine pin** moved to `d07e201e3` of the engine's main. With it `skills.whole_point` is declared, so every client
+  version's skills file has it (SKS-050, Q-2570).
+- **A placed skill's point in whole metres** (SKS-050, Q-2570): `skills.whole_point = true` for every client version, as
+  the stock client sends the point without its fraction; it waits until the engine declares the key.
+- **Engine pin** moved to `6b453b032` of the engine's main. With it `fam.preview` is declared, so the later familiar
+  pages' model has its own view and light (FAM-032A, Q-2567).
 - **Engine pin** moved to `7576fde15` of the engine's main. With it `skills.sight_ground` and `aim.cast_clears_target`
   are declared, so every client version's skills file has them (SKC-043, INP-066; Q-2563, Q-2564).
 - **A placed skill's sight test** (SKC-043, Q-2563): `skills.sight_ground = false` for every client version, as the

@@ -293,9 +293,10 @@ mod tests {
     }
 
     // SKC-043 (Q-2563): a placed skill has no sight test with KO; INP-066 (Q-2564): the click that places it clears
-    // the target. Each is written once the pinned schema declares its key, and waits until then.
+    // the target; SKS-050 (Q-2570): its point is taken in whole metres. Each is written once the pinned schema
+    // declares its key, and waits until then.
     #[test]
-    fn skc_043_inp_066_placed_skills_q_2563_q_2564() {
+    fn skc_043_inp_066_sks_050_placed_skills_q_2563_q_2564_q_2570() {
         let file = "profile/skills.toml";
         let mut package = crate::writer::Package::default();
         super::write_values(&mut package, None, &crate::profile::effects::LEVEL_UP).unwrap();
@@ -303,7 +304,11 @@ mod tests {
         let profile = crate::profile::load_written(&["skills"], &[(file.to_owned(), bytes)]);
         let schema = cs_profile::engine::profile_schema().unwrap();
         let waiting = super::waiting().unwrap();
-        for (key, value) in [("skills.sight_ground", false), ("aim.cast_clears_target", true)] {
+        for (key, value) in [
+            ("skills.sight_ground", false),
+            ("aim.cast_clears_target", true),
+            ("skills.whole_point", true),
+        ] {
             let declared = schema.entry(key).is_some();
             assert_eq!(profile.bool(key), declared.then_some(value), "{key}");
             assert_eq!(waiting.contains_key(key), !declared, "{key}");
