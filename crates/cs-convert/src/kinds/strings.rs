@@ -255,7 +255,9 @@ pub(crate) fn write(
                     (_, 10350) => Some(&["level"]),
                     (_, 13001 | 13002) => Some(&["objective"]),
                     (_, 11854 | 11855 | 15901) => Some(&["value"]),
-                    (_, 10214 | 11508) => Some(&["count"]),
+                    // WKC-101: the siege applicants window's applicants and chosen challengers (`wkc.siege.applicants_text`,
+                    // `chosen_text`) take the count.
+                    (_, 10214 | 10215 | 11508) => Some(&["count"]),
                     (_, 6302..=6304 | 10217 | 10236) => Some(&["fee"]),
                     (_, 10228 | 11405 | 11412) => Some(&["amount"]),
                     (_, 11307) => Some(&["text"]),
@@ -278,6 +280,8 @@ pub(crate) fn write(
                     (_, 11521) => Some(&["date"]),
                     // MAP-649 (Q-2533): the reported player's box names who reported and when.
                     (_, 11517) => Some(&["reporter", "date"]),
+                    // MAP-198F (Q-2519): the later report window's votes line counts the yes and the no votes.
+                    (_, 30840) => Some(&["yes", "no"]),
                     (_, 6501 | 6506 | 2733) => Some(&["cost"]),
                     (_, 2736) => Some(&["count", "max"]),
                     // MAP-423 (IWN-097, Q-1932): the money lines name the absolute change.
@@ -564,12 +568,14 @@ pub(crate) fn write(
     // OPS-030A (Q-1676, Q-1701): the server's own notices. No mapping names a text of the user's client for them
     // and no program text of CONV-014 holds their wording, so OPS-030A's default English stands.
     for (namespace_id, id, text) in SERVER_NOTICES {
-        package.add(vec![namespace(
-            namespace_id,
-            Role::Client,
-            &BTreeMap::from([(id.to_owned(), text.to_owned())]),
-            report,
-        )?])?;
+        let mut texts = BTreeMap::from([(id.to_owned(), text.to_owned())]);
+        // KOP-238 (Q-2555): the report list's page and page count, which the written `wkc.report` names.
+        if namespace_id == "report" && crate::server::war::report_pages_declared() {
+            texts.extend(
+                crate::server::war::REPORT_PAGES.map(|(_, id, text)| (id.to_owned(), text.to_owned())),
+            );
+        }
+        package.add(vec![namespace(namespace_id, Role::Client, &texts, report)?])?;
     }
     // KOP-073 (GST-013, Q-1717): the message roles the profile leaves unbound show the engine's `front.<role>`
     // strings, which the user's client has no text for: KOP-073's neutral fallbacks. The report lists them as the
@@ -3022,6 +3028,27 @@ mod tests {
                 .warnings
                 .iter()
                 .all(|warning| !warning.reason.contains("11517"))
+        );
+    }
+
+    // MAP-198F (Q-2519): the later report window's votes line names the yes votes, then the no votes, so no `%`
+    // is left in it.
+    #[test]
+    fn q2519_the_report_votes_line_names_yes_and_no() {
+        let (package, report) = convert_texts(&[(30840, "Yes %d / No %d")], &[], true, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        assert_eq!(table.get("ko.text.30840"), Some("Yes {yes} / No {no}"));
+        // `wkc.siege.chosen_text` takes the count like the applicants' line.
+        let (package, _) = convert_texts(&[(10215, "Chosen %d")], &[], true, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        assert_eq!(table.get("ko.text.10215"), Some("Chosen {count}"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .all(|warning| !warning.reason.contains("30840"))
         );
     }
 

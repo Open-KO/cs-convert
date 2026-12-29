@@ -1552,6 +1552,18 @@ fn report_reported_declared() -> bool {
     cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("wkc.report.reported").is_some())
 }
 
+/// KOP-238 (Q-2555): the report list's page and page count, which read "1 / 1" in every client version: the strings
+/// `wkc.report.page_text` and `pages_text` name, the page count's with its leading space.
+pub(crate) const REPORT_PAGES: [(&str, &str, &str); 2] = [
+    ("page_text", "report.page", "{page} /"),
+    ("pages_text", "report.pages", " {pages}"),
+];
+
+/// Whether the pinned engine shows the report list's pages through `wkc.report.page_text` (KOP-238).
+pub(crate) fn report_pages_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("wkc.report.page_text").is_some())
+}
+
 fn write_war_ui(package: &mut Package) -> FormatResult<()> {
     let mut profile: Table = toml::from_str(WAR_UI)?;
     let maps = profile["wkc"]["war_map"].as_array_mut().expect("war maps");
@@ -1603,6 +1615,15 @@ fn write_war_ui(package: &mut Package) -> FormatResult<()> {
             .as_table_mut()
             .expect("report profile group")
             .insert("reported".into(), REPORT_REPORTED.into());
+    }
+    // KOP-238 (Q-2555): the report list's pages, once the engine declares them; without them it shows the bare numbers.
+    if report_pages_declared() {
+        let report = profile["wkc"]["report"]
+            .as_table_mut()
+            .expect("report profile group");
+        for (key, id, _) in REPORT_PAGES {
+            report.insert(key.into(), id.into());
+        }
     }
     package.merge_toml("profile/wkc.toml", AssetKind::Profile, Role::Client, &profile)?;
     // MAP-408, WKC-030: suppress the zero-points warning in the configured hostility rows.
@@ -2915,6 +2936,32 @@ layout = "ui_us/fixture_map_1280.cslayout"
         let profile = written_wkc();
         let expected = report_reported_declared().then_some(REPORT_REPORTED);
         assert_eq!(profile.str("wkc.report.reported"), expected);
+    }
+
+    /// KOP-238 (Q-2555): the report list's page texts, once the engine declares them, name the report strings that read
+    /// "1 / 1"; each holds only the placeholder its key fills.
+    #[test]
+    fn q2555_the_report_list_s_pages() {
+        let profile = written_wkc();
+        let declared = report_pages_declared();
+        for (key, id, text) in REPORT_PAGES {
+            assert_eq!(
+                profile.str(&format!("wkc.report.{key}")),
+                declared.then_some(id),
+                "{key}"
+            );
+            let placeholder = if key == "page_text" { "{page}" } else { "{pages}" };
+            assert_eq!(text.matches('{').count(), 1, "{key}");
+            assert!(text.contains(placeholder), "{key}");
+        }
+        assert_eq!(
+            format!(
+                "{}{}",
+                REPORT_PAGES[0].2.replace("{page}", "1"),
+                REPORT_PAGES[1].2.replace("{pages}", "1")
+            ),
+            "1 / 1"
+        );
     }
 
     /// KOP-238 (MAP-649): the siege, ruler, treasury, arena, report and question values the row lists, read back

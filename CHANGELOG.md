@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Engine pin** moved to `4bfc0468e` of the engine's main. With it the report list's page texts are declared, so
+  the list reads "1 / 1" (KOP-238, Q-2555).
+- **The report list's pages** (KOP-238, Q-2555), once the engine declares them: `wkc.report.page_text` and
+  `pages_text` name the strings `report.page` (`{page} /`) and `report.pages` (` {pages}`), so the list reads "1 / 1" in
+  every client version.
+- **The later report window** (MAP-198F): the votes line's two counts are `{yes}` and `{no}` (Q-2519), and the
+  reporter's line, which lies over the subject's, is hidden (Q-2555).
+- **The siege applicants window's chosen challengers** (WKC-101): `wkc.siege.chosen_text` names `{count}` like the
+  applicants' line, so no printf directive is left in it.
+- **Engine pin** moved to `4f8143c05` of the engine's main. With it the upgrade run's fade and the tracker's pages are
+  declared, so the upgrade window's run fades its cover over 5 frames (IWN-089A, Q-2544) and the later quest tracker
+  binds its fold buttons, pages and background with its `nqp.tracker` values (NQP-049A, Q-2545).
+- **The later quest tracker** (MAP-198F, NQP-049A, Q-2545), once the engine declares its pages: its fold buttons, title
+  button, page bar and background bind under the engine's names (`btn_line_open` `btn_list_title_open`,
+  `btn_line_close` `btn_list_title_close`, `btn_line_quest` `btn_seedopen`, `bar_page` `MiniBar_Page`, `btn_page_prev`
+  `btn_prevpage`, `btn_page_next` `btn_nextpage`, `text_page` `str_pagenum`, `btn_back` `btn_change`, `img_back`
+  `img_bakground`), with `nqp.tracker` pages of 4, `max` 100, unfolded rows, `row_gap` 2 and 2613's colours; where the
+  tracker keeps the look's layout, the look's values come back.
 - **Quests without a guide row** (MAP-545, Q-2546): a quest whose helper row names no guide row (-1, or one the guide
   table lacks) is never in the guide: `shown` becomes `no_guide` and `no_journal` becomes `hidden`, so the guide lists
   no untitled quest.

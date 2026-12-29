@@ -2409,6 +2409,70 @@ struct LaterKey {
     window: &'static str,
     file: &'static str,
     path: Vec<String>,
+    /// The value the key replaced, put back when it is taken out.
+    before: Option<Value>,
+}
+
+/// Sets `path` of the profile file `file` to `value`, replacing what is there; the value it replaced, or `None` when
+/// the file is missing.
+fn set_key(
+    package: &mut Package,
+    file: &'static str,
+    path: &[&str],
+    value: Value,
+) -> FormatResult<Option<Option<Value>>> {
+    let Some(asset) = package.peek(file) else {
+        return Ok(None);
+    };
+    let (kind, role) = (asset.kind, asset.role);
+    let mut doc: Table = toml::from_slice(&asset.bytes)?;
+    let Some((last, parents)) = path.split_last() else {
+        return Ok(None);
+    };
+    let before = table_at_mut(&mut doc, parents).insert((*last).to_owned(), value);
+    package.replace(ValidatedAsset::toml(file, kind, role, &doc)?)?;
+    Ok(Some(before))
+}
+
+/// NQP-049A (Q-2545): the later tracker's fold buttons, title button, pages and background under the engine's names.
+const TRACKER_IDS: [(&str, &str); 9] = [
+    ("btn_line_open", "btn_list_title_open"),
+    ("btn_line_close", "btn_list_title_close"),
+    ("btn_line_quest", "btn_seedopen"),
+    ("bar_page", "MiniBar_Page"),
+    ("btn_page_prev", "btn_prevpage"),
+    ("btn_page_next", "btn_nextpage"),
+    ("text_page", "str_pagenum"),
+    ("btn_back", "btn_change"),
+    ("img_back", "img_bakground"),
+];
+const QUEST_TRACKER: &str = "quest_tracker";
+
+/// NQP-049A (Q-2545): the later tracker's pages of four, its limit, unfolded rows, row gap and 2613's colours.
+fn tracker_values() -> [(&'static str, Value); 5] {
+    let colours = [
+        ("title", 0xff5c_b9fe_i64),
+        ("title_ready", 0xffc4_fc03),
+        ("line", 0xffff_ffff),
+        ("line_ready", 0xff80_8080),
+    ];
+    [
+        ("per_page", Value::Integer(4)),
+        ("max", Value::Integer(100)),
+        ("starts_folded", Value::Boolean(false)),
+        ("row_gap", Value::Integer(2)),
+        (
+            "colours",
+            Value::Table(Table::from_iter(
+                colours.map(|(name, colour)| (name.to_owned(), Value::Integer(colour))),
+            )),
+        ),
+    ]
+}
+
+/// Whether the pinned engine has NQP-049A's tracker pages.
+fn tracker_pages_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("nqp.tracker.per_page").is_some())
 }
 
 /// Puts `value` at `path` of the profile file `file`, unless the file is missing or already has a value there.
@@ -2447,7 +2511,14 @@ fn take_key(package: &mut Package, key: &LaterKey) -> FormatResult<()> {
         };
         table = next;
     }
-    table.remove(last);
+    match &key.before {
+        Some(before) => {
+            table.insert(last.clone(), before.clone());
+        }
+        None => {
+            table.remove(last);
+        }
+    }
     package.replace(ValidatedAsset::toml(key.file, kind, role, &doc)?)
 }
 
@@ -2500,6 +2571,7 @@ fn prepare_later_keys(
                     window,
                     file,
                     path: path.iter().map(|part| (*part).to_owned()).collect(),
+                    before: None,
                 });
             }
             FormatResult::Ok(())
@@ -2642,6 +2714,33 @@ fn prepare_later_keys(
                 &["nqp", "npc_names", window],
                 Value::String(NPC_NAME.into()),
             )?;
+        }
+    }
+    if registry.contains_key(QUEST_TRACKER) && tracker_pages_declared() {
+        keys.extend(prepare_tracker(package)?);
+    }
+    Ok(keys)
+}
+
+/// NQP-049A (Q-2545): the later tracker's controls and values, replacing the look's; each key comes out again, with
+/// the look's value back, where the tracker keeps the look's layout.
+fn prepare_tracker(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
+    let ids = TRACKER_IDS.map(|(engine, id)| {
+        (
+            vec!["nqp", "windows", QUEST_TRACKER, "ids", engine],
+            Value::String(id.into()),
+        )
+    });
+    let values = tracker_values().map(|(name, value)| (vec!["nqp", "tracker", name], value));
+    let mut keys = Vec::new();
+    for (path, value) in ids.into_iter().chain(values) {
+        if let Some(before) = set_key(package, NPC_NAMES_FILE, &path, value)? {
+            keys.push(LaterKey {
+                window: QUEST_TRACKER,
+                file: NPC_NAMES_FILE,
+                path: path.iter().map(|part| (*part).to_owned()).collect(),
+                before,
+            });
         }
     }
     Ok(keys)
@@ -6718,6 +6817,37 @@ mod tests {
         assert!(!run_accepts(Some(("not_a_run_field", Value::Integer(1)))));
     }
 
+    /// NQP-049A (Q-2545): the later tracker's names and values replace the look's, and taking them out puts the look's
+    /// back as they were.
+    #[test]
+    fn q2545_the_later_tracker_s_keys_go_back() {
+        let look = "[nqp.tracker]\nmax = 4\ncolours = { title = 1, title_ready = 2, line = 3, line_ready = 4 }\n\
+                    [nqp.windows.quest_tracker.ids]\ntxt_line = 'szText'\nbtn_line_title = ''\n";
+        let mut package = Package::default();
+        add(&mut package, NPC_NAMES_FILE, look);
+        let before: Table = toml::from_slice(&package.peek(NPC_NAMES_FILE).unwrap().bytes).unwrap();
+        let keys = prepare_tracker(&mut package).unwrap();
+        assert_eq!(keys.len(), 14);
+        let doc: Table = toml::from_slice(&package.peek(NPC_NAMES_FILE).unwrap().bytes).unwrap();
+        let tracker = &doc["nqp"]["tracker"];
+        assert_eq!(tracker["max"].as_integer(), Some(100));
+        assert_eq!(tracker["per_page"].as_integer(), Some(4));
+        assert_eq!(tracker["starts_folded"].as_bool(), Some(false));
+        assert_eq!(tracker["row_gap"].as_integer(), Some(2));
+        assert_eq!(tracker["colours"]["title"].as_integer(), Some(0xff5c_b9fe));
+        let ids = &doc["nqp"]["windows"]["quest_tracker"]["ids"];
+        assert_eq!(ids["text_page"].as_str(), Some("str_pagenum"));
+        assert_eq!(ids["img_back"].as_str(), Some("img_bakground"));
+        assert_eq!(ids["txt_line"].as_str(), Some("szText"));
+        for key in &keys {
+            take_key(&mut package, key).unwrap();
+        }
+        let after: Table = toml::from_slice(&package.peek(NPC_NAMES_FILE).unwrap().bytes).unwrap();
+        assert_eq!(after, before);
+        // Without the file nothing is written.
+        assert!(prepare_tracker(&mut Package::default()).unwrap().is_empty());
+    }
+
     /// MAP-198F: a later key goes in once and comes out alone, keeping what other steps wrote to the file since.
     #[test]
     fn later_keys_come_out_alone() {
@@ -6746,6 +6876,7 @@ mod tests {
             window: REPORT_CHECK,
             file: REPORT_FILE,
             path: path.iter().map(|part| (*part).to_owned()).collect(),
+            before: None,
         };
         take_key(&mut package, &key).unwrap();
         let doc: Table = toml::from_slice(&package.peek(REPORT_FILE).unwrap().bytes).unwrap();
@@ -6759,7 +6890,7 @@ mod tests {
     }
 
     /// Q-2421: the report window's other rows' vote counts are hidden; the first row's stays. Q-2519: the votes line
-    /// is blank and stays visible.
+    /// is blank and stays visible. Q-2555: the reporter's line is hidden.
     #[test]
     fn q2421_the_later_report_window_s_rows() {
         let mut body = String::from("kind = \"window\"\nrect = [0, 0, 300, 300]\n");
@@ -6770,6 +6901,7 @@ mod tests {
             "text_opposite0",
             "text_opposite1",
             "text_opposite2",
+            "text_reporting",
         ] {
             body += &format!(
                 "[[root.children]]\nid = \"{id}\"\nkind = \"text\"\nrect = [0, 0, 10, 10]\n\
@@ -6783,7 +6915,7 @@ mod tests {
         // Q-2519: with the engine's votes line, every row's counts are hidden and the line keeps its text for the engine.
         let mut root = node(&body);
         windows::rewrite_report_check_with(&mut root, true).unwrap();
-        assert_eq!(root.children.iter().filter(|child| child.hidden).count(), 6);
+        assert_eq!(root.children.iter().filter(|child| child.hidden).count(), 7);
         let yesno = root
             .children
             .iter()
@@ -6804,9 +6936,16 @@ mod tests {
             .filter(|child| child.hidden)
             .map(|child| child.id.as_str())
             .collect();
+        // Q-2555: the reporter's line, which lies over the subject's, is hidden too.
         assert_eq!(
             hidden,
-            ["text_agree1", "text_agree2", "text_opposite1", "text_opposite2"]
+            [
+                "text_agree1",
+                "text_agree2",
+                "text_opposite1",
+                "text_opposite2",
+                "text_reporting"
+            ]
         );
     }
 

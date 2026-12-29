@@ -505,6 +505,9 @@ pub(super) const POINTS_TITLE: &str = "img_title_realmpoint";
 /// report's votes, and the agreement line 2613's file has none of.
 const REPORT_ROWS: [&str; 4] = ["text_agree1", "text_agree2", "text_opposite1", "text_opposite2"];
 pub(super) const REPORT_CHECK_BLANK: [&str; 1] = ["text_agreement"];
+/// `report_check` (Q-2555): the reporter's line, which 2613's client fills and hides for every row; it lies over the
+/// subject's line.
+const REPORT_REPORTER: &str = "text_reporting";
 /// `report_check` (Q-2519): the selected report's votes line, which 2613's client writes; blank until the engine does,
 /// so that no sample shows.
 const REPORT_VOTES: &str = "text_yesno";
@@ -521,6 +524,7 @@ pub(super) fn report_check_names() -> Vec<String> {
     REPORT_ROWS
         .iter()
         .chain(first)
+        .chain([&REPORT_REPORTER])
         .map(|id| (*id).to_owned())
         .collect()
 }
@@ -533,7 +537,7 @@ pub(super) fn rewrite_report_check(root: &mut LayoutNode) -> Result<(), String> 
 
 pub(super) fn rewrite_report_check_with(root: &mut LayoutNode, votes_text: bool) -> Result<(), String> {
     let first = REPORT_FIRST_ROWS.iter().filter(|_| votes_text);
-    for id in REPORT_ROWS.iter().chain(first) {
+    for id in REPORT_ROWS.iter().chain(first).chain([&REPORT_REPORTER]) {
         let at = child_at(root, id)?;
         root.children[at].hidden = true;
     }
