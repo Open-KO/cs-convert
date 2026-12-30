@@ -680,6 +680,8 @@ fn run_until(
         // MAP-499A: every stock text a profile file names that the client's text table lacks, once all are written.
         let has_table = index.lookup(crate::strings::STOCK).is_some();
         crate::strings::absent_profile_texts(&mut package, has_table, &mut report)?;
+        // MAP-583 (Q-2588): no printed string keeps a raw printf mark, once every string is written.
+        crate::strings::raw_marks(&package)?;
         if report.full_client {
             references::check(&package, &lookups, &mut report);
         }

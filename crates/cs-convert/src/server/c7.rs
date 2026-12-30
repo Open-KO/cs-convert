@@ -222,15 +222,22 @@ fn extras_ui(package: &Package) -> FormatResult<Table> {
             .expect("seal table")
             .insert("sound".into(), sound);
     }
-    let tabs = "ui_us/co_cos_p_us.cslayout";
-    if package.asset(&tabs.parse()?).is_some() {
-        values["ixc"]["preview"]
-            .as_table_mut()
-            .expect("preview table")
-            .insert("tab_layout".into(), tabs.into());
+    for tabs in PREVIEW_TABS {
+        if package.asset(&tabs.parse()?).is_some() {
+            values["ixc"]["preview"]
+                .as_table_mut()
+                .expect("preview table")
+                .insert("tab_layout".into(), tabs.into());
+            break;
+        }
     }
     Ok(values)
 }
+
+/// MAP-831: the preview window's tab strip, the first of these the package holds: the later clients name
+/// `ui/co_cos_p`, which wins where both are converted, and 1534 names `ui_us/co_cos_p_us`. The two have the same
+/// control names.
+const PREVIEW_TABS: [&str; 2] = ["ui/co_cos_p.cslayout", "ui_us/co_cos_p_us.cslayout"];
 
 /// IXC-050 (Q-2010): the one control the seal information window draws a record's items into.
 const SINGLE_CELL: &str = "ixc.seal.info.single_cell";
@@ -843,6 +850,43 @@ mod tests {
             merchant["mall"]["box_codes"]["no_space"].as_str(),
             Some("ko.mall.no_space")
         );
+    }
+
+    /// MAP-831: the tab strip's layout is the later clients' `ui/co_cos_p` where the package holds it, else 1534's
+    /// `ui_us/co_cos_p_us`, and neither without its file.
+    #[test]
+    fn map_831_the_preview_tab_strip_s_layout() {
+        let with = |files: &[&str]| {
+            let mut package = Package::default();
+            let layout = "format = 1\ndesign_size = [1024, 768]\n\n[root]\nkind = \"window\"\nid = \"root\"\n\
+                          rect = [0, 0, 744, 48]\n";
+            package
+                .add(
+                    files
+                        .iter()
+                        .map(|id| {
+                            crate::asset::ValidatedAsset::new(crate::asset::Asset {
+                                id: id.parse().unwrap(),
+                                kind: cs_pack_core::AssetKind::Layout,
+                                role: cs_pack_core::Role::Client,
+                                bytes: layout.as_bytes().to_vec(),
+                            })
+                            .unwrap()
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            let values = extras_ui(&package).unwrap();
+            values["ixc"]["preview"]
+                .get("tab_layout")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let [later, stock] = PREVIEW_TABS;
+        assert_eq!(with(&[later]).as_deref(), Some(later));
+        assert_eq!(with(&[stock]).as_deref(), Some(stock));
+        assert_eq!(with(&[stock, later]).as_deref(), Some(later));
+        assert_eq!(with(&[]), None);
     }
 
     #[test]

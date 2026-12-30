@@ -249,16 +249,20 @@ fn map_198f_q2413_the_later_shop_keeps_both_tabs_with_the_basket() {
     assert!(matches!(&at(&root, "text_title").kind, layout::NodeKind::Text(text) if text.text.is_none()));
     let ids = ids_of(&root);
     assert_eq!(ids.iter().filter(|id| **id == "0").count(), 3);
-    // IWN-002: each basket cell has its count text, of its own id.
+    // Q-2583: each basket cell and its count text have names of their own: the area alone is `basket_<n>`.
     for cell in 0..14 {
-        let id = format!("basket_{cell}");
-        let kinds: Vec<bool> = root
-            .children
-            .iter()
-            .filter(|child| child.id == id)
-            .map(|child| matches!(child.kind, layout::NodeKind::Text(_)))
-            .collect();
-        assert_eq!(kinds, [false, true], "{id}");
+        for (id, text) in [
+            (format!("basket_{cell}"), false),
+            (format!("basket_count_{cell}"), true),
+        ] {
+            let kinds: Vec<bool> = root
+                .children
+                .iter()
+                .filter(|child| child.id == id)
+                .map(|child| matches!(child.kind, layout::NodeKind::Text(_)))
+                .collect();
+            assert_eq!(kinds, [text], "{id}");
+        }
     }
     assert!(ids.contains(&"basket_13") && ids.contains(&"string_max_page"));
     for (tab, commit) in [("base_tab_itembuy", "btn_buy"), ("base_tab_itemsell", "btn_sell")] {
@@ -294,9 +298,18 @@ fn map_198f_q2413_the_later_shop_keeps_both_tabs_with_the_basket() {
             .any(|child| child.id.is_empty() && child.rect == [325, 285, 329, 298])
     );
     // IWN-063A: the basket names its cells and each mode's controls in its own tab.
-    let basket = shop_basket();
+    let basket = shop_basket(false);
     let cells = basket["cells"].as_array().unwrap();
     assert_eq!((cells.len(), cells[13].as_str()), (14, Some("basket_13")));
+    assert!(basket.get("counts").is_none());
+    // Q-2583: with `counts`, the texts in the cells' order; the binding is written so only where the engine takes it.
+    let counted = shop_basket(true);
+    let counts = counted["counts"].as_array().unwrap();
+    assert_eq!((counts.len(), counts[13].as_str()), (14, Some("basket_count_13")));
+    let schema = cs_profile::engine::profile_schema().unwrap();
+    let entry = schema.entry("iwn.shop.basket").unwrap();
+    assert!(entry.ty.from_toml(&basket).is_ok());
+    assert_eq!(entry.ty.from_toml(&counted).is_ok(), basket_counts_declared());
     assert_eq!(
         basket["buy"]["tab"].as_str(),
         Some("base_tab_itemsell/btn_tab_item_buy")

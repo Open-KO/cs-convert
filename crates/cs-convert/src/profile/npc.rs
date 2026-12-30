@@ -843,6 +843,9 @@ fn rewrite_images(
 type Strings = BTreeMap<String, String>;
 
 /// The party result codes the engine prints as `party.result.<code>` (NQP-066).
+/// Q-2588: `party.board.result.<action>`, written empty: the stock client prints none of them.
+const BOARD_RESULTS: [&str; 4] = ["register", "update", "remove", "removed"];
+
 const PARTY_RESULTS: [&str; 16] = [
     "ok",
     "declined",
@@ -926,7 +929,11 @@ pub(crate) fn quest_label_from(strings: &Strings, id: &str) -> Option<String> {
 }
 
 /// MAP-555–558. Copy stock strings into the engine's message namespaces.
-pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> Vec<(&'static str, Strings)> {
+pub(crate) fn messages(
+    ko: &mut Strings,
+    later_2613: bool,
+    report: &mut crate::report::Report,
+) -> Vec<(&'static str, Strings)> {
     // KOP-183 (Q-1504): the accept and decline choices take the viewer's `btn_accept` and `btn_close` labels. The
     // literals' prefix is the one the layout's own literals were written under (Q-1565); a caption the converted
     // layout lacks fails the conversion rather than writing an empty label.
@@ -1041,7 +1048,8 @@ pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> 
                 ("board.asked", 3422),
                 ("board.ask_sent", 3424),
                 ("board.ask_busy", 3425),
-                ("board.no_auto", 15410),
+                // Q-2588: 2613's 15410 is a level band; its refusal is 15411.
+                ("board.no_auto", if later_2613 { 15411 } else { 15410 }),
             ],
         ),
         (
@@ -1117,6 +1125,12 @@ pub(crate) fn messages(ko: &mut Strings, report: &mut crate::report::Report) -> 
         .into_iter()
         .map(str::to_owned)
         .chain(PARTY_RESULTS.iter().map(|code| format!("result.{code}")))
+        // Q-2588: the board's results, which the stock client prints none of.
+        .chain(
+            BOARD_RESULTS
+                .iter()
+                .map(|action| format!("board.result.{action}")),
+        )
     {
         party.insert(format!("party.{key}"), String::new());
     }
@@ -1648,8 +1662,17 @@ mod tests {
         .map(|(id, text)| (format!("ko.text.{id}"), text.into()))
         .collect();
         let mut report = crate::report::Report::new(Default::default(), Default::default(), BTreeMap::new());
-        let groups: BTreeMap<_, _> = messages(&mut ko, &mut report).into_iter().collect();
+        let groups: BTreeMap<_, _> = messages(&mut ko, false, &mut report).into_iter().collect();
         let party = &groups["party"];
+        // Q-2588: the board's results are empty, and 2613 takes its refusal from 15411.
+        for action in ["register", "update", "remove", "removed"] {
+            assert_eq!(party[&format!("party.board.result.{action}")], "", "{action}");
+        }
+        let mut later = ko.clone();
+        later.insert("ko.text.15410".into(), "band".into());
+        later.insert("ko.text.15411".into(), "no auto".into());
+        let later: BTreeMap<_, _> = messages(&mut later, true, &mut report).into_iter().collect();
+        assert_eq!(later["party"]["party.board.no_auto"], "no auto");
         for code in [
             "busy", "pending", "full", "self", "declined", "blocked", "timeout",
         ] {

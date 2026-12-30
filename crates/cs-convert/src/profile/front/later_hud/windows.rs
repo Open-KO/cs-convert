@@ -85,6 +85,9 @@ const SHOP_OUT: [&str; 1] = ["img_realmpoint"];
 /// `shop`: the stem of the basket's cells, the areas between the tabs and the bag, which share their numbers with the
 /// shop's and the bag's.
 const BASKET_CELL: &str = "basket_";
+/// The stem of the basket's count texts: each has a name of its own, apart from its cell's, since a path finds the
+/// last control of a name (Q-2583).
+const BASKET_COUNT: &str = "basket_count_";
 const BASKET_CELLS: usize = 14;
 /// The first of the basket's count texts in the later file, one for each cell in its order (Q-2413).
 const BASKET_COUNTS: usize = 200;
@@ -307,7 +310,8 @@ pub(super) fn shop_names() -> Vec<String> {
 
 /// `shop` (Q-2413): both tabs with the basket. In each tab the carried money is `string_item_name` and the money
 /// picture the money button, and the second currency's picture is left out; the basket's cells and their counts take
-/// unique names, each count its cell's. The page texts stay as the file has them (Q-2461) and the heading is empty.
+/// unique names, each count apart from its cell's (Q-2583). The page texts stay as the file has them (Q-2461) and the
+/// heading is empty.
 pub(super) fn rewrite_shop(root: &mut LayoutNode) -> Result<(), String> {
     for (tab, _, _) in SHOP_TABS {
         let at = child_at(root, tab)?;
@@ -329,14 +333,14 @@ pub(super) fn rewrite_shop(root: &mut LayoutNode) -> Result<(), String> {
         if child.rect[1] < top || child.rect[3] > bottom {
             continue;
         }
-        // IWN-002: a cell's count is the text with the cell's own id.
+        // Q-2583: a cell and its count text have names of their own.
         match child.kind {
             layout::NodeKind::Area { .. } if number < BASKET_CELLS => {
                 child.id = format!("{BASKET_CELL}{number}");
                 cells += 1;
             }
             layout::NodeKind::Text(_) if (BASKET_COUNTS..BASKET_COUNTS + BASKET_CELLS).contains(&number) => {
-                child.id = format!("{BASKET_CELL}{}", number - BASKET_COUNTS);
+                child.id = format!("{BASKET_COUNT}{}", number - BASKET_COUNTS);
                 counts += 1;
             }
             _ => {}
@@ -453,9 +457,13 @@ pub(super) fn mall_window() -> Table {
 }
 
 /// `shop` (IWN-063A, Q-2413): `iwn.shop.basket`, its cells in their own order and each mode's controls in its tab.
-pub(super) fn shop_basket() -> Value {
+/// IWN-063A: the basket's binding; with `counts` (Q-2583), the count texts in the cells' order too.
+pub(super) fn shop_basket(counts: bool) -> Value {
     let cells = (0..BASKET_CELLS)
         .map(|cell| Value::String(format!("{BASKET_CELL}{cell}")))
+        .collect();
+    let count_texts = (0..BASKET_CELLS)
+        .map(|cell| Value::String(format!("{BASKET_COUNT}{cell}")))
         .collect();
     let mode = |(group, _, commit): (&str, &str, &str), (other, tab, _): (&str, &str, &str)| {
         let at = |id: &str| Value::String(format!("{group}/{id}"));
@@ -470,11 +478,25 @@ pub(super) fn shop_basket() -> Value {
         ]))
     };
     let [buy, sell] = SHOP_TABS;
-    Value::Table(Table::from_iter([
+    let mut basket = Table::from_iter([
         ("cells".to_owned(), Value::Array(cells)),
         ("buy".to_owned(), mode(buy, sell)),
         ("sell".to_owned(), mode(sell, buy)),
-    ]))
+    ]);
+    if counts {
+        basket.insert("counts".to_owned(), Value::Array(count_texts));
+    }
+    Value::Table(basket)
+}
+
+/// Whether the pinned engine takes the basket's `counts` (IWN-063A, Q-2583): the binding with them parses against
+/// `iwn.shop.basket`.
+pub(super) fn basket_counts_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| {
+        schema
+            .entry("iwn.shop.basket")
+            .is_some_and(|entry| entry.ty.from_toml(&shop_basket(true)).is_ok())
+    })
 }
 
 /// `shop` (Q-2413): `iwn.windows.shop.search`, the root and then the tabs, which hold the money and the weight.
@@ -1067,7 +1089,7 @@ pub(super) fn friends_names() -> Vec<String> {
 
 /// `friends`: the legend's texts, by the client's strings (Q-2424).
 const FRIEND_LEGEND: [(&str, u32); 3] = [("uitext_0", 200020), ("uitext_1", 200021), ("uitext_2", 200022)];
-/// `friends`: the count, which CSC-110A's `friends.count_text` writes; empty until the engine has it (Q-2424).
+/// `friends`: the count, empty in the layout: the engine writes it by CSC-110A's `friends.count_text` (Q-2424).
 const FRIEND_COUNT: &str = "str_num";
 
 /// Sets the text of `parent`'s text child `id`.

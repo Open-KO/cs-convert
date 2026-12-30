@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Raw marks in printed texts** (MAP-583, Q-2588): the board's asking lines and the clan's online lines name
+  `{name}`, the familiar's mode `{stance}`, the four war lines `{clan}`, `{wins}` and `{losses}`; the board's results
+  are empty; for 2613 the board's refusal is 15411, its asking line has the name and the class, and the stall's busy
+  line is the profile's own. A conversion fails if a printed string still holds a `%s`, `%d` or `%u`.
+- **The king's and the castle's windows are centred** (MAP-636, Q-2584): 20 windows get `place = "centre"` in every
+  client version, and the tax rate window also `hides_others`; a window whose layout starts in the corner with no
+  place or dock is named in the report.
+- **Clan symbol file names** (MAP-601, Q-2586): each source's `file` is the name the symbol preview window gives, where
+  it is a plain file name with that ending.
+- **The later shop basket's counts** (MAP-198F, IWN-063A, Q-2583): the 14 count texts are `basket_count_0` to
+  `basket_count_13`, apart from their cells, so a drop anywhere on a cell is taken and its icon fills it; where the
+  engine takes `iwn.shop.basket.counts`, the basket binds them. A bound later control that shares its name with a
+  control of another kind beside it is reported.
+- **The later preview window's tab strip** (MAP-831): `ixc.preview.tab_layout` names `ui/co_cos_p.cslayout` where the
+  package holds it, as the later clients do, else 1534's `ui_us/co_cos_p_us.cslayout`; the 26xx preview window has
+  its tabs and close button again.
+- **The later friends page's count** (CSC-110A, Q-2424): `friends.count_text` names `ko.social.friend_count`,
+  `{count} / {max}`, added as a line of the strings file, for the later look only; the key comes out where the page
+  keeps the look's layout.
 - **More windows ignore Escape** (MAP-122, Q-2581): the rooms, trade, the seal, the party board's dialogs, the name
   windows and the arena lobby get `ignores_escape` in every client version that has them, so Escape no longer leaves
   a player stuck in a chat room.

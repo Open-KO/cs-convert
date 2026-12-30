@@ -1674,6 +1674,8 @@ struct Driven {
     single_line: BTreeSet<String>,
     /// Q-2509: the visible texts with file text that nothing writes or names: neither the engine nor an entry.
     samples: BTreeSet<String>,
+    /// Q-2583: the bound controls with a namesake of another kind beside them.
+    ambiguous: BTreeSet<String>,
 }
 
 /// The index paths of the nodes `window`'s bindings find in `root`, hide-only ones included, for each of `nations`
@@ -1698,6 +1700,46 @@ fn bound_nodes(
         }
     }
     nodes
+}
+
+/// Q-2583: the bound paths that may find several controls of different kinds, by window; none so far.
+const AMBIGUOUS_MEANT: [(&str, &str); 0] = [];
+
+/// Q-2583: the ID paths of the bound nodes at `bound` whose parent holds another control of the same name (without
+/// case, LAY-030) and of another kind.
+fn ambiguous_paths(root: &LayoutNode, bound: &BTreeSet<Vec<usize>>) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    for at in bound {
+        let Some((last, parents)) = at.split_last() else {
+            continue;
+        };
+        let mut parent = root;
+        let mut names = Vec::new();
+        let mut found = true;
+        for &index in parents {
+            let Some(child) = parent.children.get(index) else {
+                found = false;
+                break;
+            };
+            names.push(child.id.as_str());
+            parent = child;
+        }
+        let Some(node) = parent
+            .children
+            .get(*last)
+            .filter(|node| found && !node.id.is_empty())
+        else {
+            continue;
+        };
+        let kind = std::mem::discriminant(&node.kind);
+        if parent.children.iter().any(|other| {
+            other.id.eq_ignore_ascii_case(&node.id) && std::mem::discriminant(&other.kind) != kind
+        }) {
+            names.push(node.id.as_str());
+            paths.insert(names.join("/"));
+        }
+    }
+    paths
 }
 
 /// Whether `root` has a control at `path`, its IDs compared without case (LAY-030).
@@ -2754,7 +2796,107 @@ fn prepare_later_keys(
             familiar_preview_declared(),
         )?);
     }
+    if registry.contains_key(FRIENDS) && friend_count_declared() {
+        keys.extend(prepare_friend_count(package)?);
+    }
+    // MAP-601 (Q-2586): the symbol files are named as the later preview window names them.
+    if registry.contains_key(SYMBOL_PREVIEW)
+        && let Some(id) = later_column(SYMBOL_PREVIEW)
+            .or_else(|| crate::layout::window_column(SYMBOL_PREVIEW))
+            .and_then(|column| base_layout_at(index, package, tables, 1, column))
+        && let Some(asset) = package.peek(&id)
+    {
+        let root = layout::read(&asset.bytes)?.root;
+        keys.extend(prepare_symbol_files(package, &root)?);
+    }
     Ok(keys)
+}
+
+/// MAP-601 (Q-2586): the symbol preview window, whose texts name the files the player saves the symbol as.
+const SYMBOL_PREVIEW: &str = "symbol_preview";
+const SYMBOL_SOURCES: [&str; 3] = ["clans", "symbol", "sources"];
+
+/// MAP-601 (Q-2586): `clans.symbol.sources` with each file the later window's text names, put back where the window
+/// keeps the look's layout.
+fn prepare_symbol_files(package: &mut Package, root: &LayoutNode) -> FormatResult<Vec<LaterKey>> {
+    let Some(asset) = package.peek(SOCIAL_FILE) else {
+        return Ok(Vec::new());
+    };
+    let doc: Table = toml::from_slice(&asset.bytes)?;
+    let Some(sources) = doc
+        .get("clans")
+        .and_then(|clans| clans.get("symbol"))
+        .and_then(|symbol| symbol.get("sources"))
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(named) = crate::server::clans::symbol_sources_from(sources, root) else {
+        return Ok(Vec::new());
+    };
+    let Some(before) = set_key(package, SOCIAL_FILE, &SYMBOL_SOURCES, named)? else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![LaterKey {
+        window: SYMBOL_PREVIEW,
+        file: SOCIAL_FILE,
+        path: SYMBOL_SOURCES.iter().map(|part| (*part).to_owned()).collect(),
+        before,
+        with: Vec::new(),
+    }])
+}
+
+/// CSC-110A (Q-2424): the later friends page's count, written by the engine into its emptied `str_num`; the key in
+/// the social file and its string, `{count} / {max}`.
+const FRIEND_COUNT_KEY: [&str; 2] = ["friends", "count_text"];
+const FRIEND_COUNT_STRING: (&str, &str) = ("ko.social.friend_count", "{count} / {max}");
+
+/// Whether the pinned engine writes the friends page's count (CSC-110A's `friends.count_text`).
+fn friend_count_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("friends.count_text").is_some())
+}
+
+/// CSC-110A (Q-2424): `friends.count_text` names the count's string, which is added as a line of the strings file;
+/// the key comes out again where the friends page keeps the look's layout, and the unnamed string is harmless. Only a
+/// later base's run comes here, so the older lines have neither.
+fn prepare_friend_count(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
+    let (id, text) = FRIEND_COUNT_STRING;
+    if package.peek(SOCIAL_FILE).is_none() {
+        return Ok(Vec::new());
+    }
+    append_string(package, STRINGS, id, text)?;
+    let mut keys = Vec::new();
+    if put_key(package, SOCIAL_FILE, &FRIEND_COUNT_KEY, Value::String(id.into()))? {
+        keys.push(LaterKey {
+            window: FRIENDS,
+            file: SOCIAL_FILE,
+            path: FRIEND_COUNT_KEY.iter().map(|part| (*part).to_owned()).collect(),
+            before: None,
+            with: Vec::new(),
+        });
+    }
+    Ok(keys)
+}
+
+/// Adds `id` = `text` as a line at the end of the strings file `file`, unless the file is missing or has `id`: the
+/// file is not written anew, so its inline declarations stay inline and lines added after this one stay top-level.
+fn append_string(package: &mut Package, file: &str, id: &str, text: &str) -> FormatResult<()> {
+    let Some(asset) = package.peek(file) else {
+        return Ok(());
+    };
+    let (kind, role) = (asset.kind, asset.role);
+    if toml::from_slice::<Table>(&asset.bytes)?.contains_key(id) {
+        return Ok(());
+    }
+    let mut source = String::from_utf8(asset.bytes.clone())?;
+    if !source.is_empty() && !source.ends_with('\n') {
+        source.push('\n');
+    }
+    source.push_str(&format!(
+        "{} = {}\n",
+        Value::String(id.to_owned()),
+        Value::String(text.to_owned())
+    ));
+    package.replace(ValidatedAsset::source(file, kind, role, source)?)
 }
 
 /// FAM-032A (Q-2416): the familiar pages whose model stands in their area in the later layouts, and their file.
@@ -3668,7 +3810,10 @@ fn prepare_basket(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
         .or_insert_with(|| Value::Table(Table::new()))
         .as_table_mut()
         .ok_or("`shop` is not a table")?
-        .insert("basket".into(), windows::shop_basket());
+        .insert(
+            "basket".into(),
+            windows::shop_basket(windows::basket_counts_declared()),
+        );
     // The shop's own controls are in both tabs: its bindings search the root, then each tab.
     let shop = table_at_mut(&mut doc, &["windows", SHOP]);
     shop.insert("search".into(), windows::shop_search());
@@ -4462,6 +4607,13 @@ fn drive(
         }
         // The texts once the undriven controls are gone, so the index paths are those the engine finds.
         let bound = bound_nodes(bindings, &classes, of.bound_as, &nations, &parsed.root);
+        // Q-2583: a path finds the last control of a name, so a bound one with a namesake of another kind beside it is
+        // reported, unless it is meant to.
+        driven.ambiguous.extend(
+            ambiguous_paths(&parsed.root, &bound)
+                .into_iter()
+                .filter(|path| !AMBIGUOUS_MEANT.contains(&(of.window, path.as_str()))),
+        );
         let named = naming_names(package)?;
         let npc_name = npc_name_of(package, of.window)?;
         let mut entries = entries_of(TEXTS, of.window).to_vec();
@@ -5164,6 +5316,20 @@ pub(super) fn apply(
                     },
                 );
                 strings.extend(candidate.driven.strings.clone());
+                // Q-2583: a bound control that shares its name with one of another kind beside it.
+                if !candidate.driven.ambiguous.is_empty() {
+                    let id = candidate.base.values().next().map_or("", |(id, _)| id.as_str());
+                    let paths: Vec<&str> = candidate.driven.ambiguous.iter().map(String::as_str).collect();
+                    warn(
+                        report,
+                        id,
+                        format!(
+                            "Q-2583: the later {window}'s bound controls `{}` share their names with controls of \
+                             another kind",
+                            paths.join("`, `")
+                        ),
+                    );
+                }
                 // Q-2509, Q-2511: a kept text with file text that nothing writes or names, unless the window's texts
                 // are those reviewed as captions.
                 let samples = &candidate.driven.samples;
@@ -5925,6 +6091,74 @@ mod tests {
         layout::read(format!("format = 1\ndesign_size = [1024, 768]\n[root]\n{body}").as_bytes())
             .unwrap()
             .root
+    }
+
+    /// MAP-601 (Q-2586): the later preview window's file name replaces the source's, and taking the key out puts the
+    /// look's back; a window without such a name changes nothing.
+    #[test]
+    fn map_601_q2586_the_later_window_names_the_symbol_files() {
+        let look = "[clans.symbol]\nsources = [{ button = 'btn_bmp', label_controls = ['str_bmp1', 'str_bmp2'], \
+                    file = 'Symbol.bmp' }]\n";
+        let mut package = Package::default();
+        add(&mut package, SOCIAL_FILE, look);
+        let before: Table = toml::from_slice(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap();
+        let window = |text: &str| {
+            node(&format!(
+                "id = \"root\"\nkind = \"window\"\nrect = [0, 0, 100, 100]\n\
+                 [[root.children]]\nid = \"str_bmp1\"\nkind = \"text\"\nrect = [0, 0, 50, 10]\n\
+                 font = {{ role = \"ui\", size = 9.0 }}\ntext = {{ literal = \"{text}\" }}\n"
+            ))
+        };
+        let keys = prepare_symbol_files(&mut package, &window("Symbol_New.bmp")).unwrap();
+        assert_eq!(keys.len(), 1);
+        let doc: Table = toml::from_slice(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap();
+        assert_eq!(
+            doc["clans"]["symbol"]["sources"][0]["file"].as_str(),
+            Some("Symbol_New.bmp")
+        );
+        take_key(&mut package, &keys[0]).unwrap();
+        let after: Table = toml::from_slice(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap();
+        assert_eq!(after, before);
+        assert!(
+            prepare_symbol_files(&mut package, &window("Name your file"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Q-2583: a bound control with a namesake of another kind beside it is found, without case and at any depth; one
+    /// whose namesake is of its own kind, or that is alone, is not.
+    #[test]
+    fn q2583_a_bound_name_shared_with_another_kind() {
+        let root = node(
+            "id = \"root\"\nkind = \"window\"\nrect = [0, 0, 100, 100]\n\
+             [[root.children]]\nid = \"cell\"\nkind = \"area\"\narea_kind = 0\nrect = [0, 0, 10, 10]\n\
+             [[root.children]]\nid = \"CELL\"\nkind = \"text\"\nrect = [0, 8, 10, 10]\n\
+             font = { role = \"ui\", size = 9.0 }\n\
+             [[root.children]]\nid = \"twin\"\nkind = \"area\"\narea_kind = 0\nrect = [10, 0, 20, 10]\n\
+             [[root.children]]\nid = \"twin\"\nkind = \"area\"\narea_kind = 0\nrect = [20, 0, 30, 10]\n\
+             [[root.children]]\nid = \"group\"\nkind = \"window\"\nrect = [0, 20, 50, 50]\n\
+             [[root.children.children]]\nid = \"x\"\nkind = \"button\"\nrect = [0, 20, 10, 30]\n\
+             [[root.children.children]]\nid = \"x\"\nkind = \"image\"\nrect = [0, 20, 10, 30]\n\
+             [[root.children.children]]\nid = \"alone\"\nkind = \"button\"\nrect = [20, 20, 30, 30]\n",
+        );
+        let all: BTreeSet<Vec<usize>> = [
+            vec![0],
+            vec![1],
+            vec![2],
+            vec![3],
+            vec![4],
+            vec![4, 0],
+            vec![4, 2],
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            ambiguous_paths(&root, &all).into_iter().collect::<Vec<_>>(),
+            ["CELL", "cell", "group/x"]
+        );
+        let alone: BTreeSet<Vec<usize>> = [vec![2], vec![4, 2], vec![9]].into_iter().collect();
+        assert!(ambiguous_paths(&root, &alone).is_empty());
     }
 
     /// MAP-198E items 5 and 6 (Q-2351): the named group, button, entry and progress bar no binding finds, that hold
@@ -7003,6 +7237,46 @@ mod tests {
     fn q2544_the_run_fade_probe() {
         assert!(run_accepts(None));
         assert!(!run_accepts(Some(("not_a_run_field", Value::Integer(1)))));
+    }
+
+    /// CSC-110A (Q-2424): the later friends page's count names its string, which is added; taking them out leaves both
+    /// files as they were, and without the files nothing is written.
+    #[test]
+    fn q2424_the_later_friends_count_goes_in_and_back() {
+        assert!(friend_count_declared());
+        let declaration = "\"ko.war.x\" = { text = \"{a}\", args = [\"a\"] }\n";
+        let mut package = Package::default();
+        add(&mut package, SOCIAL_FILE, "[friends]\nlimit = 1\n");
+        package
+            .add(vec![
+                ValidatedAsset::source(STRINGS, AssetKind::Strings, Role::Client, declaration.into())
+                    .unwrap(),
+            ])
+            .unwrap();
+        let social: Table = toml::from_slice(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap();
+        let keys = prepare_friend_count(&mut package).unwrap();
+        assert_eq!(keys.len(), 1);
+        let doc: Table = toml::from_slice(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap();
+        assert_eq!(
+            doc["friends"]["count_text"].as_str(),
+            Some("ko.social.friend_count")
+        );
+        // The string is a line of its own after the file's, which stays as it was, its declaration inline.
+        let strings = String::from_utf8(package.peek(STRINGS).unwrap().bytes.clone()).unwrap();
+        assert_eq!(
+            strings,
+            format!("{declaration}\"ko.social.friend_count\" = \"{{count}} / {{max}}\"\n")
+        );
+        prepare_friend_count(&mut package).unwrap();
+        assert_eq!(package.peek(STRINGS).unwrap().bytes, strings.as_bytes());
+        for key in &keys {
+            take_key(&mut package, key).unwrap();
+        }
+        assert_eq!(
+            toml::from_slice::<Table>(&package.peek(SOCIAL_FILE).unwrap().bytes).unwrap(),
+            social
+        );
+        assert!(prepare_friend_count(&mut Package::default()).unwrap().is_empty());
     }
 
     /// FAM-032A (Q-2416): the later familiar pages' model area goes in and the familiar's picture is "", and taking them

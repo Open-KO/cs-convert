@@ -841,7 +841,7 @@ impl Format for UiTableFormat {
         data: &Self::Data,
         context: &ConversionContext<'_>,
     ) -> FormatResult<Converted> {
-        let (bytes, substituted_report_check, generated_buff_bar) = window_registry(data, context)?;
+        let (bytes, substituted_report_check, generated_buff_bar, cornered) = window_registry(data, context)?;
         let mut assets = vec![Asset {
             id: layout::registry::ASSET_ID.parse()?,
             kind: AssetKind::Profile,
@@ -869,6 +869,15 @@ impl Format for UiTableFormat {
                     reason: format!(
                         "the client has no co_buffer: buff_bar takes the generated {} (an empty img_bar, Q-2172)",
                         windows::GENERATED_BUFF_BAR
+                    ),
+                }))
+                // MAP-636 (Q-2584): a window that would open in the screen's corner, as no `place` or dock puts it.
+                .chain((!cornered.is_empty()).then(|| DeviationNote {
+                    requirement: "MAP-636".into(),
+                    reason: format!(
+                        "Q-2584: {} start within 8 px of the corner with no place and are not placed by their \
+                         behaviour",
+                        cornered.join(", ")
                     ),
                 }))
                 .collect(),

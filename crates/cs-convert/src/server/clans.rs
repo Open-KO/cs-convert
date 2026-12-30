@@ -357,6 +357,27 @@ pub(super) fn write(
         let id = Target::Texture.asset_id(source)?;
         Ok(package.asset(&id).map(|_| id.to_string().into()))
     };
+    // MAP-601 (Q-2586): each source's file is the name the preview window tells the player, where it gives one.
+    if let Some(Value::Array(sources)) = social["clans"]["symbol"].get_mut("sources") {
+        for source in sources.iter_mut().filter_map(Value::as_table_mut) {
+            let label = source
+                .get("label_controls")
+                .and_then(Value::as_array)
+                .and_then(|labels| labels.first())
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let ending = source
+                .get("file")
+                .and_then(Value::as_str)
+                .and_then(|file| file.rsplit_once('.'))
+                .map(|(_, ending)| format!(".{ending}"));
+            if let (Some(label), Some(ending)) = (label, ending)
+                && let Some(file) = symbol_file_name(package, &label, &ending)?
+            {
+                source.insert("file".into(), file.into());
+            }
+        }
+    }
     if let Some(placeholder) = available("symbol_us/symbolmark.dxt")? {
         social["clans"]["symbol"]
             .as_table_mut()
@@ -959,6 +980,93 @@ fn has_control(root: &cs_formats::layout::LayoutNode, path: &str) -> bool {
     }
 }
 
+/// MAP-601 (Q-2586): the symbol preview window's text `control`, when it is a plain file name ending in `ending`
+/// (without case): no folder, no space, and a stem before the ending.
+fn symbol_file_name(package: &Package, control: &str, ending: &str) -> FormatResult<Option<String>> {
+    use cs_formats::layout::{self, registry};
+    let Some(asset) = package.asset(&registry::ASSET_ID.parse()?) else {
+        return Ok(None);
+    };
+    let windows = registry::read(&asset.bytes)?;
+    let Some(id) = windows
+        .get("symbol_preview")
+        .and_then(|window| window.layout.as_ref()?.for_nation(1))
+    else {
+        return Ok(None);
+    };
+    let Some(asset) = package.asset(&id.parse()?) else {
+        return Ok(None);
+    };
+    Ok(symbol_file_in(&layout::read(&asset.bytes)?.root, control, ending))
+}
+
+/// MAP-601 (Q-2586): the text `control` of a symbol preview window's layout `root`, when it is a plain file name
+/// ending in `ending`.
+pub(crate) fn symbol_file_in(
+    root: &cs_formats::layout::LayoutNode,
+    control: &str,
+    ending: &str,
+) -> Option<String> {
+    use cs_formats::layout::{LayoutNode, NodeKind, TextValue};
+    fn find<'a>(node: &'a LayoutNode, id: &str) -> Option<&'a LayoutNode> {
+        node.children.iter().find_map(|child| {
+            (child.id.eq_ignore_ascii_case(id))
+                .then_some(child)
+                .or_else(|| find(child, id))
+        })
+    }
+    let LayoutNode {
+        kind: NodeKind::Text(text),
+        ..
+    } = find(root, control)?
+    else {
+        return None;
+    };
+    let Some(TextValue::Literal(name)) = &text.text else {
+        return None;
+    };
+    plain_file_name(name, ending).then(|| name.clone())
+}
+
+/// MAP-601 (Q-2586): `sources` with each row's `file` the name `root` gives for its first label control, where it
+/// gives one; `None` where nothing changes.
+pub(crate) fn symbol_sources_from(sources: &Value, root: &cs_formats::layout::LayoutNode) -> Option<Value> {
+    let mut changed = sources.clone();
+    let rows = changed.as_array_mut()?;
+    let mut any = false;
+    for row in rows.iter_mut().filter_map(Value::as_table_mut) {
+        let label = row
+            .get("label_controls")
+            .and_then(Value::as_array)
+            .and_then(|labels| labels.first())
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let ending = row
+            .get("file")
+            .and_then(Value::as_str)
+            .and_then(|file| file.rsplit_once('.'))
+            .map(|(_, ending)| format!(".{ending}"));
+        if let (Some(label), Some(ending)) = (label, ending)
+            && let Some(file) = symbol_file_in(root, &label, &ending)
+            && row.get("file").and_then(Value::as_str) != Some(file.as_str())
+        {
+            row.insert("file".into(), file.into());
+            any = true;
+        }
+    }
+    any.then_some(changed)
+}
+
+/// MAP-601: whether `name` is a plain file name ending in `ending` (without case), with a stem before it.
+fn plain_file_name(name: &str, ending: &str) -> bool {
+    name.len() > ending.len()
+        && name
+            .get(name.len() - ending.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(ending))
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_whitespace)
+}
+
 fn report_windows(package: &Package, report: &mut ServerReport) -> FormatResult<()> {
     use cs_formats::layout::{self, registry};
     let Some(asset) = package.asset(&registry::ASSET_ID.parse()?) else {
@@ -1410,11 +1518,13 @@ pub(crate) fn composite_texts(entries: &mut BTreeMap<String, String>) {
         let value = text(id)
             .zip(text(6915))
             .map(|(first, last)| {
-                if record {
+                let joined = if record {
                     format!("{first}\n##{last}##")
                 } else {
                     format!("{first}\n{last}")
-                }
+                };
+                // Q-2588: the clan, the wins and the losses, in the stock order.
+                crate::strings::rewrite_placeholders(&joined, Some(&["clan", "wins", "losses"])).0
             })
             .unwrap_or_default();
         composites.insert(format!("ko.social.{key}"), value);
@@ -2216,6 +2326,66 @@ mod tests {
     // MAP-591 to MAP-595, MAP-608, MAP-613, MAP-616, MAP-617, MAP-622 and MAP-881: the clan writer with a synthetic
     // cloak table (51m: key, label, price, item, grade, points, tier) and the two letter icons; the written social
     // values, strings and findings.
+    /// MAP-601 (Q-2586): a source's file is the preview window's text where that is a plain file name with the
+    /// source's ending; otherwise none is taken.
+    #[test]
+    fn map_601_q_2586_symbol_file_names_from_the_window() {
+        assert!(plain_file_name("Symbol_New.bmp", ".bmp"));
+        assert!(plain_file_name("SYMBOL.TGA", ".tga"));
+        for name in [
+            ".bmp",
+            "Symbol.tga",
+            "a b.bmp",
+            "dir/Symbol.bmp",
+            "c:Symbol.bmp",
+            "Symbol.bmpx",
+        ] {
+            assert!(!plain_file_name(name, ".bmp"), "{name}");
+        }
+        let package = |text: &str| {
+            let layout = format!(
+                "format = 1\ndesign_size = [1024, 768]\n\n[root]\nkind = \"window\"\nid = \"root\"\n\
+                 rect = [0, 0, 100, 100]\n\n[[root.children]]\nkind = \"window\"\nid = \"group\"\n\
+                 rect = [0, 0, 100, 100]\n\n[[root.children.children]]\nkind = \"text\"\nid = \"str_bmp1\"\n\
+                 rect = [0, 0, 50, 10]\nfont = {{ role = \"ui\", size = 9.0 }}\ntext = {{ literal = \"{text}\" }}\n"
+            );
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    crate::asset::ValidatedAsset::new(crate::asset::Asset {
+                        id: "ui/crest.cslayout".parse().unwrap(),
+                        kind: AssetKind::Layout,
+                        role: Role::Client,
+                        bytes: layout.into_bytes(),
+                    })
+                    .unwrap(),
+                    crate::asset::ValidatedAsset::new(crate::asset::Asset {
+                        id: cs_formats::layout::registry::ASSET_ID.parse().unwrap(),
+                        kind: AssetKind::Profile,
+                        role: Role::Client,
+                        bytes: b"[symbol_preview]\nlayout = \"ui/crest.cslayout\"\n".to_vec(),
+                    })
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let named = package("Symbol_New.bmp");
+        assert_eq!(
+            symbol_file_name(&named, "str_bmp1", ".bmp").unwrap().as_deref(),
+            Some("Symbol_New.bmp")
+        );
+        assert_eq!(symbol_file_name(&named, "str_tga1", ".tga").unwrap(), None);
+        assert_eq!(
+            symbol_file_name(&package("Name the file"), "str_bmp1", ".bmp").unwrap(),
+            None
+        );
+        assert_eq!(
+            symbol_file_name(&Package::default(), "str_bmp1", ".bmp").unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn map_591_to_622_map_881_social_values_and_cloak_grid() {
         let directory = tempfile::tempdir().unwrap();

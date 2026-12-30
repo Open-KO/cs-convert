@@ -145,6 +145,7 @@ pub(crate) fn write(
 ) -> FormatResult<()> {
     let texts = context.reference::<TextTable>(STOCK);
     let mut entries = BTreeMap::new();
+    let later_2613 = later_2613(context);
     let skill_strings = ["skill_check", "skill_client_check"]
         .iter()
         .any(|name| cs_profile::rules::engine_rule(name).is_some());
@@ -316,7 +317,13 @@ pub(crate) fn write(
                     // MAP-557 (NQP-091, Q-1565): `party.sign.seeking` names the level band, `party.board.asked`
                     // the seeker's name, level and class (MAP-569).
                     (_, 6123) => Some(&["low", "high"]),
+                    // Q-2588: 2613's 3422 has two marks, the name and the class.
+                    (_, 3422) if later_2613 => Some(&["name", "class"]),
                     (_, 3422) => Some(&["name", "level", "class"]),
+                    // Q-2588: `party.board.ask_sent` and `.ask_busy`, `clans.event.online` and `.offline` name the
+                    // character, `fam.commands.mode` the stance.
+                    (_, 3424 | 3425 | 2734 | 2735) => Some(&["name"]),
+                    (_, 7673) => Some(&["stance"]),
                     // MAP-198B (GST-092A): the select screen's information text, `front.select.info`, names the
                     // character's level, class and name, in that order.
                     (_, 1201) => Some(&["level", "class", "name"]),
@@ -533,7 +540,7 @@ pub(crate) fn write(
     }
     package.add(vec![namespace("skills", Role::Both, &skill_strings, report)?])?;
     if report.server.is_some() {
-        for (name, rows) in crate::profile::npc::messages(&mut entries, report) {
+        for (name, rows) in crate::profile::npc::messages(&mut entries, later_2613, report) {
             package.add(vec![namespace(name, Role::Client, &rows, report)?])?;
         }
     }
@@ -557,7 +564,7 @@ pub(crate) fn write(
     // MAP-845 and the C7 aliases bind texts of the user's own client, which the engine's item catalogues (IWN-100,
     // IXC-080) require with or without server data.
     if texts.is_some() || report.server.is_some() {
-        c7_texts(&mut entries, &mut item_strings, report);
+        c7_texts(&mut entries, &mut item_strings, later_2613, report);
         package.add(vec![namespace(
             "ixc",
             Role::Client,
@@ -1360,6 +1367,108 @@ pub(crate) fn absent_profile_texts(
     package.replace(ValidatedAsset::source(KO, kind, role, text)?)
 }
 
+/// Q-2588: the profile's own `items.stall.busy_browse` for 2613, whose stock row names a buyer no message carries.
+const BUSY_BROWSE_2613: &str = "This user is trading with another user.";
+
+/// Q-2588: whether the run converts a 2613 client, whose few texts of its own differ from 1534's.
+fn later_2613(context: &ConversionContext<'_>) -> bool {
+    use crate::version::LaterLayouts;
+    context
+        .options
+        .versions
+        .as_ref()
+        .and_then(|versions| versions.later.as_ref())
+        .is_some_and(|later| matches!(later.layouts, LaterLayouts::Ko2613))
+}
+
+/// MAP-583 (Q-2588): no string a profile key names holds a raw `%s`, `%d` or `%u`. The strings checked are each key of
+/// the strings files that a profile or table file names, and the aliases the engine reads by their own key (every key
+/// outside `ko.`, such as `party.*` and `items.*`), except those named only under `info.groups`, which are compared by
+/// key and never printed. A layout's own texts (`ko.ui.*`) are its, not a profile key's.
+pub(crate) fn raw_marks(package: &Package) -> FormatResult<()> {
+    let mut strings = BTreeMap::new();
+    for id in package.ids() {
+        let id = id.as_str();
+        if id.starts_with("strings/") && id.ends_with(".toml") {
+            let asset = package.peek(id).ok_or("a listed asset is missing")?;
+            let table: toml::Table = toml::from_slice(&asset.bytes)?;
+            for (key, value) in table {
+                if let Some(text) = value.as_str() {
+                    strings.insert(key, text.to_owned());
+                }
+            }
+        }
+    }
+    let (mut named, mut groups) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for id in package.ids() {
+        let id = id.as_str();
+        if !((id.starts_with("profile/") || id.starts_with("tables/")) && id.ends_with(".toml")) {
+            continue;
+        }
+        let asset = package.peek(id).ok_or("a listed asset is missing")?;
+        let mut document: toml::Table = toml::from_slice(&asset.bytes)?;
+        if let Some(info) = document.get_mut("info").and_then(toml::Value::as_table_mut)
+            && let Some(listed) = info.remove("groups")
+        {
+            keys_named(&listed, &strings, &mut groups);
+        }
+        keys_named(&toml::Value::Table(document), &strings, &mut named);
+    }
+    let raw: Vec<String> = strings
+        .iter()
+        .filter(|(key, _)| named.contains(*key) || (!key.starts_with("ko.") && !groups.contains(*key)))
+        .filter(|(_, text)| has_raw_mark(text))
+        .map(|(key, _)| key.clone())
+        .collect();
+    if raw.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "MAP-583 (Q-2588): these printed strings still hold a raw %s, %d or %u: {}",
+        raw.join(", ")
+    )
+    .into())
+}
+
+/// The string values in `value`, at any depth, that are keys of `strings`.
+fn keys_named(
+    value: &toml::Value,
+    strings: &BTreeMap<String, String>,
+    named: &mut std::collections::BTreeSet<String>,
+) {
+    match value {
+        toml::Value::String(text) if strings.contains_key(text) => {
+            named.insert(text.clone());
+        }
+        toml::Value::Array(items) => items.iter().for_each(|item| keys_named(item, strings, named)),
+        toml::Value::Table(table) => table.values().for_each(|item| keys_named(item, strings, named)),
+        _ => {}
+    }
+}
+
+/// Whether `text` holds a printf mark `%s`, `%d` or `%u`, with any flags and width; `%%` is a literal percent sign,
+/// and a `%` followed by a space is a literal one too ("% increase").
+fn has_raw_mark(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        let after = &rest[at + 1..];
+        if let Some(next) = after.strip_prefix('%') {
+            rest = next;
+            continue;
+        }
+        let tail =
+            after.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | '#'));
+        if tail.starts_with(['s', 'd', 'u']) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// Each `ko.text.<id>` string value in `value`, at any depth.
 fn texts_named(value: &toml::Value, named: &mut std::collections::BTreeSet<u32>) {
     match value {
@@ -1483,6 +1592,7 @@ fn status_formats(entries: &mut BTreeMap<String, String>, report: &mut Report) {
 fn c7_texts(
     entries: &mut BTreeMap<String, String>,
     items: &mut BTreeMap<String, String>,
+    later_2613: bool,
     report: &mut Report,
 ) {
     for (namespace, aliases) in [
@@ -1524,6 +1634,10 @@ fn c7_texts(
             let mut value = entries[&format!("ko.text.{id}")].clone();
             if matches!(id, 7704 | 7705) {
                 value = value.replace("{price}", "{price:int:grouped}");
+            }
+            // Q-2588: 2613's row names the other buyer, whom no message carries: the profile's own line there.
+            if later_2613 && key == "items.stall.busy_browse" {
+                value = BUSY_BROWSE_2613.to_owned();
             }
             if namespace == "ko" {
                 entries.insert(key.into(), value);
@@ -1767,7 +1881,7 @@ mod tests {
         let mut entries = BTreeMap::from([("ko.text.7704".into(), "Sample {price}".into())]);
         let mut items = BTreeMap::new();
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
-        c7_texts(&mut entries, &mut items, &mut report);
+        c7_texts(&mut entries, &mut items, false, &mut report);
         assert_eq!(items["items.stall.confirm_price"], "Sample {price:int:grouped}");
         assert_eq!(items["items.form.too_low"], "");
         assert!(
@@ -3489,7 +3603,7 @@ mod tests {
         entries.insert("ko.ui.ui_us.co_fortune_us.str_2_1".into(), "!".into());
         let mut items = BTreeMap::new();
         let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
-        c7_texts(&mut entries, &mut items, &mut report);
+        c7_texts(&mut entries, &mut items, false, &mut report);
         for (key, expected) in [
             ("ko.seal.tooltip.4586", "Synthetic {sealed_name}"),
             ("ko.seal.tooltip.4587", "Level : {sealed_level}"),
@@ -3659,6 +3773,97 @@ mod tests {
             let reason = format!("MAP-221: text row {id} has unexpected placeholders");
             assert!(report.warnings.iter().any(|w| w.reason == reason), "{id}");
         }
+    }
+
+    /// Q-2588: the board's asking lines and the clan's online lines name the character, the familiar's mode line the
+    /// stance, and their aliases carry the names too.
+    #[test]
+    fn q_2588_the_raw_marks_take_their_names() {
+        let (package, _) = convert_texts(
+            &[
+                (3424, "Asked %s"),
+                (3425, "%s is busy"),
+                (2734, "%s online"),
+                (2735, "%s offline"),
+                (7673, "Mode: %s"),
+            ],
+            &[],
+            true,
+            Package::default(),
+        );
+        let file = |name: &str| {
+            let asset = package
+                .asset(&format!("strings/en/{name}.toml").parse().unwrap())
+                .unwrap();
+            strings::parse_source(LANGUAGE, name, &asset.bytes).unwrap()
+        };
+        let ko = file("ko");
+        for (id, text) in [
+            (3424, "Asked {name}"),
+            (3425, "{name} is busy"),
+            (2734, "{name} online"),
+            (2735, "{name} offline"),
+            (7673, "Mode: {stance}"),
+        ] {
+            assert_eq!(ko.get(&format!("ko.text.{id}")), Some(text), "{id}");
+        }
+        let party = file("party");
+        assert_eq!(party.get("party.board.ask_sent"), Some("Asked {name}"));
+        assert_eq!(party.get("party.board.ask_busy"), Some("{name} is busy"));
+    }
+
+    /// MAP-583 (Q-2588): a raw `%s`, `%d` or `%u`, with flags and width, is a mark; `%%` and a `%` before a space are
+    /// literal signs.
+    #[test]
+    fn map_583_q_2588_raw_marks() {
+        for text in ["%s", "a %d b", "%u", "%-5s", "%02d", "100%%%s"] {
+            assert!(has_raw_mark(text), "{text}");
+        }
+        for text in ["", "100%", "50% increase", "100%% done", "{name}", "%x"] {
+            assert!(!has_raw_mark(text), "{text}");
+        }
+    }
+
+    /// MAP-583 (Q-2588): the package-wide check fails on a printed string with a raw mark, whether a profile names it
+    /// or it is an alias, and lets through one named only under `info.groups` and an unnamed stock text.
+    #[test]
+    fn map_583_q_2588_no_printed_string_keeps_a_raw_mark() {
+        let package = |strings: &str, profile: &str| {
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::source(
+                        "strings/en/ko.toml",
+                        AssetKind::Strings,
+                        Role::Client,
+                        strings.into(),
+                    )
+                    .unwrap(),
+                    ValidatedAsset::source(
+                        "profile/info.toml",
+                        AssetKind::Profile,
+                        Role::Client,
+                        profile.into(),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let groups = "[info]\ngroups = [\"ko.text.1\"]\n";
+        assert!(
+            raw_marks(&package(
+                "\"ko.text.1\" = \"%s\"\n\"ko.text.2\" = \"%d\"\n",
+                groups
+            ))
+            .is_ok()
+        );
+        let named = "[info]\ngroups = []\nline = \"ko.text.2\"\n";
+        let error = raw_marks(&package("\"ko.text.2\" = \"%d\"\n", named)).unwrap_err();
+        assert!(error.to_string().contains("ko.text.2"), "{error}");
+        let alias = raw_marks(&package("\"party.board.ask_sent\" = \"%s\"\n", groups)).unwrap_err();
+        assert!(alias.to_string().contains("party.board.ask_sent"), "{alias}");
+        assert!(raw_marks(&package("\"party.board.ask_sent\" = \"{name}\"\n", groups)).is_ok());
     }
 
     // MAP-569 (Q11): the party board's automatic-entry refusal prints text 15410.

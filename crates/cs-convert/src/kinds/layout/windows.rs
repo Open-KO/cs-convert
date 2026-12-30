@@ -55,7 +55,7 @@ pub(super) const GENERATED_BUFF_BAR_LAYOUT: &str = "format = 1\ndesign_size = [1
 pub(super) fn window_registry(
     table: &UiTable,
     context: &ConversionContext<'_>,
-) -> FormatResult<(Vec<u8>, bool, bool)> {
+) -> FormatResult<(Vec<u8>, bool, bool, Vec<String>)> {
     let mut windows = BTreeMap::new();
     let mut names = BTreeMap::new();
     let mut substituted_report_check = false;
@@ -196,6 +196,7 @@ pub(super) fn window_registry(
     if let Some(shop) = windows.get("shop").cloned() {
         windows.insert("mall".into(), shop);
     }
+    let cornered = cornered_windows(&windows, context)?;
     // MAP-636: the siege's child dialog uses the same layout (column 100) as the nation confirmation.
     if let Some(confirm) = windows.get("nation_confirm").cloned() {
         windows.insert("confirm_box".into(), confirm);
@@ -204,7 +205,43 @@ pub(super) fn window_registry(
         toml::to_string(&windows)?.into_bytes(),
         substituted_report_check,
         generated_buff_bar,
+        cornered,
     ))
+}
+
+/// MAP-636 (Q-2584): the windows their behaviour places, which may start in the corner with no `place`.
+const PLACED_BY_BEHAVIOUR: [&str; 0] = [];
+
+/// MAP-636 (Q-2584): the registered windows whose layout starts within 8 px of the top-left corner, with neither a
+/// `place` nor a dock style, and not on [`PLACED_BY_BEHAVIOUR`]: they would open in the screen's corner.
+fn cornered_windows(
+    windows: &BTreeMap<String, Window>,
+    context: &ConversionContext<'_>,
+) -> FormatResult<Vec<String>> {
+    let mut cornered = Vec::new();
+    for (name, window) in windows {
+        if window.place.is_some()
+            || window.template
+            || window
+                .styles
+                .iter()
+                .any(|style| matches!(style, WindowStyle::DockLeft | WindowStyle::DockRight))
+            || PLACED_BY_BEHAVIOUR.contains(&name.as_str())
+        {
+            continue;
+        }
+        if let Some(layout) = window_root_layout(window, context)?
+            && cornered_at(layout.root.rect)
+        {
+            cornered.push(name.clone());
+        }
+    }
+    Ok(cornered)
+}
+
+/// MAP-636 (Q-2584): whether a layout's root starting at `rect` lies within 8 px of the top-left corner.
+fn cornered_at([left, top, ..]: [i32; 4]) -> bool {
+    (0..=8).contains(&left) && (0..=8).contains(&top)
 }
 
 /// The UI table column of MAP-797's 1.298 quest page (`ka_page_quest`, 51g §2.4).
@@ -681,6 +718,8 @@ fn client_styles(name: &str) -> Vec<WindowStyle> {
         "npc_menu" | "npc_menu_inn" | "npc_menu_anvil" | "npc_menu_change" | "arena_list"
         | "castle_guard" | "castle_admin" | "cloak_list" | "treasury" => vec![HidesOthers, HideOnMove],
         "exit_menu" => vec![HidesOthers],
+        // MAP-210 (Q-2584): the tax rate window closes the others when it opens, and closes when the player moves.
+        "tax_rate" => vec![HidesOthers, HideOnMove],
         // MAP-210 (Q-2281): these close when the player moves.
         "loot"
         | "class_change"
@@ -694,7 +733,6 @@ fn client_styles(name: &str) -> Vec<WindowStyle> {
         | "siege_defenders"
         | "siege_schedule"
         | "castle_tariff"
-        | "tax_rate"
         | "election"
         | "election_nominate"
         | "election_list"
@@ -863,6 +901,27 @@ fn placement(name: &str) -> (Option<Value>, Vec<WindowStyle>, Option<Slide>) {
         "sale_board_edit" | "stall_price" | "stall_count" | "stall_confirm" => {
             (centre(), vec![ExclusiveMouse], None)
         }
+        // MAP-636 (Q-2584): the king's and the castle's windows are centred on the screen, in every client version.
+        "ruler_box"
+        | "ruler_choice"
+        | "election"
+        | "election_nominate"
+        | "election_list"
+        | "election_board"
+        | "election_plan"
+        | "treasury"
+        | "tax_rate"
+        | "introduction"
+        | "castle_guard"
+        | "siege_applicants"
+        | "siege_defenders"
+        | "siege_schedule"
+        | "castle_admin"
+        | "castle_tariff"
+        | "castle_collect"
+        | "castle_rate_message"
+        | "castle_rate"
+        | "cloak_list" => (simple("centre"), vec![], None),
         "char_seal" => (right(), vec![HideOnMove], None),
         "char_seal_items" => (right(), vec![HidesOthers, HideOnMove], None),
         "char_seal_info" => (anchor("top-left", [0, 0], None), vec![], None),
@@ -1166,6 +1225,46 @@ mod tests {
         assert_eq!(styles("storage"), [DockRight, HideOnMove]);
         // Q-2581: trade also ignores Escape.
         assert_eq!(styles("trade"), [DockRight, HideOnMove, IgnoresEscape]);
+        // Q-2584: the tax rate window also closes the others.
+        assert_eq!(styles("tax_rate"), [HidesOthers, HideOnMove]);
+    }
+
+    /// MAP-636 (Q-2584): the king's and the castle's windows are registered and centred; a root within 8 px of the
+    /// corner counts as cornered, one further in or out of the screen does not.
+    #[test]
+    fn map_636_q_2584_the_king_s_and_castle_s_windows_are_centred() {
+        let registered: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
+        for name in [
+            "ruler_box",
+            "ruler_choice",
+            "election",
+            "election_nominate",
+            "election_list",
+            "election_board",
+            "election_plan",
+            "treasury",
+            "tax_rate",
+            "introduction",
+            "castle_guard",
+            "siege_applicants",
+            "siege_defenders",
+            "siege_schedule",
+            "castle_admin",
+            "castle_tariff",
+            "castle_collect",
+            "castle_rate_message",
+            "castle_rate",
+            "cloak_list",
+        ] {
+            assert!(registered.contains(name), "{name}");
+            let (place, _, _) = placement(name);
+            assert_eq!(place, Some(Value::String("centre".into())), "{name}");
+        }
+        assert!(cornered_at([0, 0, 300, 200]));
+        assert!(cornered_at([8, 8, 300, 200]));
+        assert!(!cornered_at([9, 0, 300, 200]));
+        assert!(!cornered_at([0, 9, 300, 200]));
+        assert!(!cornered_at([-1, 0, 300, 200]));
     }
 
     /// MAP-198B (Q-2265): an older login layout is drawn in the classic form, and loses its portal marks and premium
@@ -1289,7 +1388,7 @@ mod tests {
                 package: Some(&empty),
                 unresolved: None,
             };
-            let (bytes, _, generated) = window_registry(&ui_table(&[]), &context).unwrap();
+            let (bytes, _, generated, _) = window_registry(&ui_table(&[]), &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert!(!generated && windows["buff_bar"].get("layout").is_none());
         }
@@ -1305,7 +1404,7 @@ mod tests {
                 package: Some(&empty),
                 unresolved: None,
             };
-            let (bytes, _, generated) = window_registry(&ui_table(paths), &context).unwrap();
+            let (bytes, _, generated, _) = window_registry(&ui_table(paths), &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert!(generated, "{paths:?}");
             assert_eq!(
@@ -3014,7 +3113,7 @@ mod tests {
                 package: Some(if with_fallback { &package } else { &empty }),
                 unresolved: None,
             };
-            let (bytes, substituted, _) = window_registry(&table, &context).unwrap();
+            let (bytes, substituted, _, _) = window_registry(&table, &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert_eq!(substituted, with_fallback);
             assert_eq!(
