@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **More windows ignore Escape** (MAP-122, Q-2581): the rooms, trade, the seal, the party board's dialogs, the name
+  windows and the arena lobby get `ignores_escape` in every client version that has them, so Escape no longer leaves
+  a player stuck in a chat room.
+- **A placed skill's point follows the cursor** (INP-066, Q-2580): `aim.follow = "cursor"` for every client version, as
+  the stock client picks the ground point again only when the cursor moves; it waits until the engine declares the
+  key.
+- **The later revive window's lower part** (UIS-035A, Q-2578): `hud.windows.resurrection.rows.List_item.below` is
+  `group_bottom`, so with fewer rows it moves up under the last shown one; it waits until the engine takes `below`.
 - **Engine pin** moved to `d07e201e3` of the engine's main. With it `skills.whole_point` is declared, so every client
   version's skills file has it (SKS-050, Q-2570).
 - **A placed skill's point in whole metres** (SKS-050, Q-2570): `skills.whole_point = true` for every client version, as

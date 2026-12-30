@@ -81,6 +81,8 @@ retrigger = "restart"
 ordinary_press = true
 # Q-2564 (INP-066): the click that places a skill clears the target.
 cast_clears_target = true
+# Q-2580 (INP-066): the ground point is picked again only when the cursor moves, as the stock client does.
+follow = "cursor"
 
 [skills.window]
 blocked_by = ["trade"]

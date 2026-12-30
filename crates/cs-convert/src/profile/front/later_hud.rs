@@ -4229,32 +4229,55 @@ fn with_status(choices: &mut BTreeMap<String, Choice>) {
     }
 }
 
-/// A window, its list binding, the list's rows and its selection image.
+/// A window, its list binding, the list's rows, its selection image and the control that follows the last shown row.
 type RowList = (
     &'static str,
     &'static str,
     fn() -> Vec<windows::ListRow>,
     Option<&'static str>,
+    Option<&'static str>,
 );
 
-/// UIS-035A (Q-2408): the later layouts' lists made of rows of controls, by window: the list binding, its rows and
-/// the selection image.
+/// UIS-035A (Q-2408): the later layouts' lists made of rows of controls, by window: the list binding, its rows, the
+/// selection image, and the control that follows the last shown row (Q-2578).
 const ROW_LISTS: [RowList; 3] = [
-    ("resurrection", "List_item", windows::resurrection_rows, None),
+    // Q-2578: the revive window's lower part moves up under the last shown row.
+    (
+        "resurrection",
+        "List_item",
+        windows::resurrection_rows,
+        None,
+        Some("group_bottom"),
+    ),
     // Q-2482: the friends page's rows with their marks.
     (
         "friends",
         "List_Friends",
         windows::friends_rows,
         Some(windows::FRIEND_CHOICE),
+        None,
     ),
     (
         "warp_list",
         "list_warps",
         windows::warp_list_rows,
         Some(windows::WARP_SELECT),
+        None,
     ),
 ];
+
+/// Whether the pinned engine takes UIS-035A's `below` in a row binding (Q-2578): a binding with it parses against
+/// the revive window's rows entry.
+fn rows_below_declared() -> bool {
+    let binding: Value = toml::from_str::<Table>("[List_item]\nrows = [{ label = 'x' }]\nbelow = 'y'\n")
+        .map(Value::Table)
+        .expect("a row binding");
+    cs_profile::engine::profile_schema().is_ok_and(|schema| {
+        schema
+            .entry("hud.windows.resurrection.rows")
+            .is_some_and(|entry| entry.ty.from_toml(&binding).is_ok())
+    })
+}
 
 /// `hud` with `windows.<window>.rows.<list>` for each window of [`ROW_LISTS`] that `drawn` names, and without it for
 /// the others (with their `windows.<window>` table where that is left empty).
@@ -4264,7 +4287,8 @@ fn with_rows(hud: &Table, drawn: impl Fn(&str) -> bool) -> Table {
     let Some(tables) = tables.as_table_mut() else {
         return hud;
     };
-    for (window, list, rows, select) in ROW_LISTS {
+    let below_declared = rows_below_declared();
+    for (window, list, rows, select, below) in ROW_LISTS {
         if drawn(window) {
             let mut lists = Table::new();
             let mut binding = Table::new();
@@ -4292,6 +4316,9 @@ fn with_rows(hud: &Table, drawn: impl Fn(&str) -> bool) -> Table {
             binding.insert("rows".into(), Value::Array(rows));
             if let Some(select) = select {
                 binding.insert("select".into(), Value::String(select.into()));
+            }
+            if let Some(below) = below.filter(|_| below_declared) {
+                binding.insert("below".into(), Value::String(below.into()));
             }
             lists.insert(list.into(), Value::Table(binding));
             if let Some(table) = tables
@@ -5578,7 +5605,24 @@ mod tests {
         assert_eq!(rows.as_array().map(Vec::len), Some(4));
         assert_eq!(rows[3]["button"].as_str(), Some("group_3/btn"));
         assert_eq!(rows[0]["group"].as_str(), Some("group_0"));
+        // Q-2578: the revive window's lower part follows the last shown row, where the engine takes `below`; the
+        // other lists have none.
+        let revive = &both["windows"]["resurrection"]["rows"]["List_item"];
+        assert_eq!(
+            revive.get("below").and_then(Value::as_str),
+            rows_below_declared().then_some("group_bottom")
+        );
+        let entry = cs_profile::engine::profile_schema().unwrap();
+        let entry = entry.entry("hud.windows.resurrection.rows").unwrap();
+        // The probe tells the key apart: the binding without it parses against the same entry.
+        let without: Value = toml::from_str::<Table>("[List_item]\nrows = [{ label = 'x' }]\n")
+            .map(Value::Table)
+            .unwrap();
+        assert!(entry.ty.from_toml(&without).is_ok());
+        let written = Value::Table(Table::from_iter([("List_item".to_owned(), revive.clone())]));
+        assert!(entry.ty.from_toml(&written).is_ok());
         let warps = &both["windows"]["warp_list"]["rows"]["list_warps"];
+        assert!(warps.get("below").is_none());
         assert_eq!(warps["rows"][8]["label"].as_str(), Some("str_warp8"));
         assert!(warps["rows"][0].get("button").is_none());
         assert_eq!(warps["select"].as_str(), Some("img_select"));

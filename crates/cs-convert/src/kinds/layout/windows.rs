@@ -731,6 +731,21 @@ fn client_styles(name: &str) -> Vec<WindowStyle> {
             | "resurrection"
             | "catapult"
             | "war_timer"
+            // Q-2581: the rooms, trade, the seal, the board's dialogs, the name windows and the arena lobby too.
+            | "room"
+            | "room_create"
+            | "room_enter"
+            | "room_menu"
+            | "trade"
+            | "char_seal"
+            | "board_party_dialog"
+            | "board_seeker_dialog"
+            | "clan_name"
+            | "name_change"
+            | "name_change_confirm"
+            | "name_change_ok"
+            | "rename"
+            | "arena_lobby"
     ) {
         styles.push(IgnoresEscape);
     }
@@ -1038,6 +1053,27 @@ mod tests {
         ] {
             assert!(styles(name).contains(&IgnoresEscape), "{name}");
         }
+        // Q-2581: these do nothing on Escape either, and each is a registered window's name.
+        let registered: BTreeSet<_> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
+        for name in [
+            "room",
+            "room_create",
+            "room_enter",
+            "room_menu",
+            "trade",
+            "char_seal",
+            "board_party_dialog",
+            "board_seeker_dialog",
+            "clan_name",
+            "name_change",
+            "name_change_confirm",
+            "name_change_ok",
+            "rename",
+            "arena_lobby",
+        ] {
+            assert!(registered.contains(name), "{name}");
+            assert!(styles(name).contains(&IgnoresEscape), "{name}");
+        }
         assert_eq!(styles("familiar_skills"), [KeepOnHideAll]);
         assert_eq!(styles("quest_popup"), [AlwaysOnTop, NeverFocus]);
         assert_eq!(styles("repair_tip"), [AlwaysOnTop, NeverFocus]);
@@ -1065,7 +1101,7 @@ mod tests {
 
     /// MAP-210 (Q-2281): the NPC menus and lists hide the other windows and close on moving, the exit menu hides the
     /// others, and the listed windows close on moving; each name is a registered window's. The anvil menu and the
-    /// class window keep `ignores_escape`, and storage and trade stay as they were.
+    /// class window keep `ignores_escape`, storage stays as it was, and trade also ignores Escape (Q-2581).
     #[test]
     fn map_210_q_2281_menus_close_when_the_player_moves() {
         use WindowStyle::*;
@@ -1128,7 +1164,8 @@ mod tests {
         assert!(styles("npc_menu_anvil").contains(&IgnoresEscape));
         assert!(styles("class_change").contains(&IgnoresEscape));
         assert_eq!(styles("storage"), [DockRight, HideOnMove]);
-        assert_eq!(styles("trade"), [DockRight, HideOnMove]);
+        // Q-2581: trade also ignores Escape.
+        assert_eq!(styles("trade"), [DockRight, HideOnMove, IgnoresEscape]);
     }
 
     /// MAP-198B (Q-2265): an older login layout is drawn in the classic form, and loses its portal marks and premium
@@ -2868,7 +2905,13 @@ mod tests {
                 &["hides_others", "hide_on_move"],
                 None,
             ),
-            ("char_seal", Some(right), &["hide_on_move"], None),
+            // Q-2581: the seal also ignores Escape.
+            (
+                "char_seal",
+                Some(right),
+                &["hide_on_move", "ignores_escape"],
+                None,
+            ),
             (
                 "char_seal_items",
                 Some(right),

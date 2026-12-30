@@ -293,8 +293,8 @@ mod tests {
     }
 
     // SKC-043 (Q-2563): a placed skill has no sight test with KO; INP-066 (Q-2564): the click that places it clears
-    // the target; SKS-050 (Q-2570): its point is taken in whole metres. Each is written once the pinned schema
-    // declares its key, and waits until then.
+    // the target; SKS-050 (Q-2570): its point is taken in whole metres; INP-066 (Q-2580): its point follows the
+    // cursor's moves only. Each is written once the pinned schema declares its key, and waits until then.
     #[test]
     fn skc_043_inp_066_sks_050_placed_skills_q_2563_q_2564_q_2570() {
         let file = "profile/skills.toml";
@@ -313,6 +313,9 @@ mod tests {
             assert_eq!(profile.bool(key), declared.then_some(value), "{key}");
             assert_eq!(waiting.contains_key(key), !declared, "{key}");
         }
+        let declared = schema.entry("aim.follow").is_some();
+        assert_eq!(profile.str("aim.follow"), declared.then_some("cursor"));
+        assert_eq!(waiting.contains_key("aim.follow"), !declared);
     }
 
     // MAP-504 (Q-2395 to Q-2397): the aim values, read back through the pinned loader; a marker row whose effect the
