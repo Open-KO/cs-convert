@@ -611,7 +611,14 @@ fn run_until(
             .is_some_and(|kind| kind.converted > 0);
         // Q-2300: a later base converts no layouts of its own; the look's windows bring theirs.
         if emit_layouts || report.look.is_some() {
-            profile::fonts::write(&mut package, context.index.version())?;
+            // KOP-030 (Q-2585): a conversion whose interface comes from a 2613-line client draws in the wide family.
+            let wide = context
+                .options
+                .versions
+                .as_ref()
+                .and_then(|versions| versions.later.as_ref())
+                .is_some_and(|later| matches!(later.layouts, crate::version::LaterLayouts::Ko2613));
+            profile::fonts::write(&mut package, context.index.version(), wide)?;
             layout::report_textures(&context, &package, &mut report);
         }
         let emit_windows = report
@@ -1230,6 +1237,31 @@ fn convert(
         if let Err(error) = result {
             report.errors.insert(crate::report::FileError {
                 file: terrain::CAUSTICS_ID.into(),
+                stage: ErrorStage::Output,
+                reason: error.to_string(),
+            });
+            report.stopped_early = report.options.strict;
+        }
+    }
+    // MAP-154 (Q-2582): the picture sheets the effects use, cut into their cells, once every texture is converted.
+    if !report.stopped_early
+        && report
+            .kinds
+            .get(EffectFormat::KIND)
+            .is_some_and(|kind| kind.converted > 0)
+    {
+        let options = report.options.clone();
+        let context = ConversionContext {
+            index,
+            parsed,
+            texture_uses,
+            options: &options,
+            package: None,
+            unresolved: None,
+        };
+        if let Err(error) = crate::effect::cut_sheets(&context, package, report) {
+            report.errors.insert(crate::report::FileError {
+                file: "effects".into(),
                 stage: ErrorStage::Output,
                 reason: error.to_string(),
             });

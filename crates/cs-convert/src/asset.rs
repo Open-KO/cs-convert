@@ -192,7 +192,8 @@ impl ValidatedAsset {
             AssetKind::Font => {
                 cs_formats::font::validate(bytes)?;
             }
-            AssetKind::Raw if id.ends_with("/ofl.txt") => {
+            // A font family's licence text, OFL or (KOP-030, Q-2585) the made-over DejaVu Sans's.
+            AssetKind::Raw if id.ends_with("/ofl.txt") || id.ends_with("/licence.txt") => {
                 std::str::from_utf8(bytes)?;
             }
             AssetKind::Zone if id.ends_with(".cszone") => cs_formats::zone::validate(bytes)?,

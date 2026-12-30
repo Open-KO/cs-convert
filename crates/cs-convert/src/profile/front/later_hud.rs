@@ -45,6 +45,7 @@ mod clan;
 mod info;
 mod ranking;
 mod taskbar;
+mod tooltip;
 mod warps;
 mod windows;
 
@@ -129,7 +130,7 @@ struct Entry {
     rewrite: fn(&mut LayoutNode) -> Result<(), String>,
 }
 
-const ENTRIES: [Entry; 50] = [
+const ENTRIES: [Entry; 52] = [
     Entry {
         window: "hp_bar",
         names: hp_bar_names,
@@ -177,7 +178,7 @@ const ENTRIES: [Entry; 50] = [
         rewrite: windows::rewrite_mall,
     },
     Entry {
-        window: "trade",
+        window: TRADE,
         names: windows::trade_names,
         blank: &[],
         rewrite: windows::rewrite_trade,
@@ -451,6 +452,20 @@ const ENTRIES: [Entry; 50] = [
         names: windows::stall_setup_names,
         blank: &[],
         rewrite: windows::rewrite_stall_setup,
+    },
+    // MAP-410A (Q-2596): the item tooltip's sectioned file, where the engine takes `tooltip.sections`.
+    Entry {
+        window: tooltip::ITEM_INFO,
+        names: tooltip::item_info_names,
+        blank: &tooltip::BLANK,
+        rewrite: tooltip::rewrite_item_info,
+    },
+    // Q-2595: the stall's buyer, from a second copy of `stall_setup`'s file in the buyer's form.
+    Entry {
+        window: STALL_BUY,
+        names: windows::stall_buy_names,
+        blank: &[],
+        rewrite: windows::rewrite_stall_buy,
     },
 ];
 
@@ -765,6 +780,9 @@ const LABELLED: [&str; 5] = [
 /// Q-2459: the helper's looting page and its controls, which its settings window drives and the look has not.
 /// Q-2472: the merchant's stall window.
 const STALL_SETUP: &str = "stall_setup";
+/// Q-2595: the buyer's stall window, drawn from a copy of `stall_setup`'s file (MAP-198F), and that file's column.
+const STALL_BUY: &str = "stall_buy";
+const STALL_SETUP_COLUMN: usize = 67;
 
 const AS_DRAWN: &[(&str, &[&str])] = &[
     (
@@ -773,6 +791,7 @@ const AS_DRAWN: &[(&str, &[&str])] = &[
     ),
     (CLAN, &[clan::OWN_TAB]),
     (STALL_SETUP, &[windows::STALL_CLOSE]),
+    (STALL_BUY, &[windows::STALL_CLOSE]),
     (
         HELPER,
         &[
@@ -1674,8 +1693,6 @@ struct Driven {
     single_line: BTreeSet<String>,
     /// Q-2509: the visible texts with file text that nothing writes or names: neither the engine nor an entry.
     samples: BTreeSet<String>,
-    /// Q-2583: the bound controls with a namesake of another kind beside them.
-    ambiguous: BTreeSet<String>,
 }
 
 /// The index paths of the nodes `window`'s bindings find in `root`, hide-only ones included, for each of `nations`
@@ -1702,8 +1719,27 @@ fn bound_nodes(
     nodes
 }
 
-/// Q-2583: the bound paths that may find several controls of different kinds, by window; none so far.
-const AMBIGUOUS_MEANT: [(&str, &str); 0] = [];
+/// Q-2583: the windows whose numbered cells and counts carry the engine's own names and are asked for by kind, so that
+/// a cell and a text may share a number there (`ixc.cells`' window among them).
+const BY_KIND: [&str; 8] = [
+    "char_seal_info",
+    "inventory",
+    "storage",
+    "shop",
+    "mall",
+    "trade",
+    "loot",
+    "hotkeys",
+];
+
+/// Q-2583: whether `path` in `window` is a numbered cell or count the engine asks for by kind.
+fn meant_ambiguous(window: &str, path: &str) -> bool {
+    BY_KIND.contains(&window)
+        && path
+            .rsplit('/')
+            .next()
+            .is_some_and(|last| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
 /// Q-2583: the ID paths of the bound nodes at `bound` whose parent holds another control of the same name (without
 /// case, LAY-030) and of another kind.
@@ -2296,8 +2332,8 @@ fn base_layout(
 /// The skill window's column 267 (Q-2434) has one set of tabs and one of labels for both nations (Q-2444).
 /// Q-2445: the world map's 1280 and 1600 files are leftovers of the old design, which the later client no longer
 /// opens; every width takes the 1024 file, column 147. Q-2425, Q-2447: the clan and alliance windows, which the step
-/// adds.
-const LATER_COLUMNS: [(&str, usize); 9] = [
+/// adds. Q-2595: the stall's buyer, from the stall's own file: 2613 no longer opens the file of the buyer's column.
+const LATER_COLUMNS: [(&str, usize); 10] = [
     ("confirm_box", 100),
     (TARGET_BAR, 283),
     (MALL, windows::SHOP_COLUMN),
@@ -2307,10 +2343,15 @@ const LATER_COLUMNS: [(&str, usize); 9] = [
     (ALLIANCE, alliance::COLUMN),
     (CLAN, clan::COLUMN),
     (RANKING_BOARD, ranking::COLUMN),
+    (STALL_BUY, STALL_SETUP_COLUMN),
 ];
 const WORLD_MAP_COLUMN: usize = 147;
 
 fn later_column(window: &str) -> Option<usize> {
+    // MAP-410A (Q-2596): the item tooltip's sectioned file, where the engine draws it.
+    if window == tooltip::ITEM_INFO && tooltip::sections_declared() {
+        return Some(tooltip::COLUMN);
+    }
     LATER_COLUMNS
         .iter()
         .find(|(name, _)| *name == window)
@@ -2799,6 +2840,20 @@ fn prepare_later_keys(
     if registry.contains_key(FRIENDS) && friend_count_declared() {
         keys.extend(prepare_friend_count(package)?);
     }
+    // MAP-410A (IWN-058, Q-2596): the sectioned tooltip's table and its rows' places.
+    if registry.contains_key(tooltip::ITEM_INFO) && tooltip::sections_declared() {
+        keys.extend(prepare_sections(package)?);
+    }
+    // IWN-083A (MAP-416, Q-2597): the later trade window's list of what the partner put in, where its layout has it.
+    if registry.contains_key(TRADE)
+        && trade_log_declared()
+        && let Some(id) = crate::layout::window_column(TRADE)
+            .and_then(|column| base_layout_at(index, package, tables, 1, column))
+        && let Some(asset) = package.peek(&id)
+        && layout::read(&asset.bytes)?.root.find_child(TRADE_LOG.0).is_some()
+    {
+        keys.extend(prepare_trade_log(package)?);
+    }
     // MAP-601 (Q-2586): the symbol files are named as the later preview window names them.
     if registry.contains_key(SYMBOL_PREVIEW)
         && let Some(id) = later_column(SYMBOL_PREVIEW)
@@ -2870,6 +2925,104 @@ fn prepare_friend_count(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
             window: FRIENDS,
             file: SOCIAL_FILE,
             path: FRIEND_COUNT_KEY.iter().map(|part| (*part).to_owned()).collect(),
+            before: None,
+            with: Vec::new(),
+        });
+    }
+    Ok(keys)
+}
+
+/// MAP-410A (IWN-058, Q-2596): `tooltip.sections`, and the tooltip's rows in their header controls and sections; both
+/// are put back where the item tooltip keeps the look's layout.
+fn prepare_sections(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
+    let Some(asset) = package.peek(tooltip::FILE) else {
+        return Ok(Vec::new());
+    };
+    let doc: Table = toml::from_slice(&asset.bytes)?;
+    let Some(lines) = doc.get("lines").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let lines = tooltip::sectioned_lines(lines)?;
+    let mut keys = Vec::new();
+    for (path, value) in [
+        (["sections"], tooltip::sections()),
+        (["lines"], Value::Array(lines)),
+    ] {
+        if let Some(before) = set_key(package, tooltip::FILE, &path, value)? {
+            keys.push(LaterKey {
+                window: tooltip::ITEM_INFO,
+                file: tooltip::FILE,
+                path: path.iter().map(|part| (*part).to_owned()).collect(),
+                before,
+                with: Vec::new(),
+            });
+        }
+    }
+    Ok(keys)
+}
+
+/// MAP-410A (Q-2598): the tooltip rule with its later part, its table by part taking the heading's colour from the
+/// later file, and the durability line's string; the rule as it was, to put back. The string stays, as the strings
+/// file is added to after this and isn't put back whole.
+fn prepare_tooltip_rule(
+    index: &ClientIndex,
+    package: &mut Package,
+    tables: (&UiTable, Option<&ko_formats::tbl::Table>),
+) -> FormatResult<Option<Vec<Saved>>> {
+    let Some(rule) = package.peek(tooltip::RULE) else {
+        return Ok(None);
+    };
+    let before = vec![Saved {
+        id: tooltip::RULE,
+        kind: rule.kind,
+        role: rule.role,
+        bytes: rule.bytes.clone(),
+    }];
+    let (kind, role) = (rule.kind, rule.role);
+    let chunk = String::from_utf8(rule.bytes.clone())?;
+    let Some(id) = base_layout_at(index, package, tables, 1, tooltip::COLUMN) else {
+        return Ok(None);
+    };
+    let Some(asset) = package.peek(&id) else {
+        return Ok(None);
+    };
+    let heading = tooltip::heading_colour(&layout::read(&asset.bytes)?.root)?;
+    let later = tooltip::later_rule(&chunk, heading)?;
+    package.replace(ValidatedAsset::source(tooltip::RULE, kind, role, later)?)?;
+    let (key, text) = tooltip::DURABILITY;
+    append_string(package, STRINGS, key, text)?;
+    Ok(Some(before))
+}
+
+/// IWN-083A (Q-2597): the trade window, its list of the partner's items, and the list's string.
+const TRADE: &str = "trade";
+const TRADE_LOG: (&str, &str) = ("list_iteminfo", "ko.trade.registered");
+const TRADE_LOG_TEXT: &str = "{item} registered";
+const TRADE_LOG_KEY: [&str; 2] = ["trade", "log"];
+
+/// Whether the pinned engine writes the trade window's list of the partner's items (IWN-083A's `iwn.trade.log`).
+fn trade_log_declared() -> bool {
+    cs_profile::engine::profile_schema().is_ok_and(|schema| schema.entry("iwn.trade.log").is_some())
+}
+
+/// IWN-083A (MAP-416, Q-2597): `iwn.trade.log` names the list and its string, which is added as a line of the
+/// strings file; the key comes out again where the trade window keeps the look's layout, which has no such list.
+fn prepare_trade_log(package: &mut Package) -> FormatResult<Vec<LaterKey>> {
+    let (list, id) = TRADE_LOG;
+    if package.peek(CELLS_FILE).is_none() {
+        return Ok(Vec::new());
+    }
+    append_string(package, STRINGS, id, TRADE_LOG_TEXT)?;
+    let value = Value::Table(Table::from_iter([
+        ("list".to_owned(), Value::String(list.into())),
+        ("text".to_owned(), Value::String(id.into())),
+    ]));
+    let mut keys = Vec::new();
+    if put_key(package, CELLS_FILE, &TRADE_LOG_KEY, value)? {
+        keys.push(LaterKey {
+            window: TRADE,
+            file: CELLS_FILE,
+            path: TRADE_LOG_KEY.iter().map(|part| (*part).to_owned()).collect(),
             before: None,
             with: Vec::new(),
         });
@@ -3765,12 +3918,17 @@ fn prepare_mall(package: &mut Package) -> FormatResult<Option<Vec<Saved>>> {
     Ok(Some(before))
 }
 
-/// Q-2458: the id of the mall's copy of the shop's layout `id`.
-fn mall_copy(id: &str) -> String {
-    match id.strip_suffix(".cslayout") {
-        Some(stem) => format!("{stem}{MALL_COPY}.cslayout"),
-        None => format!("{id}{MALL_COPY}"),
-    }
+/// The windows that draw a copy of another window's layout, and the tail of their copies' ids: the mall the shop's
+/// (Q-2458), the stall's buyer the stall's (Q-2595).
+const COPIES: [(&str, &str); 2] = [(MALL, MALL_COPY), (STALL_BUY, "_buy")];
+
+/// The id of `window`'s copy of the layout `id`, if it draws a copy.
+fn copy_of(window: &str, id: &str) -> Option<String> {
+    let (_, tail) = COPIES.iter().find(|(own, _)| *own == window)?;
+    Some(match id.strip_suffix(".cslayout") {
+        Some(stem) => format!("{stem}{tail}.cslayout"),
+        None => format!("{id}{tail}"),
+    })
 }
 
 /// IWN-063A (Q-2413): with an engine that declares `iwn.shop.basket`, the later shop's basket in the profile, the
@@ -4413,7 +4571,7 @@ const ROW_LISTS: [RowList; 3] = [
 
 /// Whether the pinned engine takes UIS-035A's `below` in a row binding (Q-2578): a binding with it parses against
 /// the revive window's rows entry.
-fn rows_below_declared() -> bool {
+pub(super) fn rows_below_declared() -> bool {
     let binding: Value = toml::from_str::<Table>("[List_item]\nrows = [{ label = 'x' }]\nbelow = 'y'\n")
         .map(Value::Table)
         .expect("a row binding");
@@ -4472,9 +4630,31 @@ fn with_rows(hud: &Table, drawn: impl Fn(&str) -> bool) -> Table {
                 .as_table_mut()
             {
                 table.insert("rows".into(), Value::Table(lists));
+                // Q-2578: the group `below` moves keeps the OK button, bound by its path in it.
+                if window == "resurrection" && below.is_some() && below_declared {
+                    let (id, path) = windows::RESURRECTION_OK;
+                    if let Some(ids) = table
+                        .entry("ids")
+                        .or_insert_with(|| Value::Table(Table::new()))
+                        .as_table_mut()
+                    {
+                        ids.insert(id.into(), Value::String(path.into()));
+                    }
+                }
             }
         } else if let Some(table) = tables.get_mut(window).and_then(Value::as_table_mut) {
             table.remove("rows");
+            // Q-2578: and the OK button's path that went with them.
+            if window == "resurrection"
+                && let Some(ids) = table.get_mut("ids").and_then(Value::as_table_mut)
+                && ids.get(windows::RESURRECTION_OK.0).and_then(Value::as_str)
+                    == Some(windows::RESURRECTION_OK.1)
+            {
+                ids.remove(windows::RESURRECTION_OK.0);
+                if ids.is_empty() {
+                    table.remove("ids");
+                }
+            }
             if table.is_empty() {
                 tables.remove(window);
             }
@@ -4607,13 +4787,20 @@ fn drive(
         }
         // The texts once the undriven controls are gone, so the index paths are those the engine finds.
         let bound = bound_nodes(bindings, &classes, of.bound_as, &nations, &parsed.root);
-        // Q-2583: a path finds the last control of a name, so a bound one with a namesake of another kind beside it is
-        // reported, unless it is meant to.
-        driven.ambiguous.extend(
-            ambiguous_paths(&parsed.root, &bound)
-                .into_iter()
-                .filter(|path| !AMBIGUOUS_MEANT.contains(&(of.window, path.as_str()))),
-        );
+        // Q-2583: a path finds the last control of a name, so a bound one with a namesake of another kind beside it
+        // fails the conversion, unless it is one of the numbered cells the engine asks for by kind.
+        let ambiguous: Vec<String> = ambiguous_paths(&parsed.root, &bound)
+            .into_iter()
+            .filter(|path| !meant_ambiguous(of.window, path))
+            .collect();
+        if !ambiguous.is_empty() {
+            return Err(format!(
+                "Q-2583: the later {}'s bound controls `{}` share their names with controls of another kind",
+                of.window,
+                ambiguous.join("`, `")
+            )
+            .into());
+        }
         let named = naming_names(package)?;
         let npc_name = npc_name_of(package, of.window)?;
         let mut entries = entries_of(TEXTS, of.window).to_vec();
@@ -4662,7 +4849,7 @@ fn shared_layouts(choices: &mut BTreeMap<String, Choice>, candidates: &BTreeMap<
         }
         let mut clash = None;
         for (id, root) in candidate.base.values() {
-            let id = if window == MALL { mall_copy(id) } else { id.clone() };
+            let id = copy_of(window, id).unwrap_or_else(|| id.clone());
             match drawn.get(&id) {
                 Some((other, drawn_root)) if *drawn_root != root => clash = Some(*other),
                 Some(_) => {}
@@ -4864,6 +5051,20 @@ pub(super) fn apply(
         );
     }
     let mall_before = mall_before.filter(|_| !lines.contains_key(MALL));
+    // MAP-410A (Q-2598): the tooltip rule's later part, put back if the item tooltip keeps the look's.
+    let tooltip_before = if registry.contains_key(tooltip::ITEM_INFO) && tooltip::sections_declared() {
+        prepare_tooltip_rule(index, package, (table, raw.as_ref()))?
+    } else {
+        None
+    };
+    if tooltip_before.is_some() && Engine::load(package, &BTreeMap::new()).is_err() {
+        restore(package, tooltip_before.as_ref())?;
+        lines.insert(
+            tooltip::ITEM_INFO.into(),
+            kept("the profile does not load with its entry's tooltip rule (MAP-410A)"),
+        );
+    }
+    let tooltip_before = tooltip_before.filter(|_| !lines.contains_key(tooltip::ITEM_INFO));
     // Q-2459: the helper's options page, put back if the helper keeps the look's.
     let options_before = if registry.contains_key(HELPER) {
         prepare_options(package)?
@@ -5099,8 +5300,10 @@ pub(super) fn apply(
                 continue;
             }
         }
+        // MAP-410A: the item tooltip's entry is the sectioned file's, only where the engine draws that.
         let own = ENTRIES
             .iter()
+            .filter(|own| own.window != tooltip::ITEM_INFO || tooltip::sections_declared())
             .find(|own| own.window == window || own.window == bound_as);
         if let Some(own) = own {
             match entry_applied(package, own, &mut base, &mut rewritten)? {
@@ -5251,9 +5454,9 @@ pub(super) fn apply(
                     .get_mut(window)
                     .and_then(Value::as_table_mut)
                     .ok_or("MAP-198E: a registry entry")?;
-                // Q-2458: the mall draws its own copy of the shop's file.
-                let mall = window == MALL;
-                let own = |id: &str| if mall { mall_copy(id) } else { id.to_owned() };
+                // Q-2458, Q-2595: the mall draws its own copy of the shop's file, the stall's buyer of the stall's.
+                let copy = copy_of(window, "").is_some();
+                let own = |id: &str| copy_of(window, id).unwrap_or_else(|| id.to_owned());
                 let owned: BTreeMap<u32, String> = candidate
                     .base
                     .iter()
@@ -5282,7 +5485,7 @@ pub(super) fn apply(
                         role,
                         bytes: layout::write(parsed)?.into_bytes(),
                     })?;
-                    if mall {
+                    if copy {
                         if package.peek(&own(id)).is_none() {
                             package.add(vec![written])?;
                         }
@@ -5290,7 +5493,7 @@ pub(super) fn apply(
                         package.replace(written)?;
                     }
                 }
-                for (nation, (look, _)) in candidate.look.iter().filter(|_| !mall) {
+                for (nation, (look, _)) in candidate.look.iter().filter(|_| !copy) {
                     if let Some((base, _)) = candidate.base.get(nation) {
                         renamed.insert(look.clone(), base.clone());
                     }
@@ -5312,24 +5515,14 @@ pub(super) fn apply(
                         note: NOTES
                             .iter()
                             .find(|(name, _)| name == window)
-                            .map(|(_, note)| (*note).to_owned()),
+                            .map(|(_, note)| (*note).to_owned())
+                            .or_else(|| {
+                                (window == tooltip::ITEM_INFO && tooltip::sections_declared())
+                                    .then(|| tooltip::LEFT_OUT.to_owned())
+                            }),
                     },
                 );
                 strings.extend(candidate.driven.strings.clone());
-                // Q-2583: a bound control that shares its name with one of another kind beside it.
-                if !candidate.driven.ambiguous.is_empty() {
-                    let id = candidate.base.values().next().map_or("", |(id, _)| id.as_str());
-                    let paths: Vec<&str> = candidate.driven.ambiguous.iter().map(String::as_str).collect();
-                    warn(
-                        report,
-                        id,
-                        format!(
-                            "Q-2583: the later {window}'s bound controls `{}` share their names with controls of \
-                             another kind",
-                            paths.join("`, `")
-                        ),
-                    );
-                }
                 // Q-2509, Q-2511: a kept text with file text that nothing writes or names, unless the window's texts
                 // are those reviewed as captions.
                 let samples = &candidate.driven.samples;
@@ -5394,11 +5587,13 @@ pub(super) fn apply(
             matches!(choices.get(window), Some(Choice::Base { .. }))
         })?;
     }
-    // Q-2472 (LAY-040): the stall's close button, which does what Escape does.
-    if matches!(choices.get(STALL_SETUP), Some(Choice::Base { .. }))
-        && let Some(entry) = registry.get_mut(STALL_SETUP).and_then(Value::as_table_mut)
-    {
-        entry.insert("close_button".into(), Value::String(windows::STALL_CLOSE.into()));
+    // Q-2472 (LAY-040): the stall's close button, which does what Escape does; the buyer's as the seller's (Q-2595).
+    for window in [STALL_SETUP, STALL_BUY] {
+        if matches!(choices.get(window), Some(Choice::Base { .. }))
+            && let Some(entry) = registry.get_mut(window).and_then(Value::as_table_mut)
+        {
+            entry.insert("close_button".into(), Value::String(windows::STALL_CLOSE.into()));
+        }
     }
     let status_drawn = matches!(choices.get(PARTS[0][0]), Some(Choice::Base { .. }));
     if status_drawn {
@@ -5442,6 +5637,9 @@ pub(super) fn apply(
         } else {
             restore(package, mall_before.as_ref())?;
         }
+    }
+    if tooltip_before.is_some() && !matches!(choices.get(tooltip::ITEM_INFO), Some(Choice::Base { .. })) {
+        restore(package, tooltip_before.as_ref())?;
     }
     if skills_before.is_some() && !matches!(choices.get(SKILLS), Some(Choice::Base { .. })) {
         restore(package, skills_before.as_ref())?;
@@ -5606,6 +5804,21 @@ mod tests {
         assert_eq!(later_column("confirm_box"), Some(100));
         assert_eq!(later_column(SKILLS), Some(267));
         assert_eq!(later_column("inventory"), None);
+        // Q-2595: the stall's buyer takes the stall's own column, under a copy of its own.
+        assert_eq!(
+            crate::layout::window_column(STALL_SETUP),
+            Some(STALL_SETUP_COLUMN)
+        );
+        assert_eq!(later_column(STALL_BUY), Some(STALL_SETUP_COLUMN));
+        assert_eq!(
+            copy_of(STALL_BUY, "ui/stall.cslayout").as_deref(),
+            Some("ui/stall_buy.cslayout")
+        );
+        assert_eq!(
+            copy_of(MALL, "ui/shop.cslayout").as_deref(),
+            Some("ui/shop_mall.cslayout")
+        );
+        assert_eq!(copy_of(STALL_SETUP, "ui/stall.cslayout"), None);
         let mut package = Package::default();
         add(
             &mut package,
@@ -5778,6 +5991,16 @@ mod tests {
             revive.get("below").and_then(Value::as_str),
             rows_below_declared().then_some("group_bottom")
         );
+        // The OK button is bound in the group `below` moves, and goes with the rows.
+        assert_eq!(
+            both["windows"]["resurrection"]
+                .get("ids")
+                .and_then(|ids| ids.get("btn_ok"))
+                .and_then(Value::as_str),
+            rows_below_declared().then_some("group_bottom/btn_ok")
+        );
+        let none = with_rows(&both, |_| false);
+        assert!(none.get("windows").and_then(|w| w.get("resurrection")).is_none());
         let entry = cs_profile::engine::profile_schema().unwrap();
         let entry = entry.entry("hud.windows.resurrection.rows").unwrap();
         // The probe tells the key apart: the binding without it parses against the same entry.
@@ -6159,6 +6382,12 @@ mod tests {
         );
         let alone: BTreeSet<Vec<usize>> = [vec![2], vec![4, 2], vec![9]].into_iter().collect();
         assert!(ambiguous_paths(&root, &alone).is_empty());
+        // The numbered cells of the windows that ask for them by kind are meant; a named one, as the old basket's,
+        // isn't, nor a number in another window.
+        assert!(meant_ambiguous("inventory", "12"));
+        assert!(meant_ambiguous("hotkeys", "Hotkey_vertical/3"));
+        assert!(!meant_ambiguous("shop", "basket_3"));
+        assert!(!meant_ambiguous("treasury", "3"));
     }
 
     /// MAP-198E items 5 and 6 (Q-2351): the named group, button, entry and progress bar no binding finds, that hold
@@ -7277,6 +7506,36 @@ mod tests {
             social
         );
         assert!(prepare_friend_count(&mut Package::default()).unwrap().is_empty());
+    }
+
+    /// IWN-083A (MAP-416, Q-2597): the later trade window's list names itself and its string, which is added; taking the
+    /// key out leaves the item file as it was, and without it nothing is written.
+    #[test]
+    fn q2597_the_later_trade_log_goes_in_and_back() {
+        let mut package = Package::default();
+        add(&mut package, CELLS_FILE, "[trade]\nmoney_above = 50\n");
+        package
+            .add(vec![
+                ValidatedAsset::source(STRINGS, AssetKind::Strings, Role::Client, String::new()).unwrap(),
+            ])
+            .unwrap();
+        let before: Table = toml::from_slice(&package.peek(CELLS_FILE).unwrap().bytes).unwrap();
+        let keys = prepare_trade_log(&mut package).unwrap();
+        assert_eq!(keys.len(), 1);
+        let doc: Table = toml::from_slice(&package.peek(CELLS_FILE).unwrap().bytes).unwrap();
+        assert_eq!(doc["trade"]["log"]["list"].as_str(), Some("list_iteminfo"));
+        assert_eq!(doc["trade"]["log"]["text"].as_str(), Some("ko.trade.registered"));
+        assert_eq!(doc["trade"]["money_above"].as_integer(), Some(50));
+        let strings = String::from_utf8(package.peek(STRINGS).unwrap().bytes.clone()).unwrap();
+        assert_eq!(strings, "\"ko.trade.registered\" = \"{item} registered\"\n");
+        for key in &keys {
+            take_key(&mut package, key).unwrap();
+        }
+        assert_eq!(
+            toml::from_slice::<Table>(&package.peek(CELLS_FILE).unwrap().bytes).unwrap(),
+            before
+        );
+        assert!(prepare_trade_log(&mut Package::default()).unwrap().is_empty());
     }
 
     /// FAM-032A (Q-2416): the later familiar pages' model area goes in and the familiar's picture is "", and taking them

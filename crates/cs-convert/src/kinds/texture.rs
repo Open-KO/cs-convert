@@ -414,6 +414,149 @@ pub(crate) fn convert_dxt(id: AssetId, source: &str, record: &Record) -> FormatR
     )
 }
 
+/// MAP-154 (Q-2582): how a picture sheet's cell was cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellChain {
+    /// The stored levels copied, block by block; 0 for a cell decoded and written as RGBA with its own levels.
+    pub copied: usize,
+    /// The sides of the cell's last copied level, or of the cell itself where it was decoded.
+    pub smallest: (u32, u32),
+}
+
+/// MAP-154 (Q-2582): cell `cell` of the picture sheet `record` of `columns` × `rows` equal cells, counted from the top
+/// left, left to right and then down, as a texture of its own with the ID `id`. Each stored level is copied block by
+/// block for as long as the cell's sides there are whole 4-texel blocks, and the chain ends at the last such level; a
+/// cell that isn't whole blocks at the sheet's own size is decoded and written as RGBA with its own levels.
+pub(crate) fn convert_cell(
+    id: AssetId,
+    source: &str,
+    record: &Record,
+    (columns, rows): (u32, u32),
+    cell: u32,
+) -> FormatResult<(Asset, CellChain)> {
+    let (column, row) = (cell % columns, cell / columns);
+    let (block, unit) = match record.format {
+        DxtFormat::Dxt1 => (4, 8),
+        DxtFormat::Dxt2 | DxtFormat::Dxt3 | DxtFormat::Dxt4 | DxtFormat::Dxt5 => (4, 16),
+        DxtFormat::A1R5G5B5 | DxtFormat::A4R4G4B4 => (1, 2),
+        DxtFormat::R8G8B8 => (1, 3),
+        DxtFormat::A8R8G8B8 | DxtFormat::X8R8G8B8 => (1, 4),
+    };
+    let mut levels = Vec::new();
+    for level in &record.levels {
+        let (width, height) = (level.layout.width, level.layout.height);
+        if width % columns != 0 || height % rows != 0 {
+            break;
+        }
+        let (cell_width, cell_height) = (width / columns, height / rows);
+        if cell_width % 4 != 0 || cell_height % 4 != 0 {
+            break;
+        }
+        let stride = (width / block) as usize * unit;
+        let (x0, y0) = (
+            (column * cell_width / block) as usize,
+            (row * cell_height / block) as usize,
+        );
+        let (span, lines) = (
+            (cell_width / block) as usize * unit,
+            (cell_height / block) as usize,
+        );
+        let mut bytes = Vec::with_capacity(span * lines);
+        for line in y0..y0 + lines {
+            let start = line * stride + x0 * unit;
+            bytes.extend_from_slice(
+                level
+                    .bytes
+                    .get(start..start + span)
+                    .ok_or("truncated NTF source level")?,
+            );
+        }
+        levels.push(ko_formats::textures::dxt::Level {
+            layout: record.format.layout(cell_width, cell_height)?,
+            bytes,
+        });
+    }
+    if let Some(last) = levels.last() {
+        let smallest = (last.layout.width, last.layout.height);
+        let copied = levels.len();
+        let cut = Record {
+            name_length: record.name_length,
+            name: record.name.clone(),
+            magic: record.magic,
+            version: record.version,
+            format: record.format,
+            has_mips: copied > 1,
+            crest: None,
+            levels,
+            fallback: Vec::new(),
+            extra: None,
+        };
+        return Ok((convert_dxt(id, source, &cut)?, CellChain { copied, smallest }));
+    }
+    // Not whole blocks at the sheet's own size: the cell is decoded from level 0 and written as RGBA.
+    let base = record.levels.first().ok_or("NTF texture has no base level")?;
+    let (width, height) = (base.layout.width, base.layout.height);
+    let (format, premultiplied) = cell_pixels(record.format);
+    let normalised = normalised_level(
+        record.format,
+        &base.bytes[..base.layout.byte_len.min(base.bytes.len())],
+    );
+    let rgba = pixels::decode_rgba(format, width, height, &normalised);
+    let (left, right) = (column * width / columns, (column + 1) * width / columns);
+    let (top, bottom) = (row * height / rows, (row + 1) * height / rows);
+    let (cell_width, cell_height) = (right - left, bottom - top);
+    let mut cut = Vec::with_capacity((cell_width * cell_height * 4) as usize);
+    for y in top..bottom {
+        let start = ((y * width + left) * 4) as usize;
+        cut.extend_from_slice(&rgba[start..start + (cell_width * 4) as usize]);
+    }
+    let image = Image {
+        width: cell_width,
+        height: cell_height,
+        rgba: cut,
+        premultiplied,
+    };
+    Ok((
+        convert_image(id, source, &image)?,
+        CellChain {
+            copied: 0,
+            smallest: (cell_width, cell_height),
+        },
+    ))
+}
+
+/// The pixel format [`convert_dxt`] writes a stock format as, and whether its colours are premultiplied.
+fn cell_pixels(format: DxtFormat) -> (PixelFormat, bool) {
+    use DxtFormat::*;
+    match format {
+        Dxt1 => (PixelFormat::Bc1Rgba, false),
+        Dxt2 | Dxt3 => (PixelFormat::Bc2, matches!(format, Dxt2)),
+        Dxt4 | Dxt5 => (PixelFormat::Bc3, matches!(format, Dxt4)),
+        A1R5G5B5 => (PixelFormat::Packed16(Packed16::A1R5G5B5), false),
+        A4R4G4B4 => (PixelFormat::Packed16(Packed16::A4R4G4B4), false),
+        A8R8G8B8 | X8R8G8B8 | R8G8B8 => (PixelFormat::Bgra8, false),
+    }
+}
+
+/// A stored level's bytes as [`convert_dxt`] writes them: X8R8G8B8 with alpha 255, R8G8B8 widened to four bytes.
+fn normalised_level(format: DxtFormat, data: &[u8]) -> Vec<u8> {
+    match format {
+        DxtFormat::X8R8G8B8 => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&[b, g, r, _]| [b, g, r, 255])
+            .collect(),
+        DxtFormat::R8G8B8 => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect(),
+        _ => data.to_vec(),
+    }
+}
+
 fn convert_image(id: AssetId, source: &str, image: &Image) -> FormatResult<Asset> {
     let mips = pixels::triangle_mips(image.width, image.height, &image.rgba);
     let levels: Vec<_> = std::iter::once(image.rgba.as_slice())
@@ -505,6 +648,98 @@ mod tests {
         }
         bytes.extend(pixels);
         bytes
+    }
+
+    /// MAP-154 (Q-2582): a 64 × 64 DXT1 sheet of 4 × 4 cells, each block holding its level and place: cell n's levels
+    /// are its own blocks copied for as long as its sides are whole blocks (16, 8 and 4 texels), and the chain ends
+    /// there; a sheet whose cells aren't whole blocks gives an RGBA cell of the cell's size.
+    #[test]
+    fn map_154_q_2582_a_sheet_s_cells_are_cut_by_blocks() {
+        // The stored chain down to 4 × 4, then the 16-bit fallback copy of every level but the first (51a §1).
+        let mut pixels = Vec::new();
+        let mut side = 64_u32;
+        let mut level = 0_u8;
+        while side >= 4 {
+            let blocks = side / 4;
+            for y in 0..blocks {
+                for x in 0..blocks {
+                    pixels.extend([level, x as u8, y as u8, 0, 0, 0, 0, 0]);
+                }
+            }
+            side /= 2;
+            level += 1;
+        }
+        for side in [32_usize, 16, 8, 4] {
+            pixels.extend(vec![0; side * side * 2]);
+        }
+        let bytes = ntf(*b"DXT1", (64, 64), true, &pixels);
+        let record = super::dxt::read(bytes.as_slice(), bytes.len() as u64).unwrap();
+        for cell in [0, 5, 6] {
+            let (column, row) = (cell % 4, cell / 4);
+            let (asset, chain) = super::convert_cell(
+                "fx/sheet_cell.ktx2".parse().unwrap(),
+                "fx/sheet.dxt",
+                &record,
+                (4, 4),
+                cell,
+            )
+            .unwrap();
+            assert_eq!(
+                chain,
+                super::CellChain {
+                    copied: 3,
+                    smallest: (4, 4)
+                },
+                "{cell}"
+            );
+            let texture = cs_formats::texture::read(&asset.bytes).unwrap();
+            let got = levels(&texture);
+            assert_eq!(got.len(), 3, "{cell}");
+            for (level, (width, height, stored)) in got.into_iter().enumerate() {
+                let side = 16 >> level;
+                assert_eq!((width, height), (side, side), "{cell} {level}");
+                let blocks = side / 4;
+                let expected: Vec<u8> = (0..blocks)
+                    .flat_map(|y| {
+                        (0..blocks).flat_map(move |x| {
+                            [
+                                level as u8,
+                                (column * blocks + x) as u8,
+                                (row * blocks + y) as u8,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                            ]
+                        })
+                    })
+                    .collect();
+                assert_eq!(stored, expected, "{cell} {level}");
+            }
+        }
+        // 24 × 24 in 4 × 4 cells of 6 texels: decoded and written as RGBA with its own levels.
+        let pixels = vec![0_u8; 6 * 6 * 8 + 12 * 12 * 2];
+        let bytes = ntf(*b"DXT1", (24, 24), false, &pixels);
+        let record = super::dxt::read(bytes.as_slice(), bytes.len() as u64).unwrap();
+        let (asset, chain) = super::convert_cell(
+            "fx/odd_cell.ktx2".parse().unwrap(),
+            "fx/odd.dxt",
+            &record,
+            (4, 4),
+            3,
+        )
+        .unwrap();
+        assert_eq!(
+            chain,
+            super::CellChain {
+                copied: 0,
+                smallest: (6, 6)
+            }
+        );
+        let texture = cs_formats::texture::read(&asset.bytes).unwrap();
+        assert_eq!(texture.info().payload, Payload::Native(PixelFormat::Rgba8));
+        assert_eq!(levels(&texture)[0].0, 6);
     }
 
     /// A 32-bit uncompressed TGA (bottom-up) of `width` × 1 grey pixels, with the TGA 2.0 footer.

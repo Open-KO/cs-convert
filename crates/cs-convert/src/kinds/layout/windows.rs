@@ -218,9 +218,13 @@ fn cornered_windows(
     windows: &BTreeMap<String, Window>,
     context: &ConversionContext<'_>,
 ) -> FormatResult<Vec<String>> {
+    // Only the windows registered by name: a column a version names by its own stem places itself as that version
+    // does.
+    let registered: BTreeSet<&str> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
     let mut cornered = Vec::new();
     for (name, window) in windows {
-        if window.place.is_some()
+        if !registered.contains(name.as_str())
+            || window.place.is_some()
             || window.template
             || window
                 .styles

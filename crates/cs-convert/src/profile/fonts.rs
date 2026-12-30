@@ -12,11 +12,20 @@ use crate::{
     writer::Package,
 };
 
+/// KOP-030 (Q-2585): the tool that makes the checked-in wide faces; its test makes them again.
+#[cfg(test)]
+mod wide;
+
 const LIBERATION: &str = "fonts/liberation-sans";
 const HANGUL: &str = "fonts/nanum-gothic";
+/// KOP-030 (Q-2585): the Verdana-metric family the 2613 look draws every role in.
+const WIDE: &str = "fonts/cs-sans-wide";
 
 pub(crate) const LICENCE: &str = "OFL-1.1";
 pub(crate) const GLOBS: &[&str] = &["fonts/liberation-sans/**", "fonts/nanum-gothic/**"];
+/// KOP-030 (Q-2585): the made-over DejaVu Sans keeps its Bitstream Vera licence, given with the files.
+pub(crate) const WIDE_LICENCE: &str = "Bitstream-Vera";
+pub(crate) const WIDE_GLOBS: &[&str] = &["fonts/cs-sans-wide/**"];
 
 macro_rules! source {
     ($family:literal, $file:literal) => {
@@ -43,6 +52,14 @@ const FILES: &[(&str, &str, &[u8])] = &[
     (HANGUL, "ofl.txt", source!("nanum-gothic", "ofl.txt")),
 ];
 
+/// KOP-030 (Q-2585): the 2613 look's family, made by `wide::make` from DejaVu Sans and checked in; the oblique faces
+/// are the engine's slant of these (STR-027).
+const WIDE_FILES: &[(&str, &str, &[u8])] = &[
+    (WIDE, "regular.ttf", source!("cs-sans-wide", "regular.ttf")),
+    (WIDE, "bold.ttf", source!("cs-sans-wide", "bold.ttf")),
+    (WIDE, "licence.txt", source!("cs-sans-wide", "licence.txt")),
+];
+
 #[derive(Clone, Serialize)]
 struct FontRole {
     regular: String,
@@ -61,10 +78,17 @@ struct FontRole {
     mode: &'static str,
 }
 
-pub(crate) fn write(package: &mut Package, version: crate::version::ClientVersion) -> FormatResult<()> {
+/// The font roles and their files; with `wide` (KOP-030, Q-2585: a conversion whose interface comes from a 2613-line
+/// client) every role but `hangul` takes [`WIDE`]'s family, and the files of other versions are as without it.
+pub(crate) fn write(
+    package: &mut Package,
+    version: crate::version::ClientVersion,
+    wide: bool,
+) -> FormatResult<()> {
     let mut assets = Vec::new();
-    for &(folder, file, bytes) in FILES {
-        let kind = if file == "ofl.txt" {
+    let files = FILES.iter().chain(if wide { WIDE_FILES } else { &[] });
+    for &(folder, file, bytes) in files {
+        let kind = if file.ends_with(".txt") {
             AssetKind::Raw
         } else {
             AssetKind::Font
@@ -83,11 +107,26 @@ pub(crate) fn write(package: &mut Package, version: crate::version::ClientVersio
     } else {
         ("cell", "size")
     };
+    let (regular, bold, italic, bold_italic) = if wide {
+        (
+            format!("{WIDE}/regular.ttf"),
+            format!("{WIDE}/bold.ttf"),
+            None,
+            None,
+        )
+    } else {
+        (
+            format!("{LIBERATION}/regular.ttf"),
+            format!("{LIBERATION}/bold.ttf"),
+            Some(format!("{LIBERATION}/italic.ttf")),
+            Some(format!("{LIBERATION}/bolditalic.ttf")),
+        )
+    };
     let ui = FontRole {
-        regular: format!("{LIBERATION}/regular.ttf"),
-        bold: format!("{LIBERATION}/bold.ttf"),
-        italic: Some(format!("{LIBERATION}/italic.ttf")),
-        bold_italic: Some(format!("{LIBERATION}/bolditalic.ttf")),
+        regular,
+        bold,
+        italic,
+        bold_italic,
         fallback: &["hangul"],
         size: 10,
         size_basis,
@@ -149,11 +188,105 @@ mod tests {
 
     use super::*;
 
+    const DEJAVU: [&[u8]; 2] = [
+        include_bytes!("../../profile-source/fonts/dejavu-sans/regular.ttf"),
+        include_bytes!("../../profile-source/fonts/dejavu-sans/bold.ttf"),
+    ];
+
+    /// KOP-030 (Q-2585): the checked-in faces are the tool's output from DejaVu Sans, byte for byte. With
+    /// `CS_WRITE_WIDE_FONTS` set to the fonts folder, the test writes them there first.
+    #[test]
+    fn kop_030_q_2585_the_wide_faces_are_made_again() {
+        let made = [
+            wide::make(DEJAVU[0], &wide::REGULAR, "Regular").unwrap(),
+            wide::make(DEJAVU[1], &wide::BOLD, "Bold").unwrap(),
+        ];
+        if let Some(folder) = std::env::var_os("CS_WRITE_WIDE_FONTS") {
+            let folder = std::path::PathBuf::from(folder);
+            std::fs::write(folder.join("regular.ttf"), &made[0]).unwrap();
+            std::fs::write(folder.join("bold.ttf"), &made[1]).unwrap();
+            return;
+        }
+        assert!(
+            made[0] == WIDE_FILES[0].2,
+            "regular.ttf differs from the tool's output"
+        );
+        assert!(
+            made[1] == WIDE_FILES[1].2,
+            "bold.ttf differs from the tool's output"
+        );
+    }
+
+    /// KOP-030 (Q-2585): at 10 pt (an em of 11 px) the made-over regular face measures 57 px for "5,000,000" and
+    /// 203 px for "Successfully registered the symbol.", as Verdana does.
+    #[test]
+    fn kop_030_q_2585_the_wide_face_measures_as_verdana() {
+        let face = wide::make(DEJAVU[0], &wide::REGULAR, "Regular").unwrap();
+        assert_eq!(wide::measure(&face, "5,000,000", 11).unwrap(), 57);
+        assert_eq!(
+            wide::measure(&face, "Successfully registered the symbol.", 11).unwrap(),
+            203
+        );
+    }
+
+    /// KOP-030 (Q-2585): a 2613 conversion gives every role but `hangul` the wide family, with its files and licence
+    /// text; without it the roles and files are as before.
+    #[test]
+    fn kop_030_q_2585_the_2613_look_draws_in_the_wide_family() {
+        let mut plain = Package::default();
+        write(&mut plain, crate::version::ClientVersion::Ko1534, false).unwrap();
+        let mut wide_package = Package::default();
+        write(&mut wide_package, crate::version::ClientVersion::Ko1534, true).unwrap();
+        let roles_of = |package: &Package| {
+            let asset = package.asset(&roles::ASSET_ID.parse().unwrap()).unwrap();
+            roles::read(&asset.bytes).unwrap()
+        };
+        let (plain_roles, wide_roles) = (roles_of(&plain), roles_of(&wide_package));
+        for name in [
+            "ui",
+            "ui_bold",
+            "chat",
+            "name_plate",
+            "damage",
+            "title",
+            "balloon",
+            "notice",
+            "banner",
+        ] {
+            assert!(
+                wide_roles.role(name).unwrap().regular.asset.starts_with(WIDE),
+                "{name}"
+            );
+            assert!(
+                plain_roles
+                    .role(name)
+                    .unwrap()
+                    .regular
+                    .asset
+                    .starts_with(LIBERATION),
+                "{name}"
+            );
+        }
+        assert!(
+            wide_roles
+                .role("hangul")
+                .unwrap()
+                .regular
+                .asset
+                .starts_with(HANGUL)
+        );
+        for (_, file, _) in WIDE_FILES {
+            let id = format!("{WIDE}/{file}");
+            assert!(wide_package.asset(&id.parse().unwrap()).is_some(), "{id}");
+            assert!(plain.asset(&id.parse().unwrap()).is_none(), "{id}");
+        }
+    }
+
     // TST-044 (Q-1368): KOP-030's cell roles advance a line by the pixel size; the em-basis `banner` keeps the cell.
     #[test]
     fn kop_030_cell_roles_feed_lines_by_size_q_1368() {
         let mut package = Package::default();
-        write(&mut package, crate::version::ClientVersion::Ko1534).unwrap();
+        write(&mut package, crate::version::ClientVersion::Ko1534, false).unwrap();
         let asset = package.asset(&roles::ASSET_ID.parse().unwrap()).unwrap();
         let fonts = roles::read(&asset.bytes).unwrap();
         for name in [
@@ -184,7 +317,7 @@ mod tests {
         use crate::version::ClientVersion;
         let roles_of = |version: ClientVersion| {
             let mut package = Package::default();
-            write(&mut package, version).unwrap();
+            write(&mut package, version, false).unwrap();
             let bytes = package
                 .asset(&roles::ASSET_ID.parse().unwrap())
                 .unwrap()
@@ -236,7 +369,7 @@ mod tests {
     #[test]
     fn kop_030_kop_088_faces_fallback_and_banner() {
         let mut package = Package::default();
-        write(&mut package, crate::version::ClientVersion::Ko1534).unwrap();
+        write(&mut package, crate::version::ClientVersion::Ko1534, false).unwrap();
         let asset = package.asset(&roles::ASSET_ID.parse().unwrap()).unwrap();
         let fonts = roles::read(&asset.bytes).unwrap();
         let face = |face: Option<&roles::Face>| face.map(|face| face.asset.clone());

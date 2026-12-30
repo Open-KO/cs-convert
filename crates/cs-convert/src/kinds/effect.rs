@@ -66,11 +66,28 @@ impl Format for EffectFormat {
             known_defects.push(format!("ignored {} trailing bundle bytes", data.trailing_bytes));
         }
         // 51e §1.11: a field whose meaning is not settled is named when it holds anything but 0: a number is drawn as
-        // if 0, a second name as absent (Q-1879).
+        // if 0 (Q-1879). The second texture and shape are the later client's HDR copies, drawn as with that option
+        // off, and need no line; `later_8` is a fixed tilt, named only where its flag is set (Q-2582).
         for unsettled in data.unsettled() {
             let place = unsettled
                 .part
                 .map_or_else(|| "the bundle".to_owned(), |part| format!("part {part}"));
+            match unsettled.field {
+                "texture_2" | "shape_2" => continue,
+                "later_8" => {
+                    if unsettled
+                        .part
+                        .and_then(|part| data.parts().nth(part))
+                        .is_some_and(|part| fixed_tilt(&part.data))
+                    {
+                        known_defects.push(format!(
+                            "51e §1.11: {place}: later_8 sets a fixed tilt; drawn facing the camera (Q-2582)"
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             known_defects.push(match unsettled.drawn {
                 Drawn::AsZero => format!(
                     "51e §1.11: {place}: unsettled field {} is not 0; drawn as if 0",
@@ -82,26 +99,12 @@ impl Format for EffectFormat {
                 ),
             });
         }
-        // 51e §1.11 (Q-1895): particle type 11 and billboard type 9 draw as type 10 and type 8; a grid other than
-        // 1, 1, 1 is named with its values and not applied until the reading is settled.
-        for later in data.later_grids() {
-            let [a, b, c] = later.grid;
-            known_defects.push(format!(
-                "51e §1.11: part {}: unsettled field later_grid is {a}, {b}, {c}, not 1, 1, 1; not applied",
-                later.part
-            ));
-        }
-        // 51e §1.11 (Q-1876): a particle's thinning range has no place in the converted effect; the engine's own
-        // range is used.
+        // MAP-154 (Q-2582): a part with a picture sheet stores one texture; one that stores more is cut from texture 0.
         for (index, part) in data.parts().enumerate() {
-            if let PartData::Particle(particle) = &part.data
-                && !particle.no_distance_thinning
-                && (particle.thin_near != 0.0 || particle.thin_far != 0.0)
-            {
+            if sheet_grid(part).is_some() && part.common.texture_count > 1 {
                 known_defects.push(format!(
-                    "51e §1.11: part {index}: thinning range {} to {} m not carried (the effect format has no field \
-                     for it)",
-                    particle.thin_near, particle.thin_far
+                    "MAP-154: part {index}: a picture sheet with {} textures; texture 0's is cut (Q-2582)",
+                    part.common.texture_count
                 ));
             }
         }
@@ -172,6 +175,150 @@ impl Format for EffectFormat {
     }
 }
 
+/// MAP-154 (Q-2582): a particle's or billboard's picture sheet, from its `later_grid`: columns, rows and its N frames,
+/// the smaller of its frame count and columns × rows (at most [`MAX_FRAMES`]); none for 1, 1, 1 and for an empty grid.
+pub(crate) fn sheet_grid(part: &FxPart) -> Option<(u32, u32, u32)> {
+    let grid = part.data.later_grid()?;
+    let [columns, rows, frames] = grid;
+    if grid == ko_formats::effects::PLAIN_GRID || columns == 0 || rows == 0 {
+        return None;
+    }
+    let count = frames.min(columns.saturating_mul(rows)).min(MAX_FRAMES);
+    (count > 0).then_some((columns, rows, count))
+}
+
+/// MAP-154 (Q-2582): whether a part's sheet is a stored texture record, which [`cut_sheets`] cuts; a part whose sheet
+/// isn't draws it whole, as before.
+fn sheet_is_record(part: &FxPart, context: &ConversionContext<'_>) -> bool {
+    frame_references(part).next().is_some_and(|reference| {
+        matches!(
+            context.reference::<crate::texture::TextureInput>(&reference),
+            Some(crate::texture::TextureInput::Dxt(_))
+        )
+    })
+}
+
+/// MAP-154 (Q-2582): the ID of cell `cell` of the sheet `sheet` cut in `columns` × `rows`, beside it:
+/// `<sheet>_cell_<columns>x<rows>_<nn>`, so that a sheet that parts cut in two grids is cut once in each.
+pub(crate) fn cell_id(
+    sheet: &cs_pack_core::AssetId,
+    (columns, rows): (u32, u32),
+    cell: u32,
+) -> FormatResult<cs_pack_core::AssetId> {
+    let sheet = sheet.as_str();
+    let id = match sheet.rsplit_once('.') {
+        Some((stem, extension)) => format!("{stem}_cell_{columns}x{rows}_{cell:02}.{extension}"),
+        None => format!("{sheet}_cell_{columns}x{rows}_{cell:02}"),
+    };
+    Ok(id.parse()?)
+}
+
+/// MAP-154 (Q-2582): cuts each picture sheet the converted effects use into its cells, once per sheet, columns and
+/// rows, at the most frames any part takes of it; then leaves the sheet's own texture out where nothing uses it whole:
+/// no part without a sheet, and no file of another kind that names it. A cell chain that ends with sides above 8
+/// texels is named in the report: it may shimmer from afar.
+pub(crate) fn cut_sheets(
+    context: &ConversionContext<'_>,
+    package: &mut crate::writer::Package,
+    report: &mut crate::report::Report,
+) -> FormatResult<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut cuts: BTreeMap<(String, u32, u32), u32> = BTreeMap::new();
+    let mut whole: BTreeSet<String> = BTreeSet::new();
+    let mut cut_sources: BTreeSet<String> = BTreeSet::new();
+    for (key, entry) in context.parsed {
+        let Some(bundle) = entry.data.downcast_ref::<FxBundle>() else {
+            for reference in &entry.references {
+                if let Some(source) = context.resolve(reference) {
+                    whole.insert(source.to_owned());
+                }
+            }
+            continue;
+        };
+        if !entry.available || package.asset(&Target::Effect.asset_id(key)?).is_none() {
+            continue;
+        }
+        for part in bundle.parts() {
+            let grid = sheet_grid(part).filter(|_| sheet_is_record(part, context));
+            for (index, reference) in frame_references(part).enumerate() {
+                let Some(source) = context.resolve(&reference) else {
+                    continue;
+                };
+                match grid {
+                    Some((columns, rows, count)) if index == 0 => {
+                        let most = cuts.entry((source.to_owned(), columns, rows)).or_default();
+                        *most = (*most).max(count);
+                        cut_sources.insert(source.to_owned());
+                    }
+                    Some(_) => {}
+                    None => {
+                        whole.insert(source.to_owned());
+                    }
+                }
+            }
+            if let Some(shape) = part.data.shape_reference()
+                && let Some(source) = context.resolve(shape)
+            {
+                whole.insert(source.to_owned());
+            }
+        }
+    }
+    // One cut per sheet and grid (MAP-154): two source keys naming the same sheet are one.
+    let mut sheets: BTreeMap<(String, u32, u32), (String, u32)> = BTreeMap::new();
+    for ((source, columns, rows), count) in cuts {
+        let Some(sheet) = referenced_asset_id(context, &source, None)? else {
+            continue;
+        };
+        let entry = sheets
+            .entry((sheet.to_string(), columns, rows))
+            .or_insert_with(|| (source.clone(), 0));
+        entry.1 = entry.1.max(count);
+    }
+    let mut assets = Vec::new();
+    let mut written = BTreeSet::new();
+    for ((sheet, columns, rows), (source, count)) in sheets {
+        let Some(crate::texture::TextureInput::Dxt(record)) =
+            context.reference::<crate::texture::TextureInput>(&source)
+        else {
+            report.warnings.insert(crate::report::Warning {
+                file: source.clone(),
+                class: crate::report::WarningClass::KnownDefect,
+                reason:
+                    "MAP-154: the picture sheet isn't a stored texture record; its cells aren't cut (Q-2582)"
+                        .into(),
+            });
+            continue;
+        };
+        let sheet: cs_pack_core::AssetId = sheet.parse()?;
+        for cell in 0..count {
+            let id = cell_id(&sheet, (columns, rows), cell)?;
+            if package.asset(&id).is_some() || !written.insert(id.to_string()) {
+                continue;
+            }
+            let (asset, chain) =
+                crate::texture::convert_cell(id.clone(), &source, record, (columns, rows), cell)?;
+            if chain.copied > 0 && (chain.smallest.0 > 8 || chain.smallest.1 > 8) {
+                report.warnings.insert(crate::report::Warning {
+                    file: source.clone(),
+                    class: crate::report::WarningClass::KnownDefect,
+                    reason: format!(
+                        "MAP-154: cell {cell} of {columns} × {rows} ends its levels at {} × {} texels (Q-2591)",
+                        chain.smallest.0, chain.smallest.1
+                    ),
+                });
+            }
+            assets.push(crate::asset::ValidatedAsset::new(asset)?);
+        }
+    }
+    package.add(assets)?;
+    for source in cut_sources.difference(&whole) {
+        if let Some(sheet) = referenced_asset_id(context, source, None)? {
+            package.remove(sheet.as_str());
+        }
+    }
+    Ok(())
+}
+
 fn frame_references(part: &FxPart) -> impl Iterator<Item = String> + '_ {
     // A count outside FXF-010's range fails conversion without unbounded discovery.
     (0..part.common.texture_count.min(MAX_FRAMES)).filter_map(|index| part.common.frame_reference(index))
@@ -183,6 +330,20 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
     let dst_factor = blend_factor(stock.destination_blend)?;
     let frames = if matches!(part.data, PartData::Mesh(_)) {
         Vec::new()
+    } else if let Some((columns, rows, count)) = sheet_grid(part).filter(|_| sheet_is_record(part, context)) {
+        // MAP-154 (Q-2582): the sheet's cells, cut by [`cut_sheets`], one frame each.
+        let sheet = frame_references(part)
+            .next()
+            .map(|reference| referenced_asset_id(context, &reference, None))
+            .transpose()?
+            .flatten()
+            .filter(|id| context.output_available(id, TextureFormat::KIND));
+        match sheet {
+            Some(sheet) => (0..count)
+                .map(|cell| cell_id(&sheet, (columns, rows), cell).map(|id| Some(id.to_string())))
+                .collect::<FormatResult<_>>()?,
+            None => vec![None],
+        }
     } else {
         if stock.texture_count > MAX_FRAMES {
             return Err("effect frame count exceeds 256".into());
@@ -381,10 +542,34 @@ fn particle(p: &Particle, context: &ConversionContext<'_>) -> FormatResult<Parti
         keys,
         emitter_shape,
         emitter_rate,
-        // The profile's thinning range: a part's own range (effect format 2) is not converted here.
-        thin_near: 0.0,
-        thin_far: 0.0,
+        // MAP-155 (Q-2582): the part's own thinning range, in effect format 2.
+        thin_near: thinning(p).0,
+        thin_far: thinning(p).1,
     })
+}
+
+/// MAP-155 (Q-2582): a particle's thinning range as written: none where it doesn't thin by distance; where both ends
+/// are set and near isn't below far, far is near + 0.01, which gives the client's result (every particle up to near,
+/// no new one beyond it).
+fn thinning(p: &Particle) -> (f32, f32) {
+    if p.no_distance_thinning {
+        return (0.0, 0.0);
+    }
+    let (near, far) = (p.thin_near, p.thin_far);
+    if near != 0.0 && far != 0.0 && near >= far {
+        (near, near + 0.01)
+    } else {
+        (near, far)
+    }
+}
+
+/// 51e §1.11 (Q-2582): whether a particle's or billboard's `later_8` sets its fixed tilt.
+fn fixed_tilt(part: &PartData) -> bool {
+    match part {
+        PartData::Particle(particle) => particle.later_8.0 != 0,
+        PartData::Billboard(board) => board.later_8.0 != 0,
+        _ => false,
+    }
 }
 
 /// MAP-158: a ground board. Its CS `on_objects` flag is set whatever the file's own (Q-2347): a stock board always rests
@@ -968,6 +1153,93 @@ mod tests {
         );
     }
 
+    /// MAP-154 (Q-2582): two effects whose parts take 3 frames of a 2 × 2 sheet name its three cells, which are cut
+    /// once; the sheet's own texture goes, as nothing uses it whole. With a third effect that uses it whole, it stays.
+    #[test]
+    fn map_154_q_2582_picture_sheets_are_cut_once() {
+        use cs_formats::effect;
+        use ko_formats::effects::fixture::SyntheticBundle;
+
+        use crate::{
+            report::RunOptions,
+            test_support::{Client, convert_with},
+        };
+
+        // The sheet every synthetic part names: `fx/frame0000.dxt`, 16 × 16 DXT1 without mips, 2 × 2 cells of 8.
+        let mut sheet = 4_i32.to_le_bytes().to_vec();
+        sheet.extend(b"testNTF\x03");
+        for word in [16, 16, u32::from_le_bytes(*b"DXT1"), 0] {
+            sheet.extend(word.to_le_bytes());
+        }
+        sheet.extend((0..16_u8).flat_map(|block| [block, 0, 0, 0, 0, 0, 0, 0]));
+        // The 16-bit fallback copy at half size, which a DXT file without mips stores (51a §1).
+        sheet.extend([0; 8 * 8 * 2]);
+        let mut particle = SyntheticBundle::new(6, 1, 11);
+        particle.grid = [2, 2, 3];
+        let mut board = SyntheticBundle::new(6, 2, 9);
+        board.grid = [2, 2, 3];
+        let run = |whole: bool| {
+            let client = Client::new();
+            client
+                .file("fx/frame0000.dxt", sheet.clone())
+                .file("fx/sheet_particle.fxb", particle.bytes())
+                .file("fx/sheet_board.fxb", board.bytes());
+            if whole {
+                client.file("fx/plain.fxb", SyntheticBundle::new(6, 2, 8).bytes());
+            }
+            convert_with(
+                &client,
+                RunOptions {
+                    all: true,
+                    only: ["fxb".to_owned(), "texture".to_owned()].into(),
+                    ..RunOptions::default()
+                },
+            )
+        };
+        let (package, report) = run(false);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let effect = |id: &str| {
+            effect::read(
+                &package
+                    .asset(&id.parse().unwrap())
+                    .unwrap_or_else(|| panic!("{id}"))
+                    .bytes,
+            )
+            .unwrap()
+        };
+        let sheet_id = "fx/frame0000.ktx2";
+        let cells: Vec<String> = (0..3)
+            .map(|n| format!("fx/frame0000_cell_2x2_{n:02}.ktx2"))
+            .collect();
+        for id in ["fx/sheet_particle.cseffect", "fx/sheet_board.cseffect"] {
+            let frames: Vec<Option<String>> = effect(id).parts[0].common.frames.clone();
+            assert_eq!(
+                frames,
+                cells.iter().cloned().map(Some).collect::<Vec<_>>(),
+                "{id}"
+            );
+        }
+        for cell in &cells {
+            assert!(package.asset(&cell.parse().unwrap()).is_some(), "{cell}");
+        }
+        assert!(
+            package
+                .asset(&"fx/frame0000_cell_2x2_03.ktx2".parse().unwrap())
+                .is_none()
+        );
+        assert!(
+            package.asset(&sheet_id.parse().unwrap()).is_none(),
+            "the sheet no part uses whole goes"
+        );
+        let (package, report) = run(true);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            package.asset(&sheet_id.parse().unwrap()).is_some(),
+            "the sheet used whole stays"
+        );
+        assert!(package.asset(&cells[2].parse().unwrap()).is_some());
+    }
+
     /// 51e §1.11 (Q-1876): later bundles convert. Version 5's `long_life` keeps the effect's life above ten seconds;
     /// each unsettled field holding anything but 0 is a warning naming the bundle and the field, and the bundle still
     /// converts, a second texture or shape drawn as absent (Q-1879). Bytes after a later bundle's last field are a
@@ -1007,6 +1279,15 @@ mod tests {
         for (file, tail) in [("fx/zeros.fxb", vec![0; 4]), ("fx/tailed.fxb", vec![0, 2, 9])] {
             tailed.tail = tail;
             client.file(file, tailed.bytes());
+        }
+        // MAP-155 (Q-2582): a particle's own thinning range, the right way round and the wrong.
+        for (file, thin) in [
+            ("fx/thin_wrong.fxb", [50.0, 40.0]),
+            ("fx/thin_right.fxb", [10.0, 50.0]),
+        ] {
+            let mut part = SyntheticBundle::new(6, 1, 10);
+            part.thin = thin;
+            client.file(file, part.bytes());
         }
         // Q-1895: each kind at its type 10 or type 8, and at type 11 or type 9 with a grid of 1, 1, 1 and another.
         let grids = [("particle", 1, 10, [4, 4, 15]), ("billboard", 2, 8, [8, 8, 20])];
@@ -1062,8 +1343,8 @@ mod tests {
             "the bundle: unsettled field later_4a is not 0; drawn as if 0",
             "the bundle: unsettled field later_4b is not 0; drawn as if 0",
             "the bundle: unsettled field later_6 is not 0; drawn as if 0",
-            "part 0: unsettled field texture_2 names a file; drawn as absent",
-            "part 0: unsettled field later_8 is not 0; drawn as if 0",
+            // Q-2582: the fixed tilt is named as such; the second texture needs no line.
+            "part 0: later_8 sets a fixed tilt; drawn facing the camera",
             "part 0: unsettled field later_10 is not 0; drawn as if 0",
         ] {
             assert!(
@@ -1087,21 +1368,38 @@ mod tests {
                 .iter()
                 .any(|warning| warning.file == file && warning.reason.contains(text))
         };
-        // Q-1879: a mesh part naming a second texture and a second shape draws as the part naming neither, each name
-        // reported.
+        // Q-1879, Q-2582: a mesh part naming a second texture and a second shape (the later client's HDR copies)
+        // draws as the part naming neither, and neither is reported.
         assert_eq!(
             effect(&package, "fx/named.cseffect"),
             effect(&package, "fx/unnamed.cseffect")
         );
         for field in ["texture_2", "shape_2"] {
             assert!(
-                warns(
-                    "fx/named.fxb",
-                    &format!("part 0: unsettled field {field} names a file; drawn as absent")
-                ),
+                !report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.reason.contains(field)),
                 "{field}"
             );
         }
+        // MAP-155 (Q-2582): the thinning range is carried, far made near + 0.01 where it isn't above near.
+        for (id, range) in [
+            ("fx/thin_wrong.cseffect", (50.0, 50.01)),
+            ("fx/thin_right.cseffect", (10.0, 50.0)),
+        ] {
+            let converted = effect(&package, id);
+            let effect::PartKind::Particle(particle) = &converted.parts[0].kind else {
+                panic!("{id}: not a particle");
+            };
+            assert_eq!((particle.thin_near, particle.thin_far), range, "{id}");
+        }
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|warning| warning.reason.contains("thinning range"))
+        );
         // Q-1879: the bytes after a later bundle's last field are reported, and it draws as without them.
         let untailed = effect(&package, "fx/untailed.cseffect");
         for (file, id, text) in [
@@ -1148,13 +1446,9 @@ mod tests {
                 .filter(|warning| warning.file == grid)
                 .map(|warning| warning.reason.as_str())
                 .collect();
-            assert_eq!(
-                reasons,
-                [format!(
-                    "51e §1.11: part 0: unsettled field later_grid is {a}, {b}, {c}, not 1, 1, 1; not applied"
-                )],
-                "{grid}"
-            );
+            // Q-2582: a part with a sheet and one texture has no line; without the sheet converted it draws as the
+            // part without one.
+            assert!(reasons.is_empty(), "{grid}: {reasons:?}");
             let bytes = std::fs::read(client.root().join(&grid)).unwrap();
             let inspected = crate::cli::effects::bundle_value(
                 &ko_formats::effects::FxBundle::from_slice(&bytes).unwrap(),

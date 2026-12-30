@@ -642,8 +642,20 @@ pub(super) fn rewrite_trade(root: &mut LayoutNode) -> Result<(), String> {
     let down = take(root, "img_trade_other_down")?;
     root.children
         .insert(at, button_of("btn_trade_other", vec![(normal, 0), (down, 3)]));
+    // IWN-083A (MAP-416, Q-2597): the list of what the partner put in writes its lines in full white.
+    if super::trade_log_declared() {
+        let (list, _) = super::TRADE_LOG;
+        if let Ok(at) = child_at(root, list)
+            && let layout::NodeKind::List { row_colour, .. } = &mut root.children[at].kind
+        {
+            *row_colour = TRADE_LOG_COLOUR;
+        }
+    }
     Ok(())
 }
+
+/// The colour of the trade window's lines of what the partner put in (MAP-416).
+pub(super) const TRADE_LOG_COLOUR: u32 = 0xFFFF_FFFF;
 
 pub(super) fn exit_menu_names() -> Vec<String> {
     let mut names = vec!["UI_0".to_owned(), "UI_1".to_owned()];
@@ -716,10 +728,18 @@ pub(super) fn resurrection_rows() -> Vec<ListRow> {
         .collect()
 }
 
-/// `resurrection`: the rows stay as drawn, and `btn_ok` is on the root.
+/// `resurrection`: the rows stay as drawn, and `btn_ok` is on the root; where the engine takes UIS-035A's `below`
+/// (Q-2578), the lower group stays a group, as `below` moves it under the last shown row, and `btn_ok` is bound in it.
 pub(super) fn rewrite_resurrection(root: &mut LayoutNode) -> Result<(), String> {
-    lift(root, "group_bottom")
+    if super::rows_below_declared() {
+        return child_at(root, RESURRECTION_BOTTOM).map(|_| ());
+    }
+    lift(root, RESURRECTION_BOTTOM)
 }
+
+/// `resurrection` (Q-2578): the group below the rows, and its OK button's path in it.
+pub(super) const RESURRECTION_BOTTOM: &str = "group_bottom";
+pub(super) const RESURRECTION_OK: (&str, &str) = ("btn_ok", "group_bottom/btn_ok");
 
 pub(super) const WARP_LIST: &str = "warp_list";
 
@@ -1781,12 +1801,57 @@ pub(super) fn rewrite_stall_setup(root: &mut LayoutNode) -> Result<(), String> {
     for id in STALL_SAMPLES {
         set_text(root, id, None)?;
     }
+    // Q-2595: the button in the middle is the buyer's; the seller's form hides it.
+    super::remove_all(root, STALL_MIDDLE);
     rename(root, STALL_TOTAL.0, STALL_TOTAL.1)
+}
+
+/// `stall_buy` (Q-2595): the names the buyer's form of `stall_setup`'s file needs.
+pub(super) fn stall_buy_names() -> Vec<String> {
+    let mut names = stall_setup_names();
+    names.extend([STALL_MIDDLE, STALL_MESSAGE].map(|id| format!("{}/{id}", STALL_GROUPS[2])));
+    names
+}
+
+/// `stall_buy` (MAP-198F, Q-2595): a second copy of `stall_setup`'s file in the buyer's form. The total's row
+/// (`base_mid`, with the total) goes and the lower part moves up into its place, the root as much shorter; the
+/// middle button is the only one, as `btn_ok`; the message box stays drawn, empty, as a text that takes no input.
+pub(super) fn rewrite_stall_buy(root: &mut LayoutNode) -> Result<(), String> {
+    let [mid, bottom] = [STALL_GROUPS[1], STALL_GROUPS[2]];
+    let mid = take(root, mid)?;
+    let at = child_at(root, bottom)?;
+    let up = root.children[at].rect[1] - mid.rect[1];
+    shift(&mut root.children[at], 0, -up);
+    root.rect[3] -= up;
+    for group in [STALL_GROUPS[0], bottom] {
+        lift(root, group)?;
+    }
+    // The total goes with its row, wherever the file holds it.
+    super::remove_all(root, STALL_TOTAL.0);
+    set_text(root, STALL_SAMPLES[1], None)?;
+    for id in STALL_BUTTONS {
+        take(root, id)?;
+    }
+    rename(root, STALL_MIDDLE, STALL_BUTTONS[0])?;
+    let at = child_at(root, STALL_MESSAGE)?;
+    let message = &mut root.children[at];
+    let layout::NodeKind::Entry(entry) = &message.kind else {
+        return Err(format!("`{STALL_MESSAGE}` is not an entry"));
+    };
+    let mut text = entry.text.clone();
+    text.text = None;
+    message.kind = layout::NodeKind::Text(text);
+    Ok(())
 }
 
 /// The stall's total and money texts, whose samples the engine writes over (Q-2472).
 const STALL_SAMPLES: [&str; 2] = ["text_sell_money", "text_money"];
 const STALL_TOTAL: (&str, &str) = ("text_sell_money", "text_total");
+/// The stall's buttons: the seller's two, and the buyer's one in the middle (Q-2595).
+const STALL_BUTTONS: [&str; 2] = ["btn_ok", "btn_cancel"];
+const STALL_MIDDLE: &str = "btn_ok1";
+/// The stall's message box, which the buyer's form shows empty (Q-2595).
+const STALL_MESSAGE: &str = "edit_message";
 /// `stall_setup` (Q-2472, LAY-040): its close button once its groups are lifted, which the registry names.
 pub(super) const STALL_CLOSE: &str = "close";
 

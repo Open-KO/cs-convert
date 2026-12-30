@@ -38,6 +38,58 @@ pub(super) fn average(format: PixelFormat, width: u32, height: u32, bytes: &[u8]
     sums.map(|sum| ((sum + count / 2) / count) as u8)
 }
 
+/// MAP-154 (Q-2582): `bytes` of `format` at `width` × `height` as RGBA8, row by row from the top left: for a cell of a
+/// picture sheet that isn't whole blocks, which is then written as RGBA.
+pub(super) fn decode_rgba(format: PixelFormat, width: u32, height: u32, bytes: &[u8]) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut rgba = vec![0; w * h * 4];
+    match format {
+        PixelFormat::Bc1Rgba | PixelFormat::Bc2 | PixelFormat::Bc3 => {
+            let columns = width.div_ceil(4) as usize;
+            let (_, _, block_bytes) = format.block_layout();
+            for (i, block) in bytes.chunks_exact(block_bytes as usize).enumerate() {
+                let (x0, y0) = ((i % columns) * 4, (i / columns) * 4);
+                if y0 >= h {
+                    break;
+                }
+                let (bw, bh) = ((w - x0).min(4), (h - y0).min(4));
+                let mut at = 0;
+                visit_block(format, block, bw as u32, bh as u32, |texel| {
+                    let (x, y) = (x0 + at % bw, y0 + at / bw);
+                    rgba[(y * w + x) * 4..][..4].copy_from_slice(&texel);
+                    at += 1;
+                });
+            }
+        }
+        PixelFormat::Packed16(packed) => {
+            for (out, &pixel) in rgba
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(bytes.as_chunks::<2>().0)
+            {
+                *out = expand_packed_pixel(packed, u16::from_le_bytes(pixel));
+            }
+        }
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 => {
+            for (out, &[r, g, b, a]) in rgba
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(bytes.as_chunks::<4>().0)
+            {
+                *out = if format == PixelFormat::Bgra8 {
+                    [b, g, r, a]
+                } else {
+                    [r, g, b, a]
+                };
+            }
+        }
+        _ => {}
+    }
+    rgba
+}
+
 /// Decode only for placeholder metadata. The writer receives the original blocks.
 fn visit_block(format: PixelFormat, block: &[u8], width: u32, height: u32, mut add: impl FnMut([u8; 4])) {
     let color = if format == PixelFormat::Bc1Rgba {

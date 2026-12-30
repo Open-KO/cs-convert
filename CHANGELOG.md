@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **A 26xx item tooltip draws the 26xx sectioned look** where the engine takes `tooltip.sections` (MAP-410A, IWN-058;
+  Q-2596, Q-2598): `item_info` draws the 26xx file, its sample texts cleared. Each tooltip row goes to its header
+  control (name, grade, kind) or its section, with the section's alignment and colours; the race and class rows go,
+  and an unfit kind is red with text 3036 after it. The heading (worn, bag, magic bag, shop) and the durability
+  line with its percent come from the tooltip rule, whose 26xx part also gives its own lines the 26xx colours and
+  alignments; the 1534 rule is as it was. The lines CS has no value for are named in the report. A row with no
+  place is an error.
+- **Engine pin** moved to `5ed0b71df` of the engine's main. With it the sectioned tooltip's `tooltip.sections` and
+  the trade window's `iwn.trade.log` are declared, so the 26xx packages carry them (IWN-058, IWN-083A; Q-2596 to
+  Q-2598).
+- **A 26xx trade window lists what the partner put in** where the engine takes `iwn.trade.log` (IWN-083A, MAP-416,
+  Q-2597): `list_iteminfo` gets "{item} registered" for each item, in white.
+- **A 26xx stall's buying window draws the 26xx look** (MAP-198F, Q-2595): `stall_buy` takes a second copy of
+  `stall_setup`'s file in the buyer's form, without the total's row and the lower part moved up into its place, with
+  the middle button as its one `btn_ok` and the message box drawn empty as a text that takes no input. The old file of
+  its own column, which the 26xx client no longer opens, is left. `stall_setup` leaves out the middle button.
+- **Engine pin** moved to `7478d1ba4` of the engine's main. With it the later revive window's `below`, every client
+  version's `aim.follow` and the later basket's `counts` are declared, so the packages carry them (UIS-035A, INP-066,
+  IWN-063A; Q-2578, Q-2580, Q-2583).
+- **The README says how to convert a 26xx client:** what it needs (a 1534 client and 1534 server data beside it), the
+  command, what it is detected and read as, and what it leaves out; `--front-end-client` and `--hud-client` name the
+  1534 client under a later one.
+- **The README's 26xx front end is corrected:** the login, nation, character selection and creation, and
+  introduction windows and their scenes are the 26xx client's own; only the loading screens are read from the 1534
+  client, and the front end has no music or splash sound.
+- **Two checks become errors** (MAP-198F, MAP-636; Q-2583, Q-2584): a later bound control that shares its name with
+  a control of another kind beside it fails the conversion, except the numbered cells of the eight windows the
+  engine asks for by kind. A registered window that would open in the screen's corner, with no place or dock, is
+  named in the report.
+- **The 2613 look's text is Verdana-metric** (KOP-030, 51f §2.3, Q-2585): a 2613 conversion gives every font role but
+  `hangul` "CS Sans Wide", made from DejaVu Sans 2.37 by `profile/fonts/wide.rs` (Verdana's advances for characters 32
+  to 126, accented letters their base's, glyphs moved by half the change, usWinAscent 2059 and usWinDescent 430) and
+  checked in with its licence under its own `[licences]` row; other versions are as before.
+- **Effects' picture sheets** (MAP-154, MAP-155; Q-2582, Q-2591): a particle or billboard whose `later_grid` isn't
+  1, 1, 1 names one frame per cell of its sheet, `<sheet>_cell_<columns>x<rows>_<nn>`, cut once per sheet and grid by copying its blocks level
+  by level while the cell is whole 4-texel blocks (an RGBA cell where it isn't); the sheet's own texture is left out
+  where nothing uses it whole, and a cell whose levels end above 8 texels is reported. A particle's own thinning range
+  goes into the effect (format version 2), far made near + 0.01 where it isn't above near. The second texture and
+  shape need no report line; `later_8` has one only where its fixed tilt is set.
 - **Raw marks in printed texts** (MAP-583, Q-2588): the board's asking lines and the clan's online lines name
   `{name}`, the familiar's mode `{stance}`, the four war lines `{clan}`, `{wins}` and `{losses}`; the board's results
   are empty; for 2613 the board's refusal is 15411, its asking line has the name and the class, and the stall's busy

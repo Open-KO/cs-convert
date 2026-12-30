@@ -1,22 +1,27 @@
 # 2613's in-game windows against 1534's bindings
 
 A report, made from the layouts alone: for each in-game window the 1534 profile binds, how far 2613's own window
-of the same `UIs` column (51g §2.4.1) already fits what the engine looks up. It was made before 0.1.20, when 2613's
+of the same `UIs` column (51g §2.4.1) already fits what the engine looks up. It was made before 0.2.0, when 2613's
 in-game windows were all the 1534 look's (CONV-072, Q-2300); what a package draws now is in the next section.
 
-## What a 2613 package draws (0.1.20)
+## What a 2613 package draws (0.2.0)
 
-Since 0.1.20 a 2613 package draws 2613's own layout for each window MAP-198E and MAP-198F let it (Q-2400 to Q-2448); the
+Since 0.2.0 a 2613 package draws 2613's own layout for each window MAP-198E and MAP-198F let it (Q-2400 to Q-2448); the
 others keep the 1534 look's. Each converted package's report says, window by window, which layout it draws and why
 (`later_windows`). In the 2613 trial at engine 1ff91199, 158 of the registry's 203 windows draw 2613's layout. Three of
 them the 1534 look has no window for: the clan window (`clan_window`, CSC-025, Q-2425) and the alliance window
 (`alliance_window`, CSC-052, Q-2447), which the step adds at `status`'s place with columns 273 and 274 and draws only
 with `status`, and the ranking board (`ranking_board`, CSC-090A, Q-2432), added centred with column 337, which the task
 bar's rank button opens. The clan window's optional grade pictures (`image_grade00` to `04`) are not in 2613's layout;
-check-content names each once. Three take a newer column of 2613's window table than their own: `confirm_box` (100,
+check-content names each once. Four take a newer column of 2613's window table than their own: `confirm_box` (100,
 Q-2433), `skills` (267, with one set of tabs and labels for both nations, Q-2434, Q-2444) and the world map's 1280 and
-1600 widths, which take the 1024 file (147) as one centred window (Q-2445). `mall` takes a second copy of the shop's
-file (13) as a points shop, its purchase tab without the basket (Q-2458); 2613's own store is a web page. The front
+1600 widths, which take the 1024 file (147) as one centred window (Q-2445), and `item_info`, which takes the
+sectioned tooltip (335) where the engine draws one, its rows in header controls and sections (MAP-410A, Q-2596,
+Q-2598); 2613 no longer opens the file of its own column, though it still fits below. `mall` takes a second copy of the shop's
+file (13) as a points shop, its purchase tab without the basket (Q-2458); 2613's own store is a web page. `stall_buy`
+takes a second copy of `stall_setup`'s file (column 66 in the table below) in the buyer's form, without the total's
+row and with one button (Q-2595): 2613 opens that one window for setting up a stall and for buying from one, and no
+longer opens the file of the buyer's own column, though it still fits below. The front
 windows are not among the 203: of them, besides login and the nation and select screens, the message box and the nation
 confirmation box draw 2613's files (Q-2468). The 45 others keep the look's, listed here once:
 
@@ -158,7 +163,7 @@ kings, rows 3 to 8 left out with "".
 | `inventory` | 1, 2 | 11 | 84 of 90 | `btn_Destroy_cancel` (Button); `btn_Destroy_ok` (Button); `img_Destroy_bottom` (Image); `img_Destroy_middle` (Image); `img_Destroy_top` (Image); `string_Destroy` (Text) | 139: 99 images, 18 buttons, 10 texts, 8 areas, 4 groups | 527 × 563 to 601 × 617 | nearly |
 | `item_compound` | 1, 2 | 141 | 68 of 109 (41 optional) | `img_cover_{1..2}` (Image); `img_f_load_{0..18}` (Image); `img_result` (Image); `img_s_load_{0..18}` (Image) | 19: 18 images, 1 bar | 366 × 576 to 428 × 679 | redesigned |
 | `item_exchange` | 1, 2 | 144 | 66 of 67 | `text_prompt_sub` (Text) | 1: 1 image | 365 × 576 to 421 × 602 | nearly |
-| `item_info` | 1, 2 | 28 | 41 of 41 | – | none | 256 × 816 to 256 × 816 | fits |
+| `item_info` | 1, 2 | 28 | 41 of 41 | – | none | 256 × 816 to 256 × 816 | fits, in a file 2613 no longer opens (MAP-410A) |
 | `item_seal` | 1, 2 | 182 | 63 of 104 (40 optional) | `edit_name` (Entry); `img_cover_{1..2}` (Image); `img_f_load_{0..18}` (Image); `img_s_load_{0..18}` (Image) | 44: 28 images, 15 groups, 1 text | 368 × 576 to 423 × 675 | redesigned |
 | `item_upgrade` | 1, 2 | 58 | 73 of 115 (42 optional) | `img_cover_{1..2}` (Image); `img_f_load_{0..18}` (Image); `img_result` (Image); `img_s_load_{0..18}` (Image); `img_upgrade` (Image) | 114: 82 images, 32 groups | 368 × 576 to 423 × 675 | redesigned |
 | `loot` | 1, 2 | 13 | 12 of 12 | – | 24: 12 images, 6 areas, 6 texts | 104 × 152 to 158 × 210 | fits |
@@ -222,7 +227,7 @@ kings, rows 3 to 8 left out with "".
 | `stall_advert` | 1, 2 | 143 | 3 of 3 | – | none | 364 × 148 to 384 × 155 | fits |
 | `stall_board` | 1, 2 | 68 | 4 of 4 | – | 6: 4 texts, 2 images | 180 × 49 to 207 × 55 | fits |
 | `stall_board_wide` | 1, 2 | 180 | 8 of 8 | – | 8: 8 texts | 198 × 126 to 195 × 128 | fits |
-| `stall_buy` | 1, 2 | 67 | 82 of 82 | – | none | 365 × 436 to 365 × 436 | fits |
+| `stall_buy` | 1, 2 | 67 | 82 of 82 | – | none | 365 × 436 to 365 × 436 | fits, in a file 2613 no longer opens (Q-2595) |
 | `stall_confirm` | 1, 2 | 71 | 3 of 3 | – | none | 255 × 106 to 268 × 130 | fits |
 | `stall_count` | 1, 2 | 70 | 3 of 3 | – | none | 255 × 106 to 276 × 130 | fits |
 | `stall_price` | 1, 2 | 69 | 3 of 3 | – | none | 257 × 106 to 276 × 130 | fits |

@@ -143,11 +143,11 @@ struct ConvertArgs {
     #[arg(long, value_parser = parse_tail, value_name = "TAIL")]
     client_tail: Option<String>,
     /// Take the front end's windows from this client instead (its look, CONV-072): a ko1298 client over a ko1534
-    /// base.
+    /// base, or a ko1534 client under a later (26xx) base.
     #[arg(long, value_name = "DIR", conflicts_with = "only")]
     front_end_client: Option<PathBuf>,
     /// Take the HUD's and every other window from this client instead (its look, CONV-072): a ko1298 client over a
-    /// ko1534 base.
+    /// ko1534 base, or a ko1534 client under a later (26xx) base, for the windows that keep the 1534 layout.
     #[arg(long, value_name = "DIR", conflicts_with = "only")]
     hud_client: Option<PathBuf>,
     /// Read the quest tables, as one set, from this ko1534 client (CONV-076), or from none (`none`), when the base is

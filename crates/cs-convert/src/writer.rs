@@ -152,7 +152,11 @@ impl Package {
             }
             if asset.kind == AssetKind::Font {
                 use crate::profile::fonts;
-                descriptor.licences.insert(fonts::LICENCE, fonts::GLOBS);
+                if id.starts_with("fonts/cs-sans-wide/") {
+                    descriptor.licences.insert(fonts::WIDE_LICENCE, fonts::WIDE_GLOBS);
+                } else {
+                    descriptor.licences.insert(fonts::LICENCE, fonts::GLOBS);
+                }
             }
             if rules.role_for(&asset.id) != asset.role || id == "profile/quests_party.toml" {
                 descriptor.roles.entry(asset.role.as_str()).or_default().push(id);

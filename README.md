@@ -426,6 +426,7 @@ has the details.
 | 1.268 | `ko1268` | As 1.264: the same layouts, with a shorter window table and `_en` tables ([ko1268.md](docs/versions/ko1268.md)). |
 | 1.453 US | `ko1453` | The client: eight tables rewritten into the 1534 layouts, and 1534's windows in place ([ko1453.md](docs/versions/ko1453.md)). |
 | 1.097 | `ko1097` | As 1.264, with its own window table and older terrain ([ko1097.md](docs/versions/ko1097.md)). |
+| 26xx (2613) | read as `ko1534` | Over a 1534 client and 1534 server data: its models, textures, sounds, texts and its own window layouts where they are mapped; the rules and numbers are 1534's ([a 26xx client](#a-26xx-client), [ko2613-windows.md](docs/versions/ko2613-windows.md)). |
 
 `cs-convert` tells the version from the client's own files and records it in the report's `versions` section. A
 client's own build number, the `Files` value under `[Version]` in its `Server.ini`, is shown beside the version as
@@ -465,6 +466,33 @@ package: a control the 1.298 window lacks is turned off. The cursors follow the 
 names the version each part took, and its `look` section lists each window with its source, the files put under
 `ko1298/` and the first client's layouts no window draws any more. A second client the converter does not
 recognise is refused.
+
+### A 26xx client
+
+A 26xx client (2613) is detected from its files as `ko2613` and read as `ko1534` with its later layouts: the report's
+`versions` section shows `client_detected = "ko2613"`, `client = "ko1534"` and `later.layouts = "Ko2613"`.
+`--client-version` has no value for it. It converts with:
+
+- the 26xx client, as `--client`;
+- a 1534 client, as `--hud-client` and `--front-end-client`: the quest tables are read from it (see
+  `--quest-client`), and so are the loading screens and every in-game window that keeps the 1534 layout;
+- your 1534 server data, as `--server`, and optionally your server programs, as `--server-programs`.
+
+```sh
+cs-convert convert --client ~/ko2613 --hud-client ~/ko1534 --front-end-client ~/ko1534 \
+  --server ~/KnightOnline-server --server-programs ~/KnightOnline-server-programs --all --out ~/my-realm
+```
+
+What it leaves out: the rules and the numbers (combat, items, skills, quests, wars) are 1534's and your server
+data's, not the 26xx client's, and its own quest tables are kept as `tables/ko/` tables only. Each 26xx
+window draws its own layout where the converter maps it; the others keep the 1534 layout. `report.json` lists them
+under `/look/later_windows`, each with why. The 26xx look's text is drawn in a Verdana-metric family, as its client
+draws it.
+
+The front end is the 26xx client's own, not 1534's: the login and its world list, the nation choice and its
+confirmation, the character selection with its four places, the character creation and the introduction draw the
+26xx windows, in the 26xx scenes and camera paths. Only the loading screens keep the 1534 look. The 26xx client has
+no front-end music or splash sound of its own, so neither plays; the report names both as absent.
 
 ## Build from a recipe
 
@@ -1003,8 +1031,8 @@ cs-convert convert --client <folder> --out <folder> [options]
 | `--server <folder>` | Your own server data export folder, in the [server data export format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md). In place of the CSV files, the folder may hold the server database's full backup (a `.bak` file from SQL Server 2000 or 2008 to 2022) with the map files ([details](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#a-database-backup-in-place-of-the-csv-files)). Adds the server data, including the zones, to the package. A realm needs it: without it, `cs-server` won't host the package. |
 | `--client-version ko1534\|ko1298\|ko1264\|ko1268\|ko1453\|ko1097` | Read the client as this version instead of the version its files show ([which versions convert](#which-client-versions-convert)). The report warns when the files disagree. |
 | `--client-tail <tail>` | Read the client's tables that hold displayed text with this language tail (such as `_en`, or `none` for no tail) instead of the client's own ([which versions convert](#which-client-versions-convert)). |
-| `--front-end-client <folder>` | Draw the login and selection screens from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
-| `--hud-client <folder>` | Draw the HUD and every other window from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)). Not with `--only`. |
+| `--front-end-client <folder>` | Draw the login and selection screens from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)), or from this 1534 client's under a 26xx client ([a 26xx client](#a-26xx-client)). Not with `--only`. |
+| `--hud-client <folder>` | Draw the HUD and every other window from this 1.298 client's windows, over a 1534 client ([a 1.298 look](#a-1298-look-over-a-1534-client)), or, under a 26xx client, the windows that keep the 1534 layout from this 1534 client's ([a 26xx client](#a-26xx-client)). Not with `--only`. |
 | `--quest-client <folder>\|none` | With a later client over 1534 server data: read the quest tables, as one set, from this 1534 client, or from none. By default they come from the `--hud-client` folder when that is a 1534 client. The later client's own quest tables are kept as `tables/ko/` tables only. Not with `--only`. |
 | `--server-version ko1298\|ko1534` | With `--server`: read the server data as this version. Only the 1534 server data is read for now; another value is reported as a warning. |
 | `--server-choices <file>` | With `--server`: a TOML file that picks which row to keep when the export has two rows with the same key ([format](https://github.com/Open-KO/cs-convert/blob/main/docs/server-export.md#duplicate-rows-and---server-choices)). Without it, the converter keeps the first and reports the choice as a warning. |

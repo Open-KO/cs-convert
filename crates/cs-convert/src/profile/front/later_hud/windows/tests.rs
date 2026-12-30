@@ -16,6 +16,9 @@ fn write(node: &N, path: &str, out: &mut String) {
     if *kind == "area" {
         *out += "area_kind = \"party\"\n";
     }
+    if *kind == "list" {
+        *out += "font = { role = \"ui\", size = 9.0 }\nrow_colour = 4026531839\n";
+    }
     for child in children {
         write(child, &format!("{path}.children"), out);
     }
@@ -345,10 +348,20 @@ fn map_198f_the_later_trade_button_of_the_other_player_is_made_of_its_pictures()
             n("image", "img_trade_other_down", [223, 336, 388, 372], label()),
             n("image", "img_trade_other_normal", [223, 336, 388, 372], label()),
             n("button", "btn_trade_my", [42, 336, 207, 372], vec![]),
+            n("list", "list_iteminfo", [20, 400, 400, 600], vec![]),
         ],
     );
     rewrite_trade(&mut root).unwrap();
-    assert_eq!(ids_of(&root), ["btn_trade_other", "btn_trade_my"]);
+    assert_eq!(
+        ids_of(&root),
+        ["btn_trade_other", "btn_trade_my", "list_iteminfo"]
+    );
+    // IWN-083A (MAP-416, Q-2597): the list of the partner's items is white where the engine writes it.
+    let layout::NodeKind::List { row_colour, .. } = root.children[2].kind else {
+        panic!("a list")
+    };
+    let white = super::super::trade_log_declared();
+    assert_eq!(row_colour, if white { TRADE_LOG_COLOUR } else { 0xEFFF_FFFF });
     let button = &root.children[0];
     assert!(matches!(button.kind, layout::NodeKind::Button { .. }));
     assert_eq!(button.rect, [223, 336, 388, 372]);
@@ -427,7 +440,27 @@ fn uis_035a_the_later_lists_keep_their_rows() {
         vec![n("button", "btn_ok", [102, 17, 189, 50], vec![])],
     ));
     let mut root = layout([0, -1, 356, 298], children);
+    let lifted = {
+        let mut root = root.clone();
+        lift(&mut root, RESURRECTION_BOTTOM).unwrap();
+        root
+    };
     rewrite_resurrection(&mut root).unwrap();
+    // Q-2578: with the engine's `below` the lower group stays, `btn_ok` in it; without, it's lifted onto the root.
+    assert!(crate::profile::front::later_hud::rows_below_declared());
+    assert_eq!(
+        ids_of(&root),
+        [
+            "text_explanation_0",
+            "group_0",
+            "group_1",
+            "group_2",
+            "group_3",
+            "group_bottom"
+        ]
+    );
+    assert_eq!(ids_of(at(&root, "group_bottom")), ["btn_ok"]);
+    let root = lifted;
     assert_eq!(
         ids_of(&root),
         [
@@ -1183,7 +1216,15 @@ fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
         vec![
             group("base_top", "st0"),
             group("base_mid", "a0"),
-            group("base_bot", "edit_message"),
+            n(
+                "window",
+                "base_bot",
+                [10, 20, 30, 40],
+                vec![
+                    n("entry", "edit_message", [1, 2, 3, 4], vec![]),
+                    n("button", "btn_ok1", [1, 2, 3, 4], vec![]),
+                ],
+            ),
             n("text", "text_sell_money", [0, 0, 9, 9], vec![]),
             n("text", "text_money", [0, 0, 9, 9], vec![]),
         ],
@@ -1198,6 +1239,7 @@ fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
         }
     }
     rewrite_stall_setup(&mut root).unwrap();
+    // Q-2595: the seller's form hides the middle button.
     assert_eq!(
         ids_of(&root),
         ["st0", "a0", "edit_message", "text_total", "text_money"]
@@ -1210,6 +1252,96 @@ fn map_198f_the_later_batch_4_windows_take_the_look_s_shape() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn map_198f_q_2595_the_stall_s_buyer_draws_the_stall_s_file_without_the_total_s_row() {
+    let stall = || {
+        let mut root = layout(
+            [0, 0, 401, 578],
+            vec![
+                n(
+                    "window",
+                    "base_top",
+                    [8, 10, 393, 148],
+                    vec![n("text", "st0", [1, 2, 3, 4], vec![])],
+                ),
+                n(
+                    "window",
+                    "base_mid",
+                    [8, 148, 393, 183],
+                    vec![
+                        image([0, 0, 385, 35]),
+                        n("text", "text_sell_money", [207, 12, 352, 29], vec![]),
+                    ],
+                ),
+                n(
+                    "window",
+                    "base_bot",
+                    [8, 183, 393, 560],
+                    vec![
+                        n("text", "text_money", [207, 15, 352, 32], vec![]),
+                        n("area", "a0", [10, 40, 50, 80], vec![]),
+                        n("entry", "edit_message", [33, 256, 346, 310], vec![]),
+                        n("button", "btn_ok", [76, 319, 183, 354], vec![]),
+                        n("button", "btn_cancel", [194, 319, 301, 354], vec![]),
+                        n("button", "btn_ok1", [135, 319, 242, 354], vec![]),
+                    ],
+                ),
+            ],
+        );
+        for child in &mut root.children {
+            for text in &mut child.children {
+                if let layout::NodeKind::Text(text) = &mut text.kind {
+                    text.text = Some(layout::TextValue::Literal("2,100,000,000".into()));
+                }
+            }
+        }
+        root
+    };
+    let names = stall_buy_names();
+    let root = stall();
+    for name in &names {
+        let path: Vec<&str> = name.split('/').collect();
+        assert!(crate::profile::front::later_hud::has_path(&root, &path), "{name}");
+    }
+    let mut buyer = stall();
+    rewrite_stall_buy(&mut buyer).unwrap();
+    // The total's row goes with the total, the lower part moves up by its 35 px and the root is as much shorter.
+    assert_eq!(buyer.rect, [0, 0, 401, 543]);
+    assert_eq!(
+        ids_of(&buyer),
+        ["st0", "text_money", "a0", "edit_message", "btn_ok"]
+    );
+    assert_eq!(at(&buyer, "text_money").rect, [215, 163, 360, 180]);
+    // One button, the middle one, as `btn_ok`.
+    assert_eq!(at(&buyer, "btn_ok").rect, [143, 467, 250, 502]);
+    // The message box is drawn empty and takes no input: a text, no longer an entry.
+    let message = at(&buyer, "edit_message");
+    assert_eq!(message.rect, [41, 404, 354, 458]);
+    assert!(matches!(&message.kind, layout::NodeKind::Text(text) if text.text.is_none()));
+    assert!(matches!(&at(&buyer, "text_money").kind, layout::NodeKind::Text(text) if text.text.is_none()));
+    // The seller's form keeps the total's row and both its buttons, without the middle one.
+    let mut seller = stall();
+    rewrite_stall_setup(&mut seller).unwrap();
+    assert_eq!(seller.rect, [0, 0, 401, 578]);
+    assert_eq!(
+        ids_of(&seller),
+        [
+            "st0",
+            "",
+            "text_total",
+            "text_money",
+            "a0",
+            "edit_message",
+            "btn_ok",
+            "btn_cancel"
+        ]
+    );
+    // A file without the buyer's button can't give the buyer's form.
+    let mut root = stall();
+    remove_ids(&mut root.children[2], &["btn_ok1"]);
+    assert!(rewrite_stall_buy(&mut root).is_err());
 }
 
 #[test]
