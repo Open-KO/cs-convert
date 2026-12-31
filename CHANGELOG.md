@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **A worn costume piece is drawn on the character** (MAP-326, Q-2611): the costume body pieces, wear positions 105 to
+  109, count as 5 to 9, so each gets the model number and `item_looks` rows of its body piece's rule, with the same
+  part files per body and the same `hides`; the costume hand pieces, 100 to 104, keep `model` null. A costume body
+  piece on a variant set with a model override points at the set's copy without models, as a body item does
+  (MAP-343).
+- **Engine pin** moved to `a0b9caceb` of the engine's main, which takes `item_services.inputs[].material` and
+  `equipment_slots.companions`, and requires `items.bag_confirm` while `iwn.inventory.bag_confirm` is true.
+- **A worn costume is drawn** (MAP-344, MAP-401, KOP-100, Q-2609): the head costume's slot dresses the hair part slot
+  and the upper costume's the upper body, with `companions` for the lower body, hands and feet at the base + 1,000,
+  + 3,000 and + 4,000 (ITM-090); a costume variant's `model` is null, so the item has its base's model, and its set
+  is no longer copied for the body items that share it (MAP-343, Q-2610).
+- **An accessory compound can succeed** (MAP-422, ISV-080, ISV-082, Q-2608): `ko_compound`'s role 2, the two further
+  accessories, has `material = false`, so only the scroll is compared with the recipe's materials. The conversion
+  reports a service with recipes no staged list can meet, by count: the materials' count against the material roles'
+  `required`, their items against those roles' slots.
+- **A bag dropped on its slot asks first** (MAP-407, IWN-022, Q-2606): `items.bag_confirm` is `string_Bag`'s layout
+  text, the English layout's where a later client's window is beside it, as `items.destroy_confirm` is
+  `string_Destroy`'s; without it the client did nothing on the drop.
+- **A 26xx inventory's bag slots reach the bags** (MAP-198E item 3, Q-2605): in its costume panel the bag group's areas
+  `1` and `2` become `5` and `6`, MAP-403's bag cells; its area `3` and the panel's own kind-17 area `5` (the emblem
+  slot) are left out, the pictures kept.
+- **Engine pin** moved to `17495c7ec` of the engine's main, which draws the sectioned tooltip and the trade window's
+  list of the partner's items (IWN-058, IWN-083A) and the familiar fixes.
+- **A stall's price reads as the shop's** (MAP-410, Q-2600): `ko.stall.price` has thousands separators, and its row
+  the shop's price colours over `stall_price`, red above the player's money and then by size, in both looks.
+- **The familiar's tooltip shows its progress and satiety** (MAP-751, KOP-268, Q-2601, Q-2602): its rows name
+  `ko.fam.tooltip.4588` and `ko.fam.tooltip.4589`, copies of texts 4588 and 4589 with plain arguments, as the
+  tooltip gives them already written; `fam.skills.locked_icon` is the unknown skill's picture, so a skill above the
+  familiar's level shows it.
 - **A 26xx item tooltip draws the 26xx sectioned look** where the engine takes `tooltip.sections` (MAP-410A, IWN-058;
   Q-2596, Q-2598): `item_info` draws the 26xx file, its sample texts cleared. Each tooltip row goes to its header
   control (name, grade, kind) or its section, with the section's alignment and colours; the race and class rows go,

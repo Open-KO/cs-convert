@@ -352,15 +352,43 @@ row = [
 ]
 "#,
     )?;
+    // Q-2600: a stall's price takes the shop's price colours, red above the money and then by size.
+    let shop_colours = lines
+        .iter()
+        .find(|line| line.get("text").and_then(Value::as_str) == Some(SHOP_PRICE))
+        .and_then(|line| line.get("colours"))
+        .and_then(Value::as_array)
+        .ok_or("the shop's price row has no colours")?
+        .iter()
+        .map(|colour| {
+            let mut colour = colour.clone();
+            if let Some(Value::String(when)) = colour.get_mut("when") {
+                *when = when.replace("buy_price", "stall_price");
+            }
+            colour
+        })
+        .collect::<Vec<_>>();
     lines.extend(
         extra["row"]
             .as_array()
             .ok_or("merchant tooltip rows missing")?
             .iter()
-            .cloned(),
+            .cloned()
+            .map(|mut line| {
+                if line.get("text").and_then(Value::as_str) == Some(STALL_PRICE)
+                    && let Some(row) = line.as_table_mut()
+                {
+                    row.insert("colours".into(), Value::Array(shop_colours.clone()));
+                }
+                line
+            }),
     );
     Ok(())
 }
+
+/// The shop's price row and the stall's (Q-2600).
+const SHOP_PRICE: &str = "ko.tooltip.4523";
+const STALL_PRICE: &str = "ko.stall.price";
 
 #[cfg(test)]
 mod tests {
@@ -1139,6 +1167,24 @@ mod tests {
             Condition::parse(condition, |_| Some(FieldKind::Value)).unwrap();
         }
         assert_eq!(lines.last().unwrap()["text"].as_str(), Some("ko.stall.price"));
+        // Q-2600: the stall's price has the shop's price colours over `stall_price`, red above the money first.
+        let shop = lines
+            .iter()
+            .find(|line| line["text"].as_str() == Some(SHOP_PRICE))
+            .unwrap();
+        let stall = lines.last().unwrap()["colours"].as_array().unwrap();
+        let shop = shop["colours"].as_array().unwrap();
+        assert_eq!(stall.len(), shop.len());
+        assert_eq!(stall[0]["when"].as_str(), Some("stall_price > player.money"));
+        assert_eq!(stall[0]["colour"].as_integer(), Some(0xFFFF_3C3C));
+        for (stall, shop) in stall.iter().zip(shop) {
+            assert_eq!(stall["colour"], shop["colour"]);
+            assert_eq!(
+                stall["when"].as_str().unwrap(),
+                shop["when"].as_str().unwrap().replace("buy_price", "stall_price")
+            );
+            Condition::parse(stall["when"].as_str().unwrap(), |_| Some(FieldKind::Value)).unwrap();
+        }
         assert!(
             lines.last().unwrap()["when"]
                 .as_str()

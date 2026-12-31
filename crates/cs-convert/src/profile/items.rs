@@ -27,7 +27,33 @@ struct Slot {
     covers: &'static [u8],
     shown: bool,
     armour_sound: &'static str,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    companions: &'static [Companion],
 }
+
+/// ITM-090 (Q-2609): a further part a worn costume brings: the item `base` + `offset`'s part in `part_slot`.
+#[derive(Serialize)]
+struct Companion {
+    part_slot: &'static str,
+    offset: u32,
+}
+
+/// MAP-401 (Q-2609): the upper costume's further pieces, the lower body, hands and feet at base + 1,000, + 3,000 and
+/// + 4,000, as the stock client dresses them.
+const UPPER_COMPANIONS: [Companion; 3] = [
+    Companion {
+        part_slot: "lower",
+        offset: 1000,
+    },
+    Companion {
+        part_slot: "hands",
+        offset: 3000,
+    },
+    Companion {
+        part_slot: "feet",
+        offset: 4000,
+    },
+];
 
 /// The client's cloak slot's key: ITM-076's `back` slot (Q-1859).
 pub(crate) const CLOAK_SLOT: &str = "cloak";
@@ -49,10 +75,17 @@ fn equipment() -> Slots {
         ("feet", "body", Some("feet"), &[], true, "none"),
         ("shoulder", "other", None, &[], false, "none"),
         (CLOAK_SLOT, "other", None, &[], false, "none"),
-        ("costume_head", "costume", None, &[1], true, "none"),
+        ("costume_head", "costume", Some("hair"), &[1], true, "none"),
         ("costume_right", "costume", None, &[RIGHT], true, "none"),
         ("costume_left", "costume", None, &[LEFT], true, "none"),
-        ("costume_upper", "costume", None, &[4, 9, 11, 12], true, "none"),
+        (
+            "costume_upper",
+            "costume",
+            Some("upper"),
+            &[4, 9, 11, 12],
+            true,
+            "none",
+        ),
     ];
     Slots {
         row: (0..)
@@ -65,6 +98,11 @@ fn equipment() -> Slots {
                 covers,
                 shown,
                 armour_sound,
+                companions: if key == "costume_upper" {
+                    &UPPER_COMPANIONS
+                } else {
+                    &[]
+                },
             })
             .collect(),
     }
@@ -199,6 +237,40 @@ pub(super) fn write_system_tables(package: &mut Package) -> FormatResult<()> {
 
 #[cfg(test)]
 mod tests {
+    /// MAP-401 (Q-2609): the head costume dresses the hair slot and the upper one the upper body; the two hand
+    /// costumes dress none.
+    #[test]
+    fn map_401_q_2609_the_costume_slots_dress_their_part_slots() {
+        let slots = super::equipment();
+        let part = |id: u8| slots.row.iter().find(|slot| slot.id == id).unwrap().part_slot;
+        assert_eq!(
+            [15, 16, 17, 18].map(part),
+            [Some("hair"), None, None, Some("upper")]
+        );
+        // ITM-090: the upper costume brings the lower body, hands and feet; no other slot brings any.
+        let written: toml::Table = toml::from_str(&toml::to_string(&slots).unwrap()).unwrap();
+        for row in written["row"].as_array().unwrap() {
+            let companions: Vec<_> = row
+                .get("companions")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|companion| {
+                    (
+                        companion["part_slot"].as_str().unwrap(),
+                        companion["offset"].as_integer().unwrap(),
+                    )
+                })
+                .collect();
+            let expected: &[(&str, i64)] = if row["id"].as_integer() == Some(18) {
+                &[("lower", 1000), ("hands", 3000), ("feet", 4000)]
+            } else {
+                &[]
+            };
+            assert_eq!(companions, expected, "slot {}", row["id"]);
+        }
+    }
+
     #[test]
     fn map_746_familiar_inventory_has_seven_restricted_places() {
         let document: toml::Table = toml::from_str(include_str!("inventory_areas.toml")).unwrap();

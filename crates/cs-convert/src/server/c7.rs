@@ -530,6 +530,13 @@ pub(super) fn write(
             );
         }
         let mut profile = companions(report.stock_command_window, has_aim_skill)?;
+        // KOP-268 (Q-2602): the locked skill's icon, where the package has the picture.
+        if let Some(Value::Table(skills)) = profile.get_mut("fam").and_then(|fam| fam.get_mut("skills"))
+            && let Some(Value::String(icon)) = skills.get("locked_icon")
+            && package.asset(&icon.parse()?).is_none()
+        {
+            skills.remove("locked_icon");
+        }
         width_formats(
             &mut profile,
             &["fam.tooltip.progress_format", "fam.tooltip.satiety_format"],

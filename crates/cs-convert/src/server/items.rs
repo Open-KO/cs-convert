@@ -574,7 +574,82 @@ pub(super) fn write_recipes(
         report.service_recipe_counts.insert(name, count);
     }
     recipes.sort_by_key(|row| (row["service"].as_integer(), row["id"].as_integer()));
+    let services: toml::Table = toml::from_str(include_str!("item_services.toml"))?;
+    let services: Vec<Table> = services["row"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.as_table().cloned())
+        .collect();
+    for (service, unmet, of) in unmet_recipes(&services, &recipes) {
+        report.find(
+            Severity::Warning,
+            Path::new("tables/service_recipes.toml"),
+            0,
+            None,
+            format!(
+                "ISV-082: {unmet} of service {service}'s {of} recipes can't be met by what the service stages"
+            ),
+        );
+    }
     write_source("service_recipes", Role::Server, recipes, package, report)
+}
+
+/// ISV-080, ISV-082 (Q-2608): the services some of whose recipes no staged list can meet, with how many of how many.
+/// A recipe's materials are the inputs of the roles whose `material` holds (unset: every role but 0), summed by item
+/// and equal to the recipe's; so a recipe is met only if its materials' count reaches those roles' `required` and its
+/// materials' items fit their slots. The roles' `accept` conditions are the engine's to judge.
+fn unmet_recipes(services: &[Table], recipes: &[Table]) -> Vec<(i64, usize, usize)> {
+    let number = |table: &Table, key: &str, default: i64| {
+        table.get(key).and_then(Value::as_integer).unwrap_or(default)
+    };
+    let mut found = Vec::new();
+    for service in services {
+        let id = number(service, "id", 0);
+        let (mut required, mut slots) = (0, 0);
+        for input in service
+            .get("inputs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(input) = input.as_table() else { continue };
+            let role = number(input, "role", 0);
+            let material = input
+                .get("material")
+                .and_then(Value::as_bool)
+                .unwrap_or(role != 0);
+            if material {
+                required += number(input, "required", 0);
+                slots += number(input, "slots", 0);
+            }
+        }
+        let own: Vec<_> = recipes
+            .iter()
+            .filter(|recipe| recipe.get("service").and_then(Value::as_integer) == Some(id))
+            .collect();
+        let unmet = own
+            .iter()
+            .filter(|recipe| {
+                let materials: Vec<&Table> = recipe
+                    .get("materials")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_table)
+                    .collect();
+                let count: i64 = materials
+                    .iter()
+                    .map(|material| number(material, "count", 1))
+                    .sum();
+                count < required || materials.len() as i64 > slots
+            })
+            .count();
+        if unmet > 0 {
+            found.push((id, unmet, own.len()));
+        }
+    }
+    found
 }
 
 // MAP-749. The engine uses a numeric service reference and a single outcome record.
@@ -927,6 +1002,96 @@ pub(super) fn write_exchange_drops(
 #[cfg(test)]
 mod companion_tests {
     use super::*;
+
+    /// ISV-082 (Q-2608): every recipe of every service can be met by what the service stages. A compound recipe lists
+    /// only the scroll, so its two further accessories (role 2) are no materials; an upgrade recipe without materials
+    /// can't be met, as role 1 needs one.
+    #[test]
+    fn q_2608_every_recipe_can_be_met_by_its_service_s_inputs() {
+        let services: toml::Table = toml::from_str(include_str!("item_services.toml")).unwrap();
+        let services: Vec<Table> = services["row"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_table().unwrap().clone())
+            .collect();
+        let material = |item: u32, count: u32| {
+            Value::Table(source_row([("item", item.into()), ("count", count.into())]))
+        };
+        let scroll = |service| {
+            recipe(
+                service,
+                1,
+                "true".into(),
+                vec![material(379_159_000, 1)],
+                0,
+                1,
+                outcome(1, "keep", vec![]),
+                outcome(2, "keep", vec![]),
+            )
+        };
+        let met = vec![
+            scroll(1),
+            scroll(2),
+            recipe(
+                3,
+                1,
+                "true".into(),
+                vec![],
+                0,
+                1,
+                outcome(1, "keep", vec![]),
+                outcome(1, "keep", vec![]),
+            ),
+        ];
+        assert_eq!(unmet_recipes(&services, &met), []);
+        let compound = services
+            .iter()
+            .find(|row| row["key"].as_str() == Some("ko_compound"))
+            .unwrap();
+        let role_2 = compound["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|input| input["role"].as_integer() == Some(2))
+            .unwrap();
+        assert_eq!(role_2["material"].as_bool(), Some(false));
+        // Unset, role 2's two accessories count as materials the recipe doesn't list.
+        let mut unset = services.clone();
+        for input in unset
+            .iter_mut()
+            .find(|row| row["key"].as_str() == Some("ko_compound"))
+            .unwrap()["inputs"]
+            .as_array_mut()
+            .unwrap()
+        {
+            input.as_table_mut().unwrap().remove("material");
+        }
+        assert_eq!(unmet_recipes(&unset, &met), [(2, 1, 1)]);
+        let bare = recipe(
+            1,
+            2,
+            "true".into(),
+            vec![],
+            0,
+            1,
+            outcome(1, "keep", vec![]),
+            outcome(2, "keep", vec![]),
+        );
+        assert_eq!(unmet_recipes(&services, &[scroll(1), bare]), [(1, 1, 2)]);
+        // More kinds of material than the material roles have slots.
+        let many = recipe(
+            2,
+            3,
+            "true".into(),
+            (0..3).map(|index| material(379_159_000 + index, 1)).collect(),
+            0,
+            1,
+            outcome(1, "keep", vec![]),
+            outcome(2, "keep", vec![]),
+        );
+        assert_eq!(unmet_recipes(&services, &[many]), [(2, 1, 1)]);
+    }
 
     /// ITM-002A (Q-2198): a quest step's item number resolves by ITM-001 with the profile's divisor: a
     /// variant of a base row with a variant set (its variant row missing: the base, `items.missing_variant` =

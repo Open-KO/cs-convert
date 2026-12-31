@@ -86,8 +86,7 @@ pub(crate) struct Counts {
     unweaponed_visual_rows: usize,
     copied_variant_sets: usize,
     copied_sets_with_model_override: usize,
-    copied_sets_for_costumes_only: usize,
-    /// MAP-343: each copied set, its copy and what caused the copy.
+    /// MAP-343: each copied set and its copy.
     copied_set_causes: Vec<String>,
     /// MAP-341 (Q-1572): robe rows on body 4, and on bodies 12 and 13 of exempt item kinds only, written without
     /// `hides`.
@@ -251,19 +250,28 @@ struct PartModel {
     robe: bool,
 }
 
+/// MAP-326 (Q-2611): the body piece a wear position dresses, 5 to 9; the costume pieces 105 to 109 count as 5 to 9, as
+/// the stock client takes the position modulo 100. The costume hands, 100 to 104, are none.
+fn body_piece(wear_position: u8) -> Option<u8> {
+    match wear_position {
+        5..=9 => Some(wear_position),
+        105..=109 => Some(wear_position - 100),
+        _ => None,
+    }
+}
+
 impl PartModel {
     fn of(row: &ItemBase) -> Option<Self> {
-        ((5..=9).contains(&row.wear_position) && (1..RESOURCE_LIMIT).contains(&row.model_resource)).then_some(
-            Self {
-                prefix: if row.sale_kind == 2 {
-                    0
-                } else {
-                    row.item_id / 10_000 % 100
-                },
-                resource: row.model_resource,
-                robe: row.robe == 1 && row.wear_position == 5,
+        let piece = body_piece(row.wear_position)?;
+        (1..RESOURCE_LIMIT).contains(&row.model_resource).then_some(Self {
+            prefix: if row.sale_kind == 2 {
+                0
+            } else {
+                row.item_id / 10_000 % 100
             },
-        )
+            resource: row.model_resource,
+            robe: row.robe == 1 && piece == 5,
+        })
     }
 
     fn path(self, body: u32) -> Option<String> {
@@ -462,9 +470,10 @@ fn write_for(
         .filter(|row| row.wear_position <= 4)
         .filter_map(|row| base_table(row, &shipped))
         .collect();
+    // MAP-343: the sets body items use, the costume body pieces included (Q-2611).
     let body_sets: BTreeSet<_> = base
         .kept_rows()
-        .filter(|row| (5..=9).contains(&row.wear_position))
+        .filter(|row| body_piece(row.wear_position).is_some())
         .filter_map(|row| base_table(row, &shipped))
         .collect();
 
@@ -552,7 +561,6 @@ fn write_for(
         let file = format!("data/item_ext_{set}_us.tbl");
         let start = variants.len();
         let mut has_model_override = false;
-        let mut has_costume = false;
         for row in &extension.rows {
             if variant_id(*set, row.extension_id).is_none() {
                 conversion.counts.skipped_variant_rows += 1;
@@ -563,25 +571,18 @@ fn write_for(
                 continue;
             }
             has_model_override |= row.model_resource != 0;
-            has_costume |= row.variant_kind == 8;
             let variant = conversion.variant(&file, *set, row, hand_sets.contains(set))?;
             variants.push(variant);
         }
-        // A costume variant's explicit model 0 is also an override. A body item sharing
-        // that set still needs its base part (MAP-326, MAP-343 and MAP-344).
-        if body_sets.contains(set) && (has_model_override || has_costume) {
+        // A body item sharing a set with a model override keeps its base part (MAP-326, MAP-343). A costume row
+        // has no model (MAP-344) and causes no copy (Q-2610).
+        if body_sets.contains(set) && has_model_override {
             copied.insert(*set);
-            conversion.counts.copied_sets_with_model_override += usize::from(has_model_override);
-            conversion.counts.copied_sets_for_costumes_only += usize::from(!has_model_override);
-            let cause = match (has_model_override, has_costume) {
-                (true, true) => "column 6 and a costume row",
-                (true, false) => "column 6",
-                _ => "a costume row",
-            };
+            conversion.counts.copied_sets_with_model_override += 1;
             conversion
                 .counts
                 .copied_set_causes
-                .push(format!("set {set} as {}: {cause}", u64::from(*set) + 100));
+                .push(format!("set {set} as {}: column 6", u64::from(*set) + 100));
             variants.extend(
                 variants[start..]
                     .iter()
@@ -1165,7 +1166,7 @@ impl Conversion<'_, '_> {
         let table = base_table(row, &self.shipped);
         let variant_set = table.map(|set| {
             variant_set(id, set)
-                + if (5..=9).contains(&row.wear_position) && copied.contains(&set) {
+                + if body_piece(row.wear_position).is_some() && copied.contains(&set) {
                     100
                 } else {
                     0
@@ -1376,8 +1377,9 @@ impl Conversion<'_, '_> {
 
     fn variant(&mut self, file: &str, set: u8, row: &ItemExtension, hand: bool) -> FormatResult<Variant> {
         let id = variant_id(set, row.extension_id).ok_or("MAP-323: extension key out of range")?;
+        // MAP-344 (Q-2609): a costume variant's model is null, so the item has its base's model.
         let model = if row.variant_kind == 8 {
-            Some(0)
+            None
         } else if row.model_resource != 0 && self.skeletal_variants.contains(&row.model_resource) {
             // 51b §5.6 (Q-1873): a variant of a skeletal-plug item that overrides its model stays skeletal, of the
             // `.n3chrplug` that names the overridden model, whatever its size.
@@ -1718,8 +1720,8 @@ impl Conversion<'_, '_> {
             (341, format!("Robes hide the lower part except the stock exceptions (Q-1572): {} robe rows on body 4 and {} of exempt item kinds on bodies 12 and 13 have no hides; {} rows on bodies 12 and 13 whose model serves exempt and non-exempt item kinds keep hides and are listed", counts.robe_rows_exempt_body_4, counts.robe_rows_exempt_bodies_12_13, counts.robe_rows_mixed.len()), counts.robe_rows_mixed.iter().cloned().collect()),
             (324, format!("Null glow_effect and trail_colour on {} variant rows no weapon or shield references (Q-968)", counts.unweaponed_visual_rows), BTreeSet::new()),
             (342, format!("Null variant sets for {} invalid extension indices", counts.invalid_variant_sets), BTreeSet::new()),
-            (343, format!("Copied {} variant sets to preserve body models. {} have a non-zero column 6 and {} are copied only for costume rows (column 8 = 8); each copy and its cause is listed", counts.copied_variant_sets, counts.copied_sets_with_model_override, counts.copied_sets_for_costumes_only), counts.copied_set_causes.iter().cloned().collect()),
-            (344, "Costume slots 15–18 and costume variant model 0; effect-plug assets are converted separately".into(), BTreeSet::new()),
+            (343, format!("Copied {} variant sets with a non-zero column 6 to preserve body models; costume rows cause no copy (Q-2610); each copy is listed", counts.copied_variant_sets), counts.copied_set_causes.iter().cloned().collect()),
+            (344, "Costume slots 15–18 and costume variant model null; effect-plug assets are converted separately".into(), BTreeSet::new()),
             (345, "Stackable items cap at 9999".into(), BTreeSet::new()),
             (346, format!("Omitted unresolved item looks for {} part paths and {} plug paths", counts.missing_parts.len(), counts.missing_plugs.len()), missing),
             (347, format!("{overlays} durability overlay textures and thresholds in profile/looks.toml"), BTreeSet::new()),
@@ -1970,11 +1972,32 @@ mod tests {
                 (4_000, (None, None, false)),
             ])
         );
-        // Set 4 and its copy, set 104, for the body base (MAP-343).
+        // Set 4 alone: its costume row causes no copy for the body base (MAP-343, Q-2610).
         assert_eq!(
             plugs(ITEM_VARIANTS),
-            BTreeMap::from([(4_001, (None, None, false)), (104_001, (None, None, false))])
+            BTreeMap::from([(4_001, (None, None, false))])
         );
+        let sets = package.asset(&compiled_table_id(ITEMS).unwrap()).unwrap();
+        let sets = cs_formats::table::Table::from_bytes(&sets.bytes).unwrap();
+        let body = sets
+            .rows()
+            .find(|row| row.key() == cs_formats::table::KeyRef::U32(2_000))
+            .unwrap();
+        assert_eq!(
+            format!("{:?}", body.get("variant_set")),
+            format!("{:?}", Some(cs_formats::table::Value::UInt(4)))
+        );
+        // Q-2609: the costume row has no model of its own.
+        let asset = package.asset(&compiled_table_id(ITEM_VARIANTS).unwrap()).unwrap();
+        let variants = cs_formats::table::Table::from_bytes(&asset.bytes).unwrap();
+        for row in variants.rows() {
+            assert!(
+                matches!(row.get("model"), Some(cs_formats::table::Value::Null) | None),
+                "{:?}: {:?}",
+                row.key(),
+                row.get("model")
+            );
+        }
         let counts = report.items.as_ref().unwrap();
         assert_eq!(
             (counts.costume_effect_plugs, counts.costume_effect_plugs_missing),
@@ -3090,6 +3113,92 @@ mod tests {
         assert_eq!(overlays.len(), 1);
         assert_eq!(overlays[0]["texture"].as_str(), Some("misc/dust_hard.ktx2"));
         assert_eq!(overlays[0]["at_most"].as_float(), Some(0.3));
+    }
+
+    /// MAP-326 (Q-2611): a costume body piece (wear position 105 to 109) gets a model number and an `item_looks` row
+    /// for each body with a part file, as the body piece of its position modulo 100; a costume hand piece (100 to 104)
+    /// gets none. Synthetic stock tables and files through the stock readers and a run in process.
+    #[test]
+    fn map_326_q_2611_costume_body_pieces_have_models_and_looks() {
+        use cs_formats::table::{KeyRef, Table, Value};
+
+        use crate::test_support::{
+            Client, ITEM_BASE, ITEM_EXTENSION, character_fixture as fixture, convert, sparse_tbl,
+        };
+
+        let client = Client::new();
+        // Base rows: 1 number, 2 set, 7 model resource, 11 kind, 13 wear position.
+        client.file(
+            BASE_FILE,
+            sparse_tbl(
+                &ITEM_BASE,
+                &[
+                    &[(1, 506_001_000), (2, 4), (7, 20_100_100), (11, 21), (13, 105)],
+                    &[(1, 507_001_000), (2, 4), (7, 20_100_200), (11, 21), (13, 100)],
+                ],
+            ),
+        );
+        // Set 4: a costume row and a row with a model of its own (column 6).
+        client.file(
+            "data/item_ext_4_us.tbl",
+            sparse_tbl(&ITEM_EXTENSION, &[&[(1, 1), (8, 8)], &[(1, 2), (6, 50_860_003)]]),
+        );
+        // Player looks rows 1 and 2 (bodies 1 and 2, 51g §2.10); a part file for body 1 only.
+        client.file(
+            "data/upc_defaultlooks.tbl",
+            sparse_tbl(&[ko_formats::tbl::Column::U32; 38], &[&[(1, 1)], &[(1, 2)]]),
+        );
+        client
+            .file("item/2_0101_10_0.n3cpart", fixture::part())
+            .file("demo/body.n3cskins", fixture::skins())
+            .file("demo/base.dxt", fixture::dxt())
+            .file("demo/alternate.dxt", fixture::dxt());
+        let (package, report) = convert(&client);
+        let table = |name: &str| {
+            Table::from_bytes(&package.asset(&compiled_table_id(name).unwrap()).unwrap().bytes).unwrap()
+        };
+        let items = table(ITEMS);
+        let model = |id: u32| format!("{:?}", items.get(KeyRef::U32(id)).unwrap().get("model"));
+        assert_eq!(
+            model(506_001_000),
+            format!("{:?}", Some(Value::UInt(100_000_001)))
+        );
+        assert_eq!(model(507_001_000), format!("{:?}", Some(Value::Null)));
+        // MAP-343: the body piece points at set 4's copy without models, the hand piece at set 4.
+        let set = |id: u32| format!("{:?}", items.get(KeyRef::U32(id)).unwrap().get("variant_set"));
+        assert_eq!(set(506_001_000), format!("{:?}", Some(Value::UInt(104))));
+        assert_eq!(set(507_001_000), format!("{:?}", Some(Value::UInt(4))));
+        let looks = table("item_looks");
+        let rows: Vec<_> = looks
+            .rows()
+            .map(|row| {
+                (
+                    format!("{:?}", row.get("model")),
+                    format!("{:?}", row.get("body")),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [(
+                format!("{:?}", Some(Value::UInt(100_000_001))),
+                format!("{:?}", Some(Value::UInt(1)))
+            )]
+        );
+        // Body 2's part file is missing and listed (MAP-346); the hand piece names no part.
+        let missing = &report
+            .deviations
+            .iter()
+            .find(|deviation| deviation.requirement == "MAP-346")
+            .unwrap()
+            .files;
+        assert!(missing.contains("item/2_0102_10_0.n3cpart"), "{missing:?}");
+        assert!(
+            missing
+                .iter()
+                .all(|file| !file.contains("2_0101_20_0") && !file.contains("2_0102_20_0")),
+            "{missing:?}"
+        );
     }
 
     /// MAP-331: for each (base, variant) pair, the pinned item catalog's combined `attack`, `defence`,

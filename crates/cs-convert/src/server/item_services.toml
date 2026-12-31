@@ -25,7 +25,7 @@ confirm = "ko.text.6705"
 inputs = [
     { role = 0, key = "a_upgrade_0", slots = 1, required = 1, accept = "rarity in [4, 5] & kind >= 91 & kind <= 94 & state = 0", same_divisor = 100000, same_modulus = 10000 },
     { role = 1, key = "a_m_0", slots = 2, required = 1, accept = "ko_wear >= 10 & ko_wear <= 17 & ko_marker in [253, 252]", limit_when = "kind != 255", limit_max = 1 },
-    { role = 2, key = "a_upgrade_1", slots = 2, required = 2, accept = "rarity in [4, 5] & kind >= 91 & kind <= 94 & state = 0", same_divisor = 100000, same_modulus = 10000 },
+    { role = 2, key = "a_upgrade_1", slots = 2, required = 2, accept = "rarity in [4, 5] & kind >= 91 & kind <= 94 & state = 0", same_divisor = 100000, same_modulus = 10000, material = false },
 ]
 outcomes = [
     { id = 1, key = "success", text = "ko.text.6700", colour = 0xFF8080FF, animation = "success" },

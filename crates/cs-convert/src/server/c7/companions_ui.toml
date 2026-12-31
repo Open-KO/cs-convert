@@ -58,9 +58,12 @@ fed = "ko.text.14019"
 aim_at_target = [301021]
 auto = "ko.text.14020"
 no_auto = "ko.text.14021"
+# KOP-268 (Q-2602): a skill above the familiar's level shows the unknown skill's question mark.
+locked_icon = "ui/skillicon_enigma.ktx2"
 
 [fam.tooltip]
-rows = [{ text = "ko.text.4586" }, { text = "ko.text.4587" }, { text = "ko.text.4588" }, { text = "ko.text.4589" }]
+# MAP-751 (Q-2601): the progress and satiety rows name copies with plain arguments; the tooltip writes the numbers.
+rows = [{ text = "ko.text.4586" }, { text = "ko.text.4587" }, { text = "ko.fam.tooltip.4588" }, { text = "ko.fam.tooltip.4589" }]
 progress_format = "{value:.0}"
 satiety_format = "{value:.0}"
 

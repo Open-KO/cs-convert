@@ -2137,10 +2137,70 @@ fn single_line_low_texts(node: &mut LayoutNode, path: &mut Vec<String>, changed:
 const SEARCH_BUTTON: &str = "Btn_search";
 const SEARCH_TOOLTIP: u32 = 43200;
 
-/// MAP-198E rule 3 and Q-2545: the inventory's destroy panel moved, and its search button's tooltip named.
+/// MAP-198E item 3 (Q-2605): the costume panel, whose bag slots are kind-17 areas `1` to `3` in a group of their own,
+/// numbered as the panel's costume slots are, and whose own kind-17 area `5` is the emblem slot.
+const COSTUME_PANEL: &str = "base_cos";
+const BAG_SLOTS: &str = "base_magicbag";
+const SLOT_KIND: u16 = 17;
+/// The bag slots' new numbers, MAP-403's bag cells.
+const BAG_NUMBERS: [(&str, &str); 2] = [("1", "5"), ("2", "6")];
+/// The third bag slot, left out.
+const THIRD_BAG: &str = "3";
+/// The emblem slot, left out.
+const EMBLEM: &str = "5";
+
+/// MAP-198E rule 3, item 3 and Q-2545: the inventory's destroy panel moved, its bag slots renumbered and its search
+/// button's tooltip named.
 fn rewrite_inventory(root: &mut LayoutNode) -> Result<(), String> {
     move_destroy_panel(root)?;
+    renumber_bag_slots(root)?;
     name_search_tooltip(root);
+    Ok(())
+}
+
+/// MAP-198E item 3 (Q-2605): in the costume panel, the bag group's areas `1` and `2` become `5` and `6`; its area `3`
+/// and the panel's own kind-17 area `5` are left out. The pictures stay. A layout without the panel is left as it is.
+fn renumber_bag_slots(root: &mut LayoutNode) -> Result<(), String> {
+    let Some(panel) = root
+        .children
+        .iter_mut()
+        .find(|child| child.id.eq_ignore_ascii_case(COSTUME_PANEL))
+    else {
+        return Ok(());
+    };
+    let slot = |child: &LayoutNode, id: &str| {
+        child.id == id
+            && matches!(&child.kind, layout::NodeKind::Area { area_kind: layout::AreaKind::Number(kind) } if *kind == SLOT_KIND)
+    };
+    let emblem = panel
+        .children
+        .iter()
+        .position(|child| slot(child, EMBLEM))
+        .ok_or(format!(
+            "`{COSTUME_PANEL}` has no kind-{SLOT_KIND} area `{EMBLEM}`"
+        ))?;
+    panel.children.remove(emblem);
+    let bags = panel
+        .children
+        .iter_mut()
+        .find(|child| child.id.eq_ignore_ascii_case(BAG_SLOTS))
+        .ok_or(format!("`{COSTUME_PANEL}` has no `{BAG_SLOTS}`"))?;
+    let third = bags
+        .children
+        .iter()
+        .position(|child| slot(child, THIRD_BAG))
+        .ok_or(format!(
+            "`{BAG_SLOTS}` has no kind-{SLOT_KIND} area `{THIRD_BAG}`"
+        ))?;
+    bags.children.remove(third);
+    for (from, to) in BAG_NUMBERS {
+        let cell = bags
+            .children
+            .iter_mut()
+            .find(|child| slot(child, from))
+            .ok_or(format!("`{BAG_SLOTS}` has no kind-{SLOT_KIND} area `{from}`"))?;
+        cell.id = to.to_owned();
+    }
     Ok(())
 }
 
@@ -7039,6 +7099,93 @@ mod tests {
         assert_eq!(
             move_destroy_panel(&mut parsed.root),
             Err("`base_samma` also holds `img_other`".into())
+        );
+    }
+
+    /// MAP-198E item 3 (Q-2605): the costume panel's bag group's areas `1` and `2` become `5` and `6`, its `3` and the
+    /// panel's own kind-17 `5` are left out, so the inventory has one kind-17 cell for each of `1` to `6`. Pictures and
+    /// the other kinds' cells stay.
+    #[test]
+    fn map_198e_q_2605_the_bag_slots_take_the_bag_cells_numbers() {
+        let area = |depth: &str, id: &str, kind: u16, x: i32| {
+            format!(
+                "[[root.children{depth}]]\nid = \"{id}\"\nkind = \"area\"\narea_kind = {kind}\nrect = [{x}, 0, {}, 40]\n",
+                x + 40
+            )
+        };
+        let mut source = String::from(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = [0, 0, 601, 617]\n\
+             [[root.children]]\nid = \"area_samma\"\nkind = \"area\"\narea_kind = 0\nrect = [529, 308, 573, 352]\n\
+             [[root.children]]\nid = \"base_samma\"\nkind = \"window\"\nrect = [236, 250, 521, 384]\n",
+        );
+        for id in PANEL_CONTROLS.iter().chain(&PANEL_LINES) {
+            let kind = if id.starts_with("string_") {
+                "\"text\"\nfont = { role = \"ui\", size = 9.0 }"
+            } else {
+                "\"image\""
+            };
+            source +=
+                &format!("[[root.children.children]]\nid = \"{id}\"\nkind = {kind}\nrect = [0, 0, 10, 10]\n");
+        }
+        source += "[[root.children]]\nid = \"base_cos\"\nkind = \"window\"\nrect = [0, 0, 228, 576]\n\
+                   [[root.children.children]]\nkind = \"image\"\nrect = [10, 57, 215, 182]\n";
+        for (index, id) in ["0", "1", "2", "3", "4", "5", "7", "8", "9"].iter().enumerate() {
+            source += &area(".children", id, 17, 50 * index as i32);
+        }
+        source += &area(".children", "5", 18, 500);
+        source += "[[root.children.children]]\nid = \"base_magicbag\"\nkind = \"window\"\nrect = [26, 252, 202, 312]\n";
+        for (index, id) in ["3", "2", "1"].iter().enumerate() {
+            source += &area(".children.children", id, 17, 60 * index as i32);
+        }
+        let mut parsed = layout::read(source.as_bytes()).unwrap();
+        rewrite_inventory(&mut parsed.root).unwrap();
+        let root = layout::read(layout::write(&parsed).unwrap().as_bytes())
+            .unwrap()
+            .root;
+        fn cells(node: &LayoutNode, kind: u16, found: &mut BTreeMap<String, usize>) {
+            for child in &node.children {
+                if matches!(&child.kind, layout::NodeKind::Area { area_kind: layout::AreaKind::Number(k) } if *k == kind)
+                {
+                    *found.entry(child.id.clone()).or_default() += 1;
+                }
+                cells(child, kind, found);
+            }
+        }
+        let mut found = BTreeMap::new();
+        cells(&root, SLOT_KIND, &mut found);
+        for id in ["1", "2", "3", "4", "5", "6"] {
+            assert_eq!(found.get(id), Some(&1), "kind-17 cell {id}: {found:?}");
+        }
+        assert_eq!(found.len(), 10, "{found:?}");
+        let panel = root.children.iter().find(|child| child.id == "base_cos").unwrap();
+        let bags = panel
+            .children
+            .iter()
+            .find(|child| child.id == "base_magicbag")
+            .unwrap();
+        let ids: Vec<_> = bags.children.iter().map(|child| child.id.as_str()).collect();
+        assert_eq!(ids, ["6", "5"]);
+        // The bags keep their places; the picture and the other kind's `5` stay.
+        assert_eq!(bags.children[1].rect, [120, 0, 160, 40]);
+        assert!(
+            panel
+                .children
+                .iter()
+                .any(|child| matches!(child.kind, layout::NodeKind::Image { .. }))
+        );
+        let mut other = BTreeMap::new();
+        cells(&root, 18, &mut other);
+        assert_eq!(other.get("5"), Some(&1));
+
+        // A panel without the bag group is not renumbered.
+        let without = source
+            .split("[[root.children.children]]\nid = \"base_magicbag\"")
+            .next()
+            .unwrap();
+        let mut parsed = layout::read(without.as_bytes()).unwrap();
+        assert_eq!(
+            rewrite_inventory(&mut parsed.root),
+            Err("`base_cos` has no `base_magicbag`".into())
         );
     }
 

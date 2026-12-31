@@ -631,15 +631,16 @@ pub(crate) fn write(
         // MAP-423: the page label is the page number alone; the layout's fixed "/ 12" label follows it (51m §4.3).
         item_strings.insert("items.shop.page".into(), "{page}".into());
         // MAP-407: the confirmation is `string_Destroy`'s layout text, a child of the inventory's `area_samma`
-        // (51m §2.9). Absent from the operator's layout, it is empty (MAP-499A).
-        let destroy = entries
-            .iter()
-            .find(|(id, _)| {
-                id.starts_with("ko.ui.") && id.contains(".area_samma.") && id.ends_with(".string_destroy")
-            })
-            .map(|(_, text)| text.clone())
-            .unwrap_or_default();
-        item_strings.insert("items.destroy_confirm".into(), destroy);
+        // (51m §2.9), and the bag's is `string_Bag`'s under `base_bag` (IWN-022, Q-2606). Absent from the
+        // operator's layout, each is empty (MAP-499A).
+        item_strings.insert(
+            "items.destroy_confirm".into(),
+            layout_text(&entries, "area_samma", "string_destroy"),
+        );
+        item_strings.insert(
+            "items.bag_confirm".into(),
+            layout_text(&entries, "base_bag", "string_bag"),
+        );
     }
     if !item_strings.is_empty() {
         package.add(vec![namespace("items", Role::Client, &item_strings, report)?])?;
@@ -658,6 +659,24 @@ pub(crate) fn write(
         });
     }
     Ok(())
+}
+
+/// The layout text `name` under `parent` (MAP-407): the English layout's, whose window name ends in `_us`, when a
+/// layout has one, also beside a later client's window (Q-2606); else the first. Empty when no layout has it.
+fn layout_text(entries: &BTreeMap<String, String>, parent: &str, name: &str) -> String {
+    let middle = format!(".{parent}.");
+    let end = format!(".{name}");
+    let found: Vec<_> = entries
+        .iter()
+        .filter(|(id, _)| id.starts_with("ko.ui.") && id.ends_with(&end))
+        .filter_map(|(id, text)| Some((id.split_once(&middle)?.0, text)))
+        .collect();
+    found
+        .iter()
+        .find(|(head, _)| head.ends_with("_us"))
+        .or(found.first())
+        .map(|(_, text)| (*text).clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn printf_placeholders(mut rest: &str) -> Vec<&str> {
@@ -1699,8 +1718,9 @@ fn c7_texts(
         };
         entries.insert(format!("ko.seal.tooltip.{id}"), template);
     }
+    // Q-2600: a stall's price is written as the shop's, with thousands separators.
     write_absent_text(4523, STOCK, entries, report);
-    let stall_price = entries["ko.text.4523"].replace("{buy_price}", "{stall_price}");
+    let stall_price = rename_placeholders(&entries["ko.text.4523"], &["stall_price:int:grouped"]);
     entries.insert("ko.stall.price".into(), stall_price);
     let greeting = entries
         .iter()
@@ -1792,6 +1812,28 @@ fn ixc_texts(entries: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// MAP-751 (Q-2601): the familiar tooltip's texts whose argument the tooltip gives as a written text.
+const FAMILIAR_TOOLTIP_ALIASES: [(u32, &str); 2] = [(4588, "progress"), (4589, "satiety")];
+
+/// `text` with each `{name:format}` placeholder as `{name}`.
+fn plain_placeholder(text: &str, name: &str) -> String {
+    let open = format!("{{{name}:");
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&open) {
+        let Some(end) = rest[at..].find('}') else {
+            break;
+        };
+        output.push_str(&rest[..at]);
+        output.push('{');
+        output.push_str(name);
+        output.push('}');
+        rest = &rest[at + end + 1..];
+    }
+    output.push_str(rest);
+    output
+}
+
 // MAP-751 and KOP-268. String namespaces follow the public detail IDs.
 fn companion_texts(
     entries: &mut BTreeMap<String, String>,
@@ -1804,6 +1846,12 @@ fn companion_texts(
         .chain(4586..=4589)
     {
         write_absent_text(id, STOCK, entries, report);
+    }
+    // MAP-751 (Q-2601): the familiar's tooltip gives its progress and satiety as texts already written by their
+    // formats, so its rows name copies of 4588 and 4589 whose arguments are plain.
+    for (id, name) in FAMILIAR_TOOLTIP_ALIASES {
+        let text = plain_placeholder(&entries[&format!("ko.text.{id}")], name);
+        entries.insert(format!("ko.fam.tooltip.{id}"), text);
     }
     let no_pet = "No pet is equipped.";
     entries.insert("ko.extra.no_pet".into(), no_pet.into());
@@ -1849,6 +1897,41 @@ mod tests {
     }
 
     use super::*;
+
+    // MAP-407 (Q-2606): the bag's and the destroy panel's questions are the English layout's texts, before a later
+    // client's window and its other-language twin; alone, the other layout's; absent, empty.
+    #[test]
+    fn map_407_q_2606_the_bag_question_is_the_english_layout_s_text() {
+        let entries = BTreeMap::from([
+            (
+                "ko.ui.ui.co_inventory.base_bag.string_bag".into(),
+                "Synthetic other".into(),
+            ),
+            (
+                "ko.ui.ui.co_inventory_us.base_bag.string_bag".into(),
+                "Synthetic bag".into(),
+            ),
+            (
+                "ko.ui.ui.re_inventory.base_bag.string_bag".into(),
+                "Synthetic later".into(),
+            ),
+            (
+                "ko.ui.ui.co_inventory.area_samma.string_destroy".into(),
+                "Synthetic destroy".into(),
+            ),
+            (
+                "ko.ui.ui.co_inventory.base_bag.string_bags".into(),
+                "Synthetic longer".into(),
+            ),
+        ]);
+        assert_eq!(layout_text(&entries, "base_bag", "string_bag"), "Synthetic bag");
+        assert_eq!(
+            layout_text(&entries, "area_samma", "string_destroy"),
+            "Synthetic destroy"
+        );
+        assert_eq!(layout_text(&entries, "base_bag", "string_destroy"), "");
+        assert_eq!(layout_text(&BTreeMap::new(), "base_bag", "string_bag"), "");
+    }
 
     // TST-044 (Q-1330): MAP-408's bonus-point text shows the pool level_rewards fills.
     #[test]
@@ -2645,6 +2728,46 @@ mod tests {
             .map(|warning| warning.reason.as_str())
             .collect();
         assert_eq!(reasons, ["text 1420 is absent; written empty (MAP-499A)"]);
+    }
+
+    // IWN-022, IWN-100 (Q-2606): with the item UI profile in the package, every item string the engine requires is
+    // written: each one not marked optional, and `items.bag_confirm` while the written profile switches
+    // `iwn.inventory.bag_confirm` on.
+    #[test]
+    fn q_2606_every_required_item_string_is_written() {
+        use cs_profile::engine::items_ui::ItemString;
+
+        let mut package = Package::default();
+        package
+            .add(vec![
+                ValidatedAsset::toml(
+                    cs_profile::engine::items_ui::FILE,
+                    AssetKind::Profile,
+                    Role::Client,
+                    &toml::Table::new(),
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        let package = write_texts(&[(3028, "Synthetic equip")], package);
+        let asset = package.asset(&"strings/en/items.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, "items", &asset.bytes).unwrap();
+        let values: toml::Table = toml::from_str(include_str!("../profile/item_values.toml")).unwrap();
+        let bag_confirm = values
+            .values()
+            .filter_map(toml::Value::as_table)
+            .chain([&values])
+            .find_map(|table| table.get("iwn.inventory.bag_confirm"))
+            .and_then(toml::Value::as_bool);
+        assert_eq!(bag_confirm, Some(true));
+        let required: Vec<_> = ItemString::ALL
+            .iter()
+            .filter(|id| !id.descriptor().optional || **id == ItemString::BagConfirm)
+            .map(|id| id.descriptor().id)
+            .collect();
+        assert!(required.contains(&"items.bag_confirm"));
+        let missing: Vec<_> = required.iter().filter(|id| table.get(id).is_none()).collect();
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     // MAP-423 (Q-1412, Q-1413, Q-1422): with the item UI profile in the package, the written `items` strings bind
@@ -3678,6 +3801,64 @@ mod tests {
         let (familiar, _) = companion_texts(&mut entries, &mut report);
         assert_eq!(entries["ko.extra.no_pet"], "No pet is equipped.");
         assert_eq!(familiar["familiars.none_worn"], "No pet is equipped.");
+    }
+
+    /// MAP-751 (Q-2601): the familiar tooltip's rows as the profile names them, from stock-form texts through the
+    /// strings writer, formatted with the arguments the client gives: the name, the level, and the progress and
+    /// satiety as texts their formats already wrote. None keeps a placeholder.
+    #[test]
+    fn map_751_q_2601_the_familiar_tooltip_rows_take_the_client_s_arguments() {
+        use cs_formats::strings::format::{Formatter, Value as Argument};
+        let rows = [
+            (4586, "Synthetic %s"),
+            (4587, "Synthetic %d"),
+            (4588, "Synthetic %2.f%%"),
+            (4589, "Synthetic %2.f%%"),
+        ];
+        let (package, _) = convert_texts(&rows, &[], true, Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let entries: BTreeMap<String, String> = table
+            .entries
+            .iter()
+            .map(|(id, text)| (id.to_string(), text.to_string()))
+            .collect();
+        let profile: toml::Table = toml::from_str(include_str!("../server/c7/companions_ui.toml")).unwrap();
+        let formatter = Formatter::new(LANGUAGE);
+        let rows = profile["fam"]["tooltip"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for (row, shown) in rows.iter().zip(["Ann", "3", "42", "87"]) {
+            let id = row["text"].as_str().unwrap();
+            let text = formatter.format(&entries[id], |name| match name {
+                "name" => Some(Argument::Text("Ann")),
+                "level" => Some(Argument::UInt(3)),
+                "progress" => Some(Argument::Text("42")),
+                "satiety" => Some(Argument::Text("87")),
+                _ => None,
+            });
+            assert!(!text.contains('{') && text.contains(shown), "{id}: {text}");
+        }
+        // The texts themselves keep the number formats their other users take.
+        assert!(entries["ko.text.4588"].contains("{progress:"));
+        assert!(entries["ko.text.4589"].contains("{satiety:"));
+        assert_eq!(
+            plain_placeholder("a {x:float:0} b {x} {y:int}", "x"),
+            "a {x} b {x} {y:int}"
+        );
+    }
+
+    /// Q-2600: a stall's price is written as the shop's, with thousands separators.
+    #[test]
+    fn q_2600_a_stall_s_price_is_grouped() {
+        let package = write_texts(&[(4523, "Synthetic %d")], Package::default());
+        let asset = package.asset(&"strings/en/ko.toml".parse().unwrap()).unwrap();
+        let table = strings::parse_source(LANGUAGE, NAMESPACE, &asset.bytes).unwrap();
+        let price = table
+            .entries
+            .iter()
+            .find(|(id, _)| id.to_string() == "ko.stall.price")
+            .map(|(_, text)| text.to_string());
+        assert_eq!(price.as_deref(), Some("Synthetic {stall_price:int:grouped}"));
     }
 
     // MAP-456 (MAP-221, SET-063): the frame and version line's `%.1f` and `%.3f` become `{fps:float:1}` and

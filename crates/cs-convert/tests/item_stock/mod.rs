@@ -420,7 +420,6 @@ fn check_copied_sets(stocks: &Stocks, report: &Value) {
         .filter_map(ItemBase::variant_set)
         .collect();
     let mut model = 0;
-    let mut costume_only = 0;
     for set in sets {
         let rows = || {
             stocks.items.variants[usize::from(set)]
@@ -430,20 +429,17 @@ fn check_copied_sets(stocks: &Stocks, report: &Value) {
         };
         if rows().any(|row| row.model_resource != 0) {
             model += 1;
-        } else if rows().any(|row| row.variant_kind == 8) {
-            costume_only += 1;
         }
     }
-    assert_eq!(model + costume_only, 5, "MAP-343 stock copy count");
-    assert_eq!(report["items"]["copied_variant_sets"], model + costume_only);
+    // Q-2610: a costume row causes no copy.
+    assert_eq!(report["items"]["copied_variant_sets"], model);
     assert_eq!(report["items"]["copied_sets_with_model_override"], model);
-    assert_eq!(report["items"]["copied_sets_for_costumes_only"], costume_only);
     assert_eq!(
         report["items"]["copied_set_causes"].as_array().map(Vec::len),
-        Some(model + costume_only),
-        "MAP-343 lists each copy and its cause"
+        Some(model),
+        "MAP-343 lists each copy"
     );
-    println!("MAP-343 copied sets with non-zero column 6: {model}. Costume-only sets: {costume_only}.");
+    println!("MAP-343 copied sets with non-zero column 6: {model}.");
 }
 
 fn stock_text(row: &[StockCell], column: usize) -> std::borrow::Cow<'_, str> {
