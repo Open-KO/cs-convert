@@ -461,7 +461,8 @@ fn plug_map_067_round_trips_simple_and_cloth_cloaks() {
         assert_eq!(cloak.lod_grids[2].as_ref().unwrap().rows, [0, 1, 2, 5, 8]);
         assert_eq!(cloak.lod_grids[2].as_ref().unwrap().columns, [0, 2, 4]);
         assert!(cloak.lod_grids[3].is_none());
-        assert_eq!(cloak.emblem_cells, [[1, 2], [2, 2], [1, 3], [2, 3]]);
+        // MAP-067 (Q-2625): two cells below the two fixed rows, on the upper back.
+        assert_eq!(cloak.emblem_cells, [[1, 4], [2, 4], [1, 5], [2, 5]]);
         // MAP-067 (Q-1057): CHR-043's lights, the stock world directions after MAP-010's Z mirror, white.
         let lights = cloak.render.lights.unwrap();
         assert_eq!(lights[0].direction, [0.0, 0.0, 1.0]);

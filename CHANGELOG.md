@@ -6,6 +6,8 @@
   engine 0.2.0 or later. The package version is 0.2.0: pack it as `ko1534.base@0.2.0`. The pin is the engine's
   `v0.2.0` release, which has the quest giver's fields and the quest's own guide order (NQP-048, Q-2620). The engine
   API series moves to 0.2 (ENG-163, ENG-164): its tool library APIs are unchanged from 0.1.19's.
+- **The clan symbol sits on the upper back of a cloak** (MAP-067, Q-2625): the symbol's rows are written in the
+  converted grid's bottom-first order. They were counted from the wrong end, which put it two rows too low.
 - **A warp name a client's texts lack comes from the converted maps** (52 `[[warp]]`, Q-2615): a stock warp name that
   matches the warp text table takes its English name from the client's own texts, else from a warp name of the maps
   being converted that is English already. A name found in neither is kept and reported once as a warning; it no

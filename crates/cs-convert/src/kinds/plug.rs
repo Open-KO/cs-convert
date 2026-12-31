@@ -258,6 +258,12 @@ back = {{ interval = 3.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 
             format!("[\n  {all},\n  {all},\n  {all},\n  {all}\n]")
         }
     };
+    // MAP-067 (Q-2625): the stock patch is grid rows 2 to 4 from the top, so rows 4 to 6 of the bottom-first mesh. The
+    // older grid's seven rows are symmetric about the patch.
+    let emblem_cells = match shape {
+        CloakShape::Stock => "[[1, 4], [2, 4], [1, 5], [2, 5]]",
+        CloakShape::Older => "[[1, 2], [2, 2], [1, 3], [2, 3]]",
+    };
     let descriptor = format!(
         r#"
 joint = 0
@@ -270,7 +276,7 @@ lod_grids = {lod_grids}
 fixed_rows = 2
 anchor_row = 2
 model = "{model}"
-emblem_cells = [[1, 2], [2, 2], [1, 3], [2, 3]]
+emblem_cells = {emblem_cells}
 
 [cloak.simple]
 mass = 0.5
