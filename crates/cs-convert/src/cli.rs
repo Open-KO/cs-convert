@@ -520,6 +520,8 @@ fn quest_source(
             reason: Some(reason.to_owned()),
             tables: None,
             pictures: None,
+            items: Vec::new(),
+            items_refused: None,
         }
     };
     let (root, source) = match named {
@@ -562,11 +564,19 @@ fn quest_source(
         .count();
     let pictures = crate::profile::npc::quest_set_pictures(index).map_err(|error| (2, error))?;
     let pictures = index.prefer_quest_pictures(&quests, &pictures);
+    // Q-2621: the items the converted quests name that the base lacks and the source holds come from the source.
+    let (items, items_refused) =
+        match crate::raw_table::take_quest_items(index, &quests).map_err(|error| (2, error))? {
+            Ok(items) => (items, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
     Ok(QuestReport {
         source,
         reason: None,
         tables: Some(tables),
         pictures: Some(pictures),
+        items,
+        items_refused,
     })
 }
 

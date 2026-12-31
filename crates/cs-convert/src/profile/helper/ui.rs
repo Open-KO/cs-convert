@@ -96,7 +96,9 @@ pub(super) fn write(
             .into(),
         );
     }
-    let texts = context.reference::<TextTable>("data/texts_us.tbl");
+    // MAP-583 (Q-2619): in 1534's numbering, renumbered for the 1.264 client.
+    let client = crate::strings::client_texts(context);
+    let texts = client.as_ref().map(crate::strings::ClientTexts::table);
     let categories = (0..7).map(|i| {
         ensure_text(texts, strings, report, 7800 + i);
         ensure_text(texts, strings, report, 7900 + i);

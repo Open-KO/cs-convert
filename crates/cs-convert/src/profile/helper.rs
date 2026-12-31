@@ -116,8 +116,11 @@ pub(crate) fn write(
         }
     }
     chat::write_tables(context.index, raw, strings, report, package)?;
-    ui::write_messages(context.reference("data/texts_us.tbl"), strings, report);
-    ui::write_hud_strings(context.reference("data/texts_us.tbl"), strings, report);
+    // MAP-583 (Q-2619, Q-2622): the messages read the client's texts as renumbered and filled for 1.264 and 1.298.
+    let client = crate::strings::client_texts(context);
+    let texts = client.as_ref().map(crate::strings::ClientTexts::table);
+    ui::write_messages(texts, strings, report);
+    ui::write_hud_strings(texts, strings, report);
     ui::write(context, strings, report, package, opening)
 }
 

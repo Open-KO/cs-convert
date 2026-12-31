@@ -293,6 +293,8 @@ struct QuestSet {
     /// By stock name: the base's file, with the table rewritten into the 1534 layout when it has a later layout.
     own: BTreeMap<String, (ClientFile, Option<AdaptedTable>)>,
     sourced: bool,
+    /// CONV-076 (Q-2621): the quest source's base item rows, by key, that the converted quests name and the base lacks.
+    items: BTreeMap<u32, Vec<ko_formats::tbl::Cell>>,
 }
 
 /// CONV-076 (Q-2357): where the pictures the quest set names were found.
@@ -744,6 +746,37 @@ impl ClientIndex {
             }
         }
         found
+    }
+
+    /// CONV-076 (Q-2621): takes the quest source's item rows the base lacks into the base, with their icons, read from
+    /// the quest source; returns the icons the source does not hold.
+    pub(crate) fn take_quest_items(
+        &mut self,
+        source: &ClientIndex,
+        rows: BTreeMap<u32, Vec<ko_formats::tbl::Cell>>,
+        icons: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let mut missing = Vec::new();
+        for icon in icons {
+            match (source.lookup(icon), relative_key(&fold(icon))) {
+                (Some(file), Some(key)) => {
+                    self.files.insert(key, file.clone());
+                }
+                _ => missing.push(icon.clone()),
+            }
+        }
+        if let Some(set) = self.quests.as_mut() {
+            set.items = rows;
+        }
+        missing
+    }
+
+    /// CONV-076 (Q-2621): the quest source's base item rows taken into the base (`take_quest_items`).
+    pub(crate) fn quest_items(&self) -> Option<&BTreeMap<u32, Vec<ko_formats::tbl::Cell>>> {
+        self.quests
+            .as_ref()
+            .map(|set| &set.items)
+            .filter(|items| !items.is_empty())
     }
 
     /// CONV-076 (Q-2357): whether the base's quest set was settled, and if so whether a quest source gives it.

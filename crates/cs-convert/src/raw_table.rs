@@ -39,6 +39,87 @@ pub(crate) const LATER_UNUSABLE: &str = "ko/later_unusable";
 pub(crate) const WEAPON_EFFECTS: &str = "ko/weapon_effects";
 /// 51g §2.6: the base table's stock name.
 const ITEM_BASE_FILE: &str = "data/item_org_us.tbl";
+/// 51g §2.6: the base table's icon resource column, from 0.
+const ICON_COLUMN: usize = 7;
+
+/// CONV-076 (Q-2621): an item a later base lacks that the quest source gives it, with the quests that name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct QuestItem {
+    pub(crate) item: u32,
+    pub(crate) quests: Vec<u32>,
+    /// The quest source holds no icon file for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) icon_missing: bool,
+}
+
+/// CONV-076 (Q-2621): each base item row the quest set's exchanges name (`quest_set_items`) that the base's item table
+/// lacks and the quest source's holds is taken into the base, row and icon, to be converted as the base's own; the
+/// items, with their quests. `Err` names why none is taken: the source's item table is not in the base's layout.
+pub(crate) fn take_quest_items(
+    index: &mut ClientIndex,
+    source: &ClientIndex,
+) -> FormatResult<Result<Vec<QuestItem>, String>> {
+    let read = |index: &ClientIndex| -> FormatResult<Option<Table>> {
+        match index.open(ITEM_BASE_FILE) {
+            Ok(input) => Ok(Some(Table::read(input)?)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let wanted = crate::server::quests::quest_set_items(index)?;
+    let (Some(base), Some(mut quest)) = (read(index)?, read(source)?) else {
+        return Ok(Ok(Vec::new()));
+    };
+    if base.columns != quest.columns {
+        return Ok(Err(
+            "the quest source's item table is not in the base's layout".to_owned()
+        ));
+    }
+    let mut rows = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut taken = Vec::new();
+    for (item, quests) in wanted {
+        if base.rows.contains_key(&item) {
+            continue;
+        }
+        let Some(row) = quest.rows.remove(&item) else {
+            continue;
+        };
+        // 51g §2.6: column 8 is the icon resource.
+        let file = match row.get(ICON_COLUMN) {
+            Some(Cell::U32(resource)) if *resource != 0 => crate::items::icon_file(*resource),
+            _ => None,
+        };
+        rows.insert(item, row);
+        if let Some(file) = &file {
+            files.entry(file.clone()).or_insert_with(Vec::new).push(item);
+        }
+        taken.push(QuestItem {
+            item,
+            quests: quests.into_iter().collect(),
+            icon_missing: file.is_none(),
+        });
+    }
+    let icon_files = files.keys().cloned().collect();
+    for file in index.take_quest_items(source, rows, &icon_files) {
+        let items = files.get(&file).map_or(&[][..], Vec::as_slice);
+        for entry in taken.iter_mut().filter(|entry| items.contains(&entry.item)) {
+            entry.icon_missing = true;
+        }
+    }
+    Ok(Ok(taken))
+}
+
+/// CONV-076 (Q-2621): the quest source's item rows join the base's table after its own rows, each only where the base
+/// lacks its key.
+fn join_quest_items(base: &mut Table, items: &BTreeMap<u32, Vec<Cell>>) {
+    for (key, row) in items {
+        if row.len() == base.columns.len() && !base.rows.contains_key(key) {
+            base.rows.insert(*key, row.clone());
+            base.row_order.push(*key);
+        }
+    }
+}
 
 /// 51b §5.6: a hand item whose base row carries the skeletal-plug flag, or one of its variants that overrides its
 /// model (Q-1873): its model number and the `.n3chrplug` that names it, when the client has one.
@@ -209,6 +290,12 @@ impl Sources {
                     }
                 }
             }
+        }
+        // CONV-076 (Q-2621): the quest source's item rows the base lacks join the base's table, read as its own.
+        if let Some(items) = index.quest_items()
+            && let Some((_, base)) = sources.tables.get_mut(BASE).and_then(|tables| tables.first_mut())
+        {
+            join_quest_items(base, items);
         }
         sources.quests_sourced = index.quest_source() == Some(true);
         sources.later = index.later();
@@ -1266,5 +1353,79 @@ mod tests {
                 .starts_with("KOP-010: the item_org columns' types are not the 1534 layout's"),
             "{errors:?}"
         );
+    }
+
+    /// CONV-076 (Q-2621): an item a quest's exchange names that the base's item table lacks and the quest source's
+    /// holds comes from the source, row and icon, listed once with its quests; one the base holds stays the base's, one
+    /// neither holds is not taken, and the rows join the base's table after its own.
+    #[test]
+    fn conv_076_q_2621_items_the_base_lacks_come_from_the_quest_source() {
+        let row = |cells: &[(usize, u32)], width: usize| -> Vec<Cell> {
+            let mut row: Vec<Cell> = (0..width).map(|_| Cell::U32(0)).collect();
+            for &(column, value) in cells {
+                row[column - 1] = Cell::U32(value);
+            }
+            row
+        };
+        let items = |rows: &[Vec<Cell>]| tbl(&[Column::U32; 9], rows);
+        let (held, lacked, missing, icon) = (110_000_000, 379_042_000, 379_043_000, 37_904_200);
+        let source = crate::test_support::Client::new();
+        source
+            .file(
+                "Data/Quest_Helper_us.tbl",
+                tbl(
+                    &[Column::U32; 18],
+                    &[
+                        row(&[(1, 1), (10, 408), (11, 4), (14, 50)], 18),
+                        row(&[(1, 2), (10, 409), (11, 1), (14, 50)], 18),
+                    ],
+                ),
+            )
+            .file(
+                "Data/Item_Exchange_us.tbl",
+                tbl(
+                    &[Column::U32; 22],
+                    &[row(&[(1, 50), (3, lacked), (5, missing), (13, held)], 22)],
+                ),
+            )
+            .file(
+                "Data/Item_Org_us.tbl",
+                items(&[row(&[(1, held)], 9), row(&[(1, lacked), (8, icon)], 9)]),
+            );
+        let icon_file = crate::items::icon_file(icon).unwrap();
+        source.file(&icon_file, b"icon");
+        let base = crate::test_support::Client::new();
+        base.file("Data/Item_Org_us.tbl", items(&[row(&[(1, held), (2, 7)], 9)]));
+        let source = source.index();
+        let mut index = base.index();
+        index.set_quests(Some(&source));
+        let taken = take_quest_items(&mut index, &source).unwrap().unwrap();
+        assert_eq!(
+            taken,
+            [QuestItem {
+                item: lacked,
+                quests: vec![408, 409],
+                icon_missing: false,
+            }]
+        );
+        assert!(
+            index.lookup(&icon_file).is_some(),
+            "the icon is read from the source"
+        );
+        let joined = index.quest_items().unwrap();
+        assert_eq!(joined.keys().copied().collect::<Vec<_>>(), [lacked]);
+        let mut table = Table::read(index.open(ITEM_BASE_FILE).unwrap()).unwrap();
+        join_quest_items(&mut table, joined);
+        assert_eq!(table.row_order, [held, lacked]);
+        assert_eq!(table.rows[&held][1], Cell::U32(7), "the base's own row stays");
+
+        // A source whose item table has other columns gives none, and says why.
+        let other = crate::test_support::Client::new();
+        other.file(
+            "Data/Item_Org_us.tbl",
+            tbl(&[Column::U32; 3], &[row(&[(1, lacked)], 3)]),
+        );
+        let other = other.index();
+        assert!(take_quest_items(&mut index, &other).unwrap().is_err());
     }
 }

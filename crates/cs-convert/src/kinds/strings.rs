@@ -21,8 +21,126 @@ use crate::{
     writer::Package,
 };
 
+#[path = "strings/ko1264.rs"]
+mod ko1264;
+#[path = "strings/older_words.rs"]
+mod older_words;
+
 pub struct StringsFormat;
 pub(crate) const STOCK: &str = "data/texts_us.tbl";
+
+/// The client's text table in 1534's numbering: as read, or for the 1.264 client renumbered by MAP-583's table
+/// (Q-2619), and for the 1.264 and 1.298 clients with the converter's own words where a line is lacking (Q-2622).
+pub(crate) enum ClientTexts<'a> {
+    Read(&'a TextTable),
+    Rewritten {
+        table: TextTable,
+        /// Q-2619: the moved numbers whose row the client lacks.
+        missing: Vec<(u32, u32)>,
+        /// Q-2622: the nation rows left as they are, the client's nation text itself lacking.
+        unresolved: Vec<u32>,
+    },
+}
+
+impl ClientTexts<'_> {
+    pub(crate) fn table(&self) -> &TextTable {
+        match self {
+            Self::Read(table) => table,
+            Self::Rewritten { table, .. } => table,
+        }
+    }
+}
+
+pub(crate) fn client_texts<'a>(context: &'a ConversionContext<'_>) -> Option<ClientTexts<'a>> {
+    let texts = context.reference::<TextTable>(STOCK)?;
+    if !older(context.index) {
+        return Some(ClientTexts::Read(texts));
+    }
+    let (mut table, missing) = if ko1264(context.index) {
+        ko1264::renumber(texts)
+    } else {
+        (copy(texts), Vec::new())
+    };
+    let unresolved = older_words::fill(&mut table, ko1264(context.index));
+    Some(ClientTexts::Rewritten {
+        table,
+        missing,
+        unresolved,
+    })
+}
+
+/// A text table's copy, to be rewritten.
+fn copy(texts: &TextTable) -> TextTable {
+    TextTable {
+        rows: texts
+            .rows
+            .iter()
+            .map(|row| ko_formats::tables::texts::TextRow {
+                id: row.id,
+                text: row.text.clone(),
+            })
+            .collect(),
+        duplicate_rows: texts.duplicate_rows,
+        trailing_bytes: texts.trailing_bytes,
+    }
+}
+
+/// MAP-583 (Q-2622): whether the run converts the 1.264 or the 1.298 client, whose lacking lines take the converter's
+/// own words.
+pub(crate) fn older(index: &ClientIndex) -> bool {
+    matches!(
+        index.version(),
+        crate::version::ClientVersion::Ko1264 | crate::version::ClientVersion::Ko1298
+    )
+}
+
+/// MAP-583 (Q-2622): for the 1.264 and 1.298 clients, each named key `older_words::NAMED` lists whose line is empty or
+/// still Korean takes the converter's words, once every string is written.
+pub(crate) fn older_named_words(package: &mut Package, report: &mut Report) -> FormatResult<()> {
+    let mut by_namespace: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for &(key, words) in older_words::NAMED {
+        let namespace = key.split('.').next().unwrap_or(key);
+        by_namespace.entry(namespace).or_default().push((key, words));
+    }
+    for (namespace, words) in by_namespace {
+        let file = format!("strings/{LANGUAGE}/{namespace}.toml");
+        let Some(asset) = package.peek(&file) else {
+            continue;
+        };
+        let (kind, role) = (asset.kind, asset.role);
+        let table = strings::parse_source(LANGUAGE, namespace, &asset.bytes)?;
+        let mut entries: BTreeMap<String, String> = table
+            .entries
+            .iter()
+            .map(|(key, text)| (key.as_str().to_owned(), text.clone()))
+            .collect();
+        let mut changed = false;
+        for (key, text) in words {
+            if let Some(value) = entries.get_mut(key)
+                && older_words::lacking(value)
+            {
+                text.clone_into(value);
+                changed = true;
+            }
+        }
+        if changed {
+            let declared = declarations(&file, &entries, report);
+            package.replace(ValidatedAsset::source(
+                &file,
+                kind,
+                role,
+                source_document(&entries, &declared)?,
+            )?)?;
+        }
+    }
+    Ok(())
+}
+
+/// MAP-583 (Q-2619): whether the run converts the 1.264 client, for which the raw-mark check warns.
+pub(crate) fn ko1264(index: &ClientIndex) -> bool {
+    index.version() == crate::version::ClientVersion::Ko1264
+}
+
 pub(crate) const LANGUAGE: &str = "en";
 const DATE_TEMPLATE: u32 = 10804; // 51g §2.3 uses a date formatter for this row.
 const NAMESPACE: &str = "ko";
@@ -143,7 +261,34 @@ pub(crate) fn write(
     report: &mut Report,
     package: &mut Package,
 ) -> FormatResult<()> {
-    let texts = context.reference::<TextTable>(STOCK);
+    let client = client_texts(context);
+    if let Some(ClientTexts::Rewritten {
+        missing, unresolved, ..
+    }) = &client
+    {
+        // MAP-583 (Q-2619): a moved number whose row the 1.264 client lacks is left as it was, and reported.
+        for (number, from) in missing {
+            report.warnings.insert(Warning {
+                file: STOCK.into(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "MAP-583 (Q-2619): ko.text.{number} stays as it was: the client has no row {from}"
+                ),
+            });
+        }
+        // MAP-583 (Q-2622): a nation row whose nation text is itself lacking stays as it was, and is reported.
+        for number in unresolved {
+            report.warnings.insert(Warning {
+                file: STOCK.into(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "MAP-583 (Q-2622): ko.text.{number} stays as it was: the client's nation text it names is empty \
+                     or untranslated"
+                ),
+            });
+        }
+    }
+    let texts = client.as_ref().map(ClientTexts::table);
     let mut entries = BTreeMap::new();
     let later_2613 = later_2613(context);
     let skill_strings = ["skill_check", "skill_client_check"]
@@ -454,7 +599,8 @@ pub(crate) fn write(
     // 52 `[[warp]]` (Q-2288): the warps' English names are the client's own texts, now all in `entries`.
     if let Some(server) = &mut report.server {
         let pending = std::mem::take(&mut server.warp_texts);
-        let foreign = crate::server::warp_texts::resolve(&mut entries, &pending, |file, reason| {
+        // Q-2615: a warp left with a name outside ASCII is reported; it never stops the conversion.
+        crate::server::warp_texts::resolve(&mut entries, &pending, |file, reason| {
             server.find(
                 ko_formats::server_export::Severity::Warning,
                 file,
@@ -463,14 +609,22 @@ pub(crate) fn write(
                 reason,
             )
         });
-        // Q-2488: a warp left with a name or notice outside ASCII fails the run, in every version.
-        if !foreign.is_empty() {
-            return Err(format!(
-                "52 (Q-2488): the warps {} keep a name or notice outside ASCII; the warp text table needs their \
-                 English spelling",
-                foreign.join(", ")
-            )
-            .into());
+    }
+    // MAP-583 (Q-2623): a zone text the 1.264 or 1.298 client lacks takes the name of a warp that leads there.
+    if older(context.index) {
+        let warps = report
+            .server
+            .as_ref()
+            .map(|server| server.warp_destinations.clone())
+            .unwrap_or_default();
+        for text in older_words::zone_names(&mut entries, &report.zone_names, &warps) {
+            report.warnings.insert(Warning {
+                file: STOCK.into(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "MAP-583 (Q-2623): zone text {text} stays as it was: no warp that leads to its zone has a name"
+                ),
+            });
         }
     }
     if report.server.is_some() {
@@ -1405,6 +1559,23 @@ fn later_2613(context: &ConversionContext<'_>) -> bool {
 /// outside `ko.`, such as `party.*` and `items.*`), except those named only under `info.groups`, which are compared by
 /// key and never printed. A layout's own texts (`ko.ui.*`) are its, not a profile key's.
 pub(crate) fn raw_marks(package: &Package) -> FormatResult<()> {
+    raw_marks_in(package).map(|_| ())
+}
+
+/// MAP-583 (Q-2588, Q-2619): `raw_marks` for the 1.264 client, where a raw mark left is reported, not refused, so
+/// that another edition's texts never keep a user from converting.
+pub(crate) fn raw_marks_reported(package: &Package, report: &mut Report) -> FormatResult<()> {
+    if let Err(error) = raw_marks_in(package) {
+        report.warnings.insert(Warning {
+            file: STOCK.into(),
+            class: WarningClass::KnownDefect,
+            reason: format!("{error} (Q-2619: reported for the 1.264 client)"),
+        });
+    }
+    Ok(())
+}
+
+fn raw_marks_in(package: &Package) -> FormatResult<()> {
     let mut strings = BTreeMap::new();
     for id in package.ids() {
         let id = id.as_str();

@@ -2358,6 +2358,36 @@ fn choose(engine: &Engine, bindings: &WindowTable<'_>, candidate: &Candidate, wi
     Choice::Base { left_out }
 }
 
+/// MAP-126 (Q-2614): the windows the client places by their layout file's x: the sealed character's information
+/// window and the chat. It puts the other edge windows at their place itself, whatever x their file has.
+const EDGE_FROM_FILE: [&str; 2] = ["char_seal_info", CHAT];
+
+/// MAP-126 (Q-2613): a window anchored to a left or right screen edge keeps the x of the layout it draws, so when it
+/// takes the later layout its anchor's horizontal offset changes by the later root's edge x less the look's. What the
+/// profile adds on purpose stays.
+fn follow_edge_offset(entry: &mut Table, look: &layout::Layout, base: &layout::Layout) {
+    let Some(anchor) = entry
+        .get_mut("place")
+        .and_then(|place| place.get_mut("anchor"))
+        .and_then(Value::as_table_mut)
+    else {
+        return;
+    };
+    let (Some(old), Some(new)) = (
+        crate::layout::edge_x(anchor, look),
+        crate::layout::edge_x(anchor, base),
+    ) else {
+        return;
+    };
+    if let Some(Value::Integer(x)) = anchor
+        .get_mut("offset")
+        .and_then(Value::as_array_mut)
+        .and_then(|offset| offset.first_mut())
+    {
+        *x += i64::from(new - old);
+    }
+}
+
 /// The registry's layout ids for a window, by nation.
 fn registry_layouts(entry: &Value) -> BTreeMap<u32, String> {
     match entry.get("layout") {
@@ -5536,6 +5566,25 @@ pub(super) fn apply(
                     ),
                 };
                 entry.insert("layout".into(), layout);
+                // MAP-126 (Q-2613, Q-2614): the edge offset follows the layout in use, for the windows the client
+                // places by their file's x.
+                let file = |id: &str| -> FormatResult<layout::Layout> {
+                    match candidate.rewritten.get(id) {
+                        Some(parsed) => Ok(parsed.clone()),
+                        None => Ok(layout::read(&package.peek(id).ok_or("listed")?.bytes)?),
+                    }
+                };
+                let first = |layouts: &BTreeMap<u32, (String, LayoutNode)>| {
+                    layouts
+                        .get(&1)
+                        .or_else(|| layouts.values().next())
+                        .map(|(id, _)| id.clone())
+                };
+                if EDGE_FROM_FILE.contains(&window.as_str())
+                    && let (Some(look), Some(base)) = (first(&candidate.look), first(&candidate.base))
+                {
+                    follow_edge_offset(entry, &file(&look)?, &file(&base)?);
+                }
                 for (id, parsed) in &candidate.rewritten {
                     let asset = package.peek(id).ok_or("listed")?;
                     let (kind, role) = (asset.kind, asset.role);
@@ -7100,6 +7149,61 @@ mod tests {
             move_destroy_panel(&mut parsed.root),
             Err("`base_samma` also holds `img_other`".into())
         );
+    }
+
+    /// MAP-126 (Q-2613): a window against a left edge, also after another window as the chat is, takes the later
+    /// root's x for the look's in its offset, keeping what the profile adds; one at the top or centre keeps its offset.
+    #[test]
+    fn map_126_q_2613_the_edge_offset_follows_the_later_layout() {
+        // Q-2614: only the two windows the client places by their file's x.
+        assert_eq!(EDGE_FROM_FILE, ["char_seal_info", "chat"]);
+        let parsed = |rect: &str| {
+            layout::read(
+                format!("format = 1\ndesign_size = [1024, 768]\n[root]\nkind = \"window\"\nrect = {rect}\n")
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        let entry = |place: &str| -> Table { toml::from_str(&format!("place = {place}")).unwrap() };
+        let offset = |entry: &Table| entry["place"]["anchor"]["offset"][0].as_integer().unwrap();
+        // The seal's information window: the look's root at x -108, the later one's at 0.
+        let mut seal = entry("{ anchor = { edge = 'top-left', offset = [-108, 40] } }");
+        follow_edge_offset(
+            &mut seal,
+            &parsed("[-108, 0, 349, 537]"),
+            &parsed("[0, 0, 400, 613]"),
+        );
+        assert_eq!(offset(&seal), 0);
+        assert_eq!(seal["place"]["anchor"]["offset"][1].as_integer(), Some(40));
+        // The chat after the task bar: -2 becomes 1; a profile's own 5 stays.
+        let mut chat = entry("{ anchor = { edge = 'top-left', after = 'task_bar', offset = [3, 0] } }");
+        follow_edge_offset(
+            &mut chat,
+            &parsed("[-2, 0, 414, 205]"),
+            &parsed("[1, 1, 572, 196]"),
+        );
+        assert_eq!(offset(&chat), 6);
+        // A right edge follows the overhang past the design width.
+        let mut right = entry("{ anchor = { edge = 'top-right', offset = [6, 0] } }");
+        follow_edge_offset(
+            &mut right,
+            &parsed("[700, 0, 1030, 205]"),
+            &parsed("[600, 0, 1024, 205]"),
+        );
+        assert_eq!(offset(&right), 0);
+        // Centred, or beside another window on the left, the offset stays.
+        for place in [
+            "{ anchor = { edge = 'top', offset = [-108, 0] } }",
+            "{ anchor = { edge = 'left', after = 'task_bar', offset = [-108, 0] } }",
+        ] {
+            let mut other = entry(place);
+            follow_edge_offset(
+                &mut other,
+                &parsed("[-108, 0, 349, 537]"),
+                &parsed("[0, 0, 400, 613]"),
+            );
+            assert_eq!(offset(&other), -108, "{place}");
+        }
     }
 
     /// MAP-198E item 3 (Q-2605): the costume panel's bag group's areas `1` and `2` become `5` and `6`, its `3` and the

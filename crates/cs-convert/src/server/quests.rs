@@ -27,13 +27,45 @@ pub(crate) const HEADINGS: &[i64] = &[
 pub(crate) const QUEST_HELPER: &str = "data/Quest_Helper_us.tbl";
 
 pub(crate) fn read(index: &ClientIndex, name: &str) -> FormatResult<BTreeMap<u32, Vec<Cell>>> {
+    Ok(read_table(index, name)?
+        .map(|table| table.rows)
+        .unwrap_or_default())
+}
+
+/// The whole table, with its rows' order in the file; none when the client lacks it.
+fn read_table(index: &ClientIndex, name: &str) -> FormatResult<Option<Table>> {
     // CONV-076 (Q-2357): a later base's quest tables are the quest source's, or none (`ClientIndex::set_quests`).
     let path = format!("data/{name}_us.tbl");
     match index.open(&path) {
-        Ok(input) => Ok(Table::read(input)?.rows),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Ok(input) => Ok(Some(Table::read(input)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+/// CONV-076 (Q-2621): each item number the quest set's exchanges name, with the quests whose helper rows name the
+/// exchange: the needs and kill items (columns 3 to 11) and the rewards (13 to 21) of each `Item_Exchange` row a
+/// `Quest_Helper` row's column 14 names.
+pub(crate) fn quest_set_items(index: &ClientIndex) -> FormatResult<BTreeMap<u32, BTreeSet<u32>>> {
+    let helper = read_table(index, "Quest_Helper")?
+        .map(|table| table.rows)
+        .unwrap_or_default();
+    let exchanges = read(index, "Item_Exchange")?;
+    let mut items: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for row in helper.values() {
+        let (Some(quest), Some(exchange)) = (key(number(row, 10)), key(number(row, 14))) else {
+            continue;
+        };
+        let Some(exchange) = exchanges.get(&exchange) else {
+            continue;
+        };
+        for column in (3..=21).step_by(2) {
+            if let Some(item) = key(number(exchange, column)) {
+                items.entry(item).or_default().insert(quest);
+            }
+        }
+    }
+    Ok(items)
 }
 
 pub(crate) fn number(row: &[Cell], column: usize) -> i64 {
@@ -114,6 +146,8 @@ struct Sources {
     /// MAP-545 (Q-2200, Q-2201): the `giver` record fields the engine declares (`list_order`, `text`); until
     /// `list_order` is, a quest's state-4 rows naming one template merge into one giver entry.
     giver_fields: GiverFields,
+    /// MAP-545 (Q-2617): each helper row's place in the file, from 0, by key.
+    helper_places: BTreeMap<u32, u32>,
     random_rewards: RandomRewards,
     exchanges: Rows,
     kills: Rows,
@@ -132,9 +166,14 @@ pub(super) fn write(
     package: &mut Package,
     report: &mut ServerReport,
 ) -> FormatResult<Vec<cs_formats::events::Event>> {
-    let helper = read(index, "Quest_Helper")?;
+    let helper = read_table(index, "Quest_Helper")?;
+    let helper_places = helper
+        .as_ref()
+        .map_or_else(BTreeMap::new, |table| places(&table.row_order));
+    let helper = helper.map(|table| table.rows).unwrap_or_default();
     let sources = Sources {
         giver_fields: GiverFields::declared(&cs_profile::engine::engine_tables()?),
+        helper_places,
         random_rewards: data.quest_random_rewards,
         exchanges: read(index, "Item_Exchange")?,
         kills: read(index, "Quest_Monster_Exchange")?,
@@ -658,6 +697,45 @@ impl Sources {
             .map(Value::from)
     }
 
+    /// MAP-545 (Q-2618): a state-4 row's own `location` (column 18) and `title`, `summary` and `description` (the
+    /// guide row column 17 names), made as the quest's own are, each none where it equals the quest's, which come from
+    /// `offered` (the first state-4 row) and `guide` (the quest's guide row). Only the fields the engine declares are
+    /// made, so no string is written that no entry names.
+    fn giver_own(
+        &self,
+        row: &[Cell],
+        offered: Option<&[Cell]>,
+        guide: Option<(u32, &Vec<Cell>)>,
+        strings: &mut BTreeMap<String, String>,
+    ) -> Own {
+        let declared = self.giver_fields;
+        let mut own = Own::default();
+        if declared.location {
+            let quest = offered.and_then(|row| self.location(number(row, 18)));
+            own.location = self
+                .location(number(row, 18))
+                .filter(|place| Some(place) != quest.as_ref());
+        }
+        let Some((id, entry)) = key(number(row, 17)).and_then(|id| self.guides.get(&id).map(|row| (id, row)))
+        else {
+            return own;
+        };
+        for (wanted, suffix, column, slot) in [
+            (declared.title, "title", 4, &mut own.title),
+            (declared.summary, "summary", 5, &mut own.summary),
+            (declared.description, "text", 6, &mut own.description),
+        ] {
+            let text = stock_text(entry, column);
+            if !wanted || guide.is_some_and(|(_, quest)| stock_text(quest, column) == text) {
+                continue;
+            }
+            let name = format!("ko.quest_guide.{id}.{suffix}");
+            strings.insert(name.clone(), text);
+            *slot = Some(name.into());
+        }
+        own
+    }
+
     fn convert(
         &self,
         id: u32,
@@ -700,8 +778,15 @@ impl Sources {
             (3, _) | (_, 100) => "no_guide",
             _ => "shown",
         };
-        // MAP-545 (Q-2546): a quest without a guide row is never in the guide.
-        let list = if guide.is_some() { list } else { out_of_guide(list) };
+        // MAP-545 (Q-2546): a quest without a guide row is never in the guide. Q-2616: nor one whose state-4 rows all
+        // name no exchange row (column 14 is 0), which the stock guide passes over.
+        let offers = || rows.iter().filter(|row| number(row, 11) == 4);
+        let no_exchange = offers().next().is_some() && offers().all(|row| number(row, 14) == 0);
+        let list = if guide.is_some() && !no_exchange {
+            list
+        } else {
+            out_of_guide(list)
+        };
         let npc = |row: &[Cell]| {
             key(number(row, 9))
                 .and_then(|id| id.checked_add(100_000))
@@ -720,14 +805,37 @@ impl Sources {
             } else {
                 None
             };
+            let key = number(row, 1);
+            let place = u32::try_from(key)
+                .ok()
+                .and_then(|key| self.helper_places.get(&key).copied());
+            let mut own = self.giver_own(row, offered, guide, strings);
+            // Q-2620: the portrait of the row's talk (column 15), where it differs from the quest's.
+            if self.giver_fields.portrait {
+                let quest = offered.and_then(|row| dialogue.portrait(number(row, 15)));
+                own.portrait = dialogue
+                    .portrait(number(row, 15))
+                    .filter(|&portrait| Some(portrait) != quest)
+                    .map(Value::from);
+            }
             entries.push(Giver {
                 template,
-                key: number(row, 1),
+                key,
                 classes: classes(number(row, 5)),
                 nations: nations(number(row, 6)),
                 text,
+                place,
+                own,
             });
         }
+        // Q-2620: the quest's own guide order, the place in the file of its first state-4 row, whether its NPC has a
+        // template or not; none without one.
+        let guide_order = rows
+            .iter()
+            .filter(|row| number(row, 11) == 4)
+            .filter_map(|row| u32::try_from(number(row, 1)).ok())
+            .filter_map(|key| self.helper_places.get(&key).copied())
+            .min();
         let givers = givers(entries, self.giver_fields);
         let mut quest = fields([
             ("id", id.into()),
@@ -807,6 +915,11 @@ impl Sources {
         }
         if let Some(portrait) = offered.and_then(|row| dialogue.portrait(number(row, 15))) {
             quest.insert("portrait".into(), portrait.into());
+        }
+        if self.giver_fields.quest_guide_order
+            && let Some(place) = guide_order
+        {
+            quest.insert("guide_order".into(), place.into());
         }
         let mut variants: Vec<Fields> = Vec::new();
         let mut filters = BTreeSet::new();
@@ -1066,20 +1179,60 @@ struct Giver {
     nations: Vec<i64>,
     /// MAP-545 (Q-2201): the row's talk, `ko.quest_talk.<n>`; none for 0.
     text: Option<Value>,
+    /// MAP-545 (Q-2617): the row's place in the helper file, from 0.
+    place: Option<u32>,
+    /// MAP-545 (Q-2618): the row's own place and texts, each only where it differs from the quest's.
+    own: Own,
 }
 
-/// MAP-545 (Q-2200, Q-2201): which `giver` record fields the engine declares.
+/// MAP-545 (Q-2618): a giver entry's `location`, `title`, `summary` and `description`, each none where it equals the
+/// quest's own.
+#[derive(Debug, Clone, Default)]
+struct Own {
+    location: Option<Value>,
+    title: Option<Value>,
+    summary: Option<Value>,
+    description: Option<Value>,
+    /// Q-2620: column 3 of the row's talk, none where it equals the quest's portrait.
+    portrait: Option<Value>,
+}
+
+/// MAP-545 (Q-2617): each key's place in the file, from 0, from a table's keys in file order.
+fn places(order: &[u32]) -> BTreeMap<u32, u32> {
+    order.iter().zip(0..).map(|(&key, place)| (key, place)).collect()
+}
+
+/// MAP-545 (Q-2200, Q-2201, Q-2617, Q-2618): which `giver` record fields the engine declares.
 #[derive(Debug, Clone, Copy, Default)]
 struct GiverFields {
     list_order: bool,
     text: bool,
+    guide_order: bool,
+    location: bool,
+    title: bool,
+    summary: bool,
+    description: bool,
+    /// Q-2620: the entry's portrait.
+    portrait: bool,
+    /// Q-2620: the quest's own `guide_order`, a `quests` column beside `giver`.
+    quest_guide_order: bool,
 }
 
 impl GiverFields {
     fn declared(engine: &cs_profile::EngineTables) -> Self {
+        let declared = |field| giver_field_declared(engine, field);
         Self {
-            list_order: giver_field_declared(engine, "list_order"),
-            text: giver_field_declared(engine, "text"),
+            list_order: declared("list_order"),
+            text: declared("text"),
+            guide_order: declared("guide_order"),
+            location: declared("location"),
+            title: declared("title"),
+            summary: declared("summary"),
+            description: declared("description"),
+            portrait: declared("portrait"),
+            quest_guide_order: engine
+                .get("quests")
+                .is_some_and(|schema| schema.column("guide_order").is_some()),
         }
     }
 }
@@ -1148,6 +1301,22 @@ fn givers(entries: Vec<Giver>, declared: GiverFields) -> Vec<Value> {
                 && let Some(text) = entry.text
             {
                 giver.insert("text".into(), text);
+            }
+            if declared.guide_order
+                && let Some(place) = entry.place
+            {
+                giver.insert("guide_order".into(), place.into());
+            }
+            for (field, wanted, value) in [
+                ("location", declared.location, entry.own.location),
+                ("title", declared.title, entry.own.title),
+                ("summary", declared.summary, entry.own.summary),
+                ("description", declared.description, entry.own.description),
+                ("portrait", declared.portrait, entry.own.portrait),
+            ] {
+                if wanted && let Some(value) = value {
+                    giver.insert(field.into(), value);
+                }
             }
             Value::Table(giver)
         })
@@ -1629,6 +1798,7 @@ mod tests {
     fn sources() -> Sources {
         Sources {
             giver_fields: GiverFields::default(),
+            helper_places: BTreeMap::new(),
             random_rewards: RandomRewards::Pick,
             exchanges: Rows::new(),
             kills: Rows::new(),
@@ -1966,10 +2136,13 @@ mod tests {
             classes,
             nations,
             text: (key % 2 == 0).then(|| Value::from(format!("ko.quest_talk.{key}"))),
+            place: None,
+            own: Own::default(),
         };
         let both = GiverFields {
             list_order: true,
             text: true,
+            ..GiverFields::default()
         };
         let none = GiverFields::default();
         let rows = vec![
@@ -2778,7 +2951,7 @@ list = "hidden""#,
         source.guides.insert(5, row(6, &[(2, 1), (3, 10)]));
         let mut text = BTreeMap::new();
         let mut listed = |state: i32, guide: i32| {
-            let offer = row(18, &[(1, 30), (7, state), (11, 4), (17, guide)]);
+            let offer = row(18, &[(1, 30), (7, state), (11, 4), (14, 1), (17, guide)]);
             let (quest, _) = source
                 .convert(
                     300,
@@ -2801,6 +2974,205 @@ list = "hidden""#,
             assert_eq!(listed(2, guide).0, "hidden");
             assert_eq!(listed(3, guide).0, "no_guide");
         }
+    }
+
+    /// MAP-545 (Q-2616): a quest whose state-4 rows all name no exchange row (column 14 is 0) is out of the guide,
+    /// `shown` becoming `no_guide` and `no_journal` `hidden`; one such row beside one with an exchange keeps it listed,
+    /// and a quest without state-4 rows is left to the other rules.
+    #[test]
+    fn map_545_q_2616_a_quest_without_an_exchange_row_is_out_of_the_guide() {
+        let mut source = sources();
+        source.guides.insert(5, row(6, &[(2, 1), (3, 10)]));
+        let mut text = BTreeMap::new();
+        let mut listed = |rows: &[Vec<Cell>]| {
+            let rows: Vec<&[Cell]> = rows.iter().map(Vec::as_slice).collect();
+            let (quest, _) = source
+                .convert(
+                    300,
+                    &rows,
+                    &BTreeSet::new(),
+                    &events::Dialogue::default(),
+                    &mut text,
+                    &mut |_| {},
+                )
+                .unwrap();
+            quest["list"].as_str().unwrap().to_owned()
+        };
+        let offer = |key: i32, state: i32, exchange: i32| {
+            row(18, &[(1, key), (7, state), (11, 4), (14, exchange), (17, 5)])
+        };
+        assert_eq!(listed(&[offer(30, 1, 0)]), "no_guide");
+        assert_eq!(listed(&[offer(30, 2, 0)]), "hidden");
+        assert_eq!(listed(&[offer(30, 1, 0), offer(31, 1, 0)]), "no_guide");
+        assert_eq!(listed(&[offer(30, 1, 0), offer(31, 1, 7)]), "shown");
+        assert_eq!(listed(&[offer(30, 2, 7)]), "no_journal");
+        let active = row(18, &[(1, 40), (7, 1), (11, 1), (17, 5)]);
+        assert_eq!(listed(&[active]), "shown");
+    }
+
+    /// MAP-545 (Q-2617, Q-2618): with the fields declared, each giver entry carries its row's place in the helper file
+    /// (`guide_order`, from 0) and its own `location`, `title`, `summary` and `description` where they differ from the
+    /// quest's, which are the first state-4 row's; texts equal to the quest's, a guide row the table lacks and a place
+    /// 0 leave the field out. Undeclared, none is written and no string is added.
+    #[test]
+    fn map_545_q_2617_q_2618_q_2620_each_giver_has_its_own_place_order_texts_and_portrait() {
+        let guide = |title: &str, summary: &str, text: &str| {
+            let mut cells = row(6, &[(2, 1), (3, 90)]);
+            for (column, value) in [(4, title), (5, summary), (6, text)] {
+                cells[column - 1] = Cell::String(value.as_bytes().to_vec());
+            }
+            cells
+        };
+        let mut source = sources();
+        source.guides = Rows::from([
+            (5, guide("Synthetic task", "Bring it", "Long text")),
+            (6, guide("Synthetic task", "Bring it", "Other long text")),
+            (7, guide("Synthetic task for class", "Bring that", "Long text")),
+        ]);
+        source.locations = Rows::from([(20, row(9, &[])), (21, row(9, &[]))]);
+        source.helper_places = BTreeMap::from([(30, 4), (31, 0), (32, 2), (33, 1)]);
+        let templates = BTreeSet::from([100_011, 100_012, 100_013, 100_014]);
+        // Key order 30..33; their places in the file 4, 0, 2, 1.
+        let offers = [
+            row(
+                18,
+                &[
+                    (1, 30),
+                    (5, 5),
+                    (6, 1),
+                    (9, 11),
+                    (11, 4),
+                    (14, 1),
+                    (15, 70),
+                    (17, 5),
+                    (18, 20),
+                ],
+            ),
+            row(
+                18,
+                &[
+                    (1, 31),
+                    (5, 5),
+                    (6, 2),
+                    (9, 12),
+                    (11, 4),
+                    (14, 1),
+                    (15, 71),
+                    (17, 6),
+                    (18, 21),
+                ],
+            ),
+            row(
+                18,
+                &[
+                    (1, 32),
+                    (5, 1),
+                    (6, 1),
+                    (9, 13),
+                    (11, 4),
+                    (14, 1),
+                    (17, 7),
+                    (18, 20),
+                ],
+            ),
+            row(
+                18,
+                &[
+                    (1, 33),
+                    (5, 5),
+                    (6, 3),
+                    (9, 14),
+                    (11, 4),
+                    (14, 1),
+                    (17, 9),
+                    (18, 0),
+                ],
+            ),
+        ];
+        let offers: Vec<&[Cell]> = offers.iter().map(Vec::as_slice).collect();
+        let field = |giver: &Value, name: &str| giver.get(name).cloned();
+        // Q-2620: the nation-1 row's talk shows portrait 40, the nation-2 row's 41.
+        let mut dialogue = events::Dialogue::default();
+        dialogue.set_portrait(70, 40);
+        dialogue.set_portrait(71, 41);
+        let run = |source: &Sources| {
+            let mut text = BTreeMap::new();
+            let (quest, _) = source
+                .convert(300, &offers, &templates, &dialogue, &mut text, &mut |_| {})
+                .unwrap();
+            (quest, text)
+        };
+        let (quest, text) = run(&source);
+        let givers = quest["giver"].as_array().unwrap();
+        assert_eq!(quest.get("guide_order"), None);
+        assert!(givers.iter().all(|giver| {
+            [
+                "guide_order",
+                "location",
+                "title",
+                "summary",
+                "description",
+                "portrait",
+            ]
+            .iter()
+            .all(|name| field(giver, name).is_none())
+        }));
+        assert!(!text.contains_key("ko.quest_guide.6.text") && !text.contains_key("ko.quest_guide.7.title"));
+        source.giver_fields = GiverFields {
+            list_order: true,
+            text: true,
+            guide_order: true,
+            location: true,
+            title: true,
+            summary: true,
+            description: true,
+            portrait: true,
+            quest_guide_order: true,
+        };
+        let (quest, text) = run(&source);
+        // Q-2620: the quest's own guide order is its first state-4 row's place in the file, 0 (key 31).
+        assert_eq!(quest["guide_order"].as_integer(), Some(0));
+        // Q-2620: the quest's portrait is the first offer's; only the nation-2 row's differs.
+        assert_eq!(quest["portrait"].as_integer(), Some(40));
+        let portraits: Vec<_> = quest["giver"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|giver| giver.get("portrait").and_then(Value::as_integer))
+            .collect();
+        assert_eq!(portraits, [None, Some(41), None, None]);
+        assert_eq!(quest["location"].as_integer(), Some(20));
+        assert_eq!(quest["title"].as_str(), Some("ko.quest_guide.5.title"));
+        let givers = quest["giver"].as_array().unwrap();
+        let orders: Vec<_> = givers
+            .iter()
+            .map(|giver| giver["guide_order"].as_integer().unwrap())
+            .collect();
+        assert_eq!(orders, [4, 0, 2, 1]);
+        let own =
+            |at: usize| ["location", "title", "summary", "description"].map(|name| field(&givers[at], name));
+        let string = |id: &str| Some(Value::from(id));
+        // The first row is the quest's own; the nation-2 row has its own place and description only.
+        assert_eq!(own(0), [None, None, None, None]);
+        assert_eq!(
+            own(1),
+            [Some(Value::from(21)), None, None, string("ko.quest_guide.6.text")]
+        );
+        // The class row: the quest's place, its own title and summary, the quest's description.
+        assert_eq!(
+            own(2),
+            [
+                None,
+                string("ko.quest_guide.7.title"),
+                string("ko.quest_guide.7.summary"),
+                None
+            ]
+        );
+        // A guide row the table lacks and place 0: the quest's.
+        assert_eq!(own(3), [None, None, None, None]);
+        assert_eq!(text["ko.quest_guide.6.text"], "Other long text");
+        assert_eq!(text["ko.quest_guide.7.title"], "Synthetic task for class");
+        assert!(!text.contains_key("ko.quest_guide.6.title"));
     }
 
     #[test]

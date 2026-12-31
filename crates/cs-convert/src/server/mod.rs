@@ -148,6 +148,7 @@ impl ServerData {
     pub(crate) fn report(&self) -> ServerReport {
         let mut report = ServerReport {
             warp_texts: Vec::new(),
+            warp_destinations: Vec::new(),
             exported: self.export.manifest.exported.clone(),
             hostility: self.hostility,
             quest_random_rewards: self.quest_random_rewards,
@@ -301,6 +302,9 @@ pub(crate) struct ServerReport {
     /// 52 `[[warp]]` (Q-2288): the warps whose texts the strings writer resolves into English.
     #[serde(skip)]
     pub(crate) warp_texts: Vec<warp_texts::PendingWarp>,
+    /// Q-2623: each written warp with a name, by zone then warp number: its zone, number, destination zone and name.
+    #[serde(skip)]
+    pub(crate) warp_destinations: Vec<(u16, u32, u16, String)>,
     exported: Option<String>,
     hostility: NpcHostility,
     quest_random_rewards: quests::RandomRewards,
@@ -541,6 +545,15 @@ pub(crate) fn convert(
     }
     strings.extend(output.strings);
     report.warp_texts.extend(output.warp_texts.iter().cloned());
+    for (&zone, server) in &output.zone_servers {
+        let mut warps: Vec<_> = server.warps.iter().filter(|warp| warp.name.is_some()).collect();
+        warps.sort_by_key(|warp| warp.id);
+        report.warp_destinations.extend(
+            warps
+                .into_iter()
+                .map(|warp| (zone, warp.id, warp.to_zone, warp.name.clone().unwrap_or_default())),
+        );
+    }
     for row in &mut zone_table.row {
         war::zone_columns(row, data.neutral_town);
         if let Ok(id) = u16::try_from(row.id)

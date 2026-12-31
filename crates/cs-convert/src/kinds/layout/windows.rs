@@ -361,26 +361,43 @@ fn keep_layout_x(window: &mut Window, context: &ConversionContext<'_>) -> Format
     else {
         return Ok(());
     };
-    let beside = anchor.contains_key("after");
-    let right_edge = match anchor.get("edge").and_then(Value::as_str) {
-        Some("top-left" | "bottom-left") => false,
-        Some("left") if !beside => false,
-        Some("top-right" | "bottom-right") => true,
-        Some("right") if !beside => true,
-        _ => return Ok(()),
-    };
+    if right_edge(anchor).is_none() {
+        return Ok(());
+    }
     let Some(layout) = window_root_layout(window, context)? else {
         return Ok(());
     };
+    if let Some(x) = edge_x(anchor, &layout) {
+        add_to_anchor_offset(window, [x, 0]);
+    }
+    Ok(())
+}
+
+/// MAP-126: whether an anchor is against the right screen edge (true) or the left one (false); none for an anchor at
+/// the top, bottom or centre, or beside another window.
+fn right_edge(anchor: &toml::Table) -> Option<bool> {
+    let beside = anchor.contains_key("after");
+    match anchor.get("edge").and_then(Value::as_str) {
+        Some("top-left" | "bottom-left") => Some(false),
+        Some("left") if !beside => Some(false),
+        Some("top-right" | "bottom-right") => Some(true),
+        Some("right") if !beside => Some(true),
+        _ => None,
+    }
+}
+
+/// MAP-126: the part of an anchor's horizontal offset that keeps `layout`'s own x, by [`keep_layout_x`]'s rule; none
+/// for an anchor that is not against a left or right screen edge. Q-2613: with a later client's window it is taken
+/// from the layout in use.
+pub(crate) fn edge_x(anchor: &toml::Table, layout: &layout::Layout) -> Option<i32> {
+    let right_edge = right_edge(anchor)?;
     let [left, _, right, _] = layout.root.rect;
-    let x = if right_edge {
+    Some(if right_edge {
         let design_width = i32::try_from(layout.design_size[0]).unwrap_or(i32::MAX);
         right.saturating_sub(design_width).max(0)
     } else {
         left
-    };
-    add_to_anchor_offset(window, [x, 0]);
-    Ok(())
+    })
 }
 
 /// MAP-126 (Q-1956): adds to each version screen anchor's offset the spans `version::window_anchor` gives it, each

@@ -113,7 +113,7 @@ const _: () = assert!(
 /// ENG-163, ENG-164: the engine release series whose tool library APIs this converter is written against. The engine
 /// versions those APIs with its crate version (`cs_pack::API_VERSION`), and before 1.0 a new minor version may break
 /// them: a pin outside this series does not compile until the converter is checked against the engine's changelog.
-pub const ENGINE_API_SERIES: &str = "0.1";
+pub const ENGINE_API_SERIES: &str = "0.2";
 const _: () = assert!(
     in_series(cs_pack::API_VERSION, ENGINE_API_SERIES),
     "the pinned engine's cs-pack API is not of the series this converter is written against"

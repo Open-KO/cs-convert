@@ -250,6 +250,12 @@ impl Dialogue {
         self.portraits.get(&i32::try_from(talk).ok()?).copied()
     }
 
+    /// A talk row's portrait, for the tests of the steps that read it.
+    #[cfg(test)]
+    pub(super) fn set_portrait(&mut self, talk: i32, portrait: i32) {
+        self.portraits.insert(talk, portrait);
+    }
+
     /// MAP-545 (Q-1154): column 4 of a `Quest_Talk` row, the sound its pop-up plays; 0 for none.
     pub(super) fn sound(&self, talk: i64) -> i64 {
         self.sounds.get(&talk).copied().unwrap_or_default()

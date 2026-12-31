@@ -2212,6 +2212,12 @@ pub(crate) struct QuestReport {
     /// Where the pictures the set names were found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pictures: Option<crate::index::QuestPictures>,
+    /// Q-2621: the items the base lacks that the quest source gives it, each once with its quests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) items: Vec<crate::raw_table::QuestItem>,
+    /// Q-2621: why the source gives no items, when it can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) items_refused: Option<String>,
 }
 
 #[cfg(test)]

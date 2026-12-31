@@ -1,7 +1,44 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- **Engine 0.2.0.** `cs-convert` is built against the Crescent Siege engine 0.2.0; pack and serve its packages with
+  engine 0.2.0 or later. The package version is 0.2.0: pack it as `ko1534.base@0.2.0`. The pin is the engine's
+  `v0.2.0` release, which has the quest giver's fields and the quest's own guide order (NQP-048, Q-2620). The engine
+  API series moves to 0.2 (ENG-163, ENG-164): its tool library APIs are unchanged from 0.1.19's.
+- **A warp name a client's texts lack comes from the converted maps** (52 `[[warp]]`, Q-2615): a stock warp name that
+  matches the warp text table takes its English name from the client's own texts, else from a warp name of the maps
+  being converted that is English already. A name found in neither is kept and reported once as a warning; it no
+  longer stops the conversion, so a 1.264 client converts again.
+- **Quest items a later client lacks** (CONV-076, Q-2621): an item a converted quest's exchange needs or gives that a
+  later base's item table lacks and the quest source's holds is taken from the quest source, row, texts and icon, and is
+  then an item like any other, so its drops and exchanges stay; the report lists each once with its quests. In the 26xx
+  look this keeps the class quests whose steps needed such items.
+- **Each giver's portrait and the quest's own guide order** (MAP-545, Q-2620): a giver entry carries the portrait of its
+  row's talk where it differs from the quest's, and a quest carries the place in the file of its first offer row, for a
+  player no giver entry fits; both are written only when the engine declares them.
+- **1.264's and 1.298's remaining texts** (MAP-583, Q-2622): on 1.264 the whole run 3007 to 3033 and a few other rows
+  are read one place over, also where only a named key uses them; on 1.264 and 1.298, a line the client leaves empty,
+  lacks or left in Korean is written in the converter's own words, a nation's name taken from the client's own nation
+  text and a zone's from the name of a warp that leads there (Q-2623), else a plain word. The chat and status messages
+  (experience, healing, misses and the like) now read those rows too, as the other named keys did. On 1.264 the
+  question when the account is already logged in, the character limit and the guards' limit are in English too. A test compares
+  every key of both conversions with the 1534 conversion's, against a kept list of the differences and their reasons:
+  the keys one by one, the tables of the client's own rows (its quests' talk, NPCs, items, skills) as a whole.
+- **1.264's text numbers** (MAP-583, Q-2619): the 1.264 client holds some of the lines the profile names under other
+  numbers and lacks others. For that client alone, 30 numbers are written from the row where 1.264 holds the line and
+  18 with the converter's own words, so the clan duties, the equip checks, the login errors and the nation texts show
+  the right lines; the raw-mark check reports instead of stopping, so a 1.264 client converts.
+- **Find.M lists only the quests the stock guide lists** (MAP-545, Q-2616): a quest whose state-4 rows all name no
+  exchange row (column 14 is 0) is out of the guide: `shown` becomes `no_guide` and `no_journal` becomes `hidden`.
+- **Each quest giver has its own guide order, place and texts** (MAP-545, Q-2617, Q-2618): each `giver` entry carries
+  its row's place in the helper file as `guide_order`, and its own `location`, `title`, `summary` and `description`
+  where they differ from the quest's, so the guide lists the quests in the stock order and sends each nation and class
+  to its own NPC. The fields are written once the engine declares them.
+- **Two 26xx windows keep the x of the layout they draw** (MAP-126, Q-2613, Q-2614): the sealed character's
+  information window and the chat window, which the client places by their file's x, take the later root's edge x in
+  their anchor's offset in place of the 1534 one's, so the first opens at the left edge and the chat at x 1. The other
+  edge windows, which the client places itself, and the 1534 look are unchanged.
 - **A worn costume piece is drawn on the character** (MAP-326, Q-2611): the costume body pieces, wear positions 105 to
   109, count as 5 to 9, so each gets the model number and `item_looks` rows of its body piece's rule, with the same
   part files per body and the same `hides`; the costume hand pieces, 100 to 104, keep `model` null. A costume body

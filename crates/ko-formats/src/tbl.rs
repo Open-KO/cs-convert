@@ -92,7 +92,7 @@ pub enum Column {
     I64 = 10,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     I8(i8),
     U8(u8),

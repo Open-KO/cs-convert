@@ -688,7 +688,16 @@ fn run_until(
         let has_table = index.lookup(crate::strings::STOCK).is_some();
         crate::strings::absent_profile_texts(&mut package, has_table, &mut report)?;
         // MAP-583 (Q-2588): no printed string keeps a raw printf mark, once every string is written.
-        crate::strings::raw_marks(&package)?;
+        // MAP-583 (Q-2622): the 1.264 and 1.298 clients' lacking named lines take the converter's words.
+        if crate::strings::older(index) {
+            crate::strings::older_named_words(&mut package, &mut report)?;
+        }
+        // Q-2619: for the 1.264 client a raw mark left is reported, not refused.
+        if crate::strings::ko1264(index) {
+            crate::strings::raw_marks_reported(&package, &mut report)?;
+        } else {
+            crate::strings::raw_marks(&package)?;
+        }
         if report.full_client {
             references::check(&package, &lookups, &mut report);
         }

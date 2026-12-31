@@ -1222,6 +1222,26 @@ fn sanitize_quest_references(
                 );
                 row.remove("portrait");
             }
+            // MAP-544 (Q-2620): a giver entry's own portrait that is missing goes, as the quest's does.
+            for giver in row
+                .get_mut("giver")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_table_mut)
+            {
+                if let Some(portrait) = giver.get("portrait").and_then(Value::as_integer)
+                    && portrait != 0
+                    && !portraits.contains(&portrait)
+                {
+                    warn(
+                        report,
+                        name,
+                        format!("MAP-544 quest {id} has a giver with missing portrait {portrait}"),
+                    );
+                    giver.remove("portrait");
+                }
+            }
             if let Some(rewards) = row.get_mut("rewards").and_then(Value::as_array_mut) {
                 rewards.retain(|entry| {
                     if let Some(item) = unpackable_item(entry) {

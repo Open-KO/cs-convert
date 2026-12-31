@@ -392,6 +392,11 @@ fn digits(resource: u32) -> Option<String> {
 }
 
 /// MAP-322: an icon resource's digit groups. A later client's nine-digit number has a two-digit first group (Q-2350).
+/// MAP-322 (CONV-076, Q-2621): the client file of a 1534 item icon resource.
+pub(crate) fn icon_file(resource: u32) -> Option<String> {
+    icon_digits(resource, false).map(|digits| format!("ui/itemicon_{digits}.dxt"))
+}
+
 fn icon_digits(resource: u32, later: bool) -> Option<String> {
     digits(resource).or_else(|| {
         (later && resource < RESOURCE_LIMIT * 10).then(|| {
