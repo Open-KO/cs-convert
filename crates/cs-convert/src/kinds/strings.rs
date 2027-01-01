@@ -496,19 +496,9 @@ pub(crate) fn write(
                         .0
                         .replace("{value}", "{value:int}")
                 } else {
-                    let (text, count) = rewrite_placeholders(&text, args);
-                    if args.is_none() && count > 0 {
-                        // KOP-020 (Q-1219): a directive no binding rewrites stays as text, reported once per row.
-                        report.warnings.insert(Warning {
-                            file: STOCK.into(),
-                            class: WarningClass::KnownDefect,
-                            reason: format!(
-                                "KOP-020: text {} keeps {count} printf directive(s) no binding rewrites",
-                                row.id
-                            ),
-                        });
-                    }
-                    text
+                    // KOP-020 (Q-1219): a directive no binding rewrites stays as text; `printf_rows_line` counts
+                    // those rows once, on the finished strings (Q-2636).
+                    rewrite_placeholders(&text, args).0
                 }
             };
             let text = if row.id == 11439 && !text.is_empty() {
@@ -1601,10 +1591,11 @@ pub(crate) fn no_words_named(package: &Package) -> FormatResult<()> {
     .into())
 }
 
-/// MAP-583 (Q-2588): no string a profile key names holds a raw `%s`, `%d` or `%u`. The strings checked are each key of
-/// the strings files that a profile or table file names, and the aliases the engine reads by their own key (every key
-/// outside `ko.`, such as `party.*` and `items.*`), except those named only under `info.groups`, which are compared by
-/// key and never printed. A layout's own texts (`ko.ui.*`) are its, not a profile key's.
+/// MAP-583 (Q-2588, Q-2636): no printed string holds a printf directive of any kind. The strings checked are each key of
+/// the strings files that a profile or table file, a compiled table's cell, an event script or a rule script names,
+/// and the aliases the engine reads by their own key (every key outside `ko.`, such as `party.*` and `items.*`), except
+/// those named only under `info.groups`, which are compared by key and never printed. A layout's own texts (`ko.ui.*`)
+/// are its, not a profile key's. The error names each string with the place that names it.
 pub(crate) fn raw_marks(package: &Package) -> FormatResult<()> {
     raw_marks_in(package).map(|_| ())
 }
@@ -1622,7 +1613,8 @@ pub(crate) fn raw_marks_reported(package: &Package, report: &mut Report) -> Form
     Ok(())
 }
 
-fn raw_marks_in(package: &Package) -> FormatResult<()> {
+/// Every string of the package's strings files, by key.
+fn package_strings(package: &Package) -> FormatResult<BTreeMap<String, String>> {
     let mut strings = BTreeMap::new();
     for id in package.ids() {
         let id = id.as_str();
@@ -1636,38 +1628,175 @@ fn raw_marks_in(package: &Package) -> FormatResult<()> {
             }
         }
     }
-    let (mut named, mut groups) = (
-        std::collections::BTreeSet::new(),
-        std::collections::BTreeSet::new(),
-    );
+    Ok(strings)
+}
+
+fn raw_marks_in(package: &Package) -> FormatResult<()> {
+    use std::collections::BTreeSet;
+
+    let strings = package_strings(package)?;
+    // Each named key, with the first asset that names it.
+    let mut named = BTreeMap::<String, String>::new();
+    let mut groups = BTreeSet::new();
     for id in package.ids() {
         let id = id.as_str();
-        if !((id.starts_with("profile/") || id.starts_with("tables/")) && id.ends_with(".toml")) {
-            continue;
+        let mut found = BTreeSet::new();
+        let toml_file = id.starts_with("profile/") || id.starts_with("tables/");
+        if toml_file && id.ends_with(".toml") {
+            let asset = package.peek(id).ok_or("a listed asset is missing")?;
+            let mut document: toml::Table = toml::from_slice(&asset.bytes)?;
+            if let Some(info) = document.get_mut("info").and_then(toml::Value::as_table_mut)
+                && let Some(listed) = info.remove("groups")
+            {
+                keys_named(&listed, &strings, &mut groups);
+            }
+            keys_named(&toml::Value::Table(document), &strings, &mut found);
+        } else if id.ends_with(".csevt") {
+            // Q-2636: an event script's texts.
+            let asset = package.peek(id).ok_or("a listed asset is missing")?;
+            let document: toml::Table = toml::from_slice(&asset.bytes)?;
+            keys_named(&toml::Value::Table(document), &strings, &mut found);
+        } else if id.ends_with(".luau") {
+            // Q-2636: a rule script's string literals.
+            let asset = package.peek(id).ok_or("a listed asset is missing")?;
+            let source = std::str::from_utf8(&asset.bytes).map_err(|error| error.to_string())?;
+            found.extend(
+                source
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|literal| strings.contains_key(*literal))
+                    .map(str::to_owned),
+            );
+        } else if id.ends_with(".cstbl") {
+            // Q-2636: a compiled table's string and text cells.
+            let asset = package.peek(id).ok_or("a listed asset is missing")?;
+            let table = cs_formats::table::Table::from_bytes(&asset.bytes)?;
+            let columns = table.schema().columns().len();
+            for row in table.rows() {
+                for value in (0..columns).filter_map(|column| row.value(column)) {
+                    cell_keys(&value, &strings, &mut found);
+                }
+            }
         }
-        let asset = package.peek(id).ok_or("a listed asset is missing")?;
-        let mut document: toml::Table = toml::from_slice(&asset.bytes)?;
-        if let Some(info) = document.get_mut("info").and_then(toml::Value::as_table_mut)
-            && let Some(listed) = info.remove("groups")
-        {
-            keys_named(&listed, &strings, &mut groups);
+        for key in found {
+            named.entry(key).or_insert_with(|| id.to_owned());
         }
-        keys_named(&toml::Value::Table(document), &strings, &mut named);
     }
     let raw: Vec<String> = strings
         .iter()
-        .filter(|(key, _)| named.contains(*key) || (!key.starts_with("ko.") && !groups.contains(*key)))
+        .filter(|(key, _)| named.contains_key(*key) || (!key.starts_with("ko.") && !groups.contains(*key)))
         .filter(|(_, text)| has_raw_mark(text))
-        .map(|(key, _)| key.clone())
+        .map(|(key, _)| match named.get(key) {
+            Some(place) => format!("{key} (named by {place})"),
+            None => format!("{key} (read by its own key)"),
+        })
         .collect();
     if raw.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "MAP-583 (Q-2588): these printed strings still hold a raw %s, %d or %u: {}",
+        "MAP-583 (Q-2588, Q-2636): these printed strings still hold a printf directive: {}",
         raw.join(", ")
     )
     .into())
+}
+
+/// MAP-552 (Q-2637): no event opens a talk or menu whose text is empty and none of whose choices has a label with
+/// text; each one found fails the conversion with its events file and event.
+pub(crate) fn empty_talk(package: &Package) -> FormatResult<()> {
+    let strings = package_strings(package)?;
+    let shown = |key: Option<&toml::Value>| {
+        key.and_then(toml::Value::as_str)
+            .and_then(|key| strings.get(key))
+            .is_some_and(|text| !text.trim().is_empty())
+    };
+    let mut found = Vec::new();
+    for id in package.ids() {
+        let id = id.as_str();
+        if !id.ends_with(".csevt") {
+            continue;
+        }
+        let asset = package.peek(id).ok_or("a listed asset is missing")?;
+        let document: toml::Table = toml::from_slice(&asset.bytes)?;
+        let events = document
+            .get("event")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten();
+        for event in events {
+            let operations = event
+                .get("do")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten();
+            for operation in operations {
+                if !matches!(
+                    operation.get("op").and_then(toml::Value::as_str),
+                    Some("menu" | "say")
+                ) {
+                    continue;
+                }
+                let labelled = operation
+                    .get("choices")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|choice| shown(choice.get("label")));
+                if !shown(operation.get("text")) && !labelled {
+                    let event = event
+                        .get("id")
+                        .and_then(toml::Value::as_integer)
+                        .unwrap_or_default();
+                    found.push(format!("{id} event {event}"));
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "MAP-552 (Q-2637): these open a talk or menu with no text and no labelled choice: {}",
+        found.join(", ")
+    )
+    .into())
+}
+
+/// The keys of `strings` that a compiled table's cell holds, in lists too.
+fn cell_keys(
+    value: &cs_formats::table::Value<'_>,
+    strings: &BTreeMap<String, String>,
+    found: &mut std::collections::BTreeSet<String>,
+) {
+    use cs_formats::table::Value;
+    match value {
+        Value::Str(text) | Value::Text(text) if strings.contains_key(*text) => {
+            found.insert((*text).to_owned());
+        }
+        Value::List(items) => items.iter().for_each(|item| cell_keys(item, strings, found)),
+        _ => {}
+    }
+}
+
+/// KOP-020 (Q-1219, Q-2636): the stock texts that keep a printf directive no binding rewrites, counted once on the
+/// strings as the package holds them, after every rewrite: one line, since MAP-583's check over the whole package
+/// shows that nothing prints one.
+pub(crate) fn printf_rows_line(package: &Package, report: &mut Report) -> FormatResult<()> {
+    let count = package_strings(package)?
+        .iter()
+        .filter(|(key, text)| key.starts_with("ko.text.") && has_raw_mark(text))
+        .count();
+    if count > 0 {
+        report.warnings.insert(Warning {
+            file: STOCK.into(),
+            class: WarningClass::KnownDefect,
+            reason: format!(
+                "KOP-020 (Q-2636): {count} texts keep a printf directive no binding rewrites; nothing prints them"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// The string values in `value`, at any depth, that are keys of `strings`.
@@ -1686,9 +1815,15 @@ fn keys_named(
     }
 }
 
-/// Whether `text` holds a printf mark `%s`, `%d` or `%u`, with any flags and width; `%%` is a literal percent sign,
-/// and a `%` followed by a space is a literal one too ("% increase").
+/// Whether `text` holds a printf directive of any kind (Q-2636): `%`, flags, width, precision, a length modifier and a
+/// conversion letter. `%%` is a literal percent sign, and a `%` followed by a space is a literal one too ("% increase").
 fn has_raw_mark(text: &str) -> bool {
+    const LENGTHS: [&str; 11] = ["I64", "I32", "hh", "ll", "h", "l", "L", "j", "z", "t", "I"];
+    const CONVERSIONS: &str = "diouxXeEfFgGaAcspn";
+    let number = |text: &str| {
+        text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '*')
+            .to_owned()
+    };
     let mut rest = text;
     while let Some(at) = rest.find('%') {
         let after = &rest[at + 1..];
@@ -1696,9 +1831,15 @@ fn has_raw_mark(text: &str) -> bool {
             rest = next;
             continue;
         }
-        let tail =
-            after.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | '#'));
-        if tail.starts_with(['s', 'd', 'u']) {
+        let mut tail = number(after.trim_start_matches(['-', '+', '#', '0']));
+        if let Some(precision) = tail.strip_prefix('.') {
+            tail = number(precision);
+        }
+        let tail = LENGTHS
+            .iter()
+            .find_map(|length| tail.strip_prefix(length))
+            .unwrap_or(&tail);
+        if tail.starts_with(|c: char| CONVERSIONS.contains(c)) {
             return true;
         }
         rest = after;
@@ -3532,10 +3673,6 @@ mod tests {
                 .iter()
                 .any(|finding| finding["reason"] == "MAP-499A: absent ko.text.7617; written empty");
             assert_eq!(absent, expected.is_empty(), "{rows:?}");
-            let kept = report.warnings.iter().any(|warning| {
-                warning.reason == "KOP-020: text 7617 keeps 1 printf directive(s) no binding rewrites"
-            });
-            assert_eq!(kept, expected.contains('%'), "{rows:?}");
         }
         let (package, _) = convert_texts(&[(7617, "Synthetic")], &[], false, Package::default());
         assert!(package.asset(&"strings/en/clans.toml".parse().unwrap()).is_none());
@@ -4101,14 +4238,95 @@ mod tests {
         out
     }
 
+    /// Q-2601 (STR-010, STR-005A): what is wrong with `text`, the text of `key`, given the argument `names` the engine
+    /// declares for it: malformed, a placeholder it doesn't declare, a brace left once each is given, or a format one
+    /// of the name's declared kinds can't fill (Q-2628). A key no engine catalogue lists (a tooltip alias) declares no
+    /// kinds, so only its names are checked.
+    fn declared_text_findings(key: &str, text: &str, names: &[&str]) -> Vec<String> {
+        use cs_formats::strings::{
+            format::{Formatter, Value as Argument, placeholders, validate},
+            kinds::unfilled_formats,
+        };
+        if validate(text).is_err() {
+            return vec![format!("{key} malformed")];
+        }
+        let mut findings: Vec<String> = placeholders(text)
+            .filter(|placeholder| !names.contains(placeholder))
+            .map(|placeholder| format!("{key} undeclared {placeholder}"))
+            .collect();
+        let time = |name: &str| text.contains(&format!("{{{name}:time}}"));
+        let shown = Formatter::new(LANGUAGE).format(text, |placeholder| {
+            names.contains(&placeholder).then(|| {
+                if time(placeholder) {
+                    Argument::Time(std::time::Duration::from_secs(61))
+                } else {
+                    Argument::Shown { text: "1", number: 1 }
+                }
+            })
+        });
+        let doubled = text.matches("{{").count() + text.matches("}}").count();
+        if shown.matches(['{', '}']).count() > doubled {
+            findings.push(format!("{key} brace-left"));
+        }
+        if let Some(string) = cs_profile::engine::string_catalogues::engine_string(key) {
+            for unfilled in unfilled_formats(text, |name| string.kinds_of(name)) {
+                findings.push(format!(
+                    "{key} {{{}:{}}} is given {}",
+                    unfilled.name, unfilled.format, unfilled.kind
+                ));
+            }
+        }
+        findings
+    }
+
+    /// Q-2601 (Q-2628): a format the declared kind can't fill is found, as are the other faults; a text that takes
+    /// its arguments is not.
+    #[test]
+    fn q_2628_a_format_the_declared_kind_cannot_fill_is_found() {
+        let string = cs_profile::engine::string_catalogues::catalogues()
+            .into_iter()
+            .flat_map(|catalogue| catalogue.strings)
+            .find(|string| {
+                string.kinds.len() == string.placeholders.len()
+                    && string
+                        .kinds
+                        .first()
+                        .is_some_and(|kinds| *kinds == [cs_formats::strings::ArgKind::Text])
+            })
+            .expect("a catalogue string whose first name is text");
+        let name = string.placeholders[0];
+        let names = string.placeholders;
+        let all = |first: &str| {
+            std::iter::once(first.to_owned())
+                .chain(names[1..].iter().map(|other| format!("{{{other}}}")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(declared_text_findings(string.id, &all(&format!("{{{name}}}")), names).is_empty());
+        let findings = declared_text_findings(string.id, &all(&format!("{{{name}:int:grouped}}")), names);
+        assert_eq!(
+            findings,
+            [format!("{} {{{name}:int:grouped}} is given text", string.id)]
+        );
+        let findings = declared_text_findings(string.id, &all("{other_name}"), names);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.ends_with("undeclared other_name")),
+            "{findings:?}"
+        );
+        assert_eq!(
+            declared_text_findings(string.id, "{", names),
+            [format!("{} malformed", string.id)]
+        );
+    }
+
     /// Q-2601 (STR-010), over converted packages (`CS_TEXT_PACKAGES`, a folder whose subfolders are packages with
     /// `strings/en`): every text a string catalogue of the pinned engine names, and every tooltip alias (MAP-410),
-    /// is well formed, uses only the placeholders the engine fills it with, and leaves no brace once each of them is
-    /// given. Which kind of value the client gives each name is not declared yet, so a number format given a written
-    /// text is not caught here.
+    /// is well formed, uses only the placeholders the engine fills it with, leaves no brace once each of them is
+    /// given, and (Q-2628) has no format a kind the engine declares for the name can't fill.
     #[test]
     fn q_2601_every_declared_text_takes_the_client_s_arguments() {
-        use cs_formats::strings::format::{Formatter, Value as Argument, placeholders, validate};
         let Some(root) = std::env::var_os("CS_TEXT_PACKAGES") else {
             eprintln!("SKIPPED: CS_TEXT_PACKAGES is not set");
             return;
@@ -4136,7 +4354,6 @@ mod tests {
             "no package in {}",
             std::path::Path::new(&root).display()
         );
-        let formatter = Formatter::new(LANGUAGE);
         let (mut checked, mut findings) = (0, Vec::new());
         for package in &packages {
             let name = package.file_name().unwrap().to_string_lossy();
@@ -4146,27 +4363,11 @@ mod tests {
                     continue;
                 };
                 checked += 1;
-                if validate(text).is_err() {
-                    findings.push(format!("{name} {key} malformed"));
-                    continue;
-                }
-                for placeholder in placeholders(text).filter(|placeholder| !names.contains(placeholder)) {
-                    findings.push(format!("{name} {key} undeclared {placeholder}"));
-                }
-                let time = |name: &str| text.contains(&format!("{{{name}:time}}"));
-                let shown = formatter.format(text, |placeholder| {
-                    names.contains(&placeholder).then(|| {
-                        if time(placeholder) {
-                            Argument::Time(std::time::Duration::from_secs(61))
-                        } else {
-                            Argument::Shown { text: "1", number: 1 }
-                        }
-                    })
-                });
-                let doubled = text.matches("{{").count() + text.matches("}}").count();
-                if shown.matches(['{', '}']).count() > doubled {
-                    findings.push(format!("{name} {key} brace-left"));
-                }
+                findings.extend(
+                    declared_text_findings(key, text, names)
+                        .into_iter()
+                        .map(|finding| format!("{name} {finding}")),
+                );
             }
         }
         eprintln!(
@@ -4326,14 +4527,16 @@ mod tests {
         assert_eq!(party.get("party.board.ask_busy"), Some("{name} is busy"));
     }
 
-    /// MAP-583 (Q-2588): a raw `%s`, `%d` or `%u`, with flags and width, is a mark; `%%` and a `%` before a space are
-    /// literal signs.
+    /// MAP-583 (Q-2588, Q-2636): a printf directive of any kind, with flags, width, precision and length, is a mark;
+    /// `%%` and a `%` before a space are literal signs.
     #[test]
     fn map_583_q_2588_raw_marks() {
-        for text in ["%s", "a %d b", "%u", "%-5s", "%02d", "100%%%s"] {
+        for text in [
+            "%s", "a %d b", "%u", "%-5s", "%02d", "100%%%s", "%x", "%.2f", "%I64d", "%lu", "%c", "%*d",
+        ] {
             assert!(has_raw_mark(text), "{text}");
         }
-        for text in ["", "100%", "50% increase", "100%% done", "{name}", "%x"] {
+        for text in ["", "100%", "50% increase", "100%% done", "{name}", "5 %", "%%d"] {
             assert!(!has_raw_mark(text), "{text}");
         }
     }
@@ -4378,6 +4581,101 @@ mod tests {
         let alias = raw_marks(&package("\"party.board.ask_sent\" = \"%s\"\n", groups)).unwrap_err();
         assert!(alias.to_string().contains("party.board.ask_sent"), "{alias}");
         assert!(raw_marks(&package("\"party.board.ask_sent\" = \"{name}\"\n", groups)).is_ok());
+    }
+
+    /// MAP-583 (Q-2636): a string an event script or a rule script names is checked too, and the error names the place;
+    /// KOP-020's line counts the finished stock texts that keep a directive, once.
+    #[test]
+    fn map_583_q_2636_events_and_scripts_are_checked_and_kop_020_counts_once() {
+        let package = |strings: &str, events: &str, script: &str| {
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::source(
+                        "strings/en/ko.toml",
+                        AssetKind::Strings,
+                        Role::Client,
+                        strings.into(),
+                    )
+                    .unwrap(),
+                    ValidatedAsset::source("events/1.csevt", AssetKind::Events, Role::Client, events.into())
+                        .unwrap(),
+                    ValidatedAsset::source(
+                        "profile/rules/talk.luau",
+                        AssetKind::Script,
+                        Role::Client,
+                        script.into(),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let strings = "\"ko.quest_talk.1\" = \"%d\"\n\"ko.text.2\" = \"%.1f\"\n\"ko.text.3\" = \"plain\"\n";
+        let talk = "[[event]]\nid = 1\n[[event.do]]\nop = \"menu\"\ntext = \"ko.quest_talk.1\"\n";
+        let error = raw_marks(&package(strings, talk, "")).unwrap_err().to_string();
+        assert!(
+            error.contains("ko.quest_talk.1 (named by events/1.csevt)"),
+            "{error}"
+        );
+        assert!(!error.contains("ko.text.2"), "{error}");
+        let script = "local line = \"ko.text.2\"\n";
+        let error = raw_marks(&package(strings, "", script)).unwrap_err().to_string();
+        assert!(
+            error.contains("ko.text.2 (named by profile/rules/talk.luau)"),
+            "{error}"
+        );
+        assert!(!error.contains("ko.quest_talk.1"), "{error}");
+        assert!(raw_marks(&package(strings, "", "local line = \"ko.text.3\"\n")).is_ok());
+        let mut report = Report::new(Default::default(), Default::default(), BTreeMap::new());
+        printf_rows_line(&package(strings, "", ""), &mut report).unwrap();
+        let lines: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|warning| warning.reason.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            ["KOP-020 (Q-2636): 1 texts keep a printf directive no binding rewrites; nothing prints them"]
+        );
+    }
+
+    /// MAP-552 (Q-2637): an event opening a talk or menu with an empty text and no labelled choice fails the
+    /// conversion; a text, or one choice with a label, lets it through.
+    #[test]
+    fn map_552_q_2637_no_event_opens_an_empty_talk() {
+        let package = |events: &str| {
+            let mut package = Package::default();
+            let strings = "\"ko.quest_talk.1\" = \"\"\n\"ko.quest_talk.2\" = \"Hello\"\n\"ko.quest_menu.1\" = \"\"\n\
+                           \"ko.quest_menu.2\" = \"Yes\"\n";
+            package
+                .add(vec![
+                    ValidatedAsset::source(
+                        "strings/en/ko.toml",
+                        AssetKind::Strings,
+                        Role::Client,
+                        strings.into(),
+                    )
+                    .unwrap(),
+                    ValidatedAsset::source("events/7.csevt", AssetKind::Events, Role::Client, events.into())
+                        .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        let event = |operation: &str| format!("format = 1\n[[event]]\nid = 9\n[[event.do]]\n{operation}\n");
+        let empty =
+            event("op = \"menu\"\ntext = \"ko.quest_talk.1\"\nchoices = [{ label = \"ko.quest_menu.1\" }]");
+        let error = empty_talk(&package(&empty)).unwrap_err().to_string();
+        assert!(error.contains("events/7.csevt event 9"), "{error}");
+        assert!(empty_talk(&package(&event("op = \"say\"\ntext = \"ko.quest_talk.3\""))).is_err());
+        for fine in [
+            "op = \"menu\"\ntext = \"ko.quest_talk.1\"\nchoices = [{ label = \"ko.quest_menu.2\" }]",
+            "op = \"say\"\ntext = \"ko.quest_talk.2\"",
+            "op = \"run\"\nevent = 3",
+        ] {
+            assert!(empty_talk(&package(&event(fine))).is_ok(), "{fine}");
+        }
     }
 
     /// MAP-583 (Q-2630): a profile naming a 1.264 row that only says no translation is needed fails; the strings file

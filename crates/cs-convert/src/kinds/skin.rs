@@ -10,7 +10,7 @@ use cs_formats::{
 };
 use cs_pack_core::{AssetKind, Role};
 use ko_formats::{
-    characters::n3cskin::{Skin, SkinSet},
+    characters::n3cskin::{Influence, Skin, SkinSet},
     coordinates,
 };
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::{
     asset::{Asset, Target},
     index::ClientIndex,
-    plugin::{ConversionContext, Converted, Format, FormatResult, Parsed},
+    plugin::{ConversionContext, Converted, DeviationNote, Format, FormatResult, Parsed},
 };
 
 pub struct CollisionSkinFormat;
@@ -133,11 +133,13 @@ pub(super) fn write_part(
 
     let mut joint_count = 0;
     let mut shadow_corners = [0; part::LOD_COUNT];
+    let mut any_trimmed = false;
     for ((lod, skin), corners) in part.lods.iter_mut().zip(skins).zip(&mut shadow_corners) {
         if skin.vertices.is_empty() || (visible && skin.counts[0] >= STOCK_DRAW_FACE_LIMIT) {
             continue;
         }
-        let (primitive, required_joints) = make_primitive(skin)?;
+        let (primitive, required_joints, trimmed) = make_primitive(skin)?;
+        any_trimmed |= trimmed;
         joint_count = joint_count.max(required_joints);
         *lod = Some(vec![primitive]);
         // MAP-064 (Q-1383): the stock shadow casts the skin's first V corners (V = its vertex count), at most 3F.
@@ -163,11 +165,54 @@ pub(super) fn write_part(
             role: Role::Client,
             bytes: part.to_glb()?,
         }],
-        ..Converted::default()
+        // MAP-064 (Q-2633): the part whose vertices kept only their 64 strongest influences.
+        deviations: any_trimmed
+            .then(|| DeviationNote {
+                requirement: "MAP-064".into(),
+                reason: format!(
+                    "Q-2633: vertices with more than {MAX_INFLUENCES} influences keep the {MAX_INFLUENCES} strongest, \
+                     scaled to the stored sum"
+                ),
+            })
+            .into_iter()
+            .collect(),
     })
 }
 
-fn make_primitive(skin: &Skin) -> FormatResult<(PartPrimitive, usize)> {
+/// CHR-021's limit on one vertex's influences: the engine's influence sets of four.
+const MAX_INFLUENCES: usize = part::MAX_INFLUENCE_SETS * 4;
+
+/// MAP-064 (Q-2633): a vertex's influences within CHR-021's limit. Beyond it, the 64 of greatest weight (of equal
+/// ones the earlier) are kept in stored order, each multiplied by the stored sum over the kept sum.
+fn kept_influences(influences: &[Influence]) -> Vec<Influence> {
+    if influences.len() <= MAX_INFLUENCES {
+        return influences.to_vec();
+    }
+    let mut order: Vec<usize> = (0..influences.len()).collect();
+    order.sort_by(|&a, &b| {
+        influences[b]
+            .weight
+            .total_cmp(&influences[a].weight)
+            .then(a.cmp(&b))
+    });
+    let mut kept = order[..MAX_INFLUENCES].to_vec();
+    kept.sort_unstable();
+    let stored: f64 = influences
+        .iter()
+        .map(|influence| f64::from(influence.weight))
+        .sum();
+    let left: f64 = kept.iter().map(|&at| f64::from(influences[at].weight)).sum();
+    let scale = if left == 0.0 { 1.0 } else { stored / left };
+    kept.into_iter()
+        .map(|at| {
+            let mut influence = influences[at];
+            influence.weight = (f64::from(influence.weight) * scale) as f32;
+            influence
+        })
+        .collect()
+}
+
+fn make_primitive(skin: &Skin) -> FormatResult<(PartPrimitive, usize, bool)> {
     let mut primitive = PartPrimitive::new(Vec::new(), Vec::new(), Vec::new(), 0);
     let mut normals = Vec::new();
     let mut normal_scales = Vec::new();
@@ -175,6 +220,7 @@ fn make_primitive(skin: &Skin) -> FormatResult<(PartPrimitive, usize)> {
     let mut indices = Vec::with_capacity(skin.position_indices.len());
     let mut corners = BTreeMap::new();
     let mut max_joint = 0;
+    let mut trimmed = false;
 
     // Use stock corner order to assign stable vertex indices, then mirror winding.
     for (corner, &position_index) in skin.position_indices.iter().enumerate() {
@@ -215,15 +261,15 @@ fn make_primitive(skin: &Skin) -> FormatResult<(PartPrimitive, usize)> {
         normal_scales.push(length as f32);
         uvs.push(uv_index.map_or([0.0; 2], |uv| coordinates::uv(skin.uvs[usize::from(uv)])));
 
-        let required_sets = vertex.influences.len().div_ceil(4);
-        if required_sets > part::MAX_INFLUENCE_SETS {
-            return Err("skin exceeds the engine influence-set limit".into());
-        }
+        // MAP-064 (Q-2633): at most 64 influences, the strongest, scaled to the stored sum.
+        let influences = kept_influences(&vertex.influences);
+        trimmed |= influences.len() < vertex.influences.len();
+        let required_sets = influences.len().div_ceil(4);
         while primitive.joints.len() < required_sets {
             primitive.joints.push(vec![[0; 4]; index as usize]);
             primitive.weights.push(vec![[0.0; 4]; index as usize]);
         }
-        let mut influences = vertex.influences.iter();
+        let mut influences = influences.iter();
         for (joints, weights) in primitive.joints.iter_mut().zip(&mut primitive.weights) {
             let mut packed_joints = [0; 4];
             let mut packed_weights = [0.0; 4];
@@ -255,5 +301,5 @@ fn make_primitive(skin: &Skin) -> FormatResult<(PartPrimitive, usize)> {
         Ok(indices) => Indices::U16(indices),
         Err(_) => Indices::U32(indices),
     };
-    Ok((primitive, usize::from(max_joint) + 1))
+    Ok((primitive, usize::from(max_joint) + 1, trimmed))
 }

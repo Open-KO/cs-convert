@@ -28,8 +28,6 @@ use crate::{
 
 pub struct TerrainFormat;
 
-const OLD_LAYOUT_DEFECT: &str = "MAP-118: old terrain layout is unavailable in the stock client";
-
 /// CONV-061: whether a version's client reads the old terrain, placement and extra collision layouts (51c §2.6,
 /// 51d §3.4, §4.3). The 1534 client does not (MAP-118); the 1.298 and 1.264 clients' zone tables name them, and the
 /// 1.097 client's terrain is the old layout's body without its header.
@@ -45,6 +43,43 @@ pub struct Source {
     /// An old-layout terrain's data (51c §2.6), kept apart until the client's version says it is read (CONV-061).
     old_data: Option<gtd::TerrainData>,
     maps: [String; 2],
+    /// MAP-118 (Q-2633): the zones an unread old-layout terrain leaves out.
+    excluded_zones: Vec<u32>,
+}
+
+/// MAP-118 (Q-2633): the old-layout terrains the client's version doesn't read, and the zones that name them.
+pub(crate) fn old_layout_zones(
+    parsed: &BTreeMap<String, ErasedParsed>,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<u32>,
+) {
+    let mut files = std::collections::BTreeSet::new();
+    let mut zones = std::collections::BTreeSet::new();
+    for (key, data) in parsed {
+        if let Some(source) = data.data.downcast_ref::<Source>()
+            && source.old_layout
+        {
+            files.insert(key.clone());
+            zones.extend(source.excluded_zones.iter().copied());
+        }
+    }
+    (files, zones)
+}
+
+/// MAP-118 (Q-2633): the one report line for every old-layout terrain the client's version doesn't read.
+pub(crate) fn old_layout_line(files: usize, zones: &std::collections::BTreeSet<u32>) -> String {
+    let reason = "old terrain layout, which the stock client can't load either";
+    let plural = if files == 1 { "" } else { "s" };
+    if zones.is_empty() {
+        format!("MAP-118: {files} terrain file{plural} left out: {reason}")
+    } else {
+        let list: Vec<String> = zones.iter().map(u32::to_string).collect();
+        format!(
+            "MAP-118: zones {} left out ({files} terrain file{plural}): {reason}",
+            list.join(", ")
+        )
+    }
 }
 
 pub fn register(registry: &mut Registry) -> FormatResult<()> {
@@ -61,12 +96,14 @@ pub(crate) fn read_stock(input: impl Read) -> FormatResult<Source> {
             old_layout: false,
             old_data: None,
             maps: Default::default(),
+            excluded_zones: Vec::new(),
         }),
         Err(Error::OldLayout { .. }) => Ok(Source {
             data: None,
             old_layout: true,
             old_data: gtd::read_old(&bytes).ok().and_then(|terrain| terrain.data),
             maps: Default::default(),
+            excluded_zones: Vec::new(),
         }),
         // CONV-061: the old layout's body without its header (1.097), kept apart as the old layout is.
         Err(error) => match gtd::read_headerless(&bytes) {
@@ -75,6 +112,7 @@ pub(crate) fn read_stock(input: impl Read) -> FormatResult<Source> {
                 old_layout: true,
                 old_data: terrain.data,
                 maps: Default::default(),
+                excluded_zones: Vec::new(),
             }),
             Err(_) => Err(error.into()),
         },
@@ -112,13 +150,10 @@ impl Format for TerrainFormat {
             references.extend(data.source_names.iter().filter(|name| !name.is_empty()).cloned());
             references.extend(water::texture_references(data));
         }
+        // MAP-118 (Q-2633): an old-layout terrain is reported once per run, with the zones it leaves out.
         Ok(Parsed {
             references,
-            known_defects: stock
-                .old_layout
-                .then(|| OLD_LAYOUT_DEFECT.into())
-                .into_iter()
-                .collect(),
+            known_defects: Vec::new(),
             data: stock,
         })
     }
@@ -395,7 +430,6 @@ pub(crate) fn attach_companions(
     {
         stock.data = Some(data);
         stock.old_layout = false;
-        parsed.known_defects.retain(|reason| reason != OLD_LAYOUT_DEFECT);
         parsed.available = true;
         if let Some(data) = &stock.data {
             parsed
@@ -407,11 +441,7 @@ pub(crate) fn attach_companions(
     if stock.old_layout
         && let Some(rows) = links.get(key)
     {
-        parsed
-            .known_defects
-            .extend(rows.iter().map(|(id, _)| {
-                format!("MAP-118: exclude zone {id} because its terrain uses the old layout")
-            }));
+        stock.excluded_zones = rows.iter().map(|(id, _)| *id).collect();
     }
     if stock.data.is_some() {
         stock.maps = companion_paths(key, links)?;
@@ -843,12 +873,29 @@ mod in_process_tests {
         };
         let (package, report) = test_support::convert_with(&client, options);
         assert!(package.asset(&"zones/old.csterrain".parse().unwrap()).is_none());
-        assert!(report.warnings.iter().any(|warning| {
-            warning.file == "zones/old.gtd"
-                && warning
-                    .reason
-                    .contains("MAP-118: old terrain layout is unavailable in the stock client")
-        }));
+        // MAP-118 (Q-2633): one line for the run, and no failed reference for the file.
+        let lines: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("MAP-118"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{:?}", report.warnings);
+        assert_eq!(
+            lines[0].reason,
+            "MAP-118: 1 terrain file left out: old terrain layout, which the stock client can't load either"
+        );
+        assert!(
+            report
+                .missing_references
+                .iter()
+                .all(|missing| missing.reference != "zones/old.gtd")
+        );
+        let zones = [740, 401].into_iter().collect();
+        assert_eq!(
+            super::old_layout_line(2, &zones),
+            "MAP-118: zones 401, 740 left out (2 terrain files): old terrain layout, which the stock client can't \
+             load either"
+        );
     }
 }
 

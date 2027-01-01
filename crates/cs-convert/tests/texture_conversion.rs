@@ -703,7 +703,8 @@ fn texture_t_conv_06_escapes_names_and_keeps_dxt_tga_pairs_apart() {
     assert_eq!(files("<stem>.<ext>.ktx2"), 2);
 }
 
-// T-CONV-06 (CONV-020, Q-1212): two files whose names give one asset ID fail the conversion, naming both.
+// T-CONV-06 (CONV-020, Q-1212, Q-2633): two files whose names give one asset ID both stay out, each naming the other:
+// here nothing uses either name, so it is a warning, not an error.
 #[test]
 fn texture_t_conv_06_two_files_of_one_asset_id_fail_naming_both() {
     let temp = tempfile::tempdir().unwrap();
@@ -715,18 +716,20 @@ fn texture_t_conv_06_two_files_of_one_asset_id_fail_naming_both() {
     }
     write(&client, "Clash/Tile.TGA", tga_32());
     program::write_program(&client);
-    assert_ne!(convert(&client, &out, &["--all", "--only", "texture"]), 0);
+    assert_eq!(convert(&client, &out, &["--all", "--only", "texture"]), 0);
     let report = report(&out);
-    let errors: Vec<_> = report["errors"]
+    assert_eq!(report["errors"], serde_json::json!([]));
+    let warnings: Vec<_> = report["warnings"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|error| {
+        .map(|warning| {
             (
-                error["file"].as_str().unwrap().to_owned(),
-                error["reason"].as_str().unwrap().to_owned(),
+                warning["file"].as_str().unwrap().to_owned(),
+                warning["reason"].as_str().unwrap().to_owned(),
             )
         })
+        .filter(|(_, reason)| reason.starts_with("CONV-020 (Q-2633):"))
         .collect();
     for (file, other) in [
         ("clash/a b.dxt", "clash/a_b.dxt"),
@@ -735,13 +738,13 @@ fn texture_t_conv_06_two_files_of_one_asset_id_fail_naming_both() {
         ("clash/tile.tga.dxt", "clash/tile.tga"),
     ] {
         assert!(
-            errors
+            warnings
                 .iter()
-                .any(|(f, reason)| f == file && reason.contains(other) && reason.starts_with("CONV-020:")),
-            "{file}: {errors:?}"
+                .any(|(f, reason)| f == file && reason.contains(other)),
+            "{file}: {warnings:?}"
         );
     }
-    assert_eq!(errors.len(), 4);
+    assert_eq!(warnings.len(), 4);
     asset(&out, "clash/other.ktx2");
     asset(&out, "clash/tile.ktx2");
 }

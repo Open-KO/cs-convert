@@ -106,6 +106,70 @@ mod tests {
 
     use crate::test_support::{Client, all, character_fixture as fixture, convert_with};
 
+    /// MAP-064 (Q-2633): a vertex of 68 influences, one of 0.99 and 67 of 0.00015, keeps the 64 strongest (of equal
+    /// ones the earlier) in stored order, scaled to the stored sum, and the report names the part. A vertex within
+    /// the limit keeps its own.
+    #[test]
+    fn map_064_q_2633_a_vertex_over_the_influence_limit_keeps_the_strongest_64() {
+        // The first LOD's vertex 0: bind position (4, 5, 6), then its count, two unused words, joints and weights.
+        let mut skins = fixture::skins();
+        let bind: Vec<u8> = [4.0_f32, 5.0, 6.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let at = skins.windows(12).position(|window| window == bind).unwrap() + 12;
+        let mut weights = vec![0.99_f32];
+        weights.extend([0.000_15_f32; 67]);
+        let mut block = Vec::new();
+        block.extend(68_i32.to_le_bytes());
+        block.extend([15_i32, 16].into_iter().flat_map(i32::to_le_bytes));
+        block.extend((0..68).flat_map(|index: i32| (index % 3).to_le_bytes()));
+        block.extend(weights.iter().flat_map(|weight| weight.to_le_bytes()));
+        skins.splice(at..at + 4 * 8 + 4 * 5, block);
+        let client = Client::new();
+        client
+            .file("Demo/Body.N3CPart", fixture::part())
+            .file("Demo/Body.N3CSkins", skins)
+            .file("Demo/Base.DXT", fixture::dxt())
+            .file("Demo/Alternate.DXT", fixture::dxt());
+        let (package, report) = convert_with(&client, all());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let body = part::read(
+            &package
+                .asset(&"demo/body.part.glb".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let primitive = &body.lods[0].as_ref().unwrap()[0];
+        assert_eq!(primitive.joints.len(), 16);
+        let kept: Vec<f32> = primitive.weights.iter().flat_map(|set| set[0]).collect();
+        let joints: Vec<u16> = primitive.joints.iter().flat_map(|set| set[0]).collect();
+        // The first 64 stored, the last four of the equal weights left out.
+        assert_eq!(
+            joints,
+            (0..64).map(|index| (index % 3) as u16).collect::<Vec<_>>()
+        );
+        let scale = (0.99_f64 + 67.0 * 0.000_15) / (0.99 + 63.0 * 0.000_15);
+        assert!((f64::from(kept[0]) - 0.99 * scale).abs() < 1e-6, "{kept:?}");
+        let sum: f64 = kept.iter().copied().map(f64::from).sum();
+        assert!((sum - (0.99 + 67.0 * 0.000_15)).abs() < 1e-5, "{sum}");
+        // The last LOD is the fixture's own: within the limit, its weights as stored.
+        let last = &body.lods[3].as_ref().unwrap()[0];
+        assert_eq!(last.weights[0][0], [0.28, 0.25, 0.0, 0.07]);
+        let deviation = report
+            .deviations
+            .iter()
+            .find(|deviation| deviation.requirement == "MAP-064")
+            .unwrap();
+        assert!(
+            deviation.reason.contains("keep the 64 strongest"),
+            "{}",
+            deviation.reason
+        );
+        assert_eq!(deviation.files.iter().collect::<Vec<_>>(), ["demo/body.n3cpart"]);
+    }
+
     /// MAP-064: a `.n3cpart` with its `.n3cskins` → a part with `lod0` to `lod3`: corners expanded to unique
     /// vertices, bind positions for vertices with influences, stored triangle order (mirrored winding), each skin's
     /// V (at most 3F) in `shadow_corners`, MAP-030 normals, stored influences and weights, `static_normals`, and the

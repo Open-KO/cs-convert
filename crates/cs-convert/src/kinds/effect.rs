@@ -146,10 +146,15 @@ impl Format for EffectFormat {
         data: &FxBundle,
         context: &ConversionContext<'_>,
     ) -> FormatResult<Converted> {
+        // MAP-150 (Q-2633): a mesh part whose shape the client lacks is left out; the others keep their own numbers.
         let parts = data
             .parts()
             .enumerate()
-            .map(|(i, part)| convert_part(part, context).map_err(|error| format!("part {i}: {error}").into()))
+            .filter_map(|(i, part)| {
+                convert_part(part, context)
+                    .map_err(|error| format!("part {i}: {error}").into())
+                    .transpose()
+            })
             .collect::<FormatResult<_>>()?;
         let effect = Effect {
             life: data.loaded_life(),
@@ -168,6 +173,19 @@ impl Format for EffectFormat {
             }],
             ..Converted::default()
         })
+    }
+
+    fn conversion_warnings(&self, _: &str, data: &FxBundle, context: &ConversionContext<'_>) -> Vec<String> {
+        shapeless_parts(data, context)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|index| {
+                format!(
+                    "MAP-150 (Q-2633): part {index}: mesh part shape is unavailable; the part is left out, as the stock \
+                     client draws nothing for it"
+                )
+            })
+            .collect()
     }
 
     fn inspect(&self, data: &FxBundle) -> FormatResult<Value> {
@@ -324,7 +342,21 @@ fn frame_references(part: &FxPart) -> impl Iterator<Item = String> + '_ {
     (0..part.common.texture_count.min(MAX_FRAMES)).filter_map(|index| part.common.frame_reference(index))
 }
 
-fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<EffectPart> {
+/// MAP-150 (Q-2633): the mesh parts whose shape the client lacks, by their place in the bundle.
+fn shapeless_parts(data: &FxBundle, context: &ConversionContext<'_>) -> FormatResult<Vec<usize>> {
+    let mut shapeless = Vec::new();
+    for (index, part) in data.parts().enumerate() {
+        if let PartData::Mesh(mesh) = &part.data
+            && resolve_shape(&mesh.shape, context)?.is_none()
+        {
+            shapeless.push(index);
+        }
+    }
+    Ok(shapeless)
+}
+
+/// One stock part, or none for a mesh part whose shape the client lacks (MAP-150, Q-2633).
+fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<Option<EffectPart>> {
     let stock = &part.common;
     let src_factor = blend_factor(stock.source_blend)?;
     let dst_factor = blend_factor(stock.destination_blend)?;
@@ -366,8 +398,9 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
             b.loop_frames,
         ),
         PartData::Mesh(m) => {
-            let (id, shape) = resolve_shape(&m.shape, context)?
-                .ok_or_else(|| format!("mesh part shape {:?} is unavailable", m.shape))?;
+            let Some((id, shape)) = resolve_shape(&m.shape, context)? else {
+                return Ok(None);
+            };
             let base_scale = m.base_scale.unwrap_or_else(|| {
                 let t = &shape.transform;
                 t.scale_track
@@ -405,7 +438,7 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
         .blink
         .as_ref()
         .map_or((0.0, 0.0), |b| (b.hide_time, b.show_time));
-    Ok(EffectPart {
+    Ok(Some(EffectPart {
         common: PartCommon {
             state: render_state(stock),
             src_factor,
@@ -430,7 +463,7 @@ fn convert_part(part: &FxPart, context: &ConversionContext<'_>) -> FormatResult<
             frames,
         },
         kind,
-    })
+    }))
 }
 
 /// 51e §1.11: whether the run reads a client of 2145 or later, whose parts' lives are not clamped to ten seconds: the
@@ -684,6 +717,79 @@ mod tests {
 
     fn mirrored([x, y, z]: [f32; 3]) -> [f32; 3] {
         [x, y, -z]
+    }
+
+    /// MAP-150 (Q-2633): a bundle whose mesh part names a shape the client lacks converts without that part, with a
+    /// warning naming it; the other parts keep their times. With the shape there, every part converts.
+    #[test]
+    fn map_150_q_2633_a_mesh_part_without_its_shape_is_left_out() {
+        use cs_formats::effect::{self, PartKind};
+        use ko_formats::effects::{FxBundle, PartData};
+
+        use crate::{
+            report::RunOptions,
+            test_support::{Client, convert_with},
+        };
+
+        const PARTS: &[u8] = include_bytes!("../../../ko-formats/fuzz/seed_corpus/fxb_read/v3-parts.fxb");
+        let stock = FxBundle::from_slice(PARTS).unwrap();
+        let mesh = stock
+            .parts()
+            .position(|part| matches!(part.data, PartData::Mesh(_)))
+            .unwrap();
+        for with_shape in [true, false] {
+            let client = Client::new();
+            client
+                .file("fx/parts.fxb", PARTS)
+                .file("fx/shapes/emitter.n3shape", empty_shape());
+            if with_shape {
+                client.file("fx/shapes/mesh.n3shape", empty_shape());
+            }
+            let options = RunOptions {
+                all: true,
+                only: ["fxb".to_owned()].into(),
+                ..RunOptions::default()
+            };
+            let (package, report) = convert_with(&client, options);
+            assert!(
+                !report.errors.iter().any(|error| error.file == "fx/parts.fxb"),
+                "{with_shape}: {:?}",
+                report.errors
+            );
+            let converted = effect::read(
+                &package
+                    .asset(&"fx/parts.cseffect".parse().unwrap())
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap();
+            let meshes = converted
+                .parts
+                .iter()
+                .filter(|part| matches!(part.kind, PartKind::Mesh(_)))
+                .count();
+            let warned = report.warnings.iter().any(|warning| {
+                warning.file == "fx/parts.fxb"
+                    && warning
+                        .reason
+                        .starts_with(&format!("MAP-150 (Q-2633): part {mesh}: mesh part shape"))
+            });
+            let kept: Vec<f32> = stock
+                .parts()
+                .enumerate()
+                .filter(|&(index, _)| with_shape || index != mesh)
+                .map(|(_, part)| part.start_time)
+                .collect();
+            assert_eq!(
+                converted
+                    .parts
+                    .iter()
+                    .map(|part| part.common.start_time)
+                    .collect::<Vec<_>>(),
+                kept
+            );
+            assert_eq!((meshes, warned), if with_shape { (1, false) } else { (0, true) });
+        }
     }
 
     /// MAP-096, MAP-097, MAP-151, MAP-153 to MAP-155, MAP-158 and MAP-159: synthetic bundles (all four part kinds,
@@ -989,6 +1095,94 @@ mod tests {
             );
         }
         assert!(!report.unused_files.contains("fx/board.fxb"));
+    }
+
+    /// MAP-160 (Q-2633): a plug entry with a zero direction is left out with a warning, and a plug with no entry left
+    /// makes no asset, with a warning, not an error.
+    #[test]
+    fn map_160_q_2633_a_plug_with_no_entry_left_makes_no_asset() {
+        use cs_formats::effect::plug as plugs;
+
+        use crate::{
+            report::RunOptions,
+            test_support::{Client, convert_with},
+        };
+
+        let sized = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend((text.len() as i32).to_le_bytes());
+            bytes.extend(text.as_bytes());
+        };
+        let plug = |entries: &[(&str, [f32; 3])]| {
+            let mut plug = Vec::new();
+            sized(&mut plug, "plug name");
+            plug.extend((entries.len() as i32).to_le_bytes());
+            for (bundle, direction) in entries {
+                sized(&mut plug, "entry name");
+                sized(&mut plug, bundle);
+                plug.extend(9_i32.to_le_bytes());
+                plug.extend(
+                    [1.0_f32, 2.0, 3.0]
+                        .into_iter()
+                        .chain(*direction)
+                        .chain([0.5])
+                        .flat_map(f32::to_le_bytes),
+                );
+                plug.extend(1_i32.to_le_bytes());
+            }
+            plug
+        };
+        let client = Client::new();
+        client
+            .file("fx/board.fxb", bundle(2, 0, 5))
+            .file(
+                "chr/empty.n3fxplug",
+                plug(&[("fx/board.fxb", [0.0; 3]), ("fx/none.fxb", [1.0, 0.0, 0.0])]),
+            )
+            .file(
+                "chr/half.n3fxplug",
+                plug(&[("fx/board.fxb", [0.0; 3]), ("fx/board.fxb", [0.0, 1.0, 0.0])]),
+            );
+        let options = RunOptions {
+            all: true,
+            only: ["fxb".to_owned(), "n3fxplug".to_owned()].into(),
+            ..RunOptions::default()
+        };
+        let (package, report) = convert_with(&client, options);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let warned = |file: &str, text: &str| {
+            report
+                .warnings
+                .iter()
+                .any(|w| w.file == file && w.reason.contains(text))
+        };
+        assert!(package.asset(&"chr/empty.csfxplug".parse().unwrap()).is_none());
+        assert!(warned(
+            "chr/empty.n3fxplug",
+            "omitted entry 0 with a zero direction"
+        ));
+        assert!(warned(
+            "chr/empty.n3fxplug",
+            "omitted entry 1 with unavailable bundle"
+        ));
+        assert!(warned(
+            "chr/empty.n3fxplug",
+            "no entry is left, so the plug makes no asset"
+        ));
+        let half = plugs::parse(
+            "chr/half.csfxplug",
+            &package
+                .asset(&"chr/half.csfxplug".parse().unwrap())
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(half.entry.len(), 1);
+        assert_eq!(half.entry[0].direction, [0.0, 1.0, 0.0]);
+        assert!(warned(
+            "chr/half.n3fxplug",
+            "omitted entry 0 with a zero direction"
+        ));
+        assert!(!warned("chr/half.n3fxplug", "no entry is left"));
     }
 
     /// MAP-160: effect plugs drop the name headers; each entry names its bundle's effect, keeps the joint, mirrors

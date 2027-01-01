@@ -2676,3 +2676,30 @@ fn map_499_q2450_damaging_skills_whose_status_is_idle_on_monsters() {
     assert_eq!(keys, ["ko_harm_over_time_1", "ko_stun"]);
     assert_eq!(found["ko_harm_over_time_1"], BTreeSet::from([1]));
 }
+
+/// MAP-483: the hidden skills of a known kind are counted into one line per kind; any other keeps its own line.
+#[test]
+fn map_483_hidden_skills_of_a_known_kind_fold_into_one_line() {
+    assert_eq!(HiddenKind::of(301_011, 1, 13), Some(HiddenKind::Pet));
+    assert_eq!(HiddenKind::of(301_027, 100, 33), Some(HiddenKind::Pet));
+    assert_eq!(HiddenKind::of(113_001, 113, 1), Some(HiddenKind::LaterClass));
+    assert_eq!(HiddenKind::of(215_501, 215, 1), Some(HiddenKind::LaterClass));
+    assert_eq!(HiddenKind::of(491_001, 320, 1), Some(HiddenKind::Item));
+    assert_eq!(HiddenKind::of(106_018, 410, 1), Some(HiddenKind::LaterSystem));
+    assert_eq!(HiddenKind::of(99_001, 99, 1), None);
+    assert_eq!(HiddenKind::of(116_001, 116, 1), None);
+    assert!(
+        HiddenKind::Item
+            .line(235)
+            .starts_with("MAP-483: 235 item skills of class codes 300 to 364 hidden")
+    );
+    assert_eq!(
+        HiddenKind::Commander.line(24),
+        "MAP-483: 24 commander skills hidden: the server data has no commander form"
+    );
+    assert!(
+        HiddenKind::ClientOnlyCommander
+            .line(69)
+            .starts_with("MAP-483: 69 commander skills of the client table alone")
+    );
+}

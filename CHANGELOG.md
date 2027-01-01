@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The engine pin moves to `8fd7565c`**, an engine main after 0.2.0 whose string catalogues declare the kind of value
+  each argument takes (STR-005A, Q-2628). The declared-text check over converted packages now also fails a text whose
+  format a declared kind can't fill, such as a number format given a written text.
+- **No printed string keeps a printf directive, wherever it is named** (MAP-583, Q-2636): the whole-package check now
+  also covers the strings a compiled table's cell, an event script or a rule script names, and any printf directive,
+  not only `%s`, `%d` and `%u`. One found fails the conversion, naming the string and the place that names it.
+- **Older clients leave out talk they have no text for** (MAP-552, Q-2637): for the 1.264 and 1.298 clients, whose talk
+  and menu tables are older than the quest scripts, a talk page or menu choice whose row the client lacks is left out.
+  A talk left with no page runs its OK event, or is dropped when there is none, and a run that would close a circle of
+  such runs is dropped. A menu left with no choice becomes the plain talk, or is dropped when its text is missing too.
+  A row that holds no text counts as missing, like an absent one (Q-2638).
+  A menu choice whose event this left with nothing to do goes too, and the menu is looked at again (Q-2639).
+  The report has one line per kind with its count. A whole-package check fails any conversion in which an event opens
+  a talk or menu with an empty text and no labelled choice.
+- **One KOP-020 line per client** (Q-2636): the stock texts that keep a printf directive are counted once, on the
+  finished strings, in place of a line per text.
 - **Upgrade rows whose material no item has make no recipe** (MAP-421, Q-2629): nobody can hold the material, so play
   is the same. The report has one line per missing number with its count of rows, in place of one line per row; 1534's
   3,998 upgrade rows make 2,604 recipes.
@@ -12,6 +28,31 @@
   window whose layout starts within 8 px of the top-left corner, with no `place` and no dock style, must be one the
   client places by its own behaviour (a written list). The older character selection window, which nothing opens,
   leaves the registry.
+- **Effects, plugs and parts that a client's files get slightly wrong convert** (Q-2633), so a newer client ends with no
+  conversion error of this kind:
+  - a bundle's mesh part whose shape the client lacks is left out with a warning, and the other parts play (MAP-150);
+  - a hand plug whose orientation is within 0.01 of a rotation is made orthonormal (MAP-066);
+  - a vertex with more than 64 influences keeps the 64 strongest, scaled to the stored sum, and the report names the
+    part (MAP-064);
+  - an effect plug entry with a zero direction is left out, and a plug with no entry left makes no asset, with a
+    warning in place of an error (MAP-160);
+  - two files that give one asset ID are a warning when nothing uses either, and an error only when something does
+    (CONV-020).
+- **Item models whose number has nine digits convert** (MAP-326, Q-2634): the first group of the file name is the number
+  divided by 10,000,000 with no limit, as the stock client prints it, for hand plugs and body parts alike; the numbers
+  made for body models skip those hand models use. In 2613, 88 items that showed nothing in the hand now show their
+  model.
+- **1.264's quest talk is shown** (MAP-552, Q-2635): its client has the same older talk and menu windows as 1.298,
+  so its events' talk pages and menus convert as 1.298's do, where every talk page was dropped before.
+- **One report line per kind of hidden skill** (MAP-483): pet skills, a later game's classes, item skills under class
+  codes 300 to 364 and a later system's class codes each give one line with their count, in place of a line per skill.
+  Page-9 skills without a commander form give one line for those with a server row and one for those of the client
+  table alone. A hidden skill of any other kind keeps a line of its own.
+- **Clearer report lines** (Q-2633): the zones whose terrain is in the old layout are one line per run, naming them,
+  with the reason that the stock client can't load that layout either (MAP-118), in place of lines per zone, per
+  terrain file and per zone row. A looks row whose effect column names a file that isn't an effect plug says so, and
+  attaches nothing, as the stock client does (MAP-327). 1.097's list of damaged files no longer names a bundle that
+  now converts.
 - **Checks:** every text the engine's string catalogues and the tooltip rows name takes the client's arguments, with no
   placeholder left over (Q-2601, over converted packages); and the clan symbol's cells lie on the upper half of every
   cloak by the mesh's own heights (MAP-067, Q-2625).

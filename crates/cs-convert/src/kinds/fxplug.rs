@@ -77,6 +77,10 @@ impl Format for FxPlugFormat {
             let Some(effect) = bundle_id(context, &stock.bundle)? else {
                 continue;
             };
+            // MAP-160 (Q-2633): an entry with no direction points nowhere; it is left out with a warning.
+            if no_direction(stock.direction) {
+                continue;
+            }
             let (show, period) = match stock.behaviour {
                 PlugBehaviour::Always => ("always", None),
                 PlugBehaviour::Moving => ("moving", None),
@@ -92,8 +96,9 @@ impl Format for FxPlugFormat {
                 period,
             });
         }
+        // MAP-160 (Q-2633): a plug with no entry left makes no asset, with a warning, not an error.
         if entry.is_empty() {
-            return Err("effect plug has no available bundle entries".into());
+            return Ok(Converted::default());
         }
         Ok(Converted {
             assets: vec![Asset {
@@ -107,22 +112,36 @@ impl Format for FxPlugFormat {
     }
 
     fn conversion_warnings(&self, _: &str, data: &FxPlug, context: &ConversionContext<'_>) -> Vec<String> {
-        data.entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| matches!(bundle_id(context, &entry.bundle), Ok(None)))
-            .map(|(i, entry)| {
-                format!(
+        let mut kept = 0;
+        let mut warnings = Vec::new();
+        for (i, entry) in data.entries.iter().enumerate() {
+            match bundle_id(context, &entry.bundle) {
+                Ok(None) => warnings.push(format!(
                     "MAP-160: omitted entry {i} with unavailable bundle {:?}",
                     entry.bundle
-                )
-            })
-            .collect()
+                )),
+                Ok(Some(_)) if no_direction(entry.direction) => {
+                    warnings.push(format!(
+                        "MAP-160 (Q-2633): omitted entry {i} with a zero direction"
+                    ));
+                }
+                _ => kept += 1,
+            }
+        }
+        if kept == 0 && data.entries.len() <= 16 {
+            warnings.push("MAP-160 (Q-2633): no entry is left, so the plug makes no asset".into());
+        }
+        warnings
     }
 
     fn inspect(&self, data: &FxPlug) -> FormatResult<Value> {
         Ok(crate::cli::effects::plug_value(data))
     }
+}
+
+/// MAP-160 (Q-2633): a stock direction with no nonzero component.
+fn no_direction(direction: [f32; 3]) -> bool {
+    direction.iter().all(|component| *component == 0.0)
 }
 
 fn bundle_id(context: &ConversionContext<'_>, name: &str) -> FormatResult<Option<AssetId>> {

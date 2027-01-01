@@ -242,6 +242,57 @@ fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
     Value::Array(items.into_iter().map(Into::into).collect())
 }
 
+/// MAP-483: the known kinds of skill that are hidden for their class code or pet target, each reported as one line
+/// with its count; a hidden skill of no known kind keeps a line of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum HiddenKind {
+    /// Skills of the pet block (301), or with a pet target.
+    Pet,
+    /// Classes 113 to 115 and 213 to 215: a later game's classes.
+    LaterClass,
+    /// Class codes 300 to 364: skills cast from an item.
+    Item,
+    /// Class codes 400 and above: a later system's skills.
+    LaterSystem,
+    /// Page-9 skills with a server row, with no commander form in the server data.
+    Commander,
+    /// Page-9 skills of the client table alone, with no commander form.
+    ClientOnlyCommander,
+}
+
+impl HiddenKind {
+    fn of(id: u32, class: u32, moral: i64) -> Option<Self> {
+        Some(match class {
+            _ if id / 1000 == 301 || matches!(moral, 33 | 34) => Self::Pet,
+            113..=115 | 213..=215 => Self::LaterClass,
+            300..=364 => Self::Item,
+            400.. => Self::LaterSystem,
+            _ => return None,
+        })
+    }
+
+    fn line(self, count: usize) -> String {
+        let what = match self {
+            Self::Pet => "pet skills hidden from the skill window",
+            Self::LaterClass => {
+                "skills of classes 113 to 115 and 213 to 215 hidden: a later game's classes, which the server rules \
+                 have no place for"
+            }
+            Self::Item => {
+                "item skills of class codes 300 to 364 hidden from the skill window; their items still cast them"
+            }
+            Self::LaterSystem => {
+                "skills with a class code of 400 or more hidden: a later system, which no server row grants"
+            }
+            Self::Commander => "commander skills hidden: the server data has no commander form",
+            Self::ClientOnlyCommander => {
+                "commander skills of the client table alone hidden: no server row, and no commander form"
+            }
+        };
+        format!("MAP-483: {count} {what}")
+    }
+}
+
 fn warning(report: &mut Report, file: &str, reason: impl Into<String>) {
     report.warnings.insert(Warning {
         file: file.into(),
@@ -679,6 +730,8 @@ pub(crate) fn write(
         .as_ref()
         .is_some_and(|versions| versions.later.is_some());
     let mut unusable = BTreeMap::<u32, Vec<(&'static str, i64)>>::new();
+    // MAP-483: the hidden skills of each known kind, reported as one line per kind.
+    let mut hidden_kinds = BTreeMap::<HiddenKind, usize>::new();
     // CONV-001, MAP-515 (Q-158): `--ko-scroll-resurrection stock` writes no effect row for type-5 kind 4.
     let stock_scroll_resurrection = matches!(
         context.options.ko_scroll_resurrection,
@@ -823,11 +876,12 @@ pub(crate) fn write(
         if p == 9 {
             forms = forms_for_looks(&[31501, 31502, 31503, 31504, 31505, 31506, 31507]);
             if forms.is_empty() {
-                warning(
-                    report,
-                    &origin,
-                    format!("MAP-483: skill {id} has no commander form"),
-                );
+                let kind = if main.is_some() {
+                    HiddenKind::Commander
+                } else {
+                    HiddenKind::ClientOnlyCommander
+                };
+                *hidden_kinds.entry(kind).or_default() += 1;
             }
         }
         if id >= 300101 && first != 6 && second != 6 {
@@ -864,11 +918,14 @@ pub(crate) fn write(
         }
         let hidden_class = (class != 0 && classes.is_empty()) || matches!(moral, 33 | 34);
         if hidden_class {
-            warning(
-                report,
-                &origin,
-                format!("MAP-483: skill {id} has unsupported class/page or pet moral"),
-            );
+            match HiddenKind::of(id, class, moral) {
+                Some(kind) => *hidden_kinds.entry(kind).or_default() += 1,
+                None => warning(
+                    report,
+                    &origin,
+                    format!("MAP-483: skill {id} has unsupported class/page or pet moral"),
+                ),
+            }
         }
         let mut tree = i64::from(id / 1000) * 10
             + match p {
@@ -1366,6 +1423,9 @@ pub(crate) fn write(
         }
     }
 
+    for (kind, count) in hidden_kinds {
+        warning(report, MAIN, kind.line(count));
+    }
     report_unusable(&unusable, report);
     if later {
         crate::raw_table::write_later_unusable(package, &unusable)?;

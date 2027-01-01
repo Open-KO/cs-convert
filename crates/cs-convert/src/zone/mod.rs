@@ -106,6 +106,8 @@ impl Sources {
             }
             match sources.load_row(index, report, &row) {
                 Ok(files) => sources.rows.push((row, files)),
+                // MAP-118 (Q-2633): an old-layout zone is in the run's one MAP-118 line.
+                Err(_) if report.old_layout_zones.contains(&row.full_zone_id) => {}
                 Err(reason) => omit_row(report, row.full_zone_id, &reason.to_string()),
             }
         }

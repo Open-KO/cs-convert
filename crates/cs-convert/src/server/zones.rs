@@ -835,6 +835,20 @@ pub(crate) fn convert(
         }
         assets_by_id.insert(id.clone(), events::asset(&id, converted)?);
     }
+    // MAP-552 (Q-2637): one line per kind of change to talk the client has no text for.
+    let mut missing_text = BTreeMap::<&str, usize>::new();
+    for verbs in verbs_by_script.values() {
+        for (&kind, &count) in &verbs.missing_text {
+            *missing_text.entry(kind).or_default() += count;
+        }
+    }
+    for (kind, count) in missing_text {
+        report.warnings.push(ZoneWarning {
+            cs_zone: None,
+            file: "events".into(),
+            reason: format!("MAP-552 (Q-2637): {count} {kind}"),
+        });
+    }
     for (rel_path, verbs) in verbs_by_script {
         if !verbs.is_empty() {
             report

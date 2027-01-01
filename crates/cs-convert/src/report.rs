@@ -268,6 +268,9 @@ pub struct Report {
     /// `name`, for the `ko.zone.<full id>` aliases the quest headings name.
     #[serde(skip)]
     pub(crate) zone_names: BTreeMap<u32, u32>,
+    /// MAP-118 (Q-2633): the zones whose old-layout terrain the client's version doesn't read, reported in one line.
+    #[serde(skip)]
+    pub(crate) old_layout_zones: BTreeSet<u32>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     references: BTreeMap<&'static str, ReferenceCounts>,
     /// Per program source: the files scanned for the game's own wording and the string ids found or fallen back.
@@ -334,6 +337,7 @@ impl Report {
             death_clip_seconds: BTreeMap::new(),
             place_names: BTreeMap::new(),
             zone_names: BTreeMap::new(),
+            old_layout_zones: BTreeSet::new(),
             references: BTreeMap::new(),
             program_text: BTreeMap::new(),
             warnings: BTreeSet::new(),

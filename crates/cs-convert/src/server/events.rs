@@ -185,8 +185,8 @@ pub(crate) struct Dialogue {
     pub(super) strings: BTreeMap<String, String>,
     portraits: BTreeMap<i32, i32>,
     sounds: BTreeMap<i64, i64>,
-    /// MAP-552 (Q-2070): the client is 1.298's, whose talk window shows `SAY` and whose server ignores
-    /// `SELECT_MSG`'s first field.
+    /// MAP-552 (Q-2070, Q-2635): the client is 1.298's or 1.264's, whose talk window shows `SAY` and whose server
+    /// ignores `SELECT_MSG`'s first field.
     older_talk: bool,
     /// Whether the pinned event format takes `pages` on `menu` (NQS, Q-2070); a paged `SAY` waits until it does.
     pages: bool,
@@ -245,6 +245,13 @@ fn talk_probe(extra: &str) -> String {
     )
 }
 
+/// MAP-552 (Q-2070, Q-2635): whether a version's client has the older quest menu and talk windows (UI table columns
+/// 50 and 51), which show `SAY` and take `SELECT_MSG` as a menu.
+fn older_talk(version: crate::version::ClientVersion) -> bool {
+    use crate::version::ClientVersion;
+    matches!(version, ClientVersion::Ko1298 | ClientVersion::Ko1264)
+}
+
 impl Dialogue {
     pub(super) fn portrait(&self, talk: i64) -> Option<i32> {
         self.portraits.get(&i32::try_from(talk).ok()?).copied()
@@ -268,7 +275,7 @@ impl Dialogue {
 
     pub(super) fn load(index: &crate::index::ClientIndex) -> FormatResult<Self> {
         let mut dialogue = Self {
-            older_talk: index.version() == crate::version::ClientVersion::Ko1298,
+            older_talk: older_talk(index.version()),
             pages: format_takes_pages(),
             ..Self::default()
         };
@@ -688,31 +695,46 @@ fn action(
     ids: &BTreeSet<i32>,
     dialogue: &Dialogue,
     warn: &mut impl FnMut(String),
+    missing: &mut MissingText,
 ) -> Option<Fields> {
     let arg = |i| statement.arg_i32(i);
     let value = |i| Value::from(arg(i));
     let talk = |i| Value::from(format!("ko.quest_talk.{}", arg(i)));
+    let absent = |key: &str| text_missing(dialogue, key);
     Some(match statement.verb.as_str() {
         // MAP-552 (Q-2070): the 1.298 server never sends the first field, and its files hold NPC numbers there.
         "SELECT_MSG" if arg(1) >= 0 => {
             if !dialogue.older_talk && !matches!(arg(0), 2 | 3) {
                 warn(format!("SELECT_MSG style {} mapped to menu", arg(0)));
             }
+            let listed = (0..10).filter(|i| arg(2 + i * 2) >= 0).count();
             let choices: Vec<_> = (0..10)
                 .filter_map(|i| {
                     let label = arg(2 + i * 2);
                     if label < 0 {
                         return None;
                     }
+                    let label = format!("ko.quest_menu.{label}");
+                    // MAP-552 (Q-2637): a choice whose label is missing is left out.
+                    if absent(&label) {
+                        missing.count(CHOICES_LEFT_OUT);
+                        return None;
+                    }
                     let target = arg(3 + i * 2);
-                    let mut choice =
-                        Fields::from_iter([("label".into(), format!("ko.quest_menu.{label}").into())]);
+                    let mut choice = Fields::from_iter([("label".into(), label.into())]);
                     if ids.contains(&target) {
                         choice.insert("event".into(), target.into());
                     }
                     Some(Value::Table(choice))
                 })
                 .collect();
+            // MAP-552 (Q-2637): with no text and no choice left the menu goes; with a text it is the plain talk.
+            if choices.is_empty() && absent(&format!("ko.quest_talk.{}", arg(1))) {
+                return missing.drop_for(MENUS_DROPPED);
+            }
+            if choices.is_empty() && listed > 0 {
+                missing.count(MENUS_PLAIN);
+            }
             let mut operation = if choices.is_empty() {
                 op("say", [("style", "talk".into()), ("text", talk(1))])
             } else {
@@ -737,10 +759,30 @@ fn action(
         }
         // MAP-552 (Q-2070): `SAY u o t1 … t8` on 1.298 is a talk of pages t1, … with OK (to o) and Back (to u).
         "SAY" if dialogue.older_talk => {
-            let mut texts = (2..10).map(arg).filter(|&text| text != -1);
-            let Some(first) = texts.next() else {
+            if (2..10).map(arg).all(|text| text == -1) {
                 warn("SAY without text dropped".into());
                 return None;
+            }
+            // MAP-552 (Q-2637): a page whose text is missing is left out; the first page left becomes `text`.
+            let kept: Vec<i32> = (2..10)
+                .map(arg)
+                .filter(|&text| text != -1)
+                .filter(|&text| {
+                    let kept = !absent(&format!("ko.quest_talk.{text}"));
+                    if !kept {
+                        missing.count(PAGES_LEFT_OUT);
+                    }
+                    kept
+                })
+                .collect();
+            let mut texts = kept.into_iter();
+            let Some(first) = texts.next() else {
+                // MAP-552 (Q-2637): a talk with no page left runs its OK event, or goes when that is no event here.
+                if !ids.contains(&arg(1)) {
+                    return missing.drop_for(TALKS_DROPPED);
+                }
+                missing.count(TALKS_RUN);
+                return Some(op("run", [("event", value(1)), (TEXTLESS_RUN, true.into())]));
             };
             let pages: Vec<Value> = texts.map(|text| format!("ko.quest_talk.{text}").into()).collect();
             if !pages.is_empty() && !dialogue.pages {
@@ -953,6 +995,167 @@ fn action(
 pub struct VerbCounts {
     pub never_conditions: BTreeMap<String, usize>,
     pub dropped_actions: BTreeMap<String, usize>,
+    /// MAP-552 (Q-2637): the talk the client has no text for, left out or changed, by kind; reported once per client.
+    #[serde(skip)]
+    pub missing_text: BTreeMap<&'static str, usize>,
+}
+
+/// MAP-552 (Q-2637): the kinds of change to talk the client has no text for, each the text of its report line.
+pub(super) const PAGES_LEFT_OUT: &str = "talk pages left out: the client has no text for them";
+pub(super) const CHOICES_LEFT_OUT: &str = "menu choices left out: the client has no label for them";
+pub(super) const TALKS_RUN: &str = "talks with no page left run their OK event";
+pub(super) const TALKS_DROPPED: &str = "talks with no page left and no OK event dropped";
+pub(super) const CIRCLES_DROPPED: &str =
+    "runs in place of a talk dropped, as such runs alone would lead back to their event";
+pub(super) const MENUS_PLAIN: &str = "menus with no choice left shown as a plain talk";
+pub(super) const MENUS_DROPPED: &str = "menus with no text and no choice left dropped";
+pub(super) const CHOICES_EMPTIED: &str =
+    "menu choices left out: the event they open was left with nothing to do";
+
+/// MAP-552 (Q-2637): the marker of a `run` that stands for a talk with no page left, removed once circles are broken.
+const TEXTLESS_RUN: &str = "textless_run";
+
+/// MAP-552 (Q-2637): the counts of one script's talk changes, and whether the last action was dropped for its text.
+#[derive(Default)]
+struct MissingText {
+    counts: BTreeMap<&'static str, usize>,
+    dropped: bool,
+    /// MAP-552 (Q-2639): the events something was left out of, so that an empty one is known as emptied by the rule.
+    touched: BTreeSet<u32>,
+}
+
+impl MissingText {
+    fn count(&mut self, kind: &'static str) {
+        *self.counts.entry(kind).or_default() += 1;
+    }
+
+    fn drop_for(&mut self, kind: &'static str) -> Option<Fields> {
+        self.count(kind);
+        self.dropped = true;
+        None
+    }
+}
+
+/// MAP-552 (Q-2637, Q-2638): on the older clients a text is missing when its row is absent, as MAP-499A would write
+/// it empty, or when its row holds no text.
+fn text_missing(dialogue: &Dialogue, key: &str) -> bool {
+    dialogue.older_talk
+        && dialogue
+            .strings
+            .get(key)
+            .is_none_or(|text| text.trim().is_empty())
+}
+
+/// MAP-552 (Q-2639): a menu choice whose event the rule left without any operation is left out, and the menu is looked
+/// at again (rule 4), until nothing changes. A choice of an event that never had an operation stays, and so do the
+/// buttons of a talk.
+fn leave_out_emptied_choices(events: &mut [Event], dialogue: &Dialogue, missing: &mut MissingText) {
+    loop {
+        let emptied: BTreeSet<u32> = events
+            .iter()
+            .filter(|event| event.actions.is_empty() && missing.touched.contains(&event.id))
+            .map(|event| event.id)
+            .collect();
+        let mut changed = false;
+        for event in events.iter_mut() {
+            let mut emptying = false;
+            event.actions.retain_mut(|operation| {
+                if operation.get("op").and_then(Value::as_str) != Some("menu") {
+                    return true;
+                }
+                let Some(Value::Array(choices)) = operation.get_mut("choices") else {
+                    return true;
+                };
+                let listed = choices.len();
+                choices.retain(|choice| {
+                    let menu_choice = choice
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .is_some_and(|label| label.starts_with("ko.quest_menu."));
+                    let target = choice
+                        .get("event")
+                        .and_then(Value::as_integer)
+                        .and_then(|target| u32::try_from(target).ok());
+                    !(menu_choice && target.is_some_and(|target| emptied.contains(&target)))
+                });
+                let left = choices.len();
+                if left == listed {
+                    return true;
+                }
+                changed = true;
+                for _ in left..listed {
+                    missing.count(CHOICES_EMPTIED);
+                }
+                if left > 0 {
+                    return true;
+                }
+                let text = operation
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if text_missing(dialogue, &text) {
+                    missing.count(MENUS_DROPPED);
+                    emptying = true;
+                    return false;
+                }
+                missing.count(MENUS_PLAIN);
+                let portrait = operation.remove("portrait");
+                *operation = op("say", [("style", "talk".into()), ("text", text.into())]);
+                if let Some(portrait) = portrait {
+                    operation.insert("portrait".into(), portrait);
+                }
+                true
+            });
+            if emptying {
+                missing.touched.insert(event.id);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// MAP-552 (Q-2637): a run that stands for a talk with no page, and that with such runs alone leads back to its own
+/// event, is dropped; the markers are removed.
+fn break_textless_circles(events: &mut [Event], missing: &mut MissingText) {
+    fn reaches(edges: &BTreeMap<u32, Vec<u32>>, from: u32, to: u32) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![from];
+        while let Some(at) = pending.pop() {
+            if at == to {
+                return true;
+            }
+            if seen.insert(at) {
+                pending.extend(edges.get(&at).into_iter().flatten());
+            }
+        }
+        false
+    }
+    let mut edges = BTreeMap::<u32, Vec<u32>>::new();
+    for event in events {
+        let id = event.id;
+        event.actions.retain_mut(|operation| {
+            if operation.remove(TEXTLESS_RUN).is_none() {
+                return true;
+            }
+            let Some(target) = operation
+                .get("event")
+                .and_then(Value::as_integer)
+                .and_then(|target| u32::try_from(target).ok())
+            else {
+                return true;
+            };
+            if reaches(&edges, target, id) {
+                missing.count(CIRCLES_DROPPED);
+                missing.touched.insert(id);
+                return false;
+            }
+            edges.entry(id).or_default().push(target);
+            true
+        });
+    }
 }
 
 impl VerbCounts {
@@ -990,6 +1193,9 @@ pub(super) fn convert(
         ));
     }
     let mut events = Vec::new();
+    // MAP-552 (Q-2639): the source event and line of each converted event, for the texts' warnings.
+    let mut sources = Vec::new();
+    let mut missing = MissingText::default();
     for event in &script.events {
         let mut warning = |line, reason| {
             warn(format!(
@@ -1042,6 +1248,7 @@ pub(super) fn convert(
                 })
             })
             .collect();
+        let mut emptying = false;
         let actions: Vec<_> = event
             .actions
             .iter()
@@ -1054,16 +1261,63 @@ pub(super) fn convert(
                     );
                     return None;
                 }
-                let converted = action(statement, &ids, dialogue, &mut |reason| {
-                    warning(statement.line, reason)
-                });
+                let converted = action(
+                    statement,
+                    &ids,
+                    dialogue,
+                    &mut |reason| warning(statement.line, reason),
+                    &mut missing,
+                );
+                // MAP-552 (Q-2637): an action dropped for its missing text is counted with the talk changes.
                 if converted.is_none() {
-                    *verbs.dropped_actions.entry(statement.verb.clone()).or_default() += 1;
+                    if std::mem::take(&mut missing.dropped) {
+                        emptying = true;
+                    } else {
+                        *verbs.dropped_actions.entry(statement.verb.clone()).or_default() += 1;
+                    }
                 }
                 converted
             })
             .collect();
-        for operation in &actions {
+        let holder = if gated { dialogue.next_continuation() } else { id };
+        if emptying {
+            missing.touched.insert(holder);
+        }
+        if gated {
+            events.push(Event {
+                id,
+                conditions,
+                actions: vec![op(
+                    "rule",
+                    [
+                        ("name", PROMOTION_GATE_RULE.into()),
+                        ("args", vec![i64::from(holder)].into()),
+                    ],
+                )],
+                otherwise: None,
+            });
+            sources.push((event.id, event.line));
+            events.push(Event {
+                id: holder,
+                conditions: Vec::new(),
+                actions,
+                otherwise: None,
+            });
+        } else {
+            events.push(Event {
+                id,
+                conditions,
+                actions,
+                otherwise: None,
+            });
+        }
+        sources.push((event.id, event.line));
+    }
+    break_textless_circles(&mut events, &mut missing);
+    leave_out_emptied_choices(&mut events, dialogue, &mut missing);
+    // MAP-499A: the texts are written once the talk the client has no text for is left out (Q-2637, Q-2639).
+    for (event, &(source, line)) in events.iter().zip(&sources) {
+        for operation in &event.actions {
             let text = operation.get("text").and_then(Value::as_str);
             let pages = operation
                 .get("pages")
@@ -1083,39 +1337,17 @@ pub(super) fn convert(
                     continue;
                 }
                 if !dialogue.strings.contains_key(key) && !strings.contains_key(key) {
-                    warning(event.line, format!("MAP-499A missing text {key}"));
+                    warn(format!(
+                        "{}:{line}: event {source}: MAP-499A missing text {key}",
+                        ko_formats::paths::slash(file)
+                    ));
                     strings.insert(key.into(), String::new());
                 }
             }
         }
-        if gated {
-            let continuation = dialogue.next_continuation();
-            events.push(Event {
-                id,
-                conditions,
-                actions: vec![op(
-                    "rule",
-                    [
-                        ("name", PROMOTION_GATE_RULE.into()),
-                        ("args", vec![i64::from(continuation)].into()),
-                    ],
-                )],
-                otherwise: None,
-            });
-            events.push(Event {
-                id: continuation,
-                conditions: Vec::new(),
-                actions,
-                otherwise: None,
-            });
-            continue;
-        }
-        events.push(Event {
-            id,
-            conditions,
-            actions,
-            otherwise: None,
-        });
+    }
+    for (kind, count) in missing.counts {
+        *verbs.missing_text.entry(kind).or_default() += count;
     }
     events
 }
@@ -3418,6 +3650,186 @@ E SELECT_MSG 1102 7 8 102 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1
 END
 EVENT 102
 ";
+
+    /// MAP-552 (Q-2635): the older talk holds for 1.264 as for 1.298, and for no other client.
+    #[test]
+    fn map_552_q_2635_the_1264_client_has_the_older_talk() {
+        use crate::version::ClientVersion;
+        assert!(super::older_talk(ClientVersion::Ko1298) && super::older_talk(ClientVersion::Ko1264));
+        assert!(!super::older_talk(ClientVersion::Ko1534) && !super::older_talk(ClientVersion::Ko1097));
+    }
+
+    /// MAP-552 (Q-2637): on an older client, pages and labels whose rows the client lacks are left out; a talk with no
+    /// page left runs its OK event (or goes), a run closing a circle of such runs goes, and a menu with no choice left is
+    /// the plain talk, or goes without a text. Nothing is written for a row nothing names any more.
+    #[test]
+    fn map_552_q_2637_talk_the_client_has_no_text_for() {
+        let pad = |args: &str, count: usize| {
+            let given = args.split_whitespace().count();
+            format!("{args}{}", " -1".repeat(count - given))
+        };
+        let say = |args: &str| format!("E SAY {}", pad(args, 10));
+        let menu = |args: &str| format!("E SELECT_MSG {}", pad(args, 22));
+        let script = [
+            "EVENT 200".to_owned(),
+            say("201 202 10 30"),
+            "END".into(),
+            "EVENT 201".into(),
+            say("-1 202 31 32"),
+            "END".into(),
+            "EVENT 202".into(),
+            say("-1 201 33"),
+            "END".into(),
+            "EVENT 203".into(),
+            say("-1 999 34"),
+            menu("3 7 8 201 40 202"),
+            menu("3 7 41 201"),
+            menu("3 50 42 201"),
+            menu("3 51 8 202"),
+            "END".into(),
+        ]
+        .join("\n");
+        let (events, strings, _, verbs) = convert_older(script.as_bytes(), true);
+        let set = EventSet::from_slice(&asset("events/21.csevt", events).unwrap().bytes).unwrap();
+        let talk = &set.events[0].actions[0];
+        assert_eq!(talk["text"], "ko.quest_talk.10".into());
+        assert!(talk.get("pages").is_none());
+        assert_eq!(set.events[1].actions, [op("run", [("event", 202.into())])]);
+        assert!(set.events[2].actions.is_empty(), "{:?}", set.events[2].actions);
+        let last = &set.events[3].actions;
+        let ops: Vec<_> = last
+            .iter()
+            .map(|operation| operation["op"].as_str().unwrap())
+            .collect();
+        // MAP-552 (Q-2639): the last menu's only choice opens 202, emptied above, so it goes with its menu.
+        assert_eq!(ops, ["menu", "say"]);
+        assert_eq!(last[0]["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(last[1]["text"], "ko.quest_talk.7".into());
+        assert_eq!(
+            verbs.missing_text,
+            BTreeMap::from([
+                (PAGES_LEFT_OUT, 5),
+                (TALKS_RUN, 2),
+                (CIRCLES_DROPPED, 1),
+                (TALKS_DROPPED, 1),
+                (CHOICES_LEFT_OUT, 3),
+                (CHOICES_EMPTIED, 1),
+                (MENUS_PLAIN, 1),
+                (MENUS_DROPPED, 2),
+            ])
+        );
+        assert!(verbs.dropped_actions.is_empty(), "{:?}", verbs.dropped_actions);
+        for gone in [30, 31, 32, 33, 34, 50, 51] {
+            assert!(!strings.contains_key(&format!("ko.quest_talk.{gone}")), "{gone}");
+        }
+        assert!(strings.keys().all(|key| !key.starts_with("ko.quest_menu.4")));
+    }
+
+    /// MAP-552 (Q-2639): a menu choice whose event the rule emptied goes, and the menu is looked at again until nothing
+    /// changes. A choice of an event that never had an operation stays, and so does a talk's button to an emptied event.
+    #[test]
+    fn map_552_q_2639_a_choice_of_an_emptied_event_goes() {
+        let pad = |args: &str, count: usize| {
+            let given = args.split_whitespace().count();
+            format!("{args}{}", " -1".repeat(count - given))
+        };
+        let say = |args: &str| format!("E SAY {}", pad(args, 10));
+        let menu = |args: &str| format!("E SELECT_MSG {}", pad(args, 22));
+        let script = [
+            "EVENT 400".to_owned(),
+            say("-1 999 30"),
+            "END".into(),
+            "EVENT 401".into(),
+            menu("3 60 8 400"),
+            "END".into(),
+            "EVENT 402".into(),
+            menu("3 7 8 401 8 403"),
+            "END".into(),
+            "EVENT 403".into(),
+            "END".into(),
+            "EVENT 404".into(),
+            menu("3 7 8 401"),
+            "END".into(),
+            "EVENT 405".into(),
+            say("400 -1 10"),
+            "END".into(),
+        ]
+        .join("\n");
+        let (events, strings, warnings, verbs) = convert_older(script.as_bytes(), true);
+        let ids: Vec<_> = events.iter().map(|event| event.id).collect();
+        assert_eq!(ids, [400, 401, 402, 403, 404, 405]);
+        assert!(events[0].actions.is_empty(), "{:?}", events[0].actions);
+        assert!(events[1].actions.is_empty(), "{:?}", events[1].actions);
+        let choices = events[2].actions[0]["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["event"], 403.into());
+        assert_eq!(events[4].actions[0]["op"], "say".into());
+        assert_eq!(events[4].actions[0]["text"], "ko.quest_talk.7".into());
+        let buttons = events[5].actions[0]["choices"].as_array().unwrap();
+        assert!(
+            buttons
+                .iter()
+                .any(|button| button.get("event") == Some(&400.into())),
+            "{buttons:?}"
+        );
+        assert_eq!(
+            verbs.missing_text,
+            BTreeMap::from([
+                (PAGES_LEFT_OUT, 1),
+                (TALKS_DROPPED, 1),
+                (CHOICES_EMPTIED, 3),
+                (MENUS_DROPPED, 1),
+                (MENUS_PLAIN, 1),
+            ])
+        );
+        assert!(!strings.contains_key("ko.quest_talk.60"));
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("ko.quest_talk.60")),
+            "{warnings:?}"
+        );
+    }
+
+    /// MAP-552 (Q-2638): a row that holds no text counts as missing, like an absent one: its choice goes, and a menu
+    /// left with neither text nor choice goes.
+    #[test]
+    fn map_552_q_2638_a_row_without_text_is_missing_too() {
+        let pad = |args: &str| {
+            let given = args.split_whitespace().count();
+            format!("E SELECT_MSG {args}{}", " -1".repeat(22 - given))
+        };
+        let script = format!(
+            "EVENT 300\n{}\nEND\nEVENT 301\n{}\nEND\n",
+            pad("3 7 8 301 9 300"),
+            pad("3 60 8 300")
+        );
+        let mut dialogue = Dialogue {
+            older_talk: true,
+            pages: true,
+            ..Dialogue::default()
+        };
+        dialogue.strings.insert("ko.quest_talk.7".into(), "t".into());
+        dialogue.strings.insert("ko.quest_menu.8".into(), " ".into());
+        dialogue.strings.insert("ko.quest_menu.9".into(), "m".into());
+        let mut verbs = VerbCounts::default();
+        let events = convert(
+            &Evt::from_slice(script.as_bytes()).unwrap(),
+            Path::new("21.evt"),
+            &dialogue,
+            &mut BTreeMap::new(),
+            &mut verbs,
+            |_| {},
+        );
+        let choices = events[0].actions[0]["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["label"], "ko.quest_menu.9".into());
+        assert!(events[1].actions.is_empty(), "{:?}", events[1].actions);
+        assert_eq!(
+            verbs.missing_text,
+            BTreeMap::from([(CHOICES_LEFT_OUT, 2), (MENUS_DROPPED, 1)])
+        );
+    }
 
     /// MAP-552 (Q-2070): a 1.298 `SAY u o t1 … t8` is a talk `menu` of t1 with the later texts as `pages`, OK to o
     /// and Back to u (a value naming no event of the file only closes), and the converter's labels; one without text

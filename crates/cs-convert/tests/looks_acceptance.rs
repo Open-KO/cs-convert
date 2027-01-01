@@ -144,7 +144,10 @@ fn map_327_itm_050_t_itm_02_t_kop_01_looks_table_and_profile() {
     player_without_hair.strings[8] = b"";
     player_without_hair.strings[13] = b"";
     player_without_hair.int(33, 2);
-    let mut npc = StockRow::new(112, paths);
+    // MAP-327 (Q-2633): an effect column naming a character file, not an effect plug.
+    let mut npc_paths = paths;
+    npc_paths[15] = "Demo\\Complete.N3Chr";
+    let mut npc = StockRow::new(112, npc_paths);
     npc.int(19, 1);
     npc.int(33, 2);
     npc.bytes = [1, 0, 40];
@@ -296,7 +299,20 @@ fn map_327_itm_050_t_itm_02_t_kop_01_looks_table_and_profile() {
             .unwrap()
             .contains("looks row 138 omitted")
     }));
-    for ignored in [whole[1], player_paths[5], player_paths[8], player_paths[15]] {
+    // MAP-327 (Q-2633): an effect column naming a file that isn't an effect plug is a warning, with nothing attached,
+    // and no missing reference.
+    assert!(warnings.iter().any(|warning| {
+        warning["reason"].as_str().unwrap().starts_with(
+            "MAP-327 (Q-2633): looks row 112: the effect column names a file that isn't an effect plug",
+        )
+    }));
+    for ignored in [
+        whole[1],
+        player_paths[5],
+        player_paths[8],
+        player_paths[15],
+        npc_paths[15],
+    ] {
         assert!(!missing.iter().any(|entry| entry["reference"] == ignored));
     }
     assert_eq!(

@@ -308,34 +308,60 @@ lights = [
         .ok_or_else(|| "cloak template has no cloak".into())
 }
 
+/// MAP-066 (Q-2633): how far a plug's rows may be from a rotation's and still be made one.
+const ROTATION_TOLERANCE: f64 = 0.01;
+
+/// MAP-066 (Q-2633): the rows made orthonormal in their order (Gram–Schmidt): the first normalised, each later one
+/// without its parts along the earlier ones, normalised.
+fn orthonormal(rows: [[f64; 4]; 3]) -> [[f64; 4]; 3] {
+    let dot = |u: [f64; 4], v: [f64; 4]| (0..3).map(|i| u[i] * v[i]).sum::<f64>();
+    let mut out = [[0.0; 4]; 3];
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut row = [row[0], row[1], row[2], 0.0];
+        for earlier in &out[..index] {
+            let along = dot(row, *earlier);
+            for axis in 0..3 {
+                row[axis] -= along * earlier[axis];
+            }
+        }
+        let length = dot(row, row).sqrt();
+        out[index] = row.map(|value| value / length);
+    }
+    out
+}
+
 pub(super) fn rotation(stock: [[f32; 4]; 4]) -> FormatResult<[f32; 4]> {
     let [a, b, c, d] = coordinates::model_matrix(stock).map(|column| column.map(f64::from));
-    let tolerance = 0.0005;
     let dot = |u: [f64; 4], v: [f64; 4]| (0..3).map(|i| u[i] * v[i]).sum::<f64>();
-    let cross = [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-        0.0,
-    ];
-    if [
-        a[3],
-        b[3],
-        c[3],
-        d[3] - 1.0,
+    let cross = |u: [f64; 4], v: [f64; 4]| {
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+            0.0,
+        ]
+    };
+    // The homogeneous terms, which no rotation changes.
+    let homogeneous = [a[3], b[3], c[3], d[3] - 1.0]
+        .into_iter()
+        .any(|error| error.abs() > 0.0005);
+    // MAP-066 (Q-2633): the squared lengths, products and determinant within 0.01 of a rotation's.
+    let rotation = [
         dot(a, a) - 1.0,
         dot(b, b) - 1.0,
         dot(c, c) - 1.0,
         dot(a, b),
         dot(a, c),
         dot(b, c),
-        dot(cross, c) - 1.0,
+        dot(cross(a, b), c) - 1.0,
     ]
     .into_iter()
-    .any(|error| error.abs() > tolerance)
-    {
+    .any(|error| error.abs() > ROTATION_TOLERANCE);
+    if homogeneous || rotation {
         return Err("plug orientation is not a representable rotation".into());
     }
+    // MAP-066 (Q-2633): made orthonormal first, in the order of the rows.
+    let [a, b, c] = orthonormal([a, b, c]);
     // Use the largest quaternion component to stay stable near half turns.
     let trace = a[0] + b[1] + c[2];
     let q = if trace > 0.0 {
@@ -472,6 +498,71 @@ mod tests {
         }
         let mesh = package.asset(&cloak.grid.parse().unwrap()).unwrap();
         MeshAsset::from_slice(&mesh.bytes).unwrap();
+    }
+
+    /// MAP-066 (Q-2633): a plug whose orientation is a rotation give or take 0.03 % (rows scaled and slightly skewed)
+    /// converts, made orthonormal to a unit rotation; one 2 % off is still refused.
+    #[test]
+    fn map_066_q_2633_a_nearly_orthonormal_orientation_converts() {
+        // The orientation's 16 floats follow the name (4 + 4 bytes), two integers and the offset.
+        let with = |orientation: [[f32; 4]; 4]| {
+            let mut bytes = fixture::plug("Demo\\Held.N3PMesh", false);
+            let at = 4 + 4 + 8 + 12;
+            let floats: Vec<u8> = orientation
+                .into_iter()
+                .flatten()
+                .flat_map(f32::to_le_bytes)
+                .collect();
+            bytes[at..at + 64].copy_from_slice(&floats);
+            bytes
+        };
+        let near = [
+            [0.0003, 0.0, -1.0003, 0.0],
+            [0.0, 0.9997, 0.0002, 0.0],
+            [1.0002, 0.0, 0.0, 0.0],
+            [17.0, 18.0, 19.0, 1.0],
+        ];
+        let far = [
+            [0.0, 0.0, -1.02, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [17.0, 18.0, 19.0, 1.0],
+        ];
+        let client = Client::new();
+        client
+            .file("Demo/Near.N3CPlug", with(near))
+            .file("Demo/Far.N3CPlug", with(far))
+            .file("Demo/Held.N3PMesh", fixture::progressive());
+        let (package, report) = convert_with(&client, all());
+        let near = plug::parse(&package.asset(&"demo/near.csplug".parse().unwrap()).unwrap().bytes).unwrap();
+        let length = near
+            .rotation
+            .iter()
+            .map(|value| value * value)
+            .sum::<f32>()
+            .sqrt();
+        assert!((length - 1.0).abs() < 1e-6, "{:?}", near.rotation);
+        let exact = super::rotation(fixture::ORIENTATION).unwrap();
+        let turn = near
+            .rotation
+            .iter()
+            .zip(exact)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            .abs();
+        assert!(turn > 0.999_99, "{:?} against {exact:?}", near.rotation);
+        assert!(package.asset(&"demo/far.csplug".parse().unwrap()).is_none());
+        assert!(
+            report.errors.iter().any(|error| error.file == "demo/far.n3cplug"
+                && error.reason.contains("not a representable rotation")),
+            "{:?}",
+            report.errors
+        );
+        let rows = super::orthonormal([[3.0, 0.0, 0.0, 0.0], [1.0, 2.0, 0.0, 0.0], [1.0, 1.0, 5.0, 0.0]]);
+        assert_eq!(
+            rows,
+            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+        );
     }
 
     /// MAP-067 (Q-1057): cloak plugs with the 5 × 9 grid, LOD grids, fixed rows, the simple model's stock values per

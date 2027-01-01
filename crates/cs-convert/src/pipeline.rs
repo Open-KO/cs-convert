@@ -315,6 +315,17 @@ fn run_until(
     } else {
         discover(index, &pool, &inputs, &roots, &context, &mut report)
     };
+    let mut clashes_reported = false;
+    // MAP-118 (Q-2633): one line for every old-layout terrain the client's version doesn't read, naming its zones.
+    let (old_terrains, old_zones) = terrain::old_layout_zones(&discovery.parsed);
+    if !old_terrains.is_empty() {
+        report.warnings.insert(Warning {
+            file: terrain::ZONE_TABLE.to_owned(),
+            class: WarningClass::KnownDefect,
+            reason: terrain::old_layout_line(old_terrains.len(), &old_zones),
+        });
+    }
+    report.old_layout_zones = old_zones;
     report_missing(
         index,
         &inputs,
@@ -364,6 +375,8 @@ fn run_until(
             report_empty_shapes(&inputs, &discovery.parsed, &reachable, &mut report);
             report_plug_tails(&discovery.parsed, &mut report);
         }
+        report_name_clashes(&inputs, &discovery.clashes, Some(&reachable), &mut report);
+        clashes_reported = true;
         // The walk alone converts no file of its own; the table steps below still run, as they settle which tables
         // the run reads.
         if !walk_only {
@@ -392,6 +405,9 @@ fn run_until(
                 &seed.front,
             )?);
         }
+    }
+    if !clashes_reported {
+        report_name_clashes(&inputs, &discovery.clashes, None, &mut report);
     }
     let mut sound_ids = None;
     let mut effect_ids = None;
@@ -700,6 +716,10 @@ fn run_until(
         } else {
             crate::strings::raw_marks(&package)?;
         }
+        // KOP-020 (Q-2636): the texts that keep a directive, counted once on the finished strings.
+        crate::strings::printf_rows_line(&package, &mut report)?;
+        // MAP-552 (Q-2637): no event opens a talk or menu with nothing to read.
+        crate::strings::empty_talk(&package)?;
         if report.full_client {
             references::check(&package, &lookups, &mut report);
         }
@@ -751,6 +771,9 @@ fn name_clashes<'a>(index: &ClientIndex, inputs: &Inputs<'a>) -> BTreeMap<&'a st
 struct Discovery {
     parsed: BTreeMap<String, ErasedParsed>,
     failed: BTreeSet<String>,
+    /// CONV-020: the files that give one asset ID with another, each with the other; reported once reachability is
+    /// known ([`report_name_clashes`]).
+    clashes: Vec<(String, String)>,
 }
 
 fn data_key<'a>(index: &'a ClientIndex, reference: &str) -> Option<&'a str> {
@@ -786,16 +809,7 @@ fn discover<'a>(
     for (key, other) in name_clashes(index, inputs) {
         visited.insert(key);
         discovery.failed.insert(key.to_owned());
-        report.fail(
-            inputs[key].kind(),
-            key,
-            ErrorStage::Read,
-            format!("CONV-020: {key} and {other} give one asset ID"),
-        );
-        if report.options.strict {
-            report.stopped_early = true;
-            return discovery;
-        }
+        discovery.clashes.push((key.to_owned(), other.to_owned()));
     }
     while !pending.is_empty() {
         let wave: Vec<_> = std::mem::take(&mut pending)
@@ -885,6 +899,40 @@ fn known_defect(
         class: WarningClass::KnownDefect,
         reason: format!("{reason}: {error}"),
     })
+}
+
+/// CONV-020 (Q-2633): files of one asset ID neither convert. That is an error when another file or a root uses one
+/// of them, and a warning when nothing does; with no reachability known, an error.
+fn report_name_clashes(
+    inputs: &Inputs<'_>,
+    clashes: &[(String, String)],
+    reachable: Option<&BTreeSet<&str>>,
+    report: &mut Report,
+) {
+    for (key, other) in clashes {
+        let used = reachable
+            .is_none_or(|reachable| reachable.contains(key.as_str()) || reachable.contains(other.as_str()));
+        if used {
+            report.fail(
+                inputs[key.as_str()].kind(),
+                key,
+                ErrorStage::Read,
+                format!("CONV-020: {key} and {other} give one asset ID"),
+            );
+            if report.options.strict {
+                report.stopped_early = true;
+                return;
+            }
+        } else {
+            report.warnings.insert(Warning {
+                file: key.clone(),
+                class: WarningClass::KnownDefect,
+                reason: format!(
+                    "CONV-020 (Q-2633): {key} and {other} give one asset ID, and nothing uses either: both left out"
+                ),
+            });
+        }
+    }
 }
 
 fn report_empty_shapes(
@@ -1057,6 +1105,8 @@ fn report_missing(
     report: &mut Report,
 ) {
     let roots = roots.iter().map(|reference| (None, reference));
+    // MAP-118 (Q-2633): the old-layout terrains are in the run's one MAP-118 line.
+    let old_terrains = terrain::old_layout_zones(&discovery.parsed).0;
     let references = discovery.parsed.iter().flat_map(|(key, data)| {
         data.references
             .iter()
@@ -1068,7 +1118,9 @@ fn report_missing(
             Some(file) => match file.class() {
                 FileClass::Ignored => MissingReason::Ignored,
                 FileClass::Executable => MissingReason::ExecutableOrLibrary,
-                FileClass::Data if omitted.contains(file.key()) => continue,
+                FileClass::Data if omitted.contains(file.key()) || old_terrains.contains(file.key()) => {
+                    continue;
+                }
                 FileClass::Data if !inputs.contains_key(file.key()) => MissingReason::UnsupportedFormat,
                 FileClass::Data
                     if discovery.failed.contains(file.key())
@@ -1297,20 +1349,16 @@ mod tests {
         use crate::{report::WarningClass, version::ClientVersion};
         let warning = super::known_defect(
             ClientVersion::Ko1097,
-            "fx/man_death.fxb",
-            &"part 0: mesh part shape is unavailable",
+            "fx/ice_target1_1.fxb",
+            &"unexpected end of file",
         )
         .unwrap();
-        assert_eq!(warning.file, "fx/man_death.fxb");
+        assert_eq!(warning.file, "fx/ice_target1_1.fxb");
         assert_eq!(warning.class, WarningClass::KnownDefect);
         assert!(warning.reason.starts_with("CONV-063: "), "{}", warning.reason);
-        assert!(
-            warning
-                .reason
-                .ends_with(": part 0: mesh part shape is unavailable")
-        );
-        assert!(super::known_defect(ClientVersion::Ko1534, "fx/man_death.fxb", &"error").is_none());
-        assert!(super::known_defect(ClientVersion::Ko1264, "fx/man_death.fxb", &"error").is_none());
+        assert!(warning.reason.ends_with(": unexpected end of file"));
+        assert!(super::known_defect(ClientVersion::Ko1534, "fx/ice_target1_1.fxb", &"error").is_none());
+        assert!(super::known_defect(ClientVersion::Ko1097, "fx/unlisted.fxb", &"error").is_none());
     }
 
     use std::fs;
@@ -1713,6 +1761,42 @@ mod tests {
         registry.cover_all_by_default();
         registry.register(TextureFormat).unwrap();
         (directory, index, registry)
+    }
+
+    /// CONV-020 (Q-2633): two files of one asset ID: an error for both when something uses the name (the profile's
+    /// unknown skill icon), a warning for both when nothing does; neither converts.
+    #[test]
+    fn conv_020_q_2633_a_clash_is_an_error_only_when_the_name_is_used() {
+        let used = ["ui/skillicon_enigma.dxt", "ui/skillicon enigma.dxt"];
+        let unused = ["ui/lone_pair.dxt", "ui/lone pair.dxt"];
+        let (_directory, index, registry) = texture_client(&[used[0], used[1], unused[0], unused[1]]);
+        let options = RunOptions {
+            all: true,
+            ..Default::default()
+        };
+        let (package, report) = run(&index, &registry, None, options, None).unwrap();
+        let mut failed: Vec<&str> = report
+            .errors
+            .iter()
+            .filter(|error| error.reason.starts_with("CONV-020:"))
+            .map(|error| error.file.as_str())
+            .collect();
+        failed.sort_unstable();
+        assert_eq!(failed, [used[1], used[0]], "{:?}", report.errors);
+        let mut warned: Vec<&str> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.reason.starts_with("CONV-020 (Q-2633):"))
+            .map(|warning| warning.file.as_str())
+            .collect();
+        warned.sort_unstable();
+        assert_eq!(warned, [unused[1], unused[0]], "{:?}", report.warnings);
+        for key in used.iter().chain(&unused) {
+            assert!(
+                package.asset(&Target::Texture.asset_id(key).unwrap()).is_none(),
+                "{key}"
+            );
+        }
     }
 
     // CONV-012: a texture a profile value names (SKC-013's `skills.window.unknown_icon`, the converted

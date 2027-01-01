@@ -668,18 +668,11 @@ const KO1268_DEFECTS: &[(&str, &str)] = &[(
     "CONV-063: damaged in the ko1268 client as shipped (ends early); not converted",
 )];
 
-/// CONV-063: the 1.097 client's damaged effect files: its copy of the icy target effect also ends early, and its
-/// death effect names a mesh shape (`fx/object/30116man_deatha/`) the client does not ship.
-const KO1097_DEFECTS: &[(&str, &str)] = &[
-    (
-        "fx/ice_target1_1.fxb",
-        "CONV-063: damaged in the ko1097 client as shipped (ends early); not converted",
-    ),
-    (
-        "fx/man_death.fxb",
-        "CONV-063: names a mesh shape the ko1097 client does not ship; not converted",
-    ),
-];
+/// CONV-063: the 1.097 client's damaged effect file: its copy of the icy target effect also ends early.
+const KO1097_DEFECTS: &[(&str, &str)] = &[(
+    "fx/ice_target1_1.fxb",
+    "CONV-063: damaged in the ko1097 client as shipped (ends early); not converted",
+)];
 
 /// CONV-070 (Q-1864): the table layouts of a later client (51g §1.5), which the character studio reads; `convert`
 /// and `build` do not. A later client stays unknown under CONV-060 and converts as `ko1534`; for the studio, its
@@ -2987,12 +2980,19 @@ mod tests {
         assert_eq!(zones.absent, [2, 6].into_iter().chain(17..25).collect::<Vec<_>>());
         // Its terrain is the old layout's body without its header.
         assert!(crate::terrain::reads_old_layout(ClientVersion::Ko1097));
-        // CONV-063: its icy target effect ends early, and its death effect names a shape it does not ship.
-        for file in ["fx/ice_target1_1.fxb", "fx/man_death.fxb"] {
-            assert!(ClientVersion::Ko1097.known_defect(file).is_some(), "{file}");
-            assert!(ClientVersion::Ko1534.known_defect(file).is_none(), "{file}");
-        }
-        assert!(ClientVersion::Ko1264.known_defect("fx/man_death.fxb").is_none());
+        // CONV-063: its icy target effect ends early. A bundle naming a shape it does not ship converts without that
+        // part (MAP-150, Q-2633), so it is no known defect.
+        assert!(
+            ClientVersion::Ko1097
+                .known_defect("fx/ice_target1_1.fxb")
+                .is_some()
+        );
+        assert!(
+            ClientVersion::Ko1534
+                .known_defect("fx/ice_target1_1.fxb")
+                .is_none()
+        );
+        assert_eq!(KO1097_DEFECTS.len(), 1);
     }
 
     /// The value a synthetic later table holds in its column `index` (from 0): the column's number, or `c<number>`.

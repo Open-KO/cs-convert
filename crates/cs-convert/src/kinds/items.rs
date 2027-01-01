@@ -263,7 +263,8 @@ fn body_piece(wear_position: u8) -> Option<u8> {
 impl PartModel {
     fn of(row: &ItemBase) -> Option<Self> {
         let piece = body_piece(row.wear_position)?;
-        (1..RESOURCE_LIMIT).contains(&row.model_resource).then_some(Self {
+        // MAP-326 (Q-2634): any model number names a file; nine digits give a two-digit first group.
+        (row.model_resource != 0).then_some(Self {
             prefix: if row.sale_kind == 2 {
                 0
             } else {
@@ -275,7 +276,7 @@ impl PartModel {
     }
 
     fn path(self, body: u32) -> Option<String> {
-        let resource = digits(self.resource.checked_add(body.checked_mul(1000)?)?)?;
+        let resource = model_digits(self.resource.checked_add(body.checked_mul(1000)?)?);
         let prefix = if self.prefix == 0 {
             String::new()
         } else {
@@ -298,7 +299,8 @@ type RobeKinds = BTreeMap<PartModel, BTreeSet<u32>>;
 
 /// MAP-326: the distinct (P, R, r) triples of body items and their model numbers, in order; with MAP-341's item kinds
 /// of each robe triple (Q-1572).
-fn part_models(base: &ItemBaseTable) -> (BTreeMap<PartModel, u32>, RobeKinds) {
+/// The numbers made for the body models skip `taken`, the numbers hand models use (MAP-326, Q-2634).
+fn part_models(base: &ItemBaseTable, taken: &BTreeSet<u32>) -> (BTreeMap<PartModel, u32>, RobeKinds) {
     let mut kinds = RobeKinds::new();
     for row in base.kept_rows() {
         if let Some(model) = PartModel::of(row) {
@@ -308,7 +310,8 @@ fn part_models(base: &ItemBaseTable) -> (BTreeMap<PartModel, u32>, RobeKinds) {
             }
         }
     }
-    let parts = kinds.keys().copied().zip(RESOURCE_LIMIT + 1..).collect();
+    let numbers = (RESOURCE_LIMIT + 1..).filter(|number| !taken.contains(number));
+    let parts = kinds.keys().copied().zip(numbers).collect();
     kinds.retain(|model, _| model.robe);
     (parts, kinds)
 }
@@ -377,6 +380,23 @@ impl RobeLook {
 /// MAP-344: the effect plug `Chr\A_BBBB_CC_D_<hand>.n3fxplug` of a costume's resource digits (51g §2.6).
 fn costume_plug_file(digits: &str, hand: u8) -> String {
     format!("chr/{digits}_{hand}.n3fxplug")
+}
+
+/// MAP-326 (Q-2634): a model number's digit groups, `A_BBBB_CC_D` with A = R divided by 10,000,000, unlimited (at least one
+/// digit), as the stock client prints it: nine digits give a two-digit first group.
+fn model_digits(resource: u32) -> String {
+    format!(
+        "{}_{:04}_{:02}_{}",
+        resource / 10_000_000,
+        resource / 1000 % 10_000,
+        resource / 10 % 100,
+        resource % 10,
+    )
+}
+
+/// MAP-326 (Q-2634): whether a hand model's number is one of MAP-723's fixed cloak and clan-grade models.
+fn clan_model(resource: u32) -> bool {
+    crate::server::clans::clan_plugs().any(|(model, ..)| model == resource)
 }
 
 fn digits(resource: u32) -> Option<String> {
@@ -468,7 +488,28 @@ fn write_for(
         return Ok(Text::default());
     };
     let base = ItemBaseTable::from_table(base)?;
-    let (parts, robe_kinds) = part_models(&base);
+    // MAP-326 (Q-2634): the hand models' numbers, which the body models' numbers skip.
+    let mut taken: BTreeSet<u32> = base
+        .kept_rows()
+        .chain(
+            server
+                .into_iter()
+                .flat_map(crate::server::companions::server_items)
+                .collect::<Vec<_>>()
+                .iter(),
+        )
+        .filter(|row| row.wear_position <= 4)
+        .map(|row| row.model_resource)
+        .collect();
+    for (_, table) in sources.extensions() {
+        taken.extend(
+            ItemExtensionTable::from_table(table)?
+                .rows
+                .iter()
+                .map(|row| row.model_resource),
+        );
+    }
+    let (parts, robe_kinds) = part_models(&base, &taken);
     let shipped: BTreeSet<u8> = sources.extensions().iter().map(|(set, _)| *set).collect();
     let hand_sets: BTreeSet<_> = base
         .kept_rows()
@@ -804,7 +845,7 @@ pub(crate) fn references(
         .collect();
     for row in base.kept_rows().chain(&server_items) {
         icons.insert(row.icon_resource);
-        if row.model_resource < RESOURCE_LIMIT
+        if !clan_model(row.model_resource)
             && row.wear_position <= 4
             && row.model_resource != 0
             && !skeletal.contains(&row.item_id)
@@ -827,7 +868,7 @@ pub(crate) fn references(
             }
             icons.insert(row.icon_resource);
             if row.variant_kind != 8
-                && row.model_resource < RESOURCE_LIMIT
+                && !clan_model(row.model_resource)
                 && row.model_resource != 0
                 && hand_sets.contains(set)
                 && !skeletal_models.contains(&row.model_resource)
@@ -846,7 +887,7 @@ pub(crate) fn references(
     paths.extend(
         hands
             .into_iter()
-            .filter_map(digits)
+            .map(model_digits)
             .map(|digits| format!("item/{digits}.n3cplug")),
     );
     // CONV-070 (51b §5.6): the skeletal plugs the client has for its flagged hand items and their overriding variants.
@@ -1202,7 +1243,7 @@ impl Conversion<'_, '_> {
             // 51b §5.6: a skeletal plug's file is named by the model's digits, whatever its size.
             self.skeletal_hands.insert(model);
             Some(model)
-        } else if row.model_resource >= RESOURCE_LIMIT {
+        } else if row.wear_position <= 4 && clan_model(row.model_resource) {
             self.invalid_model(BASE_FILE, id);
             None
         } else if row.wear_position <= 4 && row.model_resource != 0 {
@@ -1390,7 +1431,7 @@ impl Conversion<'_, '_> {
             // `.n3chrplug` that names the overridden model, whatever its size.
             self.skeletal_hands.insert(row.model_resource);
             Some(row.model_resource)
-        } else if row.model_resource >= RESOURCE_LIMIT {
+        } else if hand && clan_model(row.model_resource) {
             self.invalid_model(file, id);
             None
         } else if row.model_resource != 0 {
@@ -1541,9 +1582,7 @@ impl Conversion<'_, '_> {
         if row.wear_position < 100 || row.model_resource == 0 {
             return Ok(plugs);
         }
-        let Some(digits) = digits(row.model_resource) else {
-            return Ok(plugs);
-        };
+        let digits = model_digits(row.model_resource);
         for (plug, hand) in plugs.iter_mut().zip([1, 2]) {
             let path = costume_plug_file(&digits, hand);
             let id = Target::EffectPlug.asset_id(&path)?;
@@ -1591,8 +1630,7 @@ impl Conversion<'_, '_> {
             }
         }
         for &model in self.hands.difference(&self.skeletal_hands) {
-            let Some(digits) = digits(model) else { continue };
-            let path = format!("item/{digits}.n3cplug");
+            let path = format!("item/{}.n3cplug", model_digits(model));
             let plug = Target::Plug.asset_id(&path)?;
             if self.holds(&plug, &path) {
                 rows.push(Look {
@@ -1699,7 +1737,7 @@ impl Conversion<'_, '_> {
         self.counts.invalid_model_resources += 1;
         self.warn(
             file,
-            format!("MAP-326: row {row} model resource has too many digits"),
+            format!("MAP-326 (Q-2634): row {row} model number is one of the fixed cloak models; model null"),
         );
     }
 
@@ -1776,8 +1814,8 @@ mod tests {
     /// the `PP_` prefix only when P is not 0 (51g §2.6's example: 20100100 on a nation-2 man, +12000).
     #[test]
     fn map_332_model_file_names() {
-        assert_eq!(digits(20_100_100).as_deref(), Some("2_0100_10_0"));
-        assert_eq!(digits(1_234_567).as_deref(), Some("0_1234_56_7"));
+        assert_eq!(model_digits(20_100_100), "2_0100_10_0");
+        assert_eq!(model_digits(1_234_567), "0_1234_56_7");
         let model = |prefix| PartModel {
             prefix,
             resource: 20_100_100,
@@ -2971,7 +3009,12 @@ mod tests {
         let base = ItemBaseTable::from_table(sources.table(raw_table::BASE).unwrap()).unwrap();
         let bodies = player_bodies(sources.table("upc_defaultlooks"));
         assert_eq!(bodies, BTreeSet::from([1, 4, 11, 12, 13]));
-        let (parts, kinds) = part_models(&base);
+        let (parts, kinds) = part_models(&base, &BTreeSet::new());
+        // MAP-326 (Q-2634): a number a hand model takes is skipped, and every body model still gets one.
+        let (shifted, _) = part_models(&base, &BTreeSet::from([RESOURCE_LIMIT + 1]));
+        assert_eq!(shifted.len(), parts.len());
+        assert!(shifted.values().all(|&number| number != RESOURCE_LIMIT + 1));
+        assert!(parts.is_empty() || parts.values().any(|&number| number == RESOURCE_LIMIT + 1));
         let mut counts = Counts::default();
         let mut hides = BTreeMap::new();
         for (&part_model, &model) in &parts {
@@ -3538,16 +3581,22 @@ mod tests {
         }
     }
 
+    /// MAP-326 (Q-2634): a model number of nine digits names its file with a two-digit first group, for plugs and
+    /// parts alike; only a body offset that overflows names none. The numbers made for body models skip those hand
+    /// models use, and a hand model on one of MAP-723's fixed numbers is known as such.
     #[test]
-    fn map_326_t_conv_03_model_digits_reject_overflow() {
-        assert_eq!(digits(1_234_567).as_deref(), Some("0_1234_56_7"));
+    fn map_326_q_2634_nine_digit_models_take_a_two_digit_group() {
+        assert_eq!(model_digits(1_234_567), "0_1234_56_7");
+        assert_eq!(model_digits(123_456_789), "12_3456_78_9");
         let model = PartModel {
             prefix: 7,
             resource: 99_999_001,
             robe: false,
         };
-        assert!(model.path(1).is_none());
+        assert_eq!(model.path(1).as_deref(), Some("item/07_10_0000_00_1.n3cpart"));
         assert!(model.path(u32::MAX).is_none());
+        assert!(clan_model(200_000_001) && !clan_model(123_456_789));
+        // The icons keep their own rule (Q-2350): a 1534 icon of nine digits names no file.
         assert!(digits(RESOURCE_LIMIT).is_none());
     }
 

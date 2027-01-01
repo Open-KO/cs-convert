@@ -585,7 +585,7 @@ pub(crate) fn write_table(
                     resolve_row(column, column, key, sound_ids).map(|id| (column, id))
                 })
                 .collect();
-            let effect_plug = resolve_effect_plug(index, package, report, source, &row.effect_plug);
+            let effect_plug = resolve_effect_plug(index, package, report, source, id, &row.effect_plug);
             report.count_references(
                 "looks.effect_plug",
                 usize::from(effect_plug.is_some()),
@@ -619,27 +619,36 @@ fn resolve_effect_plug(
     package: &Package,
     report: &mut Report,
     source: &str,
+    row: u32,
     path: &str,
 ) -> Option<AssetId> {
     let file = index
         .lookup(path)
         .filter(|file| file.class() == FileClass::Data)?;
-    let reason = if extension(file.key()) == Some("n3fxplug") {
-        if let Ok(id) = Target::EffectPlug.asset_id(file.key())
-            && package
-                .asset(&id)
-                .is_some_and(|asset| asset.kind == AssetKind::Effect)
-        {
-            return Some(id);
-        }
-        MissingReason::FailedToConvert
-    } else {
-        MissingReason::UnsupportedFormat
-    };
+    if extension(file.key()) != Some("n3fxplug") {
+        // MAP-327 (Q-2633): a stock client reads such a file as an effect plug, finds no usable entry and attaches
+        // nothing; so does the converted look.
+        report.warnings.insert(Warning {
+            file: source.to_owned(),
+            class: WarningClass::KnownDefect,
+            reason: format!(
+                "MAP-327 (Q-2633): looks row {row}: the effect column names a file that isn't an effect plug ({path}); \
+                 nothing is attached"
+            ),
+        });
+        return None;
+    }
+    if let Ok(id) = Target::EffectPlug.asset_id(file.key())
+        && package
+            .asset(&id)
+            .is_some_and(|asset| asset.kind == AssetKind::Effect)
+    {
+        return Some(id);
+    }
     report.missing_references.insert(MissingReference {
         file: Some(source.to_owned()),
         reference: path.to_owned(),
-        reason,
+        reason: MissingReason::FailedToConvert,
     });
     None
 }
