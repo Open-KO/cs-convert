@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **Event rooms, waiting for the engine** (KOP-346 to KOP-353, Q-2658, Q-2659): the events whose zones have spawns
+  (events 1 and 2, the second with its six bridge stages, and the three squad events), an empty schedule and the damage
+  check's skipped zones are listed with their values under `profile.keys_waiting`, and their reward rule
+  `room_event_reward` under `profile.rules_waiting`, since the pinned engine declares none of them. So do the event
+  captains' dialogues (`room_event_dialogue`): chains of menu events that lead to joining the event room, and for the
+  squad captains to handing in the proof for its exchange, one per base class for the second squad event, with a choice
+  of reward where the row offers two. An event whose zone has no spawns is left out with a warning. Zone 84's monument
+  stands again 60 s after its fall, and in zone 87 a spawn row's `TrapNumber` is also its `marks.stage`, the stage that
+  lowers its bridge: each bridge stands raised until its side's kill count, or at the latest its time (Q-2672).
+- **The event panel's texts, waiting for the engine** (MAP-901, Q-2679): `wkc.room_event` gives the squad and the
+  two-nation events their titles, sign-up, score and result rows, put together from the client's texts, with the
+  completion and victory lines read from the client program over a neutral fallback.
+- **Event results on the loading screen, waiting for the engine** (MAP-902): after event 1 the event loading window
+  shows the winning nation's pictures, and after a squad event the won or lost pictures, as loading variants listed
+  under `profile.keys_waiting` as `loading.variants`. A dialogue's join names its event as `room_event` (Q-2675).
+- **Walkable NPCs, waiting for the engine** (MAP-903, Q-2655): a spawn whose template's look is walkable names the
+  look's surface, and its zone lists each such surface once, the look's collision triangles; both are listed under
+  `profile.keys_waiting` as `surface` and `spawn.surface`. The look columns of its lean, `open_lean` 110 and
+  `lean_speed` 45, wait too (Q-2672).
+- **Event zones without a server map get their arrivals** (KOP-349, KOP-351): zones 84 and 87 without a map take one
+  bind per nation from their `START_POSITION` row, mirrored, with radius 5 m, where the event rooms' teams arrive.
+- **Exchanges pay gold, experience and national points, and keep their large counts** (MAP-552, SVD-103, Q-2674):
+  `ITEM_EXCHANGE`'s counts are read as 32-bit numbers, so a row giving 1,500,000 experience or taking 10,000,000 gold is
+  no longer refused. An exchange takes gold as money and gives gold, experience and national points (items 900000000,
+  900001000 and 900002000) as those, not as items; they need no room in the bag. An output numbered 900003000 to
+  900009000 is left out, with a warning.
+- **A map taken from the other source must fit** (SVD-145, Q-2656, Q-2660, Q-2662): each of a zone's spawn rows is
+  on the map's grid, on a built floor (a near-level collision face where the grid is blocked) or off both. With more
+  than 10 % of the rows (at least 5) off both, or no walkable tile at all, the map is given back with its event script
+  and the zone converts without a server map (SVD-147), keeping its spawns; with more than 10 % on a built floor, only
+  its walk grid is left out. Where the grid stays, a row off both moves to the nearest walkable tile or floor within
+  12 m, or is dropped. The report lists `map_fits` and `moved_spawns`.
+- **`--server-maps` takes a folder of maps alone** (Q-2663), by name only.
 - **A zone with no server map keeps its spawns** (SVD-147, Q-2648): a `ZONE_INFO` row whose map is found nowhere is
   kept, with a warning, and its zone converts where its client zone does: spawns, respawn points and the warps into it
   on the converted terrain and collision, with no walk grid, zone event tiles, warp list or map objects. The report

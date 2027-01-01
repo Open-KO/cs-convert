@@ -288,6 +288,9 @@ pub const C7_RULES: &[Rule] = &[
     rule!("mall_open_allowed"),
 ];
 
+/// KOP-347, KOP-352 and KOP-353: the event rooms' rewards (ROM-031), for an engine that registers the rule.
+pub const ROOM_RULES: &[Rule] = &[rule!("room_event_reward")];
+
 pub fn all() -> impl Iterator<Item = &'static Rule> {
     RULES
         .iter()
@@ -295,6 +298,7 @@ pub fn all() -> impl Iterator<Item = &'static Rule> {
         .chain(SKILL_RULES)
         .chain(C6_RULES)
         .chain(C7_RULES)
+        .chain(ROOM_RULES)
 }
 
 impl Rule {

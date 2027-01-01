@@ -1422,12 +1422,7 @@ mod tests {
             );
         }
         // No rule bakes these switches in: each reads its row when it runs.
-        use crate::profile::rules::{C6_RULES, C7_RULES, ITEM_RULES, RULES, SKILL_RULES};
-        let all = || {
-            [RULES, ITEM_RULES, SKILL_RULES, C6_RULES, C7_RULES]
-                .into_iter()
-                .flatten()
-        };
+        let all = crate::profile::rules::all;
         for rule in all() {
             let script = rule.render();
             for name in [
@@ -1496,18 +1491,17 @@ mod tests {
     /// c64ad56d that includes the shared `can_equip` (ITM-040, IWN-012; Q-1580).
     #[test]
     fn kop_120_client_side_rules_ship_to_the_client_q_1580() {
-        use crate::profile::rules::{C6_RULES, C7_RULES, ITEM_RULES, RULES, SKILL_RULES};
-        for rule in [RULES, ITEM_RULES, SKILL_RULES, C6_RULES, C7_RULES]
-            .into_iter()
-            .flatten()
-        {
+        for rule in crate::profile::rules::all() {
             if let Some(signature) = cs_profile::rules::engine_rule(rule.name)
                 && signature.client_side
             {
                 assert_ne!(rule.role(), Role::Server, "{}", rule.name);
             }
         }
-        let can_equip = ITEM_RULES.iter().find(|rule| rule.name == "can_equip").unwrap();
+        let can_equip = crate::profile::rules::ITEM_RULES
+            .iter()
+            .find(|rule| rule.name == "can_equip")
+            .unwrap();
         assert!(cs_profile::rules::engine_rule("can_equip").unwrap().client_side);
         assert_eq!(can_equip.role(), Role::Both);
     }

@@ -127,7 +127,23 @@ pub struct OtherMaps {
 impl OtherMaps {
     /// Opens an export or backup folder as SVD-105 and SVD-140 allow and reads its `ZONE_INFO` alone: no other table
     /// of it is opened or decoded. Its own findings are not reported; a row whose map its folder lacks gives no map.
+    /// A folder of maps alone (Q-2663), with no manifest, table or backup, gives its maps by name only.
     pub fn open(dir: &Path) -> Result<Self, ExportError> {
+        let (folder, named) = classify::source_folder(dir);
+        if named.is_none() {
+            let files = classify::classify(&folder, None, false)?;
+            if files.manifest.is_none()
+                && files.tables.is_empty()
+                && files.backups.is_empty()
+                && !files.maps.is_empty()
+            {
+                return Ok(Self {
+                    root: dir.to_owned(),
+                    files: map_index(&files.maps),
+                    zones: BTreeMap::new(),
+                });
+            }
+        }
         let opened = open_source(dir, None, None, true, false)?;
         let files = map_index(&opened.export.maps);
         let table = opened

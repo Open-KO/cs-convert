@@ -26,7 +26,7 @@ fn row_of(event: u32) -> Option<i32> {
 
 /// One `ITEM_EXCHANGE` row as 51r §3.4 reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Exchange {
+pub(crate) struct Exchange {
     pub flag: i32,
     /// The five input places: (item, count).
     pub inputs: [(i32, i32); 5],
@@ -35,6 +35,15 @@ pub(super) struct Exchange {
 }
 
 impl Exchange {
+    /// Row `n` of the export's `ITEM_EXCHANGE` table, when it has one.
+    pub(super) fn row(table: &ExportTable, n: i32) -> Option<Self> {
+        table
+            .rows
+            .iter()
+            .find(|row| matches!(table.cell(row, "nIndex"), Some(Cell::Integer(index)) if *index == n))
+            .map(|row| Self::read(table, row))
+    }
+
     fn read(table: &ExportTable, row: &ko_formats::server_export::Row) -> Self {
         let int = |column: &str| match table.cell(row, column) {
             Some(Cell::Integer(value)) => *value,
@@ -81,7 +90,40 @@ pub(super) fn draw_counts(flag: i32) -> ([i64; 5], i64) {
     (counts, i64::from(last) + 1)
 }
 
+/// 51g: the item numbers that stand for gold, experience and national points, not for items.
+const GOLD: i32 = 900_000_000;
+const EXPERIENCE: i32 = 900_001_000;
+const NATIONAL_POINTS: i32 = 900_002_000;
+
+/// Q-2674: the item numbers that stand for other payments (ladder points, random, hunt, job change, skill and others),
+/// which an exchange leaves out.
+const OTHER_PAYMENTS: std::ops::RangeInclusive<i32> = 900_003_000..=900_009_000;
+
+/// Whether `item` stands for gold, experience or national points.
+fn paid_as_such(item: i32) -> bool {
+    [GOLD, EXPERIENCE, NATIONAL_POINTS].contains(&item)
+}
+
+/// The action that gives `count` of `item`: gold, experience and national points as those, anything else as an item.
+fn give(item: i32, count: i32) -> Fields {
+    match item {
+        GOLD => op("give_money", [("amount", count.into())]),
+        EXPERIENCE => op("give_experience", [("amount", count.into())]),
+        NATIONAL_POINTS => op("national_points", [("amount", count.into())]),
+        _ => op(
+            "give_item",
+            [
+                ("item", item.into()),
+                ("count", count.into()),
+                ("on_fail", "continue".into()),
+            ],
+        ),
+    }
+}
+
 /// MAP-552 (Q-2074): row `n`'s exchange event X(n) and its draw chain, with a reason for each difference reported.
+/// Gold is taken and checked as money, and gold, experience and national points are given as those (51g, Q-2674); an
+/// output that stands for another payment is left out, reported.
 pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
     let id = exchange_event(n).expect("row checked");
     let mut reasons = Vec::new();
@@ -89,6 +131,16 @@ pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
     let mut actions = Vec::new();
     for (item, count) in row.inputs.into_iter().filter(|&(item, _)| item > 0) {
         let count = count.max(1);
+        if item == GOLD {
+            conditions.push(op("money", [("min", count.into())]));
+            actions.push(op("take_money", [("amount", count.into())]));
+            continue;
+        }
+        if paid_as_such(item) {
+            reasons.push(format!(
+                "exchange {n}: takes {item}, which stands for experience or national points, as an item"
+            ));
+        }
         conditions.push(op(
             "item",
             [
@@ -101,7 +153,26 @@ pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
     }
     // 51r §3.4 (Q-2079): the outputs fit the bag together, its existing stacks counted, and one place is empty when the
     // output counts sum to at least 9,001.
-    let listed: Vec<_> = row.outputs.iter().filter(|&&(item, _)| item > 0).collect();
+    for &(item, _) in row
+        .outputs
+        .iter()
+        .filter(|(item, _)| OTHER_PAYMENTS.contains(item))
+    {
+        reasons.push(format!(
+            "exchange {n}: output {item} stands for no item and is left out"
+        ));
+    }
+    let outputs = row.outputs.map(|(item, count)| {
+        if OTHER_PAYMENTS.contains(&item) {
+            (0, 0)
+        } else {
+            (item, count)
+        }
+    });
+    let listed: Vec<_> = outputs
+        .iter()
+        .filter(|&&(item, _)| item > 0 && !paid_as_such(item))
+        .collect();
     if !listed.is_empty() {
         let items: Vec<Value> = listed
             .iter()
@@ -118,20 +189,10 @@ pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
     if sum >= 9001 {
         conditions.push(op("free_places", [("min", 1.into())]));
     }
-    let give = |item: i32, count: i32| {
-        op(
-            "give_item",
-            [
-                ("item", item.into()),
-                ("count", count.into()),
-                ("on_fail", "continue".into()),
-            ],
-        )
-    };
     let mut chain = Vec::new();
     match row.flag {
         0 => actions.extend(
-            row.outputs
+            outputs
                 .iter()
                 .filter(|&&(item, count)| item > 0 && count > 0)
                 .map(|&(item, count)| give(item, count)),
@@ -158,7 +219,7 @@ pub(super) fn events(n: i32, row: &Exchange) -> (Vec<Event>, Vec<String>) {
                 draw_counts(row.flag)
             };
             let mut left = draws;
-            for (place, (&(item, count), &share)) in row.outputs.iter().zip(&counts).enumerate() {
+            for (place, (&(item, count), &share)) in outputs.iter().zip(&counts).enumerate() {
                 if share == 0 || item <= 0 || (row.flag != 101 && count <= 0) {
                     continue;
                 }
@@ -326,6 +387,88 @@ mod tests {
         assert_eq!(draw_counts(5), ([1000, 1000, 1000, 1000, 1001], 5001));
         assert_eq!(draw_counts(40), ([1000, 1000, 1000, 1000, 2000], 40_001));
         assert_eq!(draw_counts(100).0[0], 1000 + 999 + 1000);
+    }
+
+    /// 51g: gold is checked and taken as money, and gold, experience and national points are given as those, at
+    /// counts past 16 bits; only the items must fit the bag. A flag-10 row draws its experience the same way.
+    #[test]
+    fn map_552_gold_experience_and_national_points_are_paid_as_such() {
+        let row = Exchange {
+            flag: 0,
+            inputs: [(GOLD, 500_000), (379_001_000, 3), (0, 0), (0, 0), (0, 0)],
+            outputs: [
+                (EXPERIENCE, 1_500_000),
+                (GOLD, 20_000),
+                (NATIONAL_POINTS, 500),
+                (389_001_000, 2),
+                (0, 0),
+            ],
+        };
+        let (paid, reasons) = events(98, &row);
+        assert!(reasons.is_empty(), "{reasons:?}");
+        let ops = |list: &[Fields]| -> Vec<String> {
+            list.iter()
+                .map(|fields| {
+                    let mut fields = fields.clone();
+                    let name = fields.remove("op").unwrap();
+                    format!("{} {}", name.as_str().unwrap(), Value::Table(fields))
+                })
+                .collect()
+        };
+        assert_eq!(
+            ops(&paid[0].conditions),
+            [
+                "money { min = 500000 }",
+                r#"item { areas = "bag", item = 379001000, min = 3 }"#,
+                "fits { items = [{ count = 2, item = 389001000 }] }",
+            ]
+        );
+        assert_eq!(
+            ops(&paid[0].actions),
+            [
+                "take_money { amount = 500000 }",
+                "take_item { count = 3, item = 379001000 }",
+                "give_experience { amount = 1500000 }",
+                "give_money { amount = 20000 }",
+                "national_points { amount = 500 }",
+                r#"give_item { count = 2, item = 389001000, on_fail = "continue" }"#,
+            ]
+        );
+        validated(paid);
+
+        let drawn = Exchange {
+            flag: 10,
+            inputs: [(379_001_000, 1), (0, 0), (0, 0), (0, 0), (0, 0)],
+            outputs: [(EXPERIENCE, 40_000_000), (0, 0), (0, 0), (0, 0), (0, 0)],
+        };
+        let (chain, _) = events(7, &drawn);
+        assert!(
+            !chain[0]
+                .conditions
+                .iter()
+                .any(|fields| fields["op"].as_str() == Some("fits"))
+        );
+        assert_eq!(ops(&chain[1].actions), ["give_experience { amount = 40000000 }"]);
+        validated(chain);
+
+        // Q-2674: an output standing for another payment is left out, and reported.
+        let other = Exchange {
+            flag: 0,
+            inputs: [(379_001_000, 1), (0, 0), (0, 0), (0, 0), (0, 0)],
+            outputs: [(900_005_000, 10), (389_001_000, 1), (0, 0), (0, 0), (0, 0)],
+        };
+        let (given, reasons) = events(9, &other);
+        assert_eq!(
+            reasons,
+            ["exchange 9: output 900005000 stands for no item and is left out"]
+        );
+        assert_eq!(
+            ops(&given[0].actions),
+            [
+                "take_item { count = 1, item = 379001000 }",
+                r#"give_item { count = 1, item = 389001000, on_fail = "continue" }"#,
+            ]
+        );
     }
 
     /// Q-2074, Q-2079: a flag-0 row checks and takes its inputs (count at least 1) and gives every output; the

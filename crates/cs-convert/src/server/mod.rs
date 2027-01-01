@@ -14,6 +14,8 @@ mod items;
 pub(crate) mod power_ups;
 pub(crate) use items::{item_table, resolves_item_number};
 pub(crate) mod quests;
+pub(crate) mod room_events;
+mod surfaces;
 pub(crate) mod tables;
 mod templates;
 /// A synthetic export with the required tables, for tests outside the server conversion.
@@ -149,6 +151,7 @@ impl ServerData {
         let mut report = ServerReport {
             warp_texts: Vec::new(),
             warp_destinations: Vec::new(),
+            values_waiting: BTreeMap::new(),
             exported: self.export.manifest.exported.clone(),
             hostility: self.hostility,
             quest_random_rewards: self.quest_random_rewards,
@@ -305,6 +308,10 @@ pub(crate) struct ServerReport {
     /// Q-2623: each written warp with a name, by zone then warp number: its zone, number, destination zone and name.
     #[serde(skip)]
     pub(crate) warp_destinations: Vec<(u16, u32, u16, String)>,
+    /// KOP-346 to KOP-353: profile values the pinned schema does not declare, each with its value (the report's waiting
+    /// profile keys).
+    #[serde(skip)]
+    pub(crate) values_waiting: BTreeMap<String, toml::Value>,
     exported: Option<String>,
     hostility: NpcHostility,
     quest_random_rewards: quests::RandomRewards,
@@ -529,6 +536,11 @@ pub(crate) fn convert(
         report,
         package,
     )?;
+    // KOP-346 to KOP-353: the event rooms, as waiting profile keys.
+    let exchange_rows = room_events::exchange_rows(data.export.tables.get("ITEM_EXCHANGE"));
+    room_events::write(&numbering, &output, &exchange_rows, package, report)?;
+    // MAP-903: the walkable spawns' surfaces, as waiting profile keys.
+    surfaces::write(&output, package, report)?;
     tables::write_zone_roles(&output, report, package)?;
     tables::write(data, raw, &numbering, &output, report, package, &engine)?;
     for failure in &output.report.failed_maps {

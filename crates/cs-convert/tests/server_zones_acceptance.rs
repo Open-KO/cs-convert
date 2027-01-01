@@ -11,7 +11,7 @@ use std::{
 
 use cs_convert::server_zone_test_support::{
     ArrivalKind, ClientZoneData, ZoneNumbering, convert_zones_for_test, convert_zones_with_maps_for_test,
-    kept_template_keys,
+    kept_template_keys, room_events_for_test,
     verify::{WALK_GRID_SAMPLE_COUNT, check_spawns, check_walk_grid},
 };
 use cs_formats::{
@@ -2242,7 +2242,7 @@ fn map_900_spawn_rooms_and_pathless_moves_q_2652() {
 /// SVD-145 (Q-1995): a zone whose map the export lacks takes the other source's map of the same name, else the map the
 /// other `ZONE_INFO` gives for its zone number, else none. Each taken map is read from the other folder, becomes the
 /// zone's walk grid, and only its spawns must fall on it: one with no walkable tile in its area (blocked or outside the
-/// grid) is dropped and reported, while the own map's spawns are not checked, as before. The other folder's unused
+/// grid), nor any within 12 m (Q-2662), is dropped and reported, while the own map's spawns are not checked, as before. The other folder's unused
 /// maps are not reported. Without the other source, the same export reports no map sources, and its zones without a
 /// map convert without one (SVD-147).
 #[test]
@@ -2414,7 +2414,11 @@ fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
     let off: Vec<usize> = r
         .skipped_spawns
         .iter()
-        .filter(|spawn| spawn.reason.contains("has no walkable tile in the spawn's area"))
+        .filter(|spawn| {
+            spawn
+                .reason
+                .contains("has no walkable tile or built floor within 12 m of the spawn's area")
+        })
         .map(|spawn| {
             assert_eq!(spawn.stock_zone, 3);
             assert!(spawn.reason.contains("maps/new3.smd"), "{}", spawn.reason);
@@ -2422,6 +2426,696 @@ fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
         })
         .collect();
     assert_eq!(off, [4, 6]);
+}
+
+/// SVD-145 (Q-2656, Q-2660, Q-2662): a map taken from the other source must fit its zone. Each spawn row is on the
+/// map's grid, on a built floor (a near-level collision face under a point of its area), or off both:
+/// - zone 3's map, found by zone number, has 6 of its 7 rows off both, zone 7's, taken by name, 5 of its 5, and zone 4's
+///   grid has no walkable tile: each is given back, and the zone converts without a server map (SVD-147), keeping its
+///   spawns;
+/// - zone 5's map has 5 of its 50 rows off both (10 %, not more) and zone 6's 4 of its 4 (fewer than 5): both keep
+///   theirs, and the rows with no walkable tile or floor within 12 m are dropped;
+/// - zone 8's rows stand on a flat face where the grid is blocked, 5 of 6: the map stays without its walk grid and
+///   keeps every row;
+/// - zone 9's map keeps its grid, and its 2 rows off both move 9 m onto it. A face 250 m wide and a steep face over
+///   them are no floor.
+#[test]
+fn svd_145_q_2662_a_taken_map_must_fit() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    // Walkable only from tile x 16 on (x 64 m).
+    let mut half = SyntheticSmd::new(n, unit);
+    for tx in 0..16 {
+        for tz in 0..n {
+            half.set_tile(tx, tz, 0);
+        }
+    }
+    let mut empty = SyntheticSmd::new(n, unit);
+    empty.tiles.fill(0);
+    let mut floor = SyntheticSmd::new(n, unit);
+    floor.tiles.clone_from(&half.tiles);
+    floor.faces = vec![
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
+        [[20.0, 0.0, 0.0], [20.0, 0.0, 20.0], [0.0, 0.0, 20.0]],
+    ];
+    let mut moved = SyntheticSmd::new(n, unit);
+    moved.tiles.clone_from(&half.tiles);
+    moved.faces = vec![
+        [[-50.0, 0.0, -50.0], [200.0, 0.0, -50.0], [-50.0, 0.0, 200.0]],
+        [[50.0, 0.0, 0.0], [60.0, 0.0, 0.0], [50.0, 30.0, 12.0]],
+    ];
+    let off = "100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,";
+    let on = "100,1,0,0,0,0,100,4,104,8,0,0,0,0,1,30,0,";
+    let near = "100,1,0,0,0,0,54,4,56,8,0,0,0,0,1,30,0,";
+    let mut rows: Vec<String> = Vec::new();
+    rows.extend((0..6).map(|_| format!("3,{off}")));
+    rows.push(format!("3,{on}"));
+    rows.push(format!("4,{on}"));
+    rows.extend((0..5).map(|_| format!("5,{off}")));
+    rows.extend((0..45).map(|_| format!("5,{on}")));
+    rows.extend((0..4).map(|_| format!("6,{off}")));
+    rows.extend((0..5).map(|_| format!("7,{off}")));
+    rows.extend((0..5).map(|_| format!("8,{off}")));
+    rows.push(format!("8,{on}"));
+    rows.extend((0..20).map(|_| format!("9,{on}")));
+    rows.extend((0..2).map(|_| format!("9,{near}")));
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &[
+            "3,old3.smd,400,400",
+            "4,empty4.smd,400,400",
+            "5,old5.smd,400,400",
+            "6,old6.smd,400,400",
+            "7,name7.smd,400,400",
+            "8,floor8.smd,400,400",
+            "9,move9.smd,400,400",
+        ],
+        &rows,
+        &[],
+        &[
+            "1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+            "2,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[],
+    );
+    let other_dir = temp.path().join("other");
+    fs::create_dir_all(other_dir.join("maps")).unwrap();
+    fs::write(
+        other_dir.join("export.toml"),
+        "format = 1\nencoding = \"utf-8\"\nnull = \"\"\nrow_order = \"database\"\n",
+    )
+    .unwrap();
+    write_csv(
+        &other_dir.join("ZONE_INFO.csv"),
+        "ZoneNo,strZoneName,InitX,InitZ",
+        &["3,new3.smd,400,400", "5,new5.smd,400,400", "6,new6.smd,400,400"],
+    );
+    for (name, map) in [
+        ("new3.smd", &half),
+        ("new5.smd", &half),
+        ("new6.smd", &half),
+        ("name7.smd", &half),
+        ("empty4.smd", &empty),
+        ("floor8.smd", &floor),
+        ("move9.smd", &moved),
+    ] {
+        fs::write(other_dir.join("maps").join(name), map.to_bytes()).unwrap();
+    }
+    let ids: [u16; 7] = [30, 40, 50, 60, 70, 80, 90];
+    let numbering = ZoneNumbering::new(ids.map(u32::from));
+    let client_zones: BTreeMap<u16, ClientZoneData<'_>> = ids
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                ClientZoneData {
+                    zone: &zone,
+                    terrain: &terrain,
+                },
+            )
+        })
+        .collect();
+    let other = OtherMaps::open(&other_dir).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, Some(other)).unwrap();
+    let maps = maps.unwrap();
+    let kept = kept_template_keys(&export);
+    let out = convert_zones_with_maps_for_test(
+        &export,
+        &dir,
+        Some(&maps),
+        &numbering,
+        &client_zones,
+        &kept,
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let r = &out.report;
+    let fit = |zone: u16, map: &str, counts: [usize; 3], verdict: &str| {
+        serde_json::json!({
+            "stock_zone": zone, "map": map, "spawn_rows": counts.iter().sum::<usize>(),
+            "on_grid": counts[0], "on_floor": counts[1], "off_both": counts[2], "verdict": verdict,
+        })
+    };
+    assert_eq!(
+        serde_json::to_value(&r.map_fits).unwrap(),
+        serde_json::json!([
+            fit(3, "maps/new3.smd", [1, 0, 6], "given_back"),
+            fit(4, "maps/empty4.smd", [0, 0, 1], "given_back"),
+            fit(5, "maps/new5.smd", [45, 0, 5], "kept"),
+            fit(6, "maps/new6.smd", [0, 0, 4], "kept"),
+            fit(7, "maps/name7.smd", [0, 0, 5], "given_back"),
+            fit(8, "maps/floor8.smd", [1, 5, 0], "grid_left_out"),
+            fit(9, "maps/move9.smd", [20, 0, 2], "kept"),
+        ])
+    );
+    for (start, zone) in [
+        (
+            "SVD-145 (Q-2662): zone 3's map maps/new3.smd, taken from the other server source, is given back",
+            30,
+        ),
+        (
+            "SVD-145 (Q-2662): zone 4's map maps/empty4.smd, taken from the other server source, is given back: its grid has no walkable tile",
+            40,
+        ),
+        (
+            "SVD-145 (Q-2662): zone 8's map maps/floor8.smd, taken from the other server source, keeps all but its walk grid",
+            80,
+        ),
+    ] {
+        assert!(
+            r.warnings
+                .iter()
+                .any(|warning| warning.cs_zone == Some(zone) && warning.reason.starts_with(start)),
+            "{start}: {:?}",
+            r.warnings
+        );
+    }
+    let unmapped: Vec<u16> = r.no_server_map.iter().map(|zone| zone.stock_zone).collect();
+    assert_eq!(unmapped, [3, 4, 7]);
+    let sources: Vec<(u16, &str)> = r
+        .zone_maps
+        .iter()
+        .map(|map| (map.stock_zone, map.source))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (3, "none"),
+            (4, "none"),
+            (5, "other_by_zone"),
+            (6, "other_by_zone"),
+            (7, "none"),
+            (8, "other_by_name"),
+            (9, "other_by_name"),
+        ]
+    );
+    assert_eq!(out.zone_servers[&70].spawns.len(), 5);
+    assert!(out.zone_servers[&30].walk_grid.is_none());
+    assert_eq!(out.zone_servers[&30].spawns.len(), 7);
+    assert_eq!(out.zone_servers[&40].spawns.len(), 1);
+    assert_eq!(
+        out.zone_servers[&50].walk_grid.as_deref(),
+        Some("zones/new5.cswalk")
+    );
+    assert_eq!(out.zone_servers[&50].spawns.len(), 45);
+    assert_eq!(
+        out.zone_servers[&60].walk_grid.as_deref(),
+        Some("zones/new6.cswalk")
+    );
+    assert!(out.zone_servers[&60].spawns.is_empty());
+    assert!(out.zone_servers[&80].walk_grid.is_none());
+    assert_eq!(out.zone_servers[&80].spawns.len(), 6);
+    assert_eq!(
+        out.zone_servers[&90].walk_grid.as_deref(),
+        Some("zones/move9.cswalk")
+    );
+    assert_eq!(out.zone_servers[&90].spawns.len(), 22);
+    let moves: Vec<(u16, [i32; 4], [i32; 4])> = r
+        .moved_spawns
+        .iter()
+        .map(|moved| (moved.stock_zone, moved.from, moved.to))
+        .collect();
+    assert_eq!(moves, [(9, [54, 4, 56, 8], [63, 4, 65, 8]); 2]);
+    let ids: BTreeSet<&str> = out.assets.iter().map(|asset| asset.id.as_str()).collect();
+    assert!(!ids.contains("zones/new3.cswalk"), "{ids:?}");
+    assert!(!ids.contains("zones/floor8.cswalk"), "{ids:?}");
+}
+
+/// KOP-349 and KOP-351: event zones 84 and 87 without a server map arrive at their `START_POSITION` row: one bind per
+/// nation at that nation's point, mirrored, at the ground's height, radius 5 m, numbered zone × 100 + nation. Zone 85,
+/// no event zone, gets no bind from its row.
+#[test]
+fn kop_349_event_zones_without_a_map_arrive_at_their_start_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &[
+            "84,gone84.smd,400,400",
+            "85,gone85.smd,400,400",
+            "87,gone87.smd,400,400",
+        ],
+        &[
+            "84,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "85,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "87,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[],
+    );
+    std::fs::write(
+        dir.join("START_POSITION.csv"),
+        "ZoneID,sKarusX,sKarusZ,sElmoradX,sElmoradZ,bRangeX,bRangeZ\n\
+         84,51,58,101,107,0,0\n\
+         85,20,20,30,30,0,0\n\
+         87,24,72,99,49,0,0\n",
+    )
+    .unwrap();
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([840, 850, 870]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(840, client), (850, client), (870, client)]);
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+
+    let binds = |zone: u16| -> Vec<(u16, u8, [f32; 3], f32)> {
+        out.zone_servers[&zone]
+            .binds
+            .iter()
+            .map(|bind| (bind.id, bind.nation, bind.position, bind.radius))
+            .collect()
+    };
+    assert_eq!(
+        binds(840),
+        [
+            (8401, 1, [51.0, 1.0, -58.0], 5.0),
+            (8402, 2, [101.0, 1.0, -107.0], 5.0)
+        ]
+    );
+    assert_eq!(
+        binds(870),
+        [
+            (8701, 1, [24.0, 1.0, -72.0], 5.0),
+            (8702, 2, [99.0, 1.0, -49.0], 5.0)
+        ]
+    );
+    assert!(binds(850).is_empty());
+}
+
+/// KOP-346 to KOP-353 (Q-2658, Q-2659): the event rooms whose zones have spawns are written as waiting profile keys,
+/// each with its converted zone; event 2's bridges as six stages, each lowering a bridge at a kill count or at the latest after its time, whose respawn points are mirrored at the ground's
+/// height; the others left out with a warning. The schedule is empty, the damage check skips the converted zones of 81
+/// to 84 and 87, and the monument of event 1 stands again 60 s after its fall. A boss the zone does not spawn is a
+/// warning. In zone 87 a row's `TrapNumber` is also its `marks.stage`; elsewhere it is `trap` alone.
+/// The captains that are spawned, and whose events are written, get their dialogues (KOP-354).
+#[test]
+fn kop_346_353_event_rooms_wait_with_their_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 257usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    let monster =
+        |id: u32| format!("{id},{id},100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0");
+    let monsters: Vec<String> = [100, 4061, 7001, 8106].map(monster).to_vec();
+    let monsters: Vec<&str> = monsters.iter().map(String::as_str).collect();
+    let npcs: Vec<String> = [19001, 24438, 13009].map(monster).to_vec();
+    let npcs: Vec<&str> = npcs.iter().map(String::as_str).collect();
+    write_synthetic_export(
+        &dir,
+        &[
+            "81,gone81.smd,400,400",
+            "82,gone82.smd,400,400",
+            "84,gone84.smd,400,400",
+            "87,gone87.smd,400,400",
+        ],
+        &[
+            "81,7001,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "84,4061,1,0,0,0,0,4,4,8,8,0,0,0,0,1,3600,0,",
+            "84,100,1,0,0,0,3,4,4,8,8,0,0,0,0,1,3600,0,",
+            "87,8106,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "87,100,1,0,0,0,2,4,4,8,8,0,0,0,0,1,30,0,",
+            "84,19001,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "87,24438,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "81,13009,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &monsters,
+        &npcs,
+        &[],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([810, 820, 840, 870]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(810, client), (820, client), (840, client), (870, client)]);
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    let respawns: Vec<(u32, f32)> = out.zone_servers[&840]
+        .spawns
+        .iter()
+        .map(|spawn| (spawn.template, spawn.respawn))
+        .collect();
+    assert_eq!(respawns[..2], [(4061, 60.0), (100, 3600.0)]);
+    let marks = |zone: u16| -> Vec<Vec<(String, i32)>> {
+        out.zone_servers[&zone]
+            .spawns
+            .iter()
+            .map(|spawn| spawn.marks.clone().into_iter().collect())
+            .collect()
+    };
+    assert_eq!(marks(840)[1], [("trap".to_owned(), 3)]);
+    assert_eq!(
+        marks(870)[..2],
+        [vec![], vec![("stage".to_owned(), 2), ("trap".to_owned(), 2)]]
+    );
+
+    let (waiting, reasons) = room_events_for_test(&numbering, &out, &[]).unwrap();
+    let events: Vec<toml::Table> = waiting["room_event"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event.as_table().unwrap().clone())
+        .collect();
+    let ids: Vec<(i64, i64)> = events
+        .iter()
+        .map(|event| {
+            (
+                event["id"].as_integer().unwrap(),
+                event["zone"].as_integer().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(ids, [(1, 840), (2, 870), (3, 810)]);
+    let first_event: toml::Table = toml::from_str(
+        r#"id = 1
+zone = 840
+name = "ko.text.7450"
+style = "teams"
+nations = [1, 2]
+brackets = [[35, 45], [46, 59], [60, 69]]
+team_min = 3
+team_max = 8
+minutes = 30
+sign_up_seconds = 300
+decide = ["score"]
+kill_score = 1
+npc_score = [{ template = 4061, score = 10 }]"#,
+    )
+    .unwrap();
+    assert_eq!(events[0], first_event);
+    let stages = events[1]["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 6);
+    let first: toml::Table = toml::from_str(
+        "opens = 1\nafter = 1200\nteam_kills = { nation = 1, count = 4 }\nrespawn = { nation = 1, position = [224.0, 1.0, -671.0], spread = 3.0 }",
+    )
+    .unwrap();
+    assert_eq!(stages[0].as_table().unwrap(), &first);
+    let last: toml::Table = toml::from_str(
+        "opens = 6\nafter = 2400\nteam_kills = { nation = 2, count = 12 }\nrespawn = { nation = 2, position = [511.0, 1.0, -281.0], spread = 3.0 }",
+    )
+    .unwrap();
+    assert_eq!(stages[5].as_table().unwrap(), &last);
+    assert_eq!(
+        events[1]["boss"].as_array().unwrap(),
+        &[toml::Value::Integer(8106)]
+    );
+    assert_eq!(events[1]["cost_percent"]["won"].as_integer(), Some(1));
+    assert_eq!(events[1]["name"].as_str(), Some("ko.quest_guide.989.title"));
+    assert_eq!(events[2]["name"].as_str(), Some("ko.text.7448"));
+    assert_eq!(events[2]["style"].as_str(), Some("squad"));
+    assert_eq!(events[2]["party_only"].as_bool(), Some(false));
+    assert_eq!(events[2]["team_min"].as_integer(), Some(4));
+    assert_eq!(events[2]["always_open"].as_bool(), Some(true));
+    assert_eq!(waiting["room_events.schedule"], toml::Value::Array(Vec::new()));
+    let skipped: Vec<i64> = waiting["check.damage_skip_zones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|zone| zone.as_integer().unwrap())
+        .collect();
+    assert_eq!(skipped, [810, 820, 840, 870]);
+    // KOP-354 (Q-2665, Q-2667): the dialogues of the captains that are spawned and join written events, numbered in
+    // turn; the captains without a spawn, or joining event 4, are left out.
+    let dialogues = waiting["room_event_dialogue"].as_array().unwrap();
+    let first: toml::Table = toml::from_str(
+        r#"template = 119001
+zone = 840
+talk = "event"
+talk_arg = 4000001000
+events = [
+    { id = 4000001000, do = [{ op = "menu", style = "menu", text = "ko.quest_talk.1231", choices = [
+        { label = "ko.quest_menu.6003", event = 4000001001 }, { label = "ko.quest_menu.6004" }] }] },
+    { id = 4000001001, do = [{ op = "room_event_join", room_event = 1 }] },
+]"#,
+    )
+    .unwrap();
+    assert_eq!(dialogues[0].as_table().unwrap(), &first);
+    let summary: Vec<(i64, i64, i64, usize)> = dialogues
+        .iter()
+        .map(|dialogue| {
+            (
+                dialogue["template"].as_integer().unwrap(),
+                dialogue["zone"].as_integer().unwrap(),
+                dialogue["talk_arg"].as_integer().unwrap(),
+                dialogue["events"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (119001, 840, 4_000_001_000, 2),
+            (124438, 870, 4_000_001_002, 4),
+            (113009, 810, 4_000_001_006, 4),
+        ]
+    );
+    let squad = dialogues[2]["events"].as_array().unwrap();
+    let choices = |index: usize| -> Vec<Option<i64>> {
+        squad[index]["do"][0]["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice.get("event").and_then(toml::Value::as_integer))
+            .collect()
+    };
+    // Without exchange rows its "hand in" only closes (Q-2668).
+    assert_eq!(choices(0), [Some(4_000_001_007), None]);
+    assert_eq!(choices(2), [Some(4_000_001_009), None]);
+    assert_eq!(squad[3]["do"][0]["op"].as_str(), Some("room_event_join"));
+    let mut reasons = reasons;
+    reasons.sort();
+    assert_eq!(
+        reasons,
+        [
+            "KOP-346: event room 3 names template 7003, which zone 81 does not spawn",
+            "KOP-346: event room 4 is left out: the server data places no spawns in zone 82",
+            "KOP-346: event room 5 is left out: the server data places no spawns in zone 83",
+            "KOP-354: NPC 13009's hand-in for event room 3 only closes: the export has none of exchanges 86",
+            "KOP-354: NPC 14438's dialogue is left out: no zone spawns it",
+            "KOP-354: NPC 29001's dialogue is left out: no zone spawns it",
+        ]
+    );
+}
+
+/// KOP-354 (Q-2668): a squad captain's "hand in" offers its exchange to a character holding everything it takes (its
+/// `else` the refusal), and the exchange runs the row's event; event 4's runs one row per base class, and rows 94 and
+/// 95 offer one choice per reward, each that reward alone. A row the export lacks is left out with a warning.
+#[test]
+fn kop_354_q_2668_the_hand_in_offers_its_exchange() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 257usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    let monster =
+        |id: u32| format!("{id},{id},100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0");
+    let monsters: Vec<String> = [7001].map(monster).to_vec();
+    let monsters: Vec<&str> = monsters.iter().map(String::as_str).collect();
+    let npcs: Vec<String> = [13009, 11510].map(monster).to_vec();
+    let npcs: Vec<&str> = npcs.iter().map(String::as_str).collect();
+    write_synthetic_export(
+        &dir,
+        &[
+            "81,gone81.smd,400,400",
+            "82,gone82.smd,400,400",
+            "83,gone83.smd,400,400",
+        ],
+        &[
+            "81,7001,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "82,7001,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "83,7001,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "81,13009,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "82,11510,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &monsters,
+        &npcs,
+        &[],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([810, 820, 830]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(810, client), (820, client), (830, client)]);
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    let none = (0, 0);
+    let exchanges = [
+        (
+            86,
+            [(910_117_000, 1), none, none, none, none],
+            [(900_000_001, 1), none, none, none, none],
+        ),
+        (
+            94,
+            [(910_135_000, 1), (910_138_000, 3), none, none, none],
+            [(900_000_002, 1), (900_000_003, 1), none, none, none],
+        ),
+        (
+            96,
+            [(910_135_000, 1), none, none, none, none],
+            [(900_000_004, 1), none, none, none, none],
+        ),
+        (
+            97,
+            [(910_135_000, 1), none, none, none, none],
+            [(900_000_005, 1), none, none, none, none],
+        ),
+        (
+            98,
+            [(910_136_000, 1), none, none, none, none],
+            [(900_000_006, 1), none, none, none, none],
+        ),
+    ];
+    let (waiting, reasons) = room_events_for_test(&numbering, &out, &exchanges).unwrap();
+    assert!(
+        reasons.contains(
+            &"KOP-354: NPC 11510's hand-in for event room 4 leaves out exchange 95: the export has no such row".to_owned()
+        ),
+        "{reasons:?}"
+    );
+    let dialogues = waiting["room_event_dialogue"].as_array().unwrap();
+    let dialogue = |template: i64| {
+        dialogues
+            .iter()
+            .find(|dialogue| dialogue["template"].as_integer() == Some(template))
+            .unwrap()
+    };
+    let events = |template: i64| -> BTreeMap<i64, toml::Table> {
+        dialogue(template)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                (
+                    event["id"].as_integer().unwrap(),
+                    event.as_table().unwrap().clone(),
+                )
+            })
+            .collect()
+    };
+    let choice_events = |event: &toml::Table| -> Vec<(String, Option<i64>)> {
+        event["do"][0]["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| {
+                (
+                    choice["label"].as_str().unwrap().to_owned(),
+                    choice.get("event").and_then(toml::Value::as_integer),
+                )
+            })
+            .collect()
+    };
+    let exchange_event = |row: i64| (1_i64 << 31) + 8 * row;
+
+    // Event 3: the offer, its refusal, and the exchange running row 86's event.
+    let squad = events(113_009);
+    let opening = &squad[&dialogue(113_009)["talk_arg"].as_integer().unwrap()];
+    let hand_in = choice_events(opening)[1].1.unwrap();
+    let offer = &squad[&hand_in];
+    assert_eq!(
+        offer["when"],
+        toml::Value::try_from(vec![toml::toml! { op = "item" item = 910117000 min = 1 }]).unwrap()
+    );
+    assert_eq!(offer["do"][0]["text"].as_str(), Some("ko.quest_talk.6012"));
+    let offered = choice_events(offer);
+    assert_eq!(offered[0].0, "ko.quest_menu.4006");
+    assert_eq!(offered[1], ("ko.quest_menu.27".to_owned(), None));
+    let refusal = &squad[&offer["else"].as_integer().unwrap()];
+    assert_eq!(refusal["do"][0]["text"].as_str(), Some("ko.quest_talk.6011"));
+    assert_eq!(choice_events(refusal), [("ko.quest_menu.10".to_owned(), None)]);
+    let exchange = &squad[&offered[0].1.unwrap()];
+    assert!(exchange.get("when").is_none());
+    assert_eq!(exchange["do"][0]["event"].as_integer(), Some(exchange_event(86)));
+    assert_eq!(dialogue(113_009)["exchanges"].as_array().unwrap().len(), 1);
+
+    // Events 4 and 5 at one captain: event 4's exchange by class, warrior first, picking from row 94's two rewards.
+    let captain = events(111_510);
+    assert_eq!(
+        dialogue(111_510)["exchanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_integer)
+            .collect::<Vec<_>>(),
+        [96, 97, 98]
+    );
+    let opening = &captain[&dialogue(111_510)["talk_arg"].as_integer().unwrap()];
+    let fourth = &captain[&choice_events(opening)[0].1.unwrap()];
+    assert_eq!(fourth["do"][0]["text"].as_str(), Some("ko.quest_talk.6041"));
+    let offer = &captain[&choice_events(fourth)[1].1.unwrap()];
+    assert_eq!(offer["do"][0]["text"].as_str(), Some("ko.quest_talk.6049"));
+    assert_eq!(offer["when"].as_array().unwrap().len(), 2);
+    let warrior = &captain[&choice_events(offer)[0].1.unwrap()];
+    assert_eq!(
+        warrior["when"][0]["in"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(toml::Value::as_integer)
+            .collect::<Vec<_>>(),
+        [101, 105, 106, 201, 205, 206]
+    );
+    let pick = &captain[&warrior["do"][0]["event"].as_integer().unwrap()];
+    let picks = choice_events(pick);
+    assert_eq!(
+        picks.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+        ["ko.item.900000002.name", "ko.item.900000003.name"]
+    );
+    let given = &captain[&picks[1].1.unwrap()];
+    let gives: Vec<i64> = given["do"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|action| action["op"].as_str() == Some("give_item"))
+        .map(|action| action["item"].as_integer().unwrap())
+        .collect();
+    assert_eq!(gives, [900_000_003]);
+    let takes = given["do"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|action| action["op"].as_str() == Some("take_item"))
+        .count();
+    assert_eq!(takes, 2);
+    // The next branch, rogue's row 95, is left out; mage's runs row 96.
+    let mage = &captain[&warrior["else"].as_integer().unwrap()];
+    assert_eq!(mage["when"][0]["in"][0].as_integer(), Some(103));
+    assert_eq!(mage["do"][0]["event"].as_integer(), Some(exchange_event(96)));
+    let priest = &captain[&mage["else"].as_integer().unwrap()];
+    assert_eq!(priest["do"][0]["event"].as_integer(), Some(exchange_event(97)));
+    assert!(priest.get("else").is_none());
 }
 
 /// SVD-145 (Q-1997): a zone that takes its map from the other source also takes that folder's event script for its

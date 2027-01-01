@@ -740,3 +740,21 @@ id = "ko.cmd.report_list"
 source = "client"
 hash = "a24951897c6f2437d6d1fae7f8a1b855f10b2bce9b6283896950e2a04d17cb49"
 placeholders = []
+
+[[text]]
+id = "ko.room_event.completed"
+source = "client"
+hash = "cebbfb15435aba171af45afa3f2c8d0a903ab7449907c3bcaa78b3eb02bf459d"
+placeholders = []
+
+[[text]]
+id = "ko.room_event.victory.1"
+source = "client"
+hash = "4e5febdc1094b99b4ec861b4cd89bb299a29916a8b710ebe9ccc6741c1b5b290"
+placeholders = []
+
+[[text]]
+id = "ko.room_event.victory.2"
+source = "client"
+hash = "d13c85105a6cf2f1dbd1807d20a9a56497beac97702dad8c989058c807c66659"
+placeholders = []

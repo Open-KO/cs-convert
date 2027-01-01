@@ -371,6 +371,10 @@ impl Report {
         keys_waiting.extend(crate::profile::front::waiting(version)?);
         // MAP-198B (Q-2258 to Q-2262): the older front-end forms' values.
         keys_waiting.extend(self.front_values_waiting.clone());
+        // KOP-346 to KOP-353: the event rooms' values.
+        if let Some(server) = &self.server {
+            keys_waiting.extend(server.values_waiting.clone());
+        }
         self.profile = Some(ProfileReport {
             rules_waiting: crate::profile::rules::all()
                 .filter(|rule| !rule.registered())

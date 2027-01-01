@@ -19,6 +19,7 @@ tools: export each table listed below to a CSV file, copy your server's map file
 - [The `maps` folder](#the-maps-folder)
   - [Maps from another server source (`--server-maps`)](#maps-from-another-server-source---server-maps)
 - [A database backup in place of the CSV files](#a-database-backup-in-place-of-the-csv-files)
+- [Event rooms](#event-rooms)
 - [Refused data](#refused-data)
 - [Tables](#tables)
 - [The rates file (`--server-rates`)](#the-rates-file---server-rates)
@@ -277,7 +278,9 @@ Some verbs convert as follows:
 A server source that came without its map files, such as a database backup alone, can take them from another
 server's export or backup folder of the same client version: `--server-maps <folder>`, which needs `--server`. That
 folder holds its own `maps/` (or `Map/`) and its `ZONE_INFO`, as a CSV file or in its backup; it passes the same
-checks of unknown and personal files as the `--server` folder, and none of its other tables is read.
+checks of unknown and personal files as the `--server` folder, and none of its other tables is read. A folder that
+holds nothing but its map folder (no `export.toml`, table or backup) is accepted too; each zone then takes a map from
+it only by the name its `strZoneName` gives.
 
 Each `ZONE_INFO` row of the server source takes, in this order:
 
@@ -287,6 +290,23 @@ Each `ZONE_INFO` row of the server source takes, in this order:
    folder holds a different map of that name;
 4. else none: the row is kept with the warning `strZoneName names no map file; ...`, and the zone converts without
    a server map where its client zone does (see `strZoneName`).
+
+A map taken from the other folder, by name or by zone number, must fit its zone. Each of the zone's spawn rows is
+**on the grid** (its area holds a walkable tile of the map), **on a built floor** (none, but a near-level collision
+face of the map, normal within 45 degrees of vertical, lies over or under one of 5 × 5 points of its area; faces wider than
+200 m or reaching more than 4,000 m from the origin on an axis are bounding boxes and don't count), or **off both**:
+
+- when more than 10 % of the rows (at least 5) are off both, or the map's grid has no walkable tile, it belongs to
+  another layout of the place and is given back, with its event script: the zone converts without a server map,
+  keeping its spawns;
+- else the map stays, and when more than 10 % of the rows (at least 5) stand on a built floor, which the grid marks
+  as blocked, only its walk grid is left out: its objects, respawn areas, warps and event areas are used, and every
+  row is kept;
+- in a map whose grid stays, a row on a built floor is kept where it is, and a row off both moves by whole metres
+  to the nearest walkable tile or built floor within 12 m of its area's centre, or is dropped without one.
+
+The report lists every such zone under `map_fits`, with the three counts and `kept`, `grid_left_out` or `given_back`,
+and every row moved under `moved_spawns`; a map given back or a grid left out is a warning.
 
 A map taken from the other folder is checked and converted like an own map: it becomes the zone's walk grid
 (`zones/<map>.cswalk`, named after the taken file), and its warps, objects and events apply. A zone that takes a map
@@ -399,6 +419,54 @@ Any other column, such as one your server added or the skills tables' `Descripti
 without looking at what it holds, so a value stored in a way the converter cannot read fails neither its row nor its
 table. Of an accepted table that is not read (`K_WARPINFO` and the like) no column is decoded; its rows are only
 counted. Each read table's entry in the report lists these columns under `skipped_columns`, with the reason.
+
+## Event rooms
+
+The stock server material holds no rules for the event rooms the 1534 client shows, so the converter writes its own
+(KOP-346 to KOP-353): two nation-against-nation events (event 1 in zone 84, event 2 in zone 87) and three squad events
+(3 to 5, in zones 81 to 83). An event is written only when the server data places spawns in its zone; else it is left
+out, with a warning. The event of zone 87 gets six stages: the bridges stand raised from the start, and each nation's
+4th, 8th and 12th kill lowers that side's next bridge (the spawn rows whose `TrapNumber` is 1 to 3 for nation 1 and 4 to
+6 for nation 2; in zone 87 a row's `TrapNumber` is written as `marks.stage` too, beside `marks.trap`) and moves its
+respawn point on. Without kills each pair is lowered anyway after 1,200, 1,800 and 2,400 seconds of play. A boss or
+scored template the zone doesn't spawn is a warning. The schedule is empty: the owner sets the times. The damage check
+skips the converted zones of 81 to 84 and 87, whose monsters have low level numbers with a group's defence.
+
+The rewards are the rule `room_event_reward`: event 1 pays 10 % of the level's experience requirement for a win and 5 %
+for a loss or a draw, less above level 60 (0.5 and 0.25 points per level), without the experience gain rule; event 2
+gives each winner 100 national points; a squad whose boss falls gives each member one of its proof item.
+
+Each event's captains get a dialogue: a chain of events in the zone that spawns them, each step a menu of stock dialogue
+texts whose choices lead on, join the event room (`room_event_join`, whose `room_event` names the event) or close; a
+captain with quests reaches it through its list's "more" entry. A captain whose event is left out gets none; one that no
+zone spawns gets none, with a warning. A squad captain's "hand in" offers its exchange to a character holding everything
+it takes, and refuses anyone else. The exchange runs the stock exchange row's event; the second squad event runs one row
+per base class, and two of those rows let the player pick one reward, each offered as a choice named after its item. A
+row the server data lacks is left out with a warning, and a "hand in" with none of its rows only closes the dialogue.
+The rows the dialogues run are listed with them, for their events once the engine takes the dialogues.
+
+A spawn whose template's look is walkable (a look that is not selectable and whose character has a collision part) names
+that look's surface, and its zone lists the surface once: the collision part's triangles as the character conversion
+wrote them. A look whose collision part cannot be read, or has more than 4,096 triangles, gives none, with a warning.
+Both wait for the engine too, as `surface` and `spawn.surface`. The surface is the look's rest pose, as the bridge
+stands raised; a walkable look leans open by 110 degrees at 45 degrees a second, and those two look columns wait for the
+engine as well.
+
+The event panel's texts (MAP-901, `wkc.room_event`) are set per style of the events written. A squad shows its title, a
+sign-up line with the count joined and the seconds left, and after the result a second title over two rows: the
+program's completion line and the time the event took. The two-nation events show the squad's sign-up line, the two
+scores with the time left, and the winning nation's victory line over the time taken. The lines are put together from
+the client's texts; a line one of whose texts is missing is empty, so the panel leaves it out. The completion and
+victory lines are the client program's own wording where the program holds it, else a neutral text.
+
+After an event, the event loading screen shows its result pictures (MAP-902): event 1's by the winning nation, and a
+squad event's by whether the squad won or lost. Each is a variant of the event loading window that names the event,
+ahead of the loading variants that need no event; a pair of pictures the client lacks is left out. Event 2 gets none.
+
+The pinned engine declares none of this yet: `[[room_event]]`, `room_events.schedule`, `check.damage_skip_zones` and the
+dialogues (`room_event_dialogue`) the panel's texts (`wkc.room_event`) and the result pictures' variants
+(`loading.variants`) are listed with their values under `profile.keys_waiting` in the report, the rule under
+`profile.rules_waiting`, and nothing is written for them until an engine release declares them.
 
 ## Refused data
 
@@ -566,7 +634,7 @@ valid row is a spawn.
 | `LimitMaxX` | i32 | required | Room rectangle: the other X edge, in metres. |
 | `LimitMaxZ` | i32 | required | Room rectangle: the other Z edge, in metres. |
 | `NumNPC` | u8 | required | How many to spawn. At least 1. |
-| `RegTime` | i16 | required | Respawn time, in seconds. Not negative. |
+| `RegTime` | i16 | required | Respawn time, in seconds. Not negative. In zone 84, template 4061 (the monument of event room 1) stands again after 60 s instead. |
 | `byDirection` | u8 | `0` | Heading: 2 × `byDirection` degrees. 0 is a random heading. |
 | `DotCnt` | u8 | required | Number of path points, 1–64, for movement 2 and 3. |
 | `path` | text | required | Path points for movement 2 and 3: `DotCnt` groups of 8 ASCII digits, 4 for X and 4 for Z, in metres. Movement 2 or 3 without a valid path stands, with a warning. For other movement an invalid path is ignored with a warning. |
@@ -582,7 +650,7 @@ Zones: each zone's number, map and entry point.
 | --- | --- | --- | --- |
 | `ServerNo` | i32 | `0` | Not used. |
 | `ZoneNo` | i32 | required | Zone number, 1–65535. Only zones that the client conversion also produced are converted; the others are skipped with a warning. A zone becomes the client's zone of ten times its number, except the battle zones 101, 102, 103 and 111, which become 610, 620, 630 and 640 when the client has those, else their own ten-times zone (as in a 1.298 client); the profile rules and tables that name those zones then name the ten-times zone too. |
-| `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is a warning and the row is kept: where the client zone is converted, the zone keeps its spawns, respawn points and the warps into it, on the converted terrain and collision, with no walk grid, zone event tiles, warp list or map objects. The report lists such zones under `no_server_map`, and warns of each spawn point whose area's centre stands in a wall. A zone with neither map nor client zone is not converted. |
+| `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is a warning and the row is kept: where the client zone is converted, the zone keeps its spawns, respawn points and the warps into it, on the converted terrain and collision, with no walk grid, zone event tiles, warp list or map objects. Zones 84 and 87, whose event rooms need arrival points, then get one bind per nation at that nation's point of their `START_POSITION` row, mirrored, radius 5 m, numbered zone × 100 + nation (KOP-349, KOP-351). The report lists such zones under `no_server_map`, and warns of each spawn point whose area's centre stands in a wall. A zone with neither map nor client zone is not converted. |
 | `InitX` | i32 | required | Entry point X, in centimetres. |
 | `InitZ` | i32 | required | Entry point Z, in centimetres. |
 | `InitY` | i32 | `0` | Not used. |
@@ -621,6 +689,8 @@ Respawn areas per zone and nation. A zone without a row here takes its respawn a
 | `sElmoradZ` | i16 | required | Respawn area of nation 2: Z corner, in metres. |
 | `bRangeX` | u8 | required | Respawn area size along X, in metres. |
 | `bRangeZ` | u8 | required | Respawn area size along Z, in metres. |
+
+In zones 84 and 87 without a server map, the two points are also the nations' arrivals (see `strZoneName`).
 
 ### `HOME`
 
@@ -1114,25 +1184,25 @@ not read.
 | `nIndex` | i32 | required | Exchange number, the n of a script's `RUN_EXCHANGE n`. |
 | `bRandomFlag` | u8 | required | How the outputs are given: 0 all of them; 1–100 one place by the stock draw; 101 one unit of one place, drawn by the counts as weights out of 10,000. Above 101 nothing is given, with a warning. |
 | `nOriginItemNum1` | i32 | required | Input item of place 1; 0 or less is no input. |
-| `nOriginItemCount1` | i16 | required | How many of input 1 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemCount1` | i32 | required | How many of input 1 the bag must hold and the exchange takes; at least 1. |
 | `nOriginItemNum2` | i32 | required | Input item of place 2; 0 or less is no input. |
-| `nOriginItemCount2` | i16 | required | How many of input 2 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemCount2` | i32 | required | How many of input 2 the bag must hold and the exchange takes; at least 1. |
 | `nOriginItemNum3` | i32 | required | Input item of place 3; 0 or less is no input. |
-| `nOriginItemCount3` | i16 | required | How many of input 3 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemCount3` | i32 | required | How many of input 3 the bag must hold and the exchange takes; at least 1. |
 | `nOriginItemNum4` | i32 | required | Input item of place 4; 0 or less is no input. |
-| `nOriginItemCount4` | i16 | required | How many of input 4 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemCount4` | i32 | required | How many of input 4 the bag must hold and the exchange takes; at least 1. |
 | `nOriginItemNum5` | i32 | required | Input item of place 5; 0 or less is no input. |
-| `nOriginItemCount5` | i16 | required | How many of input 5 the bag must hold and the exchange takes; at least 1. |
+| `nOriginItemCount5` | i32 | required | How many of input 5 the bag must hold and the exchange takes; at least 1. |
 | `nExchangeItemNum1` | i32 | required | Output item of place 1; 0 or less is no output. |
-| `nExchangeItemCount1` | i16 | required | How many of output 1 are given, or with flag 101 its weight. |
+| `nExchangeItemCount1` | i32 | required | How many of output 1 are given, or with flag 101 its weight. |
 | `nExchangeItemNum2` | i32 | required | Output item of place 2; 0 or less is no output. |
-| `nExchangeItemCount2` | i16 | required | How many of output 2 are given, or with flag 101 its weight. |
+| `nExchangeItemCount2` | i32 | required | How many of output 2 are given, or with flag 101 its weight. |
 | `nExchangeItemNum3` | i32 | required | Output item of place 3; 0 or less is no output. |
-| `nExchangeItemCount3` | i16 | required | How many of output 3 are given, or with flag 101 its weight. |
+| `nExchangeItemCount3` | i32 | required | How many of output 3 are given, or with flag 101 its weight. |
 | `nExchangeItemNum4` | i32 | required | Output item of place 4; 0 or less is no output. |
-| `nExchangeItemCount4` | i16 | required | How many of output 4 are given, or with flag 101 its weight. |
+| `nExchangeItemCount4` | i32 | required | How many of output 4 are given, or with flag 101 its weight. |
 | `nExchangeItemNum5` | i32 | required | Output item of place 5; 0 or less is no output. |
-| `nExchangeItemCount5` | i16 | required | How many of output 5 are given, or with flag 101 its weight. |
+| `nExchangeItemCount5` | i32 | required | How many of output 5 are given, or with flag 101 its weight. |
 
 Each exchange a converted script runs becomes an event in `events/global.csevt`. It needs every input in the bag and
 room for all the outputs together, counting stacks the bag already holds, plus an empty bag place when the output
@@ -1142,6 +1212,11 @@ nothing. With flag 101 the selected place, 1–5, is also kept as the session va
 `CHECK_ITEMCHANGE_NUM` reads. Weights that don't total 10,000 give a warning: under, the rest of the draws give
 nothing; over, the inputs are taken and nothing is given. A script that runs an exchange this table lacks has that
 action left out, with a warning.
+
+Item numbers 900000000, 900001000 and 900002000 stand for gold, experience and national points. As an input, gold is
+checked and taken as money; as an output, each is given as what it stands for, in a draw too, and none needs room in the
+bag. Experience or national points as an input stay an item, with a warning. An output numbered 900003000 to 900009000
+stands for another kind of payment and is left out, with a warning.
 
 ### `MONSTER_CHALLENGE`
 

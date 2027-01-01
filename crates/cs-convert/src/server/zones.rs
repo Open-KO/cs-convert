@@ -3,6 +3,7 @@
 //! Implements MAP-144, MAP-255, MAP-256, MAP-257, MAP-264, MAP-266, MAP-312, MAP-313, MAP-317,
 //! SVD-116, SVD-121, SVD-122, ZON-022, ZON-044, and ZON-100 to ZON-104.
 
+mod fit;
 pub(super) mod ground;
 mod tiles;
 pub(super) mod toml_doc;
@@ -48,7 +49,7 @@ use self::{
     },
 };
 
-use super::{events, templates::NPC_TEMPLATE_OFFSET};
+use super::{events, room_events::MONUMENT, templates::NPC_TEMPLATE_OFFSET};
 
 /// Default bind radius in metres (MAP-144, MAP-307).
 const BIND_RADIUS_M: f32 = 4.0;
@@ -202,6 +203,8 @@ pub struct ZonesOutput {
     pub talk_triggers: Option<TalkTriggers>,
     /// 52 `[[warp]]` (Q-2288): the warps whose name or notice is not English, in conversion order.
     pub(crate) warp_texts: Vec<super::warp_texts::PendingWarp>,
+    /// KOP-351: the ground's height at each stage's respawn point (`room_events::STAGES`), when its zone converts.
+    pub(crate) stage_heights: Vec<f32>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -238,6 +241,13 @@ pub struct ZonesReport {
     /// SVD-147 (Q-2648): the zones converted without a server map, in zone order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_server_map: Vec<NoServerMapZone>,
+    /// SVD-145 (Q-2656, Q-2662): how the spawn rows of each zone whose map was taken from the other source stand on
+    /// it, and what became of the map, in zone order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub map_fits: Vec<MapFit>,
+    /// SVD-145 (Q-2662): the rows off a kept grid moved onto it or a built floor, in `K_NPCPOS` order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved_spawns: Vec<MovedSpawn>,
     /// Per-zone `.smd` vs client terrain height comparison and face counts (SVD-121, MAP-317).
     pub ground_comparisons: BTreeMap<u16, GroundComparison>,
     /// Physical CSV data rows in `K_NPCPOS` (before export-reader validation).
@@ -303,6 +313,39 @@ pub struct MapFailure {
     pub file: PathBuf,
     pub reason: String,
     pub affected_zones: Vec<u16>,
+}
+
+/// SVD-145 (Q-2656, Q-2662): a map taken from the other source, how the zone's spawn rows stand on it, and its fate.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct MapFit {
+    pub stock_zone: u16,
+    /// The map file, relative to the `--server-maps` folder.
+    pub map: String,
+    /// The zone's `K_NPCPOS` rows: on the map's grid, on a built floor, and off both.
+    pub spawn_rows: usize,
+    pub on_grid: usize,
+    pub on_floor: usize,
+    pub off_both: usize,
+    /// `kept`, `grid_left_out` or `given_back`.
+    pub verdict: &'static str,
+}
+
+/// SVD-145 (Q-2662): a spawn row off a kept grid, moved by whole metres onto it or a built floor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct MovedSpawn {
+    pub line: usize,
+    pub stock_zone: u16,
+    /// `[LeftX, TopZ, RightX, BottomZ]` as read and as moved, in stock metres.
+    pub from: [i32; 4],
+    pub to: [i32; 4],
+}
+
+/// SVD-145: a zone whose map came from the other source, with the map's floors and whether its grid is kept.
+struct Substituted<'a> {
+    smd: &'a Smd,
+    file: String,
+    floors: fit::Floors,
+    grid: bool,
 }
 
 /// SVD-145: one zone's map and where it came from.
@@ -544,6 +587,97 @@ pub(crate) fn convert(
         })
         .collect();
     zone_rows.sort_by_key(|row| row.stock_zone);
+
+    // SVD-145 (Q-2656, Q-2660, Q-2662): a map taken from the other source, by name or by zone number, must fit its
+    // zone. Each of the zone's spawn rows is on the map's grid, on a built floor, or off both (`fit`). When more than
+    // 10 % of the rows (at least 5) are off both, or the grid has no walkable tile, the map belongs to another layout of
+    // the place: it is given back, with its event script, and the zone has no server map (SVD-147). Else, when more
+    // than 10 % (at least 5) stand on a built floor, only its walk grid is left out. The spawns alone decide. A map that
+    // fails to read is reported below, as before.
+    let mut grid_left_out = BTreeSet::new();
+    if let Some(maps) = maps {
+        for row in &mut zone_rows {
+            let Some(file) = row.taken.clone() else {
+                continue;
+            };
+            let Ok(smd) = read_bounded(&maps.other.root.join(&file), MAX_SMD_BYTES)
+                .and_then(|bytes| read_smd(&bytes).map_err(|err| err.to_string()))
+            else {
+                continue;
+            };
+            let floors = fit::Floors::new(&smd);
+            let mut counts = [0_usize; 3];
+            for spawn in npcpos_table
+                .rows
+                .iter()
+                .filter(|spawn| int_cell(npcpos_table, spawn, "ZoneID") == i32::from(row.stock_zone))
+            {
+                let area = ["LeftX", "TopZ", "RightX", "BottomZ"]
+                    .map(|column| int_cell(npcpos_table, spawn, column));
+                counts[fit::classify(&smd, &floors, area) as usize] += 1;
+            }
+            let [on_grid, on_floor, off_both] = counts;
+            let spawn_rows = on_grid + on_floor + off_both;
+            let many = |rows: usize| rows >= 5 && rows * 10 > spawn_rows;
+            let no_walkable_tile = smd.tiles.iter().all(|&tile| tile == 0);
+            let file = ko_formats::paths::slash(&file);
+            let cs_zone = zones.resolve_converted(row.stock_zone);
+            let counted = format!("{on_grid} on its grid, {on_floor} on a built floor, {off_both} off both");
+            let verdict = if no_walkable_tile || many(off_both) {
+                let why = if no_walkable_tile {
+                    "its grid has no walkable tile".to_owned()
+                } else {
+                    format!("of the zone's {spawn_rows} spawn rows, {counted}")
+                };
+                report.warnings.push(ZoneWarning {
+                    cs_zone,
+                    file: file.clone(),
+                    reason: format!(
+                        "SVD-145 (Q-2662): zone {}'s map {file}, taken from the other server source, is given back: \
+                         {why}; the zone has no server map (SVD-147)",
+                        row.stock_zone
+                    ),
+                });
+                if let Some(source) = report
+                    .zone_maps
+                    .iter_mut()
+                    .find(|map| map.stock_zone == row.stock_zone)
+                {
+                    source.source = "none";
+                    source.file = None;
+                    source.events = None;
+                }
+                taken.remove(&row.line);
+                taken_events.remove(&row.stock_zone);
+                row.taken = None;
+                row.map_lower = map_file_name(&row.map_name);
+                "given_back"
+            } else if many(on_floor) {
+                report.warnings.push(ZoneWarning {
+                    cs_zone,
+                    file: file.clone(),
+                    reason: format!(
+                        "SVD-145 (Q-2662): zone {}'s map {file}, taken from the other server source, keeps all but its \
+                         walk grid: of the zone's {spawn_rows} spawn rows, {counted}",
+                        row.stock_zone
+                    ),
+                });
+                grid_left_out.insert(row.stock_zone);
+                "grid_left_out"
+            } else {
+                "kept"
+            };
+            report.map_fits.push(MapFit {
+                stock_zone: row.stock_zone,
+                map: file,
+                spawn_rows,
+                on_grid,
+                on_floor,
+                off_both,
+                verdict,
+            });
+        }
+    }
 
     let all_zone_info_ids: BTreeSet<u16> = zone_rows.iter().map(|r| r.stock_zone).collect();
     let mut smd_zones: BTreeMap<String, Vec<u16>> = BTreeMap::new();
@@ -903,9 +1037,15 @@ pub(crate) fn convert(
     for map_lower in &converted_maps {
         let smd = &parsed_smds[map_lower];
         let stem = map_lower.strip_suffix(".smd").unwrap_or(map_lower);
-        let walk_asset = build_walk_grid(stem, smd)?;
-        walk_grid_ids.insert(map_lower.clone(), walk_asset.id.to_string());
-        assets_by_id.insert(walk_asset.id.to_string(), walk_asset);
+        // SVD-145 (Q-2662): a grid every zone of the map leaves out is not written.
+        if converted_zone_rows
+            .values()
+            .any(|(row, _)| row.map_lower == *map_lower && !grid_left_out.contains(&row.stock_zone))
+        {
+            let walk_asset = build_walk_grid(stem, smd)?;
+            walk_grid_ids.insert(map_lower.clone(), walk_asset.id.to_string());
+            assets_by_id.insert(walk_asset.id.to_string(), walk_asset);
+        }
 
         // MAP-264: report unconverted map objects of kinds 6, 8 and 9 and .smd respawn areas.
         let mut kind_counts: BTreeMap<i16, usize> = BTreeMap::new();
@@ -938,14 +1078,20 @@ pub(crate) fn convert(
     let template_by_type = collect_template_by_type(export);
     let npc_looks = collect_npc_looks(export);
     let spawnable: BTreeSet<u32> = kept_templates.difference(undrawable_templates).copied().collect();
-    // SVD-145: the zones whose map came from the other source, whose spawns must fall on its walk grid.
-    let substituted: BTreeMap<u16, (&Smd, String)> = converted_zone_rows
+    // SVD-145: the zones whose map came from the other source, whose spawns must fall on its walk grid or a built floor.
+    let substituted: BTreeMap<u16, Substituted<'_>> = converted_zone_rows
         .values()
         .filter_map(|(row, _)| {
             let file = row.taken.as_deref()?;
+            let smd = &parsed_smds[&row.map_lower];
             Some((
                 row.stock_zone,
-                (&parsed_smds[&row.map_lower], ko_formats::paths::slash(file)),
+                Substituted {
+                    smd,
+                    file: ko_formats::paths::slash(file),
+                    floors: fit::Floors::new(smd),
+                    grid: !grid_left_out.contains(&row.stock_zone),
+                },
             ))
         })
         .collect();
@@ -1055,6 +1201,7 @@ pub(crate) fn convert(
     let mut keeper_objectives = BTreeMap::new();
     let mut active_events_by_zone: BTreeMap<u16, BTreeSet<i16>> = BTreeMap::new();
     let mut object_npc_templates = BTreeSet::new();
+    let mut stage_heights = Vec::new();
 
     for (&cs_zone, (zone_row, _)) in &converted_zone_rows {
         // SVD-147 (Q-2648): a zone without a server map has none of what only the map holds.
@@ -1085,10 +1232,25 @@ pub(crate) fn convert(
             report.ground_comparisons.insert(cs_zone, comparison);
         }
 
+        // KOP-351: the ground under the bridges' respawn points, mirrored as spawns are.
+        if zone_row.stock_zone == super::room_events::STAGE_ZONE {
+            stage_heights = super::room_events::STAGES
+                .iter()
+                .map(|&(_, _, _, _, [x, z])| {
+                    normalize_zero(ground.ground_height(x as f32, -(z as f32)).unwrap_or(0.0))
+                })
+                .collect();
+        }
+
         // Binds and their services (MAP-144, MAP-553).
-        let binds = smd
-            .map(|smd| convert_binds(cs_zone, smd, client.zone, &mut report.warnings))
-            .unwrap_or_default();
+        let binds = match smd {
+            Some(smd) => convert_binds(cs_zone, smd, client.zone, &mut report.warnings),
+            // KOP-349, KOP-351: an event zone without a server map arrives at its `START_POSITION` row.
+            None if ROOM_EVENT_ZONES.contains(&zone_row.stock_zone) => {
+                start_position_binds(export, zone_row.stock_zone, ground)
+            }
+            None => Vec::new(),
+        };
 
         // Start point (MAP-144): (InitX, InitZ) / 100 m mirrored, height from ZON-044, heading 0. A point not inside
         // the usable terrain (ZON-101, TER-033 with its edge margin) moves to the nearest one that is, reported (Q-898).
@@ -1247,7 +1409,11 @@ pub(crate) fn convert(
         let doc = ZoneServerDoc {
             format: FORMAT_VERSION,
             events: zone_event_sets.get(&zone_row.stock_zone).cloned(),
-            walk_grid: walk_grid_ids.get(&zone_row.map_lower).cloned(),
+            // SVD-145 (Q-2662): a taken map whose rows stand on built floors keeps all but its grid.
+            walk_grid: walk_grid_ids
+                .get(&zone_row.map_lower)
+                .filter(|_| !grid_left_out.contains(&zone_row.stock_zone))
+                .cloned(),
             start,
             weather,
             binds,
@@ -1287,6 +1453,7 @@ pub(crate) fn convert(
         double_point_tiles,
         object_npc_templates,
         talk_triggers,
+        stage_heights,
         report,
     })
 }
@@ -1734,6 +1901,44 @@ fn convert_binds(
     binds
 }
 
+/// KOP-349 and KOP-351: the event zones whose arrivals, without a server map, are their `START_POSITION` row.
+const ROOM_EVENT_ZONES: [u16; 2] = [84, 87];
+
+/// KOP-349: the radius of an arrival taken from a `START_POSITION` row.
+const START_BIND_RADIUS_M: f32 = 5.0;
+
+/// KOP-349 and KOP-351: the binds of an event zone without a server map: one per nation at that nation's point of
+/// the zone's `START_POSITION` row, mirrored as spawns are, at the ground's height, numbered as its respawn rows (zone
+/// × 100 + nation). None without a row.
+fn start_position_binds(export: &ServerExport, stock_zone: u16, ground: &ZoneGround) -> Vec<BindDoc> {
+    let Some(table) = export.tables.get("START_POSITION") else {
+        return Vec::new();
+    };
+    let Some(row) = table.rows.iter().find(|row| {
+        matches!(table.cell(row, "ZoneID"), Some(Cell::Integer(zone)) if *zone == i32::from(stock_zone))
+    }) else {
+        return Vec::new();
+    };
+    [(1_u8, "sKarusX", "sKarusZ"), (2, "sElmoradX", "sElmoradZ")]
+        .into_iter()
+        .filter_map(|(nation, x, z)| {
+            let (Some(Cell::Integer(x)), Some(Cell::Integer(z))) = (table.cell(row, x), table.cell(row, z))
+            else {
+                return None;
+            };
+            let (x, z) = (normalize_zero(*x as f32), normalize_zero(-(*z as f32)));
+            let y = normalize_zero(ground.ground_height(x, z).unwrap_or(0.0));
+            Some(BindDoc {
+                id: stock_zone * 100 + u16::from(nation),
+                nation,
+                position: [x, y, z],
+                heading: 0.0,
+                radius: START_BIND_RADIUS_M,
+            })
+        })
+        .collect()
+}
+
 fn convert_warp_list(
     cs_zone: u16,
     smd: &Smd,
@@ -2041,7 +2246,7 @@ fn convert_spawns(
     stock_to_converted_cs: &BTreeMap<u16, u16>,
     failed_smd_zones: &BTreeSet<u16>,
     unmapped_zones: &BTreeSet<u16>,
-    substituted: &BTreeMap<u16, (&Smd, String)>,
+    substituted: &BTreeMap<u16, Substituted<'_>>,
     kept_templates: &BTreeSet<u32>,
     still_templates: &BTreeSet<u32>,
     template_by_type: &BTreeMap<u32, u8>,
@@ -2065,10 +2270,10 @@ fn convert_spawns(
         let room_cell = int_cell(npcpos, row, "Room");
         let special_type = int_cell(npcpos, row, "SpecialType");
         let trap_number = int_cell(npcpos, row, "TrapNumber");
-        let left_x = int_cell(npcpos, row, "LeftX");
-        let top_z = int_cell(npcpos, row, "TopZ");
-        let right_x = int_cell(npcpos, row, "RightX");
-        let bottom_z = int_cell(npcpos, row, "BottomZ");
+        let mut left_x = int_cell(npcpos, row, "LeftX");
+        let mut top_z = int_cell(npcpos, row, "TopZ");
+        let mut right_x = int_cell(npcpos, row, "RightX");
+        let mut bottom_z = int_cell(npcpos, row, "BottomZ");
         let limit_min_z = int_cell(npcpos, row, "LimitMinZ");
         let limit_min_x = int_cell(npcpos, row, "LimitMinX");
         let limit_max_x = int_cell(npcpos, row, "LimitMaxX");
@@ -2176,15 +2381,29 @@ fn convert_spawns(
             _ => unreachable!("checked above"),
         };
 
-        // SVD-145 (Q-1995): a spawn placed for another version's map may fall off the substituted map's walk grid.
-        if let Some((smd, file)) = substituted.get(&stock_zone)
-            && !area_on_walk_grid(smd, [left_x, top_z, right_x, bottom_z])
-        {
-            skip(format!(
-                "zone {stock_zone}'s map {file}, taken from the other server source (SVD-145), has no walkable \
-                 tile in the spawn's area"
-            ));
-            continue;
+        // SVD-145 (Q-1995, Q-2662): a spawn placed for another version's map may fall off the substituted map's walk
+        // grid. One on a built floor stays where it is; one off both moves to the nearest walkable tile or built floor
+        // within 12 m of its area's centre, or is dropped without one. A zone whose grid is left out keeps every row.
+        if let Some(taken) = substituted.get(&stock_zone).filter(|taken| taken.grid) {
+            let area = [left_x, top_z, right_x, bottom_z];
+            if fit::classify(taken.smd, &taken.floors, area) == fit::Fit::Off {
+                let Some((dx, dz)) = fit::shift(taken.smd, &taken.floors, area) else {
+                    skip(format!(
+                        "zone {stock_zone}'s map {}, taken from the other server source (SVD-145), has no walkable tile \
+                         or built floor within {} m of the spawn's area",
+                        taken.file,
+                        fit::MOVE_RADIUS_M
+                    ));
+                    continue;
+                };
+                (left_x, right_x, top_z, bottom_z) = (left_x + dx, right_x + dx, top_z + dz, bottom_z + dz);
+                report.moved_spawns.push(MovedSpawn {
+                    line: row.line,
+                    stock_zone,
+                    from: area,
+                    to: [left_x, top_z, right_x, bottom_z],
+                });
+            }
         }
 
         // MAP-255: rect = [LeftX, -TopZ, RightX, -BottomZ], unordered, first corner = (LeftX, -TopZ).
@@ -2272,6 +2491,11 @@ fn convert_spawns(
         }
         if trap_number != 0 {
             marks.insert("trap", trap_number);
+            // KOP-351 (Q-2655): in the zone whose bridges come by stages, the number is also the stage that makes the
+            // row appear (ROM-024).
+            if stock_zone == super::room_events::STAGE_ZONE {
+                marks.insert("stage", trap_number);
+            }
         }
 
         spawns_by_zone.entry(cs_zone).or_default().push(SpawnDoc {
@@ -2280,7 +2504,12 @@ fn convert_spawns(
             position: None,
             count,
             heading: spawn_heading(by_direction, still_templates.contains(&template)),
-            respawn: Some(reg_time as f32),
+            // KOP-346: the monument of event room 1 stands again a minute after its fall.
+            respawn: Some(if (stock_zone, template) == (MONUMENT.0, MONUMENT.1) {
+                MONUMENT.2
+            } else {
+                reg_time as f32
+            }),
             movement,
             path,
             respawn_mode,

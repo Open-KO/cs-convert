@@ -2641,6 +2641,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
             talk_triggers: None,
+            stage_heights: Vec::new(),
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -2850,6 +2851,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             double_point_tiles: Vec::new(),
             object_npc_templates: Default::default(),
             talk_triggers: None,
+            stage_heights: Vec::new(),
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();

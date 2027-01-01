@@ -365,6 +365,9 @@ fn shipped_table_holds_hashes_ids_and_placeholders() {
         "warp.levels",
         // Q-2526: the report list's typed word.
         "ko.cmd.report_list",
+        // Q-2679: the event panel's program lines.
+        "ko.room_event.completed",
+        "ko.room_event.victory.1",
         "ko.war.temple.upcoming",
         "ko.war.notice@wrapper",
         "ko.war.keeper.90@template_inner",

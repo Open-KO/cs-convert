@@ -178,6 +178,49 @@ pub mod server_zone_test_support {
         )
     }
 
+    /// KOP-346 to KOP-354: the event rooms' waiting profile keys for a zone conversion's output and the given exchange
+    /// rows (number, inputs, outputs), and the reasons of the findings their writer reports.
+    pub fn room_events_for_test(
+        zones: &ZoneNumbering,
+        output: &ZonesOutput,
+        exchanges: &[(
+            i32,
+            crate::server::room_events::Places,
+            crate::server::room_events::Places,
+        )],
+    ) -> FormatResult<(BTreeMap<String, toml::Value>, Vec<String>)> {
+        let data = crate::server::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                quests: Vec::new(),
+                unknown_files: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            crate::server::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        let exchanges = crate::server::room_events::exchange_rows_from(exchanges);
+        crate::server::room_events::write(
+            zones,
+            output,
+            &exchanges,
+            &crate::writer::Package::default(),
+            &mut report,
+        )?;
+        let reasons = serde_json::to_value(&report)?["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| Some(finding["reason"].as_str()?.to_owned()))
+            .collect();
+        Ok((report.values_waiting, reasons))
+    }
+
     /// MAP-255 (Q-2014): whether the pinned zone server format declares the spawn field `id_index`.
     pub fn id_index_declared() -> bool {
         crate::server::zones::id_index_declared()

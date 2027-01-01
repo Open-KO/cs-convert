@@ -536,6 +536,10 @@ pub(crate) fn write(
             server.missing_c6_text(id, reason)
         });
         crate::server::clans::composite_texts(&mut entries);
+        // MAP-901 (Q-2679): the event panel's lines, with the event rooms.
+        if server.values_waiting.contains_key("room_event") {
+            crate::server::room_events::panel_strings(&mut entries);
+        }
     }
     if report.server.is_some() {
         // KOP-213 (CSC-084): `clans.symbol.confirm` from text 7617, which `write_c6_texts` above reports if absent.

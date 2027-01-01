@@ -1672,6 +1672,24 @@ fn svd_145_the_other_source_is_checked_as_a_source() {
     assert_eq!(OtherMaps::open(&other.0).unwrap().zone_map(1), Some("a.smd"));
 }
 
+/// SVD-145 (Q-2663): a folder of maps alone, with no manifest, table or backup, gives its maps by name only; with a
+/// manifest it must hold a `ZONE_INFO` as before, and an empty folder is refused as a source.
+#[test]
+fn svd_145_q_2663_a_folder_of_maps_alone() {
+    let other = Fixture::new();
+    fs::create_dir(other.0.join("maps")).unwrap();
+    other.write("maps/A.smd", [0xff]);
+    other.write("maps/7.evt", [0xff]);
+    let maps = OtherMaps::open(&other.0).unwrap();
+    assert_eq!(maps.file("a.SMD"), Some(Path::new("maps/A.smd")));
+    assert_eq!(maps.zone_map(1), None);
+    other.write("export.toml", "format = 1\n");
+    let error = OtherMaps::open(&other.0).unwrap_err();
+    assert_eq!(error.to_string(), "ZONE_INFO.csv: missing required table");
+    let empty = Fixture::new();
+    assert!(OtherMaps::open(&empty.0).is_err());
+}
+
 /// SVD-103 (MAP-560, Q-2192): `EVENT_TRIGGER` is read, with its four columns, only when the open asks for it;
 /// otherwise it stays an accepted table left unread.
 #[test]
@@ -1702,4 +1720,41 @@ fn svd_103_q_2192_event_trigger_is_read_only_when_asked() {
     ] {
         assert_eq!(table.cell(row, column), Some(&Cell::Integer(value)), "{column}");
     }
+}
+
+/// SVD-103 (MAP-552): an `ITEM_EXCHANGE` count is read up to 32 bits, as a row paying 1,500,000 experience or taking
+/// 10,000,000 gold has; none is refused for passing 16 bits.
+#[test]
+fn svd_103_exchange_counts_pass_16_bits() {
+    let fixture = Fixture::minimal();
+    let mut cells: Vec<(String, String)> =
+        vec![("nIndex".into(), "98".into()), ("bRandomFlag".into(), "0".into())];
+    for side in ["Origin", "Exchange"] {
+        for place in 1..=5 {
+            let (item, count) = match (side, place) {
+                ("Origin", 1) => ("900000000", "10000000"),
+                ("Exchange", 1) => ("900001000", "1500000"),
+                _ => ("0", "0"),
+            };
+            cells.push((format!("n{side}ItemNum{place}"), item.into()));
+            cells.push((format!("n{side}ItemCount{place}"), count.into()));
+        }
+    }
+    let row: Vec<(&str, &str)> = cells
+        .iter()
+        .map(|(column, value)| (column.as_str(), value.as_str()))
+        .collect();
+    fixture.table("ITEM_EXCHANGE", &[&row]);
+    let export = fixture.open().unwrap();
+    let table = &export.tables["ITEM_EXCHANGE"];
+    assert_eq!(table.rows.len(), 1, "{:?}", export.findings);
+    let row = &table.rows[0];
+    assert_eq!(
+        table.cell(row, "nOriginItemCount1"),
+        Some(&Cell::Integer(10_000_000))
+    );
+    assert_eq!(
+        table.cell(row, "nExchangeItemCount1"),
+        Some(&Cell::Integer(1_500_000))
+    );
 }

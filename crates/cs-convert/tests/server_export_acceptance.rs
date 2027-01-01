@@ -1917,10 +1917,27 @@ fn t_svd_07_row_errors_and_structural_refusals() {
         power_ups,
         [427, 450, 451].map(|quest| format!("MAP-899A: no quest {quest}; it keeps the built-in offer"))
     );
+    // KOP-346: the fixture spawns nothing in the event zones, so each event room is left out with a warning, and the
+    // captains' dialogues with it.
+    let event_rooms = findings
+        .iter()
+        .filter(|finding| {
+            finding["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("KOP-346: event room "))
+        })
+        .count();
+    assert_eq!(event_rooms, 5);
+    assert!(!findings.iter().any(|finding| {
+        finding["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("KOP-354"))
+    }));
     assert_eq!(
         findings.len(),
         export.findings.len()
             + power_ups.len()
+            + event_rooms
             + 6
             + name_findings.len()
             + 2
