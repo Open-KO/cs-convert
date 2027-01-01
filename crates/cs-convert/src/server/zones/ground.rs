@@ -8,7 +8,7 @@ use cs_world::{
     collision::{ArrivalSettings, CellKind, CollisionSettings, Face, Grid, MainCell, ZoneCollision},
     terrain::{Terrain, TerrainSettings},
 };
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use ko_formats::server_maps::Smd;
 
 use crate::plugin::FormatResult;
@@ -90,6 +90,20 @@ impl ZoneGround {
         self.collision
             .ground_height(xz, terrain_y, &self.settings, |_| Some(terrain_y))
             .map(|ground| ground.height)
+    }
+
+    /// SVD-147 (ZON-050): whether the server's arrival check would move a character placed on the ground at CS world
+    /// `(x, z)`: the point stands in or against a wall of the converted collision. A point with no ground is not.
+    pub(crate) fn in_wall(&self, cs_x: f32, cs_z: f32) -> bool {
+        let Some(y) = self.ground_height(cs_x, cs_z) else {
+            return false;
+        };
+        let position = Vec3::new(cs_x, y, cs_z);
+        let terrain = &self.terrain;
+        let arrival = self
+            .collision
+            .check_arrival(position, Vec3::Z, &self.settings, |xz| terrain.height_at(xz));
+        arrival.distance_squared(position) > 1e-6
     }
 
     /// Compare every `.smd` terrain vertex height against TER-031 on the converted terrain

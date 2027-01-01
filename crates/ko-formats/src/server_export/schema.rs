@@ -135,6 +135,8 @@ const K_NPCPOS: &[Column] = columns![
     byDirection: Uint8 = "0",
     DotCnt: Uint8,
     path: Text,
+    // MAP-900 (Q-2652): the event room the copies belong to; values above 250 are reported by the conversion.
+    Room: Int16 = "0",
 ];
 const ZONE_INFO: &[Column] = columns![
     ServerNo: Int32 = "0",

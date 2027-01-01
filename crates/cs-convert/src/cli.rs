@@ -796,9 +796,6 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
             // SVD-140 (Q-2163): a backup file named as the source is read from its folder, as its maps are.
             let folder = ko_formats::server_export::source_folder(&root);
             writer::check_input_overlap(&out, &folder, "server")?;
-            // SVD-112 (Q-1836): whether the source is ko1298, as CONV-064 settles it below, decides how its
-            // `K_NPCPOS` rows are read.
-            let server_version = args.server_version;
             // SVD-145 (Q-1995): the other source is read for its maps and `ZONE_INFO` alone.
             let other_maps = args
                 .server_maps
@@ -819,10 +816,6 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
             let (export, maps) = ko_formats::server_export::ServerExport::open_with_options(
                 &root,
                 args.server_choices.as_deref(),
-                &|backup| {
-                    server_version.unwrap_or_else(|| detected_server_version(backup))
-                        == crate::version::ClientVersion::Ko1298
-                },
                 other_maps,
                 options,
             )?;

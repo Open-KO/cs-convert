@@ -1587,8 +1587,13 @@ fn svd_145_server_maps_supply_a_source_without_maps() {
     check(convert(&client_root, Some(&bare), &plain, &[]), 0);
     let log = report(&plain);
     assert!(log["server"]["zones"].get("zone_maps").is_none());
-    assert_eq!(log["server"]["zones"]["spawns_emitted"], 0);
-    assert!(rows(&plain, "ko/server_zone").is_empty());
+    // SVD-147 (Q-2648): without the option the fixture's five zones with a client zone convert without a server map,
+    // keeping their spawn.
+    assert_eq!(log["server"]["zones"]["spawns_emitted"], 1);
+    assert_eq!(
+        log["server"]["zones"]["no_server_map"].as_array().map(Vec::len),
+        Some(5)
+    );
 
     let other_arg = other.to_str().unwrap();
     check(
@@ -1796,9 +1801,9 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     // SVD-103 (Q-2192): the fixture client has no `Quest_Helper`, so the conversion asks for `EVENT_TRIGGER`.
     let options = ko_formats::server_export::OpenOptions { event_trigger: true };
     let (export, _) =
-        ko_formats::server_export::ServerExport::open_with_options(&server, None, &|_| false, None, options)
-            .unwrap();
-    // Missing looks and names, two weapons, seven zones and three NPC spells, including the outer-range cast. Line 8's
+        ko_formats::server_export::ServerExport::open_with_options(&server, None, None, options).unwrap();
+    // Missing looks and names, two weapons, eight zones (zone 91's row, kept without a map by SVD-147, among them) and
+    // three NPC spells, including the outer-range cast. Line 8's
     // template is kept although its weapon is absent from ITEM (SVD-113, Q-896), so it adds a look and a
     // client-weapon warning. This client has no name tables, so each template is named from its server row's
     // `strName` (MAP-254, Q-1962): the four kept monsters are named, and the two NPCs, whose table has no `strName`
@@ -1919,7 +1924,7 @@ fn t_svd_07_row_errors_and_structural_refusals() {
             + 6
             + name_findings.len()
             + 2
-            + 7
+            + 8
             + 3
             + c6_missing_assets
             + c7_missing_npcs
@@ -1941,9 +1946,11 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     let expected_counts = [
         // Lines 2, 3 and 9, and line 8 with its weapon absent from ITEM (Q-896).
         ("K_MONSTER", 4),
-        ("K_NPCPOS", 2),
+        // SVD-112 (Q-2652): the appended path move without a path is kept to stand.
+        ("K_NPCPOS", 3),
         ("HOME", 1),
-        ("ZONE_INFO", 7),
+        // SVD-147 (Q-2648): zone 91's row, whose map is found nowhere, is kept.
+        ("ZONE_INFO", 8),
         ("COEFFICIENT", 24),
         ("ITEM", 1),
     ];

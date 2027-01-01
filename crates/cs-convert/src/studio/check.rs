@@ -61,6 +61,12 @@ pub(crate) fn client_data(key: &str, bytes: &[u8], file: &mut DataFile, registry
     };
     let status = match read {
         Ok(true) => unused_by_rule(key).map_or(Status::Understood, |why| Status::Unused { why: why.into() }),
+        // MAP-118: the terrain reader leaves an old-layout terrain unavailable, on purpose.
+        Ok(false) if format == "gtd" => Status::Unused {
+            why:
+                "an old terrain layout, which the stock client can't load either, is not converted (MAP-118)"
+                    .into(),
+        },
         // CONV-032: a tolerated stock defect that leaves the file unavailable to its references.
         Ok(false) => Status::Unused {
             why: "a known stock defect leaves it unavailable (CONV-032)".into(),
@@ -325,4 +331,39 @@ pub(crate) fn backup_tables(path: &std::path::Path) -> Result<Vec<TableRecord>, 
             columns: table.columns.iter().map(|column| column.name.clone()).collect(),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// MAP-118: a terrain in the old layout (51c §2.6) is unused for that rule, not for a stock defect (CONV-032).
+    #[test]
+    fn map_118_an_old_layout_terrain_is_unused_by_its_own_rule() {
+        let name = b"Synthetic";
+        let mut legacy = Vec::new();
+        for value in [2, name.len() as i32] {
+            legacy.extend(value.to_le_bytes());
+        }
+        legacy.extend(name);
+        legacy.extend(9_i32.to_le_bytes());
+        legacy.resize(legacy.len() + 9 * 9 * 9 + 8 + 260 + 16, 0);
+        let mut file = DataFile::memory(Arc::from(legacy.clone()));
+        let checked = client_data(
+            "zones/old.gtd",
+            &legacy,
+            &mut file,
+            &crate::test_support::registry(),
+        );
+        assert_eq!(checked.format, "gtd");
+        assert_eq!(
+            checked.status,
+            Status::Unused {
+                why: "an old terrain layout, which the stock client can't load either, is not converted (MAP-118)"
+                    .into()
+            }
+        );
+    }
 }

@@ -865,7 +865,8 @@ fn map_144_255_256_257_264_266_312_313_317_synthetic_hand_computed() {
     assert_eq!(z10.spawns[0].respawn_mode, RespawnMode::Always);
     assert_eq!(z10.spawns[0].placement, SpawnPlacement::Random);
     assert_eq!(z10.spawns[0].confine, Some([5.0, -35.0, 25.0, -5.0]));
-    assert_eq!(z10.spawns[0].room, 1);
+    // MAP-900 (Q-2652): DungeonFamily gives `confine` only; without a `Room` column the room is 0.
+    assert_eq!(z10.spawns[0].room, 0);
     assert_eq!(z10.spawns[0].marks.get("special"), Some(&7));
     assert_eq!(z10.spawns[0].marks.get("trap"), Some(&3));
     assert_eq!(z10.spawns[0].zone_object, None);
@@ -877,7 +878,7 @@ fn map_144_255_256_257_264_266_312_313_317_synthetic_hand_computed() {
     assert_eq!(z10.spawns[1].respawn_mode, RespawnMode::Once);
     assert_eq!(z10.spawns[1].placement, SpawnPlacement::First);
     assert_eq!(z10.spawns[1].confine, None);
-    assert_eq!(z10.spawns[1].room, 2);
+    assert_eq!(z10.spawns[1].room, 0);
 
     // Spawn 2: NPC 301, whose template id two shapes name as their controlled number: MAP-256 (Q-1611) links no
     // K_NPCPOS spawn.
@@ -1187,6 +1188,100 @@ fn map_144_overflow_tile_event_warp_ids_over_256_rects() {
             (120_011, 4),
         ]
     );
+}
+
+/// SVD-147 (Q-2648): a zone whose map is found nowhere but whose client zone is converted keeps its spawns, with no
+/// walk grid and no zone event tiles, and is reported; a zone with neither map nor client zone stays unconverted.
+#[test]
+fn svd_147_a_zone_without_a_server_map_keeps_its_spawns() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/good.csterrain", Vec::new(), Vec::new());
+    let mut good_smd = SyntheticSmd::new(n, unit);
+    for vz in 0..n {
+        for vx in 0..n {
+            good_smd.set_height(vx, vz, 1.0);
+        }
+    }
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,good.smd,400,400", "2,gone.smd,400,400", "3,gone3.smd,400,400"],
+        &[
+            "1,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+            "2,100,1,0,0,0,0,4,4,8,8,0,0,0,0,2,30,0,",
+            "3,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        &["2,1001,1,1,4,4"],
+        &[
+            "1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+            "2,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[("good.smd", good_smd.to_bytes())],
+    );
+
+    let export = ServerExport::open(&dir, None).unwrap();
+    let kept_rows: Vec<usize> = export.tables["ZONE_INFO"]
+        .rows
+        .iter()
+        .map(|row| row.line)
+        .collect();
+    assert_eq!(kept_rows, [2, 3, 4]);
+    let numbering = ZoneNumbering::new([10, 20]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(10, client), (20, client)]);
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+
+    assert!(out.zone_servers.contains_key(&10));
+    let z20 = &out.zone_servers[&20];
+    assert_eq!(z20.spawns.len(), 1);
+    assert_eq!(z20.spawns[0].count, 2);
+    assert!(z20.warps.is_empty() && z20.binds.is_empty() && z20.objects.is_empty());
+    let asset = out
+        .assets
+        .iter()
+        .find(|asset| asset.id.as_str() == "zones/20.cszsrv")
+        .expect("zone 20 is written");
+    let doc: toml::Table = toml::from_str(std::str::from_utf8(&asset.bytes).unwrap()).unwrap();
+    assert!(!doc.contains_key("walk_grid"), "{doc:?}");
+    assert!(!out.zone_servers.contains_key(&30));
+
+    let r = &out.report;
+    assert_eq!(r.smd_failed, 0);
+    assert!(r.failed_maps.is_empty(), "{:?}", r.failed_maps);
+    let unmapped: Vec<(u16, u16, &str)> = r
+        .no_server_map
+        .iter()
+        .map(|zone| (zone.stock_zone, zone.cs_zone, zone.map.as_str()))
+        .collect();
+    assert_eq!(unmapped, [(2, 20, "gone.smd")]);
+    assert!(r.warnings.iter().any(|warning| {
+        warning.cs_zone == Some(20)
+            && warning
+                .reason
+                .starts_with("SVD-147 (Q-2648): zone 2 has no server map")
+    }));
+    assert_eq!(
+        r.unconverted_zones
+            .iter()
+            .map(|zone| zone.stock_zone)
+            .collect::<Vec<_>>(),
+        [3]
+    );
+    assert!(r.skipped_events.iter().any(|event| event.stock_zone == 2
+        && event.event_num == 1001
+        && event.reason.starts_with("SVD-147")));
+    assert!(r.skipped_spawns.iter().any(|spawn| spawn.stock_zone == 3));
+    assert!(!r.ground_comparisons.contains_key(&20));
 }
 
 #[test]
@@ -2016,10 +2111,10 @@ fn map_144_553_nation_3_binds_are_anyones_q_1614() {
     );
 }
 
-/// SVD-112 (Q-1836): in ko1298 server data, `K_NPCPOS` rows of ActType 4 (a monster) and 104 (an NPC) place
-/// stationary spawns; the same rows from any other source are skipped by the export reader.
+/// SVD-112 (Q-1836, Q-2652): in server data from any source, `K_NPCPOS` rows of ActType 4 (a monster) and 104 (an NPC)
+/// place stationary spawns.
 #[test]
-fn svd_112_ko1298_move_type_4_spawns_stand_q_1836() {
+fn svd_112_move_type_4_spawns_stand_q_1836() {
     let temp = tempfile::tempdir().unwrap();
     let n = 33;
     let unit = 4.0;
@@ -2062,25 +2157,94 @@ fn svd_112_ko1298_move_type_4_spawns_stand_q_1836() {
             .collect::<Vec<_>>()
     };
 
-    let ko1298 = ServerExport::open_with(&dir, None, &|_| true).unwrap();
+    let export = ServerExport::open(&dir, None).unwrap();
     assert_eq!(
-        spawns(&ko1298),
+        spawns(&export),
         [
             (100, SpawnMove::Stand, 1),
             (100_301, SpawnMove::Stand, 2),
             (100, SpawnMove::Wander, 1)
         ]
     );
+}
 
-    let ko1534 = ServerExport::open(&dir, None).unwrap();
-    assert_eq!(spawns(&ko1534), [(100, SpawnMove::Wander, 1)]);
+/// MAP-900 (Q-2652): `K_NPCPOS.Room` becomes the spawn's `room`, unchanged, whatever `DungeonFamily` holds (which gives
+/// `confine` only); above 250 the row is skipped and reported. SVD-112 (Q-2652): a path move without a valid path
+/// stands.
+#[test]
+fn map_900_spawn_rooms_and_pathless_moves_q_2652() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 33;
+    let unit = 4.0;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 3.0);
+    let zone = build_synthetic_zone(n, unit, "zones/rooms.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    write_synthetic_export(
+        &dir,
+        &["1,rooms.smd,0,0"],
+        &[],
+        &[],
+        &[
+            "1,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+            "2,10,10,2,2,10,10,2,2,10,10,2,2,10,10,2,2",
+        ],
+        &["100,100,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0"],
+        &[],
+        &[("rooms.smd", SyntheticSmd::new(n, unit).to_bytes())],
+    );
+    write_csv(
+        &dir.join("K_NPCPOS.csv"),
+        "ZoneID,NpcID,ActType,RegenType,DungeonFamily,SpecialType,TrapNumber,LeftX,TopZ,RightX,BottomZ,LimitMinZ,\
+         LimitMinX,LimitMaxX,LimitMaxZ,NumNPC,RegTime,DotCnt,path,Room",
+        &[
+            "1,100,1,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,,0",
+            "1,100,1,0,3,0,0,12,12,16,16,10,10,20,20,1,30,0,,5",
+            "1,100,1,0,0,0,0,20,20,24,24,0,0,0,0,1,30,0,,250",
+            "1,100,1,0,0,0,0,20,20,24,24,0,0,0,0,1,30,0,,251",
+            "1,100,2,0,0,0,0,20,20,24,24,0,0,0,0,1,30,1,,7",
+        ],
+    );
+    let numbering = ZoneNumbering::new([10]);
+    let client_zones = BTreeMap::from([(
+        10_u16,
+        ClientZoneData {
+            zone: &zone,
+            terrain: &terrain,
+        },
+    )]);
+    let export = ServerExport::open(&dir, None).unwrap();
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    let spawns: Vec<_> = out.zone_servers[&10]
+        .spawns
+        .iter()
+        .map(|spawn| (spawn.room, spawn.movement, spawn.confine.is_some()))
+        .collect();
+    assert_eq!(
+        spawns,
+        [
+            (0, SpawnMove::Wander, false),
+            (5, SpawnMove::Wander, true),
+            (250, SpawnMove::Wander, false),
+            (7, SpawnMove::Stand, false),
+        ]
+    );
+    let skipped: Vec<_> = out
+        .report
+        .skipped_spawns
+        .iter()
+        .map(|spawn| (spawn.line, spawn.reason.as_str()))
+        .collect();
+    assert_eq!(skipped, [(5, "MAP-900: Room 251 is above 250")]);
 }
 
 /// SVD-145 (Q-1995): a zone whose map the export lacks takes the other source's map of the same name, else the map the
 /// other `ZONE_INFO` gives for its zone number, else none. Each taken map is read from the other folder, becomes the
 /// zone's walk grid, and only its spawns must fall on it: one with no walkable tile in its area (blocked or outside the
 /// grid) is dropped and reported, while the own map's spawns are not checked, as before. The other folder's unused
-/// maps are not reported. Without the other source, the same export converts as before and reports no map sources.
+/// maps are not reported. Without the other source, the same export reports no map sources, and its zones without a
+/// map convert without one (SVD-147).
 #[test]
 fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
     let temp = tempfile::tempdir().unwrap();
@@ -2168,18 +2332,30 @@ fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
         })
         .collect();
 
-    // Without the other source: only the own map's zone has server data, as before.
+    // Without the other source: only the own map's zone has a walk grid; the others convert without a server map
+    // (SVD-147).
     let plain = ServerExport::open(&dir, None).unwrap();
     let kept = kept_template_keys(&plain);
     let before =
         convert_zones_for_test(&plain, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
-    assert_eq!(before.zone_servers.keys().copied().collect::<Vec<_>>(), [10]);
+    assert_eq!(
+        before.zone_servers.keys().copied().collect::<Vec<_>>(),
+        [10, 20, 30, 40]
+    );
+    let unmapped: Vec<u16> = before
+        .report
+        .no_server_map
+        .iter()
+        .map(|zone| zone.stock_zone)
+        .collect();
+    assert_eq!(unmapped, [2, 3, 4]);
+    assert!(before.zone_servers[&20].walk_grid.is_none());
     assert!(before.report.zone_maps.is_empty());
     let json = serde_json::to_value(&before.report).unwrap();
     assert!(json.get("zone_maps").is_none());
 
     let other = OtherMaps::open(&other_dir).unwrap();
-    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, Some(other)).unwrap();
     let maps = maps.unwrap();
     let out = convert_zones_with_maps_for_test(
         &export,
@@ -2192,7 +2368,19 @@ fn svd_145_maps_from_another_source_and_spawns_off_their_walk_grid() {
     )
     .unwrap();
 
-    assert_eq!(out.zone_servers.keys().copied().collect::<Vec<_>>(), [10, 20, 30]);
+    // Zone 4's map is found nowhere: it converts without one (SVD-147).
+    assert_eq!(
+        out.zone_servers.keys().copied().collect::<Vec<_>>(),
+        [10, 20, 30, 40]
+    );
+    assert!(out.zone_servers[&40].walk_grid.is_none());
+    let unmapped: Vec<u16> = out
+        .report
+        .no_server_map
+        .iter()
+        .map(|zone| zone.stock_zone)
+        .collect();
+    assert_eq!(unmapped, [4]);
     let ids: BTreeSet<&str> = out.assets.iter().map(|asset| asset.id.as_str()).collect();
     for id in ["zones/own.cswalk", "zones/named.cswalk", "zones/new3.cswalk"] {
         assert!(ids.contains(id), "{id}: {ids:?}");
@@ -2315,7 +2503,7 @@ fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
         })
         .collect();
     let other = OtherMaps::open(&other_dir).unwrap();
-    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, Some(other)).unwrap();
     let maps = maps.unwrap();
     let kept = kept_template_keys(&export);
     let out = convert_zones_with_maps_for_test(
@@ -2353,7 +2541,9 @@ fn svd_145_a_taken_map_brings_its_zone_event_script_q_1997() {
     for id in ["events/10.csevt", "events/40.csevt", "events/90.csevt"] {
         assert!(!ids.contains(id), "{id}");
     }
-    assert_eq!(out.zone_servers.keys().copied().collect::<Vec<_>>(), [10, 20]);
+    // Zone 4, with no map, converts without one (SVD-147).
+    assert_eq!(out.zone_servers.keys().copied().collect::<Vec<_>>(), [10, 20, 40]);
+    assert_eq!(out.zone_servers[&40].events, None);
     assert_eq!(out.zone_servers[&20].events.as_deref(), Some("events/20.csevt"));
     assert_eq!(out.zone_servers[&10].events, None);
     // The taken map's event area is a warp of zone 2.
@@ -2455,7 +2645,7 @@ fn svd_146_quests_folder_holds_the_zone_scripts_q_2061() {
         })
         .collect();
     let other = OtherMaps::open(&other_dir).unwrap();
-    let (export, maps) = ServerExport::open_with_maps(&dir, None, &|_| false, Some(other)).unwrap();
+    let (export, maps) = ServerExport::open_with_maps(&dir, None, Some(other)).unwrap();
     let maps = maps.unwrap();
     let kept = kept_template_keys(&export);
     let out = convert_zones_with_maps_for_test(

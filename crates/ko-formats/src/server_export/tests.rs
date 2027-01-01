@@ -348,10 +348,10 @@ fn t_svd_07_structure() {
     }
 }
 
-/// SVD-112 (Q-1836): for a ko1298 source, `K_NPCPOS` rows of ActType 4 and 104 are kept, each with a warning, to
-/// place stationary spawns; their path is not required. Any other source, and other act types, skip them.
+/// SVD-112 (Q-1836, Q-2652): from any source, `K_NPCPOS` rows of ActType 4 and 104 are kept, each with a warning, to
+/// place stationary spawns; their path is not required. Other unknown act types skip the row.
 #[test]
-fn svd_112_ko1298_act_types_4_and_104_stand() {
+fn svd_112_act_types_4_and_104_stand() {
     use Severity::{Error, Warning};
     let fixture = Fixture::minimal();
     fixture.table("K_MONSTER", &[&[]]);
@@ -391,7 +391,7 @@ fn svd_112_ko1298_act_types_4_and_104_stand() {
     let stationary = validate::STATIONARY_ACT_TYPE.to_owned();
     let act = "ActType".to_owned();
 
-    let export = ServerExport::open_with(&fixture.0, None, &|backup| backup.is_none()).unwrap();
+    let export = fixture.open().unwrap();
     let (lines, findings) = npcpos(&export);
     assert_eq!(lines, [2, 3, 6]);
     assert_eq!(
@@ -401,16 +401,104 @@ fn svd_112_ko1298_act_types_4_and_104_stand() {
             (3, act.clone(), Warning, stationary),
             (3, "path".to_owned(), Warning, "invalid path ignored".to_owned()),
             (4, act.clone(), Error, range.clone()),
-            (5, act.clone(), Error, range.clone()),
+            (5, act, Error, range),
         ]
     );
+}
 
-    let (lines, findings) = npcpos(&fixture.open().unwrap());
-    assert_eq!(lines, [6]);
-    let expected: Vec<_> = (2..=5)
-        .map(|line| (line, act.clone(), Error, range.clone()))
-        .collect();
-    assert_eq!(findings, expected);
+/// SVD-112 (Q-2652): a move type of 2 or 3 without a valid path is kept, with a warning, to stand; a template's 0 in
+/// `sSize`, `sBulk`, `sAttackDelay` or `sStandtime` is a warning and takes 100, 1, 1,000 or 1,000, and below 0 stays an
+/// error.
+#[test]
+fn svd_112_q_2652_pathless_moves_and_zero_template_fields_are_kept() {
+    use Severity::{Error, Warning};
+    let fixture = Fixture::minimal();
+    fixture.table(
+        "K_MONSTER",
+        &[
+            &[
+                ("sSize", "0"),
+                ("sBulk", "0"),
+                ("sAttackDelay", "0"),
+                ("sStandtime", "0"),
+            ],
+            &[("sSid", "2"), ("sBulk", "-1")],
+        ],
+    );
+    fixture.table("K_NPC", &[&[]]);
+    fixture.table(
+        "K_NPCPOS",
+        &[
+            &[("ActType", "2"), ("DotCnt", "1"), ("path", "")],
+            &[("ActType", "103"), ("DotCnt", "2"), ("path", "12345678")],
+        ],
+    );
+    let export = fixture.open().unwrap();
+    let findings = |file: &str| -> Vec<(usize, String, Severity, String)> {
+        export
+            .findings
+            .iter()
+            .filter(|f| f.line > 1 && f.file.file_stem().unwrap() == file)
+            .map(|f| {
+                (
+                    f.line,
+                    f.column.clone().unwrap_or_default(),
+                    f.severity,
+                    f.reason.clone(),
+                )
+            })
+            .collect()
+    };
+    let path = |line| {
+        (
+            line,
+            "path".to_owned(),
+            Warning,
+            validate::STATIONARY_WITHOUT_PATH.to_owned(),
+        )
+    };
+    assert_eq!(findings("K_NPCPOS"), [path(2), path(3)]);
+    let npcpos = &export.tables["K_NPCPOS"];
+    assert_eq!(npcpos.rows.iter().map(|row| row.line).collect::<Vec<_>>(), [2, 3]);
+
+    let warning = |column: &str, default| {
+        (
+            2,
+            column.to_owned(),
+            Warning,
+            format!("0 takes {default} (SVD-112)"),
+        )
+    };
+    assert_eq!(
+        findings("K_MONSTER"),
+        [
+            warning("sSize", 100),
+            warning("sBulk", 1),
+            warning("sAttackDelay", 1000),
+            warning("sStandtime", 1000),
+            (
+                3,
+                "sBulk".to_owned(),
+                Error,
+                "must be at least 1 (0 takes a default)".to_owned()
+            ),
+        ]
+    );
+    let monsters = &export.tables["K_MONSTER"];
+    assert_eq!(monsters.rows.len(), 1);
+    let row = &monsters.rows[0];
+    for (column, value) in [
+        ("sSize", 100),
+        ("sBulk", 1),
+        ("sAttackDelay", 1000),
+        ("sStandtime", 1000),
+    ] {
+        assert_eq!(
+            monsters.cell(row, column),
+            Some(&Cell::Integer(value)),
+            "{column}"
+        );
+    }
 }
 
 /// SVD-102: a text value ends at its first NUL, as a NUL-terminated string in a fixed-width field does; whatever
@@ -625,17 +713,11 @@ fn t_svd_07_row_validation() {
             Warning,
             "drop row is unused by templates",
         ),
-        ("K_NPCPOS", 2, "ActType", Error, "must be 0–3 or 100–103"),
+        ("K_NPCPOS", 2, "ActType", Warning, validate::STATIONARY_ACT_TYPE),
         ("K_NPCPOS", 2, "RegenType", Error, "must be 0–2"),
         ("K_NPCPOS", 2, "NumNPC", Error, "must be at least 1"),
         ("K_NPCPOS", 2, "RegTime", Error, "must be nonnegative"),
-        (
-            "K_NPCPOS",
-            3,
-            "path",
-            Error,
-            "move type requires a path of 8 × DotCnt ASCII digits",
-        ),
+        ("K_NPCPOS", 3, "path", Warning, validate::STATIONARY_WITHOUT_PATH),
         ("K_NPCPOS", 4, "path", Warning, "invalid path ignored"),
         ("K_NPCPOS", 5, "NpcID", Error, "template is absent from K_NPC"),
         ("K_NPCPOS", 5, "ZoneID", Error, "zone is absent from ZONE_INFO"),
@@ -651,8 +733,17 @@ fn t_svd_07_row_validation() {
         ("LEVEL_UP", 5, "level", Error, "must be at least 1"),
         ("ZONE_INFO", 3, "ZoneNo", Error, "must be 1–65535"),
     ];
-    for column in ["sSid", "iHpPoint", "sSize", "sBulk", "sAttackDelay", "sStandtime"] {
+    for column in ["sSid", "iHpPoint"] {
         expected.push(("K_MONSTER", 3, column, Error, "must be at least 1"));
+    }
+    // SVD-112 (Q-2652): the row's zeros take their defaults, with a warning each.
+    for (column, reason) in [
+        ("sSize", "0 takes 100 (SVD-112)"),
+        ("sBulk", "0 takes 1 (SVD-112)"),
+        ("sAttackDelay", "0 takes 1000 (SVD-112)"),
+        ("sStandtime", "0 takes 1000 (SVD-112)"),
+    ] {
+        expected.push(("K_MONSTER", 3, column, Warning, reason));
     }
     let sort_key =
         |entry: &(&str, usize, &str, Severity, &str)| (entry.0.to_owned(), entry.1, entry.2.to_owned());
@@ -667,7 +758,8 @@ fn t_svd_07_row_validation() {
         ("K_MONSTER", &[2, 5, 6]),
         ("K_MONSTER_ITEM", &[2]),
         ("K_NPC", &[2]),
-        ("K_NPCPOS", &[4, 6]),
+        // SVD-112 (Q-2652): line 3, a path move without a valid path, stands.
+        ("K_NPCPOS", &[3, 4, 6]),
         ("LEVEL_UP", &[2]),
         ("ZONE_INFO", &[2]),
     ] {
@@ -1020,23 +1112,35 @@ fn stock_server_export() {
     assert_eq!(export.tables["K_NPCPOS"].input_rows, 799);
 }
 
+/// SVD-147 (Q-2648): a zone row whose map is found nowhere is kept, with a warning, and so are its spawns.
 #[test]
-fn missing_map_is_a_zone_row_error() {
+fn svd_147_a_zone_row_without_a_map_is_kept() {
     let fixture = Fixture::minimal();
     fixture.write(
         "ZONE_INFO.csv",
         "ZoneNo,strZoneName,InitX,InitZ\n1,absent.smd,0,0\n2,test.smd,0,0\n",
     );
     let export = fixture.open().unwrap();
-    assert_eq!(export.tables["ZONE_INFO"].rows.len(), 1);
-    assert_eq!(export.tables["ZONE_INFO"].rows[0].line, 3);
+    let lines: Vec<usize> = export.tables["ZONE_INFO"]
+        .rows
+        .iter()
+        .map(|row| row.line)
+        .collect();
+    assert_eq!(lines, [2, 3]);
     assert!(export.findings.contains(&Finding {
-        severity: Severity::Error,
+        severity: Severity::Warning,
         file: "ZONE_INFO.csv".into(),
         line: 2,
         column: Some("strZoneName".into()),
-        reason: "strZoneName does not name a classified map file".into(),
+        reason: NO_SERVER_MAP.into(),
     }));
+    assert!(
+        !export
+            .findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Error
+                && finding.file.as_path() == Path::new("ZONE_INFO.csv"))
+    );
 }
 
 #[test]
@@ -1212,21 +1316,23 @@ fn svd_112_zone_map_names_ignore_case_and_trailing_spaces() {
     );
     let export = fixture.open().unwrap();
     let table = &export.tables["ZONE_INFO"];
-    assert_eq!(
-        table.rows.iter().map(|row| row.line).collect::<Vec<_>>(),
-        [2, 3, 5]
-    );
     // A leading space (line 4) and a bare name without its extension (line 6) name no file (SVD-112: the stored
     // name is a file name, e.g. 51k §2's `karus_0730.smd`; only trailing spaces are removed).
-    for line in [4, 6] {
-        assert!(export.findings.contains(&Finding {
-            severity: Severity::Error,
-            file: table.file.clone(),
-            line,
-            column: Some("strZoneName".into()),
-            reason: "strZoneName does not name a classified map file".into(),
-        }));
-    }
+    // Their rows are kept without a map (SVD-147).
+    let unnamed: Vec<usize> = export
+        .findings
+        .iter()
+        .filter(|finding| finding.reason == NO_SERVER_MAP)
+        .map(|finding| {
+            assert_eq!(
+                (finding.severity, &finding.file, finding.column.as_deref()),
+                (Severity::Warning, &table.file, Some("strZoneName"))
+            );
+            finding.line
+        })
+        .collect();
+    assert_eq!(unnamed, [4, 6]);
+    assert_eq!(table.rows.len(), 5);
 }
 
 #[test]
@@ -1424,8 +1530,8 @@ fn format_document_matches_the_schema() {
 }
 
 /// SVD-145 (Q-1995): with another source's maps, each `ZONE_INFO` row takes its own folder's map, else the other
-/// folder's map of the same name, else the map the other `ZONE_INFO` gives for the same zone number, else none (still
-/// SVD-112's error). A map by zone number whose name this source's folder holds is a different map and is not taken.
+/// folder's map of the same name, else the map the other `ZONE_INFO` gives for the same zone number, else none (a row
+/// kept without a map, SVD-147). A map by zone number whose name this source's folder holds is a different map and is not taken.
 /// Only the other folder's `ZONE_INFO` is read: its unreadable `K_MONSTER` file is never opened.
 #[test]
 fn svd_145_maps_from_another_source() {
@@ -1466,20 +1572,20 @@ fn svd_145_maps_from_another_source() {
     );
     other.write("K_MONSTER.csv", [0xff]);
 
-    // Without the other source the rows whose map is missing are SVD-112 errors, as before.
+    // Without the other source the rows whose map is missing are kept without a map (SVD-147).
     let plain = own.open().unwrap();
-    assert_eq!(plain.tables["ZONE_INFO"].rows.len(), 1);
+    assert_eq!(plain.tables["ZONE_INFO"].rows.len(), 5);
     let missing = |export: &ServerExport| -> Vec<usize> {
         export
             .findings
             .iter()
-            .filter(|f| f.reason == "strZoneName does not name a classified map file")
+            .filter(|f| f.reason == NO_SERVER_MAP)
             .map(|f| f.line)
             .collect()
     };
     assert_eq!(missing(&plain), [3, 4, 5, 6]);
     assert!(!plain.findings.iter().any(|f| f.reason.contains("SVD-145")));
-    let (same, none) = ServerExport::open_with_maps(&own.0, None, &|_| false, None).unwrap();
+    let (same, none) = ServerExport::open_with_maps(&own.0, None, None).unwrap();
     assert!(none.is_none());
     assert_eq!(same.findings, plain.findings);
 
@@ -1489,14 +1595,14 @@ fn svd_145_maps_from_another_source() {
     assert_eq!(maps.file("NAMED.smd"), Some(Path::new("maps/named.smd")));
     assert_eq!(maps.zone_events(3), Some(Path::new("maps/03.evt")));
     assert_eq!(maps.zone_events(2), None);
-    let (export, substitution) = ServerExport::open_with_maps(&own.0, None, &|_| false, Some(maps)).unwrap();
+    let (export, substitution) = ServerExport::open_with_maps(&own.0, None, Some(maps)).unwrap();
     let substitution = substitution.unwrap();
     let lines: Vec<usize> = export.tables["ZONE_INFO"]
         .rows
         .iter()
         .map(|row| row.line)
         .collect();
-    assert_eq!(lines, [2, 3, 4]);
+    assert_eq!(lines, [2, 3, 4, 5, 6]);
     assert_eq!(missing(&export), [5, 6]);
     let zone = |zone: u16, line, name: &str, source, file: Option<&str>| ZoneMap {
         zone,
@@ -1584,7 +1690,7 @@ fn svd_103_q_2192_event_trigger_is_read_only_when_asked() {
     assert!(!unread.tables.contains_key("EVENT_TRIGGER"));
     assert!(unread.accepted_not_read.contains_key("EVENT_TRIGGER"));
     let options = OpenOptions { event_trigger: true };
-    let (read, _) = ServerExport::open_with_options(&fixture.0, None, &|_| false, None, options).unwrap();
+    let (read, _) = ServerExport::open_with_options(&fixture.0, None, None, options).unwrap();
     assert!(!read.accepted_not_read.contains_key("EVENT_TRIGGER"));
     let table = &read.tables["EVENT_TRIGGER"];
     let row = &table.rows[0];

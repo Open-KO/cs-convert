@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A zone with no server map keeps its spawns** (SVD-147, Q-2648): a `ZONE_INFO` row whose map is found nowhere is
+  kept, with a warning, and its zone converts where its client zone does: spawns, respawn points and the warps into it
+  on the converted terrain and collision, with no walk grid, zone event tiles, warp list or map objects. The report
+  lists such zones under `no_server_map`, with a warning each, and one warning per spawn point whose area's centre
+  stands in a wall (ZON-050). A zone with neither map nor client zone stays unconverted.
+- **Spawn rooms, and spawn rows no longer dropped** (MAP-900, SVD-112, Q-2652): `K_NPCPOS.Room` (optional, 0 when
+  absent) becomes the spawn's `room`, unchanged, and a row above 250 is skipped and reported; `DungeonFamily` gives
+  `confine` only. From any source, `ActType` 4 and 104 stand, and a move type of 2 or 3 without a valid path stands, each
+  with a warning. A template's 0 in `sSize`, `sBulk`, `sAttackDelay` or `sStandtime`, as a structure that never acts
+  has, is a warning and takes 100, 1, 1,000 or 1,000.
+- **An old-layout terrain is listed for MAP-118** in the import inventory and the studio, instead of as a stock defect.
 - **The engine pin moves to `8fd7565c`**, an engine main after 0.2.0 whose string catalogues declare the kind of value
   each argument takes (STR-005A, Q-2628). The declared-text check over converted packages now also fails a text whose
   format a declared kind can't fill, such as a number format given a written text.

@@ -235,6 +235,9 @@ pub struct ZonesReport {
     pub war_zone_mappings: Vec<WarZoneMapping>,
     /// `ZONE_INFO` rows whose client zone row was not converted (SVD-114).
     pub unconverted_zones: Vec<UnconvertedZone>,
+    /// SVD-147 (Q-2648): the zones converted without a server map, in zone order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_server_map: Vec<NoServerMapZone>,
     /// Per-zone `.smd` vs client terrain height comparison and face counts (SVD-121, MAP-317).
     pub ground_comparisons: BTreeMap<u16, GroundComparison>,
     /// Physical CSV data rows in `K_NPCPOS` (before export-reader validation).
@@ -324,6 +327,14 @@ pub struct ZoneMapSource {
 pub struct WarZoneMapping {
     pub stock_zone: u16,
     pub cs_zone: u16,
+}
+
+/// SVD-147 (Q-2648): a zone converted without a server map.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct NoServerMapZone {
+    pub stock_zone: u16,
+    pub cs_zone: u16,
+    pub map: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -693,17 +704,13 @@ pub(crate) fn convert(
     // Parse each .smd once (SVD-116).
     let mut parsed_smds: BTreeMap<String, Smd> = BTreeMap::new();
     let mut failed_smd_zones: BTreeSet<u16> = BTreeSet::new();
+    // SVD-147 (Q-2648): the zones whose map is found nowhere; each converts without one where its client zone does.
+    let mut unmapped_zones: BTreeSet<u16> = BTreeSet::new();
     // MAP-255 (Q-2015): each map read, with the number of object NPCs the stock monster program makes from it.
     let mut object_npc_counts: BTreeMap<String, usize> = BTreeMap::new();
     for (map_lower, affected_zones) in &smd_zones {
         let Some(rel_path) = smd_paths.get(map_lower) else {
-            report.smd_failed += 1;
-            report.failed_maps.push(MapFailure {
-                file: PathBuf::from("maps").join(map_lower),
-                reason: "map file not found under maps/".into(),
-                affected_zones: affected_zones.clone(),
-            });
-            failed_smd_zones.extend(affected_zones.iter().copied());
+            unmapped_zones.extend(affected_zones.iter().copied());
             continue;
         };
         let folder = match maps {
@@ -775,7 +782,25 @@ pub(crate) fn convert(
         if failed_smd_zones.contains(&row.stock_zone) {
             continue;
         }
-        converted_maps.insert(row.map_lower.clone());
+        if unmapped_zones.contains(&row.stock_zone) {
+            report.no_server_map.push(NoServerMapZone {
+                stock_zone: row.stock_zone,
+                cs_zone,
+                map: row.map_name.clone(),
+            });
+            report.warnings.push(ZoneWarning {
+                cs_zone: Some(cs_zone),
+                file: format!("zones/{cs_zone}.cszsrv"),
+                reason: format!(
+                    "SVD-147 (Q-2648): zone {} has no server map; its spawns, respawn points and the warps into it are \
+                     kept on the converted terrain and collision, with no walk grid, zone event tiles, warp list or \
+                     map objects",
+                    row.stock_zone
+                ),
+            });
+        } else {
+            converted_maps.insert(row.map_lower.clone());
+        }
         stock_to_converted_cs.insert(row.stock_zone, cs_zone);
         if converted_zone_rows.insert(cs_zone, (row, cs_zone)).is_some() {
             return Err(format!("multiple ZONE_INFO rows map to CS zone {cs_zone}").into());
@@ -859,7 +884,9 @@ pub(crate) fn convert(
 
     let mut double_point_tiles = Vec::new();
     for (&cs_zone, (row, _)) in &converted_zone_rows {
-        let smd = &parsed_smds[&row.map_lower];
+        let Some(smd) = parsed_smds.get(&row.map_lower) else {
+            continue;
+        };
         for (index, &value) in smd.tiles.iter().enumerate() {
             if value == 40 {
                 double_point_tiles.push([
@@ -926,6 +953,7 @@ pub(crate) fn convert(
         npcpos_table,
         &stock_to_converted_cs,
         &failed_smd_zones,
+        &unmapped_zones,
         &substituted,
         &spawnable,
         still_templates,
@@ -979,6 +1007,15 @@ pub(crate) fn convert(
             });
             continue;
         }
+        if unmapped_zones.contains(&stock_zone) {
+            report.skipped_events.push(SkippedEvent {
+                line: row.line,
+                stock_zone: zone_num,
+                event_num,
+                reason: "SVD-147: the zone has no server map, whose tiles place its events".into(),
+            });
+            continue;
+        }
         if !stock_to_converted_cs.contains_key(&stock_zone) {
             report.skipped_events.push(SkippedEvent {
                 line: row.line,
@@ -1020,30 +1057,38 @@ pub(crate) fn convert(
     let mut object_npc_templates = BTreeSet::new();
 
     for (&cs_zone, (zone_row, _)) in &converted_zone_rows {
-        let smd = &parsed_smds[&zone_row.map_lower];
+        // SVD-147 (Q-2648): a zone without a server map has none of what only the map holds.
+        let smd = parsed_smds.get(&zone_row.map_lower);
         let client = &client_zones[&cs_zone];
         let ground = &grounds[&cs_zone];
         if matches!(cs_zone, 10 | 20) {
             home_areas.insert(
                 cs_zone,
-                smd.respawn_areas
-                    .iter()
-                    .map(|area| super::war::home_rectangle(area.x, area.z, area.width, area.depth))
-                    .collect(),
+                smd.map(|smd| {
+                    smd.respawn_areas
+                        .iter()
+                        .map(|area| super::war::home_rectangle(area.x, area.z, area.width, area.depth))
+                        .collect()
+                })
+                .unwrap_or_default(),
             );
         }
 
         // SVD-121 & MAP-317: height comparison and face counts.
-        let comparison = ground.compare_smd(
-            zone_row.stock_zone,
-            zone_row.map_lower.clone(),
-            smd,
-            client.zone.faces.len(),
-        );
-        report.ground_comparisons.insert(cs_zone, comparison);
+        if let Some(smd) = smd {
+            let comparison = ground.compare_smd(
+                zone_row.stock_zone,
+                zone_row.map_lower.clone(),
+                smd,
+                client.zone.faces.len(),
+            );
+            report.ground_comparisons.insert(cs_zone, comparison);
+        }
 
         // Binds and their services (MAP-144, MAP-553).
-        let binds = convert_binds(cs_zone, smd, client.zone, &mut report.warnings);
+        let binds = smd
+            .map(|smd| convert_binds(cs_zone, smd, client.zone, &mut report.warnings))
+            .unwrap_or_default();
 
         // Start point (MAP-144): (InitX, InitZ) / 100 m mirrored, height from ZON-044, heading 0. A point not inside
         // the usable terrain (ZON-101, TER-033 with its edge margin) moves to the nearest one that is, reported (Q-898).
@@ -1078,35 +1123,44 @@ pub(crate) fn convert(
             heading: 0.0,
         };
 
-        let switches = super::war::switches(
-            cs_zone,
-            smd,
-            client.zone,
-            &template_by_type,
-            package,
-            &mut report.warnings,
-        );
-        let mut objects = convert_objects(cs_zone, smd, client.zone, &binds, &mut report.warnings);
+        let switches = smd
+            .map(|smd| {
+                super::war::switches(
+                    cs_zone,
+                    smd,
+                    client.zone,
+                    &template_by_type,
+                    package,
+                    &mut report.warnings,
+                )
+            })
+            .unwrap_or_default();
+        let mut objects = smd
+            .map(|smd| convert_objects(cs_zone, smd, client.zone, &binds, &mut report.warnings))
+            .unwrap_or_default();
         objects.retain(|object| !switches.iter().any(|switch| switch.object == object.event_id));
 
         // Warps from .smd warp list (MAP-144).
         let mut used_warp_ids = BTreeSet::new();
-        let mut warps = convert_warp_list(
-            cs_zone,
-            smd,
-            client.zone,
-            |dest| zones.resolve_destination(dest, frontier_zone),
-            &mut used_warp_ids,
-            &mut strings,
-            &mut report,
-        )?;
+        let mut warps = match smd {
+            Some(smd) => convert_warp_list(
+                cs_zone,
+                smd,
+                client.zone,
+                |dest| zones.resolve_destination(dest, frontier_zone),
+                &mut used_warp_ids,
+                &mut strings,
+                &mut report,
+            )?,
+            None => Vec::new(),
+        };
         // 52 `[[warp]]` (Q-2288): each written warp's stored texts, from the first record of its ID.
         for doc in &warps {
-            if let Some(warp) = smd
-                .warps
-                .iter()
-                .find(|warp| u32::try_from(warp.id).ok() == Some(doc.id))
-            {
+            if let Some(warp) = smd.and_then(|smd| {
+                smd.warps
+                    .iter()
+                    .find(|warp| u32::try_from(warp.id).ok() == Some(doc.id))
+            }) {
                 warp_texts.extend(super::warp_texts::PendingWarp::of(
                     cs_zone,
                     doc.id,
@@ -1122,7 +1176,7 @@ pub(crate) fn convert(
 
         // Tile-event warps from EVENT (MAP-144).
         let mut active_events = BTreeSet::new();
-        if let Some(zone_events) = events_by_zone.get(&zone_row.stock_zone) {
+        if let (Some(smd), Some(zone_events)) = (smd, events_by_zone.get(&zone_row.stock_zone)) {
             convert_tile_events(
                 cs_zone,
                 zone_row.stock_zone,
@@ -1154,19 +1208,23 @@ pub(crate) fn convert(
         report.id_index_spawns += spawns.iter().filter(|spawn| spawn.id_index.is_some()).count();
         // MAP-553 (Q-1610): object NPCs follow the `K_NPCPOS` spawns, in record order; those of kinds 1–3 take the
         // serials of their records (MAP-255, Q-2015).
-        let object_npcs = object_npc_spawns(
-            cs_zone,
-            smd,
-            client.zone,
-            ground,
-            &npc_looks,
-            kept_templates,
-            object_serials
-                .get(&zone_row.line)
-                .copied()
-                .filter(|_| id_index_declared),
-            &mut report.warnings,
-        );
+        let object_npcs = smd
+            .map(|smd| {
+                object_npc_spawns(
+                    cs_zone,
+                    smd,
+                    client.zone,
+                    ground,
+                    &npc_looks,
+                    kept_templates,
+                    object_serials
+                        .get(&zone_row.line)
+                        .copied()
+                        .filter(|_| id_index_declared),
+                    &mut report.warnings,
+                )
+            })
+            .unwrap_or_default();
         object_npc_templates.extend(object_npcs.iter().map(|spawn| spawn.template));
         report.object_npc_spawns += object_npcs.len();
         report.id_index_object_npc_spawns += object_npcs
@@ -1197,7 +1255,9 @@ pub(crate) fn convert(
             spawns,
             objects,
             switches,
-            areas: pvp_tile_areas(cs_zone, smd, client.zone, &mut report.warnings),
+            areas: smd
+                .map(|smd| pvp_tile_areas(cs_zone, smd, client.zone, &mut report.warnings))
+                .unwrap_or_default(),
         };
         let (asset, validated) = doc.into_validated_asset(cs_zone)?;
         assets_by_id.insert(asset.id.to_string(), asset);
@@ -1980,6 +2040,7 @@ fn convert_spawns(
     npcpos: &Table,
     stock_to_converted_cs: &BTreeMap<u16, u16>,
     failed_smd_zones: &BTreeSet<u16>,
+    unmapped_zones: &BTreeSet<u16>,
     substituted: &BTreeMap<u16, (&Smd, String)>,
     kept_templates: &BTreeSet<u32>,
     still_templates: &BTreeSet<u32>,
@@ -1992,6 +2053,8 @@ fn convert_spawns(
     report.spawns_dropped_by_export = npcpos.input_rows.saturating_sub(npcpos.rows.len());
 
     let mut spawns_by_zone: BTreeMap<u16, Vec<SpawnDoc>> = BTreeMap::new();
+    // SVD-147: each point in a wall, by zone and position, with its first `K_NPCPOS` line and its number of rows.
+    let mut in_walls: BTreeMap<(u16, u32, u32), (usize, usize)> = BTreeMap::new();
 
     for row in &npcpos.rows {
         let stock_zone_i32 = int_cell(npcpos, row, "ZoneID");
@@ -1999,6 +2062,7 @@ fn convert_spawns(
         let act_type = int_cell(npcpos, row, "ActType");
         let regen_type = int_cell(npcpos, row, "RegenType");
         let dungeon_family = int_cell(npcpos, row, "DungeonFamily");
+        let room_cell = int_cell(npcpos, row, "Room");
         let special_type = int_cell(npcpos, row, "SpecialType");
         let trap_number = int_cell(npcpos, row, "TrapNumber");
         let left_x = int_cell(npcpos, row, "LeftX");
@@ -2024,8 +2088,8 @@ fn convert_spawns(
             });
         };
 
-        // SVD-112 (Q-1836): the export reader keeps ActType 4 and 104 only from a ko1298 source, whose server has no
-        // movement for move type 4: those spawns stand.
+        // SVD-112 (Q-1836, Q-2652): the export reader keeps ActType 4 and 104, for which the stock server has no
+        // movement: those spawns stand.
         if !matches!(act_type, 0..=4 | 100..=104) {
             skip(format!("unknown ActType {act_type}"));
             continue;
@@ -2074,24 +2138,42 @@ fn convert_spawns(
             continue;
         };
 
+        // MAP-900 (Q-2652): the event room, unchanged; above 250 the row is skipped.
+        let Some(room) = u16::try_from(room_cell).ok().filter(|&room| room <= 250) else {
+            skip(format!("MAP-900: Room {room_cell} is above 250"));
+            continue;
+        };
+
         let move_code = act_type % 100;
+        // SVD-112 (Q-2652): a move type of 2 or 3 without a valid path stands; the reader warned of it.
+        let path = if matches!(move_code, 2 | 3) {
+            match parse_spawn_path(dot_cnt, path_str) {
+                Ok(points) => points,
+                Err(reason) => {
+                    // The reader warned of a path that is not 8 × DotCnt digits; a count past 64 is told here.
+                    if reason.contains("DotCnt in 1..=64") {
+                        report.warnings.push(ZoneWarning {
+                            cs_zone: Some(cs_zone),
+                            file: format!("zones/{cs_zone}.cszsrv"),
+                            reason: format!(
+                                "SVD-112 (Q-2652): K_NPCPOS line {}: {reason}; the spawn is placed as stationary",
+                                row.line
+                            ),
+                        });
+                    }
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let movement = match move_code {
+            2 | 3 if path.is_empty() => "stand",
             0 | 4 => "stand",
             1 => "wander",
             2 => "path_loop",
             3 => "path_once",
             _ => unreachable!("checked above"),
-        };
-        let path = if matches!(move_code, 2 | 3) {
-            match parse_spawn_path(dot_cnt, path_str) {
-                Ok(points) => points,
-                Err(reason) => {
-                    skip(reason);
-                    continue;
-                }
-            }
-        } else {
-            Vec::new()
         };
 
         // SVD-145 (Q-1995): a spawn placed for another version's map may fall off the substituted map's walk grid.
@@ -2134,6 +2216,19 @@ fn convert_spawns(
             ));
             continue;
         }
+        // SVD-147 (Q-2648): in a zone without a server map, a spawn whose area's centre stands in a wall of the
+        // converted collision (ZON-050) is reported once per point, and kept.
+        if unmapped_zones.contains(&stock_zone)
+            && let Some(ground) = grounds.get(&cs_zone)
+        {
+            let (x, z) = (normalize_zero((x1 + x2) / 2.0), normalize_zero((z1 + z2) / 2.0));
+            if ground.in_wall(x, z) {
+                let (_, rows) = in_walls
+                    .entry((cs_zone, x.to_bits(), z.to_bits()))
+                    .or_insert((row.line, 0));
+                *rows += 1;
+            }
+        }
 
         // MAP-255: placement = random for byType == 0, first for all others (51k §3.9).
         let placement = if template_by_type.get(&template) == Some(&0) {
@@ -2142,9 +2237,9 @@ fn convert_spawns(
             "first"
         };
 
-        // MAP-255: confine when DungeonFamily != 0, omitted if it holds no corner of area (SVD-011).
-        let room = u16::try_from(dungeon_family).unwrap_or(0);
-        let confine = if room != 0 {
+        // MAP-255: confine when DungeonFamily != 0, omitted if it holds no corner of area (SVD-011). DungeonFamily
+        // gives `confine` only (Q-2652).
+        let confine = if dungeon_family != 0 {
             let min_x = normalize_zero(limit_min_x.min(limit_max_x) as f32);
             let max_x = normalize_zero(limit_min_x.max(limit_max_x) as f32);
             let min_z = normalize_zero(-(limit_min_z.max(limit_max_z) as f32));
@@ -2200,6 +2295,17 @@ fn convert_spawns(
             objective: None,
             talk_arg: None,
             line: Some(row.line),
+        });
+    }
+    for ((cs_zone, x, z), (first, rows)) in in_walls {
+        let (x, z) = (f32::from_bits(x), f32::from_bits(z));
+        report.warnings.push(ZoneWarning {
+            cs_zone: Some(cs_zone),
+            file: format!("zones/{cs_zone}.cszsrv"),
+            reason: format!(
+                "SVD-147 (Q-2648): {rows} spawn(s) from K_NPCPOS line {first} on have their area's centre ({x}, {z}) \
+                 in a wall of the converted collision (ZON-050); kept"
+            ),
         });
     }
 
@@ -2302,7 +2408,6 @@ fn check_respawn_fallbacks_and_arrival_tiles(
 
     for (&cs_zone, (zone_row, _)) in converted_zone_rows {
         let stock_zone = zone_row.stock_zone;
-        let smd = &parsed_smds[&zone_row.map_lower];
         let server = &zone_servers[&cs_zone];
         let active_events = &active_events_by_zone[&cs_zone];
 
@@ -2316,6 +2421,10 @@ fn check_respawn_fallbacks_and_arrival_tiles(
             });
         }
 
+        // SVD-147 (Q-2648): a zone without a server map has no event tiles.
+        let Some(smd) = parsed_smds.get(&zone_row.map_lower) else {
+            continue;
+        };
         // MAP-312 (1): binds on event tiles.
         for bind in &server.binds {
             if let Some(event_num) =
@@ -2358,7 +2467,9 @@ fn check_respawn_fallbacks_and_arrival_tiles(
             let Some((dest_row, _)) = converted_zone_rows.get(&dest_zone) else {
                 continue;
             };
-            let dest_smd = &parsed_smds[&dest_row.map_lower];
+            let Some(dest_smd) = parsed_smds.get(&dest_row.map_lower) else {
+                continue;
+            };
             let dest_events = &active_events_by_zone[&dest_zone];
             if let Some(event_num) =
                 active_event_at_point(dest_smd, dest_events, warp.to_position[0], warp.to_position[2])
@@ -2463,8 +2574,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("maps")).unwrap();
         std::fs::write(dir.path().join("maps/a.smd"), []).unwrap();
         let options = ko_formats::server_export::OpenOptions { event_trigger: true };
-        let (export, _) =
-            ServerExport::open_with_options(dir.path(), None, &|_| false, None, options).unwrap();
+        let (export, _) = ServerExport::open_with_options(dir.path(), None, None, options).unwrap();
         let npcpos = &export.tables["K_NPCPOS"];
         let trigger_npc = NPC_TEMPLATE_OFFSET + 7001;
         let other_npc = NPC_TEMPLATE_OFFSET + 7002;
@@ -2632,6 +2742,7 @@ mod tests {
                 table,
                 zones,
                 &BTreeSet::new(),
+                &BTreeSet::new(),
                 &BTreeMap::new(),
                 &BTreeSet::from([9]),
                 &BTreeSet::new(),
@@ -2682,7 +2793,8 @@ mod tests {
                 table.dropped_rows.len(),
                 table.rejected_rows.len()
             ),
-            (3, 1, 2),
+            // SVD-147 (Q-2648): the row whose map is found nowhere (line 7) is kept.
+            (4, 1, 1),
             "{:?}",
             export.findings
         );

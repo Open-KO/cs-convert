@@ -2,9 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Cell, Finding, LEVEL_TABLE_EDITED, Row, Severity, Table, finding};
 
-/// SVD-112 (Q-1836): the warning for a ko1298 `K_NPCPOS` row of ActType 4 or 104.
-pub(super) const STATIONARY_ACT_TYPE: &str =
-    "move type 4 has no movement in the 1.298 server; the spawn is placed as stationary";
+/// SVD-112 (Q-1836, Q-2652): the warning for a `K_NPCPOS` row of ActType 4 or 104, from any source.
+pub const STATIONARY_ACT_TYPE: &str =
+    "move type 4 has no movement in the stock server; the spawn is placed as stationary";
+
+/// SVD-112 (Q-2652): the warning for a `K_NPCPOS` row of move type 2 or 3 without a valid path.
+pub const STATIONARY_WITHOUT_PATH: &str =
+    "move type requires a path of 8 × DotCnt ASCII digits; without one the spawn is placed as stationary";
+
+/// SVD-112 (Q-2652): a zero a structure that never acts has, with the value it takes.
+const ZERO_DEFAULTS: [(&str, i32); 4] = [
+    ("sSize", 100),
+    ("sBulk", 1),
+    ("sAttackDelay", 1000),
+    ("sStandtime", 1000),
+];
 
 fn integer(table: &Table, row: &Row, column: &str) -> i32 {
     match table.cell(row, column) {
@@ -25,12 +37,11 @@ pub(super) fn domains(
     table: &Table,
     row: &mut Row,
     maps: &super::MapNames<'_>,
-    ko1298: bool,
     findings: &mut Vec<Finding>,
 ) -> bool {
     let mut keep = true;
     let line = row.line;
-    let mut check = |column: &str, valid: bool, severity, reason| {
+    let mut check = |column: &str, valid: bool, severity, reason: &str| {
         if !valid {
             finding(findings, severity, &table.file, line, Some(column), reason);
             keep &= severity != Severity::Error;
@@ -40,8 +51,24 @@ pub(super) fn domains(
     use Severity::{Error, Warning};
     match name {
         "K_MONSTER" | "K_NPC" => {
-            for column in ["sSid", "iHpPoint", "sSize", "sBulk", "sAttackDelay", "sStandtime"] {
+            for column in ["sSid", "iHpPoint"] {
                 check(column, num(column) >= 1, Error, "must be at least 1");
+            }
+            // SVD-112 (Q-2652): a 0, as a structure that never acts (a monument, a gate) has, is a warning and takes a
+            // default; below 0 is an error.
+            let mut defaults = Vec::new();
+            for (column, default) in ZERO_DEFAULTS {
+                let value = num(column);
+                check(
+                    column,
+                    value >= 0,
+                    Error,
+                    "must be at least 1 (0 takes a default)",
+                );
+                if value == 0 {
+                    check(column, false, Warning, &format!("0 takes {default} (SVD-112)"));
+                    defaults.push((column, default));
+                }
             }
             // The unsigned storage types already enforce nonnegative speeds and ranges.
             check(
@@ -50,12 +77,20 @@ pub(super) fn domains(
                 Warning,
                 "unknown act type is aggressive",
             );
+            for (column, default) in defaults {
+                let index = table
+                    .columns
+                    .iter()
+                    .position(|candidate| candidate.name == column)
+                    .expect("template column");
+                row.cells[index] = Cell::Integer(default);
+            }
         }
         "K_NPCPOS" => {
             let act = num("ActType");
-            // SVD-112 (Q-1836): for a ko1298 source, ActType 4 and 104 place a stationary spawn: the stock server
-            // takes them as move type 4, for which it has no movement.
-            let stationary = ko1298 && matches!(act, 4 | 104);
+            // SVD-112 (Q-1836, Q-2652): from any source, ActType 4 and 104 place a stationary spawn: the stock
+            // server takes them as move type 4, for which it has no movement.
+            let stationary = matches!(act, 4 | 104);
             let valid_act = matches!(act, 0..=3 | 100..=103) || stationary;
             check("ActType", valid_act, Error, "must be 0–3 or 100–103");
             check("ActType", !stationary, Warning, STATIONARY_ACT_TYPE);
@@ -69,12 +104,8 @@ pub(super) fn domains(
                     && path.len() == 8 * num("DotCnt") as usize
                     && path.bytes().all(|byte| byte.is_ascii_digit());
                 if matches!(act % 100, 2 | 3) {
-                    check(
-                        "path",
-                        valid,
-                        Error,
-                        "move type requires a path of 8 × DotCnt ASCII digits",
-                    );
+                    // SVD-112 (Q-2652): without a valid path the spawn stands, where the stock server drops the row.
+                    check("path", valid, Warning, STATIONARY_WITHOUT_PATH);
                 } else if !absent && !valid {
                     check("path", false, Warning, "invalid path ignored");
                     let index = table
@@ -95,11 +126,13 @@ pub(super) fn domains(
             );
             // SVD-145 (Q-1995): with `--server-maps`, a map the other source supplies counts as named.
             let source = maps.find(num("ZoneNo"), line, text(table, row, "strZoneName"));
+            // SVD-147 (Q-2648): a row whose map is found nowhere is kept; the conversion keeps its zone without a
+            // server map where its client zone is converted, and leaves it out otherwise.
             check(
                 "strZoneName",
                 source != super::MapSource::None,
-                Error,
-                "strZoneName does not name a classified map file",
+                Warning,
+                super::NO_SERVER_MAP,
             );
         }
         "EVENT" => {

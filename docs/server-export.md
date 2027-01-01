@@ -285,8 +285,8 @@ Each `ZONE_INFO` row of the server source takes, in this order:
 2. else the map of that name in the other folder;
 3. else the map the other folder's `ZONE_INFO` gives for the same zone number, unless the server source's own
    folder holds a different map of that name;
-4. else none: the row is the usual error `strZoneName does not name a classified map file`, and the zone gets no
-   server data.
+4. else none: the row is kept with the warning `strZoneName names no map file; ...`, and the zone converts without
+   a server map where its client zone does (see `strZoneName`).
 
 A map taken from the other folder is checked and converted like an own map: it becomes the zone's walk grid
 (`zones/<map>.cswalk`, named after the taken file), and its warps, objects and events apply. A zone that takes a map
@@ -437,7 +437,7 @@ its combat values.
 | `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
 | `strName` | text | empty | The template's name when the client has no monster or NPC name tables (the 1.298 client), trimmed; otherwise not converted, and names come from the client. |
 | `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
-| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
+| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |
 | `iWeapon2` | i32 | `0` | Left-hand weapon, as `iWeapon1`. |
 | `byGroup` | u8 | required | Nation. |
@@ -457,10 +457,10 @@ its combat values.
 | `sHitRate` | i16 | required | Accuracy. |
 | `sEvadeRate` | i16 | required | Evasion. |
 | `sDamage` | i16 | required | Attack. |
-| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1. |
+| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `bySpeed1` | u8 | required | Walking speed. 0 with a moving spawn is listed in the report. |
 | `bySpeed2` | u8 | required | Running speed, as `bySpeed1`. |
-| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1. |
+| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `sItem` | i16 | `0` | Drop row, a `K_MONSTER_ITEM.sIndex`; 0 for none. A number missing from `K_MONSTER_ITEM` gives a warning. |
 | `iMagic1` | i32 | `0` | Skill cast by ranged attackers (`byDirectAttack` 1 or 2), and the special attack when `byMagicAttack` is 2. Where it is needed, 0 or a skill without a usable effect is left out with a warning. |
 | `iMagic2` | i32 | `0` | Special attack skill when `byMagicAttack` is 4 or 5. |
@@ -472,7 +472,7 @@ its combat values.
 | `sDiseaseR` | i16 | `0` | Curse resistance. |
 | `sPoisonR` | i16 | required | Poison resistance. |
 | `sLightR` | i16 | `0` | Light resistance. |
-| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1. |
+| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `byAttackRange` | u8 | required | Attack range, in metres. |
 | `bySearchRange` | u8 | required | Range at which it notices players, in metres. A healer needs this or `byAttackRange` above 0. |
 | `byTracingRange` | u8 | required | Chase range, in metres. |
@@ -497,7 +497,7 @@ of the other nation (MAP-311).
 | `sSid` | i16 | required | Template number, at least 1. Spawns (`K_NPCPOS.NpcID`) and the rates file refer to it. The template's name comes from the client's name table for this number. |
 | `strName` | text | empty | The template's name when the client has no monster or NPC name tables (the 1.298 client), trimmed; otherwise not converted, and names come from the client. |
 | `sPid` | i16 | required | Look: the row of the client's NPC looks table that draws the template. An unknown look falls back to the client's first look, with a warning. |
-| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1. |
+| `sSize` | i16 | required | Size in percent (100 is normal size). Scales the model, the body radius and the reach. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `iWeapon1` | i32 | `0` | Right-hand weapon, an item number; 0 for none. A number missing from `ITEM` gives a warning, and the number is kept. |
 | `iWeapon2` | i32 | `0` | Left-hand weapon, as `iWeapon1`. |
 | `byGroup` | u8 | required | Nation. |
@@ -517,10 +517,10 @@ of the other nation (MAP-311).
 | `sHitRate` | i16 | required | Accuracy. |
 | `sEvadeRate` | i16 | required | Evasion. |
 | `sDamage` | i16 | required | Attack. |
-| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1. |
+| `sAttackDelay` | i16 | required | Time between attacks, in milliseconds. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `bySpeed1` | u8 | required | Walking speed. 0 with a moving spawn is listed in the report. |
 | `bySpeed2` | u8 | required | Running speed, as `bySpeed1`. |
-| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1. |
+| `sStandtime` | i16 | required | Idle time between moves, in milliseconds. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `iMagic1` | i32 | `0` | Skill cast by ranged attackers (`byDirectAttack` 1 or 2), and the special attack when `byMagicAttack` is 2. Where it is needed, 0 or a skill without a usable effect is left out with a warning. |
 | `iMagic2` | i32 | `0` | Special attack skill when `byMagicAttack` is 4 or 5. |
 | `iMagic3` | i32 | `0` | Healing skill of a healer (`byType` 40). |
@@ -531,7 +531,7 @@ of the other nation (MAP-311).
 | `sDiseaseR` | i16 | `0` | Curse resistance. |
 | `sPoisonR` | i16 | required | Poison resistance. |
 | `sLightR` | i16 | `0` | Light resistance. |
-| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1. |
+| `sBulk` | i16 | required | Body size: the body radius is `sBulk` / 100 × `sSize` / 100 metres. At least 1; 0, as a structure that never acts has, is a warning and takes the default. |
 | `byAttackRange` | u8 | required | Attack range, in metres. |
 | `bySearchRange` | u8 | required | Range at which it notices players, in metres. A healer needs this or `byAttackRange` above 0. |
 | `byTracingRange` | u8 | required | Chase range, in metres. |
@@ -552,9 +552,9 @@ valid row is a spawn.
 | --- | --- | --- | --- |
 | `ZoneID` | u8 | required | Zone, a `ZONE_INFO.ZoneNo`. A zone missing from `ZONE_INFO` is an error and the row is skipped. |
 | `NpcID` | i16 | required | Template: a `K_MONSTER.sSid` when `ActType` is below 100, a `K_NPC.sSid` from 100 up. A missing template is an error and the row is skipped. |
-| `ActType` | u8 | required | Movement, 0–3 or 100–103 (100 added for NPC templates): 0 stands, 1 wanders, 2 walks its path in a loop, 3 walks its path once. In 1.298 server data, 4 and 104 stand too, each with a warning: the 1.298 server has no movement for them. |
+| `ActType` | u8 | required | Movement, 0–3 or 100–103 (100 added for NPC templates): 0 stands, 1 wanders, 2 walks its path in a loop, 3 walks its path once. 4 and 104 stand too, each with a warning: the stock server has no movement for them. |
 | `RegenType` | u8 | required | Respawn: 0 always, 1 once, 2 never. 0–2. |
-| `DungeonFamily` | u8 | required | Room number. When not 0, the spawn stays inside the `Limit…` rectangle. |
+| `DungeonFamily` | u8 | required | When not 0, the spawn stays inside the rectangle of the four `Limit` columns. |
 | `SpecialType` | u8 | `0` | Special mark, copied to the spawn when not 0. |
 | `TrapNumber` | u8 | `0` | Trap mark, copied to the spawn when not 0. |
 | `LeftX` | i32 | required | Spawn area: one X edge, in metres. |
@@ -569,7 +569,8 @@ valid row is a spawn.
 | `RegTime` | i16 | required | Respawn time, in seconds. Not negative. |
 | `byDirection` | u8 | `0` | Heading: 2 × `byDirection` degrees. 0 is a random heading. |
 | `DotCnt` | u8 | required | Number of path points, 1–64, for movement 2 and 3. |
-| `path` | text | required | Path points for movement 2 and 3: `DotCnt` groups of 8 ASCII digits, 4 for X and 4 for Z, in metres. For other movement an invalid path is ignored with a warning. |
+| `path` | text | required | Path points for movement 2 and 3: `DotCnt` groups of 8 ASCII digits, 4 for X and 4 for Z, in metres. Movement 2 or 3 without a valid path stands, with a warning. For other movement an invalid path is ignored with a warning. |
+| `Room` | i16 | `0` | The event room the copies belong to: 0 every room and the ordinary zone, n only room n. Above 250 the row is skipped and reported. |
 
 ### `ZONE_INFO`
 
@@ -581,7 +582,7 @@ Zones: each zone's number, map and entry point.
 | --- | --- | --- | --- |
 | `ServerNo` | i32 | `0` | Not used. |
 | `ZoneNo` | i32 | required | Zone number, 1–65535. Only zones that the client conversion also produced are converted; the others are skipped with a warning. A zone becomes the client's zone of ten times its number, except the battle zones 101, 102, 103 and 111, which become 610, 620, 630 and 640 when the client has those, else their own ten-times zone (as in a 1.298 client); the profile rules and tables that name those zones then name the ten-times zone too. |
-| `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is an error and the row is skipped. |
+| `strZoneName` | text | required | The zone's map: the name of a `.smd` file in `maps/`, compared without letter case and without trailing spaces. A name with no such file is a warning and the row is kept: where the client zone is converted, the zone keeps its spawns, respawn points and the warps into it, on the converted terrain and collision, with no walk grid, zone event tiles, warp list or map objects. The report lists such zones under `no_server_map`, and warns of each spawn point whose area's centre stands in a wall. A zone with neither map nor client zone is not converted. |
 | `InitX` | i32 | required | Entry point X, in centimetres. |
 | `InitZ` | i32 | required | Entry point Z, in centimetres. |
 | `InitY` | i32 | `0` | Not used. |
@@ -1275,8 +1276,6 @@ Error findings from the reader:
 | `NULL in required numeric column` | A null cell in a number column without a default. |
 | `invalid Uint8 value`, `invalid Int16 value`, `invalid Int32 value`, `invalid Float64 value`, `invalid Text value` | A cell that doesn't fit its column's type (`u8`, `i16`, `i32`, `f64` or `text`); `invalid Text value` is a text over 4096 bytes. |
 | `must be at least 1`, `must be nonnegative`, `must be 1–65535`, `must be 0–2`, `must be 0–3 or 100–103`, `must be a decimal integer` | A value out of the range given in the column lists. |
-| `move type requires a path of 8 × DotCnt ASCII digits` | A `K_NPCPOS` row that walks a path without a valid `path`. |
-| `strZoneName does not name a classified map file` | A `ZONE_INFO` map that is not in `maps/`. |
 | `template is absent from K_MONSTER`, `template is absent from K_NPC`, `zone is absent from ZONE_INFO` | A `K_NPCPOS` row that names a missing template or zone. |
 | `missing nation 1`, `missing nation 2` | A `HOME` row is missing. |
 | `missing preceding level <n>` | A `LEVEL_UP` row after a gap in the levels. |
@@ -1294,7 +1293,10 @@ Warning findings from the reader:
 | `duplicate key [...]: ...` | See [Duplicate rows](#duplicate-rows-and---server-choices). |
 | `unknown act type is aggressive` | `byActType` above 7. |
 | `invalid path ignored` | A `path` on a spawn that doesn't walk a path, in the wrong form. |
-| `move type 4 has no movement in the 1.298 server; the spawn is placed as stationary` | A `K_NPCPOS` row of 1.298 server data with `ActType` 4 or 104. |
+| `move type 4 has no movement in the stock server; the spawn is placed as stationary` | A `K_NPCPOS` row with `ActType` 4 or 104. |
+| `move type requires a path of 8 × DotCnt ASCII digits; without one the spawn is placed as stationary` | A `K_NPCPOS` row that walks a path without a valid `path`. |
+| `0 takes <n> (SVD-112)` | A template's `sSize`, `sBulk`, `sAttackDelay` or `sStandtime` of 0, as a structure that never acts has; it takes 100, 1, 1,000 or 1,000. |
+| `strZoneName names no map file; the zone converts without a server map where its client zone does (SVD-147)` | A `ZONE_INFO` map that is found nowhere. |
 | `trap event type 3; row skipped`, `unsupported event type; row skipped` | An `EVENT` row whose `Type` is not 1. |
 | `event zone is absent from ZONE_INFO; row skipped`, `destination is absent from ZONE_INFO; row skipped` | An `EVENT` row with a missing zone. |
 | `weapon is absent from ITEM; template and weapon number kept` | A template weapon that is not an item. |

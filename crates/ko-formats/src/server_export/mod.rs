@@ -61,6 +61,9 @@ pub const LEVEL_TABLE_EDITED: &str = "the table may be edited";
 pub const TRAP_EVENT_SKIPPED: &str = "trap event type 3; row skipped";
 const MAX_ROW_BYTES: usize = 1 << 16;
 
+/// SVD-147 (Q-2648): the warning on a `ZONE_INFO` row whose map is found nowhere; the row is kept.
+pub const NO_SERVER_MAP: &str = "strZoneName names no map file; the zone converts without a server map where its client zone does (SVD-147)";
+
 /// Normalize a ZONE_INFO map filename for comparison with a map directory entry.
 ///
 /// SVD-112 (Q-355): remove trailing ASCII spaces and fold ASCII case. The stored name is a whole file name
@@ -125,7 +128,7 @@ impl OtherMaps {
     /// Opens an export or backup folder as SVD-105 and SVD-140 allow and reads its `ZONE_INFO` alone: no other table
     /// of it is opened or decoded. Its own findings are not reported; a row whose map its folder lacks gives no map.
     pub fn open(dir: &Path) -> Result<Self, ExportError> {
-        let opened = open_source(dir, None, &|_| false, None, true, false)?;
+        let opened = open_source(dir, None, None, true, false)?;
         let files = map_index(&opened.export.maps);
         let table = opened
             .export
@@ -458,8 +461,6 @@ struct Input {
     groups: BTreeMap<Vec<i32>, Vec<usize>>,
     keys: BTreeSet<Vec<i32>>,
     undecodable_columns: BTreeSet<usize>,
-    /// SVD-112 (Q-1836): the source is ko1298, whose `K_NPCPOS` ActType 4 and 104 rows place stationary spawns.
-    ko1298: bool,
 }
 
 /// A CSV table's open file and where its rows start.
@@ -628,7 +629,6 @@ impl Input {
             groups: BTreeMap::new(),
             keys: BTreeSet::new(),
             undecodable_columns: BTreeSet::new(),
-            ko1298: false,
         })
     }
 
@@ -766,7 +766,7 @@ impl Input {
         if !key.is_empty() {
             self.keys.insert(key.clone());
         }
-        if !validate::domains(name, &self.table, &mut row, maps, self.ko1298, findings) {
+        if !validate::domains(name, &self.table, &mut row, maps, findings) {
             self.table.rejected_rows.push(row);
             return Ok(());
         }
@@ -909,42 +909,29 @@ pub struct OpenOptions {
 
 impl ServerExport {
     pub fn open(dir: &Path, choices: Option<&Path>) -> Result<Self, ExportError> {
-        Self::open_with(dir, choices, &|_| false)
+        Self::open_with_maps(dir, choices, None).map(|(export, _)| export)
     }
 
-    /// As [`ServerExport::open`], for a source that may be ko1298 (SVD-112, Q-1836): `ko1298` tells from the backup's
-    /// inventory, or from nothing for a CSV export, whether it is. A ko1298 source's `K_NPCPOS` rows of ActType 4 and
-    /// 104 are kept, each with a warning, to be placed as stationary spawns.
-    pub fn open_with(
-        dir: &Path,
-        choices: Option<&Path>,
-        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
-    ) -> Result<Self, ExportError> {
-        Self::open_with_maps(dir, choices, ko1298, None).map(|(export, _)| export)
-    }
-
-    /// As [`ServerExport::open_with`], taking the maps its own folder lacks from `other` (SVD-145, Q-1995): a
+    /// As [`ServerExport::open`], taking the maps its own folder lacks from `other` (SVD-145, Q-1995): a
     /// `ZONE_INFO` row whose map `other` supplies is kept, and each such row is a warning. With `other`, also returns
-    /// every zone's map and where it came from; without, the export is exactly [`ServerExport::open_with`]'s.
+    /// every zone's map and where it came from; without, the export is exactly [`ServerExport::open`]'s.
     pub fn open_with_maps(
         dir: &Path,
         choices: Option<&Path>,
-        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
         other: Option<OtherMaps>,
     ) -> Result<(Self, Option<MapSubstitution>), ExportError> {
-        Self::open_with_options(dir, choices, ko1298, other, OpenOptions::default())
+        Self::open_with_options(dir, choices, other, OpenOptions::default())
     }
 
     /// As [`ServerExport::open_with_maps`], with `options` (SVD-103, Q-2192).
     pub fn open_with_options(
         dir: &Path,
         choices: Option<&Path>,
-        ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
         other: Option<OtherMaps>,
         options: OpenOptions,
     ) -> Result<(Self, Option<MapSubstitution>), ExportError> {
         let Opened { mut export, found } =
-            open_source(dir, choices, ko1298, other.as_ref(), false, options.event_trigger)?;
+            open_source(dir, choices, other.as_ref(), false, options.event_trigger)?;
         let Some(other) = other else {
             return Ok((export, None));
         };
@@ -1019,7 +1006,6 @@ pub fn source_folder(source: &Path) -> PathBuf {
 fn open_source(
     dir: &Path,
     choices: Option<&Path>,
-    ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     other: Option<&OtherMaps>,
     only_zone_info: bool,
     event_trigger: bool,
@@ -1062,7 +1048,6 @@ fn open_source(
             &manifest,
             &maps,
             choices,
-            ko1298,
             only_zone_info,
             event_trigger,
             &mut findings,
@@ -1080,7 +1065,6 @@ fn open_source(
             &manifest,
             &maps,
             choices,
-            ko1298(None),
             only_zone_info,
             &mut findings,
         )?;
@@ -1128,7 +1112,6 @@ fn read_csv_tables(
     manifest: &Manifest,
     maps: &MapNames<'_>,
     choices: Option<&Path>,
-    ko1298: bool,
     only_zone_info: bool,
     findings: &mut Vec<Finding>,
 ) -> Result<ReadTables, ExportError> {
@@ -1170,8 +1153,7 @@ fn read_csv_tables(
     }
     let mut selections = load_choices(choices)?;
     let mut tables = BTreeMap::new();
-    for (name, (mut input, rows)) in headers {
-        input.ko1298 = ko1298;
+    for (name, (input, rows)) in headers {
         tables.insert(
             name,
             input.read_csv(rows, name, manifest, maps, &mut selections, findings)?,

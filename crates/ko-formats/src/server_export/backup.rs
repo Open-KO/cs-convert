@@ -259,7 +259,6 @@ pub(super) fn read(
     manifest: &Manifest,
     maps: &super::MapNames<'_>,
     choices: Option<&Path>,
-    ko1298: &dyn Fn(Option<&BackupInventory>) -> bool,
     only_zone_info: bool,
     event_trigger: bool,
     findings: &mut Vec<Finding>,
@@ -320,9 +319,6 @@ pub(super) fn read(
             file: backups[i].clone(),
         })
         .collect();
-    // SVD-112 (Q-1836): whether the database is ko1298's, from its catalog, before any row is read.
-    let ko1298 = ko1298(Some(&inventory));
-
     // Every header first (SVD-105's column check before any row), as for CSV files.
     let mut inputs = Vec::new();
     // SVD-145: another source's `ZONE_INFO` alone.
@@ -369,8 +365,7 @@ pub(super) fn read(
             continue;
         }
         let header = table.columns.iter().map(|c| c.name.clone()).collect();
-        let mut input = Input::bind(&path, schema, header, findings)?;
-        input.ko1298 = ko1298;
+        let input = Input::bind(&path, schema, header, findings)?;
         inputs.push((schema.name, path.clone(), table, input));
     }
     let selections = super::load_choices(choices)?;
@@ -831,7 +826,7 @@ mod tests {
         fs::write(dir.path().join("game.bak"), game_backup()).unwrap();
         fs::create_dir(dir.path().join("Map")).unwrap();
         fs::write(dir.path().join("Map/A.smd"), [0xff]).unwrap();
-        let opened = super::super::open_source(dir.path(), None, &|_| false, None, true, false).unwrap();
+        let opened = super::super::open_source(dir.path(), None, None, true, false).unwrap();
         assert_eq!(
             opened.export.tables.keys().copied().collect::<Vec<_>>(),
             ["ZONE_INFO"]
