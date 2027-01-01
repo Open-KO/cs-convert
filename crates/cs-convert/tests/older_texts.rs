@@ -110,6 +110,7 @@ fn kept() -> BTreeMap<(String, String, String), String> {
                 "converter-words",
                 "edition",
                 "feature",
+                "no-translation",
                 "own-wording",
                 "zone-name"
             ]

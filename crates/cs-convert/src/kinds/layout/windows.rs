@@ -55,7 +55,7 @@ pub(super) const GENERATED_BUFF_BAR_LAYOUT: &str = "format = 1\ndesign_size = [1
 pub(super) fn window_registry(
     table: &UiTable,
     context: &ConversionContext<'_>,
-) -> FormatResult<(Vec<u8>, bool, bool, Vec<String>)> {
+) -> FormatResult<(Vec<u8>, bool, bool)> {
     let mut windows = BTreeMap::new();
     let mut names = BTreeMap::new();
     let mut substituted_report_check = false;
@@ -196,7 +196,16 @@ pub(super) fn window_registry(
     if let Some(shop) = windows.get("shop").cloned() {
         windows.insert("mall".into(), shop);
     }
+    // MAP-636 (Q-2584, Q-2631): a registered window that would open in the screen's corner fails the conversion.
     let cornered = cornered_windows(&windows, context)?;
+    if !cornered.is_empty() {
+        return Err(format!(
+            "MAP-636 (Q-2584): {} start within 8 px of the corner with no place, no dock style and no placing \
+             behaviour",
+            cornered.join(", ")
+        )
+        .into());
+    }
     // MAP-636: the siege's child dialog uses the same layout (column 100) as the nation confirmation.
     if let Some(confirm) = windows.get("nation_confirm").cloned() {
         windows.insert("confirm_box".into(), confirm);
@@ -205,12 +214,58 @@ pub(super) fn window_registry(
         toml::to_string(&windows)?.into_bytes(),
         substituted_report_check,
         generated_buff_bar,
-        cornered,
     ))
 }
 
-/// MAP-636 (Q-2584): the windows their behaviour places, which may start in the corner with no `place`.
-const PLACED_BY_BEHAVIOUR: [&str; 0] = [];
+/// MAP-636 (Q-2584): the windows their behaviour places, which may start in the corner with no `place`: the
+/// pinned client moves each when it shows it, or never shows it as a window.
+const PLACED_BY_BEHAVIOUR: [&str; 34] = [
+    // Centred by their own code.
+    "arena_count",
+    "arena_create",
+    "arena_list",
+    "arena_message",
+    "arena_password",
+    "catapult",
+    "class_change",
+    "mail_alarm",
+    "map_vote",
+    "party_board",
+    "quest_complete",
+    "report_check",
+    "world_entry",
+    // At the cursor.
+    "item_info",
+    "loot",
+    "player_menu",
+    "repair_tip",
+    "tooltip",
+    // Against the HUD or a screen edge.
+    "buff_bar",
+    "event_content",
+    "event_strip_notice",
+    "event_strip_premium",
+    "event_strip_quest",
+    "familiar_vitals",
+    "quest_tracker",
+    "war_timer",
+    // Docked at the profile's `fam.bar.start_dock` until the player moves it (KOP-266, Q-2631).
+    "familiar_bar",
+    // In the whisper stack.
+    "party_ask_bar",
+    "whisper_folded",
+    "whisper_open",
+    // Over a character's head.
+    "room_title",
+    "stall_board",
+    "stall_board_wide",
+    // A template whose controls other windows copy.
+    "check_button",
+];
+
+/// MAP-636 (Q-2584): the quest viewer is centred by its code once its rows are fitted, which needs the layout's
+/// bottom group.
+const QUEST_VIEWER: (&str, &str) = ("quest_viewer", "group_bottom");
 
 /// MAP-636 (Q-2584): the registered windows whose layout starts within 8 px of the top-left corner, with neither a
 /// `place` nor a dock style, and not on [`PLACED_BY_BEHAVIOUR`]: they would open in the screen's corner.
@@ -236,6 +291,7 @@ fn cornered_windows(
         }
         if let Some(layout) = window_root_layout(window, context)?
             && cornered_at(layout.root.rect)
+            && !(name == QUEST_VIEWER.0 && layout.root.find_path([QUEST_VIEWER.1]).is_some())
         {
             cornered.push(name.clone());
         }
@@ -260,6 +316,8 @@ fn unregistered(column: usize) -> bool {
             | 22
             // MAP-445: the exchange window nothing opens and the storage password window.
             | 34 | 107
+            // MAP-636 (Q-2631): the older character selection window nothing opens.
+            | 25
             // MAP-210 (51j §12.1): `co_Dead`, loaded but never shown.
             | 53
             // MAP-819: the store window and the web page window.
@@ -1288,6 +1346,18 @@ mod tests {
         assert!(!cornered_at([-1, 0, 300, 200]));
     }
 
+    /// MAP-636 (Q-2584): each window on the list their behaviour places is one the registry names, so the list holds
+    /// no stale name; the quest viewer, placed only with its bottom group, is not on it.
+    #[test]
+    fn map_636_q_2584_the_windows_placed_by_behaviour_are_registered() {
+        let registered: BTreeSet<&str> = (2..=COLUMN_COUNT).filter_map(window_name).collect();
+        for name in PLACED_BY_BEHAVIOUR {
+            assert!(registered.contains(name), "{name} is not registered");
+        }
+        assert!(registered.contains(QUEST_VIEWER.0));
+        assert!(!PLACED_BY_BEHAVIOUR.contains(&QUEST_VIEWER.0));
+    }
+
     /// MAP-198B (Q-2265): an older login layout is drawn in the classic form, and loses its portal marks and premium
     /// line, only when the UI table gives the login window no layout of its own and the layout has both of the form's
     /// groups. 1.298's table names its own login layout (column 119), so its older one keeps them.
@@ -1409,7 +1479,7 @@ mod tests {
                 package: Some(&empty),
                 unresolved: None,
             };
-            let (bytes, _, generated, _) = window_registry(&ui_table(&[]), &context).unwrap();
+            let (bytes, _, generated) = window_registry(&ui_table(&[]), &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert!(!generated && windows["buff_bar"].get("layout").is_none());
         }
@@ -1425,7 +1495,7 @@ mod tests {
                 package: Some(&empty),
                 unresolved: None,
             };
-            let (bytes, _, generated, _) = window_registry(&ui_table(paths), &context).unwrap();
+            let (bytes, _, generated) = window_registry(&ui_table(paths), &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert!(generated, "{paths:?}");
             assert_eq!(
@@ -2390,7 +2460,8 @@ mod tests {
     #[test]
     fn map_198_q_2257_older_clients_draw_the_shared_front_windows_they_ship() {
         use crate::version::ClientVersion;
-        let region = Some([0, 0, 200, 100]);
+        // Away from the screen's corner, where a window without a place fails the conversion (MAP-636).
+        let region = Some([100, 100, 300, 200]);
         let pair = |one: &str, two: &str| [one.to_owned(), two.to_owned()];
         let files = [
             (24, pair("ka_charactercreate", "el_charactercreate"), region),
@@ -3134,7 +3205,7 @@ mod tests {
                 package: Some(if with_fallback { &package } else { &empty }),
                 unresolved: None,
             };
-            let (bytes, substituted, _, _) = window_registry(&table, &context).unwrap();
+            let (bytes, substituted, _) = window_registry(&table, &context).unwrap();
             let windows: Table = toml::from_slice(&bytes).unwrap();
             assert_eq!(substituted, with_fallback);
             assert_eq!(

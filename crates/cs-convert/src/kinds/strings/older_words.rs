@@ -65,6 +65,160 @@ pub(super) const ROWS: &[(u32, &str, bool)] = &[
 /// The rows written for 1.298 only.
 const NOT_1264: &[u32] = &[3015];
 
+/// Q-2630: 1.264's guards' and king's rows, Korean in that client's own table, written in the converter's own words in
+/// that client only, where the row holds Korean. Marks are as in 1534's row and bound the same way; `%02d` gives the
+/// minutes two digits.
+pub(super) const KO1264_ROWS: &[(u32, &str)] = &[
+    (2407, "An event item"),
+    (6813, "Second Leader"),
+    (7671, "You have no guards with you."),
+    (7673, "Guards: %s"),
+    (7676, "Your guards are too far away to hear you."),
+    (7805, "Guard"),
+    (7905, "Commands for your guards."),
+    (7906, "Commands for the king."),
+    (9200, "Hide"),
+    (9201, "Escort"),
+    (9202, "Protect"),
+    (9203, "Watch"),
+    (9204, "Spread"),
+    (9205, "Rest"),
+    (9206, "Dismiss"),
+    (9300, "[Guards: hide]"),
+    (9301, "[Guards: escort]"),
+    (9302, "[Guards: protect]"),
+    (9303, "[Guards: watch]"),
+    (9304, "[Guards: spread out]"),
+    (9305, "[Guards: rest]"),
+    (9306, "[Send the guards away]"),
+    (9400, "Decree"),
+    (9401, "Reward"),
+    (9402, "ExpEvent"),
+    (9403, "CoinEvent"),
+    (9404, "Rain"),
+    (9405, "Snow"),
+    (9406, "ClearSky"),
+    (9500, "[Speak to your whole nation] /%s message"),
+    (9501, "[Give a player coins] /%s name amount"),
+    (9502, "[More experience for all: 10, 30 or 50%%] /%s percent"),
+    (9503, "[More coins from monsters: 1 to 3] /%s level"),
+    (9504, "[Make it rain: 1 to 100] /%s strength"),
+    (9505, "[Make it snow: 1 to 100] /%s strength"),
+    (9506, "[Clear the sky: 1 to 100] /%s strength"),
+    (11300, "Only the king can do this."),
+    (11301, "Taxes collected: %d coins."),
+    (11302, "Tribute collected: %d coins."),
+    (11303, "You don't have enough coins."),
+    (11304, "That number is out of range."),
+    (11305, "There is no such name."),
+    (11306, "No more can be registered."),
+    (11308, "I look after the elections."),
+    (
+        11309,
+        "The next vote elects a king. It runs on %d/%d, from %d:%02d until %d:%02d the next day.",
+    ),
+    (
+        11310,
+        "The next vote decides on removing the king. It runs on %d/%d, from %d:%02d until %d:%02d the next day.",
+    ),
+    (
+        11311,
+        "The board shows every candidate and what they promise. Choose the vote to see the candidates and pick one.",
+    ),
+    (11312, "From %d/%d, 0:00"),
+    (11313, "Until %d/%d, 24:00"),
+    (
+        11314,
+        "Candidates can be put forward from %d:00 on the day before the vote until %d:00.",
+    ),
+    (
+        11315,
+        "Candidates can post what they promise, and everyone can read it. Each has one post; a new one replaces the old.",
+    ),
+    (
+        11316,
+        "Only senators can ask for the king's removal. The list shows who agreed, and the vote is open to everyone.",
+    ),
+    (
+        11317,
+        "Asking for the king's removal costs 30,000,000 coins. If more than half of the senators agree, the nation votes on it.",
+    ),
+    (11318, "Senators who asked for the king's removal."),
+    (11319, "For: %d"),
+    (11320, "Against: %d"),
+    (11321, "You can't put anyone forward."),
+    (11322, "No vote is open now."),
+    (11323, "Please check the character's name."),
+    (11324, "You can't change your choice afterwards."),
+    (11325, "Do you want to put %s forward as king?"),
+    (11326, "Only candidates can do this."),
+    (11327, "You can vote only once."),
+    (11328, "You voted for %s."),
+    (11329, "Only senators can do this."),
+    (11330, "Nobody has asked for the king's removal."),
+    (11331, "The senators are deciding on the king's removal."),
+    (11332, "The senators aren't deciding on a removal now."),
+    (
+        11333,
+        "The senators are deciding on a removal until %d/%d, 24:00.",
+    ),
+    (11334, "You voted for the removal."),
+    (11335, "You voted against the removal."),
+    (11336, "Election dates"),
+    (11337, "Election of the king"),
+    (11338, "Removal of the king"),
+    (11340, "Put someone forward"),
+    (11341, "Withdraw as a candidate"),
+    (11342, "Candidates' board"),
+    (11343, "Vote"),
+    (11345, "Write a post"),
+    (11348, "Ask for the king's removal"),
+    (11349, "Who asked for the removal"),
+    (11350, "Vote on the removal"),
+    (11352, "Ask for the king's removal"),
+    (11353, "Decide on the removal"),
+    (11356, "Vote for"),
+    (11357, "Vote against"),
+    (11358, "Back"),
+    (11359, "Do you want to set the tax to %d%%?"),
+    (11360, "%s is king."),
+    (11361, "There is no king now."),
+    (11362, "Please enter a name."),
+    (11363, "That name isn't valid."),
+    (11364, "That name doesn't exist."),
+    (11365, "You can only put forward someone of your own nation."),
+    (11366, "This player is already a candidate."),
+    (11367, "The candidate has been put forward."),
+    (11368, "You are no longer a candidate."),
+    (11369, "You aren't a candidate."),
+    (11370, "Your vote has been counted."),
+    (11371, "None"),
+    (11372, "You have already voted."),
+    (11373, "Not ready yet."),
+    (11374, "Your post is up."),
+    (11375, "The text is too long."),
+    (11376, "There is no post yet."),
+    (11377, "Do you want to withdraw as a candidate?"),
+    (11378, "Do you want to vote for %s?"),
+    (11379, "Do you want to collect %d in taxes?"),
+    (11380, "Do you want to collect %d in tribute?"),
+    (11381, "You need level 20 to vote."),
+    (11382, "The experience event takes 10, 30 or 50%."),
+    (11383, "The coin event takes 1 to 3."),
+    (11384, "Candidates can't be put forward now."),
+    (11385, "The weather can only be changed under a clear sky."),
+    (11386, "The weather is already like that."),
+    (11387, "The king's removal has been asked for."),
+    (11388, "No king has been elected."),
+    (11390, "You asked for the king's removal."),
+];
+
+/// Q-2630: 1.264's other Korean rows only say that no translation is needed: 7510, 7511 and those between 11100 and
+/// 11269. Nothing may draw them, so they stay as they are.
+pub(super) fn needs_no_words(id: u32) -> bool {
+    matches!(id, 7510 | 7511 | 11100..=11269)
+}
+
 /// The first and the second nation's names: the client's own texts (51j §11.6), which the rows below name.
 const NATIONS: [u32; 2] = [11901, 11902];
 
@@ -218,8 +372,9 @@ pub(super) fn lacking(text: &str) -> bool {
 }
 
 /// Writes `ROWS` and `NATION_ROWS` into a 1.264 or 1.298 text table (already in 1534's numbering): each row the table
-/// lacks, holds empty or still in Korean, or that is written whatever it holds. A nation row whose nation text is
-/// itself lacking stays as it is, and is returned to be reported.
+/// lacks, holds empty or still in Korean, or that is written whatever it holds; in 1.264 also `KO1264_ROWS`, each where
+/// the row holds Korean. A nation row whose nation text is itself lacking stays as it is, and is returned to be
+/// reported.
 pub(super) fn fill(texts: &mut TextTable, ko1264: bool) -> Vec<u32> {
     let mut read: BTreeMap<u32, usize> = BTreeMap::new();
     for (at, row) in texts.rows.iter().enumerate() {
@@ -233,6 +388,13 @@ pub(super) fn fill(texts: &mut TextTable, ko1264: bool) -> Vec<u32> {
         }
         if always || held(texts, id).is_none_or(|text| lacking(&text)) {
             written.insert(id, words.to_owned());
+        }
+    }
+    if ko1264 {
+        for &(id, words) in KO1264_ROWS {
+            if held(texts, id).is_some_and(|text| crate::items::untranslated(&text)) {
+                written.insert(id, words.to_owned());
+            }
         }
     }
     let mut unresolved = Vec::new();
@@ -350,6 +512,42 @@ mod tests {
         assert!(lacking(korean) && lacking(" ") && !lacking("Report"));
         let keys: std::collections::BTreeSet<&str> = NAMED.iter().map(|(key, _)| *key).collect();
         assert_eq!(keys.len(), NAMED.len(), "each key once");
+    }
+
+    /// MAP-583 (Q-2630): 1.264's guards' and king's rows take the converter's words where they hold Korean, in 1.264
+    /// only; an English, empty or absent row stays, and a row that only says no translation is needed stays Korean.
+    #[test]
+    fn map_583_q_2630_the_guards_and_king_s_rows_of_1_264() {
+        let korean = "\u{b0}\u{a1}";
+        let rows = [
+            (7673, korean),
+            (11309, korean),
+            (11301, "Already English"),
+            (11359, ""),
+            (11100, korean),
+        ];
+        let mut texts = table(&rows);
+        fill(&mut texts, true);
+        assert_eq!(text(&texts, 7673), Some("Guards: %s"));
+        assert_eq!(
+            text(&texts, 11309),
+            Some("The next vote elects a king. It runs on %d/%d, from %d:%02d until %d:%02d the next day.")
+        );
+        assert_eq!(
+            text(&texts, 11301),
+            Some("Already English"),
+            "English, so it stays"
+        );
+        assert_eq!(text(&texts, 11359), Some(""), "only a Korean row is written");
+        assert_eq!(text(&texts, 11100), Some(korean), "no translation is needed");
+        assert_eq!(text(&texts, 9206), None, "absent, so not added");
+        let mut later = table(&rows);
+        fill(&mut later, false);
+        assert_eq!(text(&later, 7673), Some(korean), "1.298 keeps its own rows");
+        let ids: std::collections::BTreeSet<u32> = KO1264_ROWS.iter().map(|(id, _)| *id).collect();
+        assert_eq!((ids.len(), KO1264_ROWS.len()), (118, 118), "each row once");
+        assert!(ids.iter().all(|&id| !needs_no_words(id)));
+        assert!(needs_no_words(7510) && needs_no_words(11269) && !needs_no_words(11270));
     }
 
     /// MAP-583 (Q-2623): a lacking zone text takes the first named warp's name that leads to a zone with its label, by

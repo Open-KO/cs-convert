@@ -694,6 +694,8 @@ fn run_until(
         }
         // Q-2619: for the 1.264 client a raw mark left is reported, not refused.
         if crate::strings::ko1264(index) {
+            // MAP-583 (Q-2630): nothing names a row that only says no translation is needed.
+            crate::strings::no_words_named(&package)?;
             crate::strings::raw_marks_reported(&package, &mut report)?;
         } else {
             crate::strings::raw_marks(&package)?;

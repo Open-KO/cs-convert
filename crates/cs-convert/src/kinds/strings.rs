@@ -1175,6 +1175,18 @@ fn check_written(file: &str, namespace: &str, entries: &BTreeMap<String, String>
 /// least one placeholder, and the message keys of NQP-091; and MAP-410's tooltip aliases, whose rows the tooltip
 /// fills by the names of `TOOLTIP_TEXTS` (IWN-051).
 fn declares_placeholders(key: &str) -> bool {
+    catalogue_arguments().any(|(id, names)| id == key && !names.is_empty())
+        || crate::profile::npc::NQP_ARGUMENT_KEYS
+            .iter()
+            .any(|&declared| key == declared || declared.ends_with('.') && key.starts_with(declared))
+        || key
+            .strip_prefix("ko.tooltip.")
+            .and_then(|id| id.parse::<u32>().ok())
+            .is_some_and(|id| tooltip_aliases().any(|(alias, names)| alias == id && !names.is_empty()))
+}
+
+/// The pinned engine's `cs-profile` string catalogues: each key with the placeholders the engine fills it with.
+fn catalogue_arguments() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     use cs_profile::engine::{
         familiar_profile::FAMILIAR_STRINGS,
         hud::HudString,
@@ -1189,14 +1201,7 @@ fn declares_placeholders(key: &str) -> bool {
         .chain(MerchantString::ALL.iter().map(|string| string.descriptor()))
         .chain(SkillString::ALL.iter().map(|string| string.descriptor()))
         .chain(FAMILIAR_STRINGS.iter().map(|string| string.descriptor))
-        .any(|descriptor| descriptor.id == key && !descriptor.placeholders.is_empty())
-        || crate::profile::npc::NQP_ARGUMENT_KEYS
-            .iter()
-            .any(|&declared| key == declared || declared.ends_with('.') && key.starts_with(declared))
-        || key
-            .strip_prefix("ko.tooltip.")
-            .and_then(|id| id.parse::<u32>().ok())
-            .is_some_and(|id| tooltip_aliases().any(|(alias, names)| alias == id && !names.is_empty()))
+        .map(|descriptor| (descriptor.id, descriptor.placeholders))
 }
 
 /// KOP-022: the string ID prefix of a layout's literals, `ko.ui.` and the layout's stock path without `.uif`, each
@@ -1552,6 +1557,48 @@ fn later_2613(context: &ConversionContext<'_>) -> bool {
         .as_ref()
         .and_then(|versions| versions.later.as_ref())
         .is_some_and(|later| matches!(later.layouts, LaterLayouts::Ko2613))
+}
+
+/// MAP-583 (Q-2630): 1.264's rows that only say no translation is needed are drawn by nothing, so a profile, table or
+/// layout of the package that names one as `ko.text.<id>` fails the conversion.
+pub(crate) fn no_words_named(package: &Package) -> FormatResult<()> {
+    const PREFIX: &[u8] = b"ko.text.";
+    let mut found = std::collections::BTreeSet::new();
+    for id in package.ids() {
+        let id = id.as_str();
+        // The profile and table files and the layouts; not the strings, nor the binary assets.
+        if id.starts_with("strings/") || !(id.ends_with(".toml") || id.ends_with(".cslayout")) {
+            continue;
+        }
+        let bytes = &package.peek(id).ok_or("a listed asset is missing")?.bytes;
+        let mut at = 0;
+        while let Some(offset) = bytes[at..]
+            .windows(PREFIX.len())
+            .position(|window| window == PREFIX)
+        {
+            let start = at + offset + PREFIX.len();
+            let digits = bytes[start..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if let Some(row) = std::str::from_utf8(&bytes[start..start + digits])
+                .ok()
+                .and_then(|digits| digits.parse::<u32>().ok())
+                .filter(|&row| older_words::needs_no_words(row))
+            {
+                found.insert(format!("{id}: ko.text.{row}"));
+            }
+            at = start;
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "MAP-583 (Q-2630): these name a 1.264 row that only says no translation is needed: {}",
+        found.into_iter().collect::<Vec<_>>().join(", ")
+    )
+    .into())
 }
 
 /// MAP-583 (Q-2588): no string a profile key names holds a raw `%s`, `%d` or `%u`. The strings checked are each key of
@@ -4018,6 +4065,121 @@ mod tests {
         );
     }
 
+    /// Every string of a package's `strings/en`, by its full key.
+    fn package_strings(package: &std::path::Path) -> BTreeMap<String, String> {
+        fn walk(prefix: &str, table: &toml::Table, out: &mut BTreeMap<String, String>) {
+            for (key, value) in table {
+                let key = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                match value {
+                    toml::Value::Table(inner) => walk(&key, inner, out),
+                    toml::Value::String(text) => {
+                        out.insert(key, text.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        let folder = package.join("strings").join(LANGUAGE);
+        let mut files: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        files.sort();
+        for file in files
+            .iter()
+            .filter(|file| file.extension().is_some_and(|ext| ext == "toml"))
+        {
+            let table: toml::Table = toml::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            walk("", &table, &mut out);
+        }
+        out
+    }
+
+    /// Q-2601 (STR-010), over converted packages (`CS_TEXT_PACKAGES`, a folder whose subfolders are packages with
+    /// `strings/en`): every text a string catalogue of the pinned engine names, and every tooltip alias (MAP-410),
+    /// is well formed, uses only the placeholders the engine fills it with, and leaves no brace once each of them is
+    /// given. Which kind of value the client gives each name is not declared yet, so a number format given a written
+    /// text is not caught here.
+    #[test]
+    fn q_2601_every_declared_text_takes_the_client_s_arguments() {
+        use cs_formats::strings::format::{Formatter, Value as Argument, placeholders, validate};
+        let Some(root) = std::env::var_os("CS_TEXT_PACKAGES") else {
+            eprintln!("SKIPPED: CS_TEXT_PACKAGES is not set");
+            return;
+        };
+        // A tooltip alias writes some names with their format (`expires_in:time`); the name is what precedes it.
+        let bare = |names: &[&'static str]| -> Vec<&'static str> {
+            names
+                .iter()
+                .map(|name| name.split(':').next().unwrap_or(name))
+                .collect()
+        };
+        let declared: Vec<(String, Vec<&str>)> = catalogue_arguments()
+            .map(|(id, names)| (id.to_owned(), bare(names)))
+            .chain(tooltip_aliases().map(|(id, names)| (format!("ko.tooltip.{id}"), bare(names))))
+            .collect();
+        let mut packages: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join("strings").join(LANGUAGE).is_dir())
+            .collect();
+        packages.sort();
+        assert!(
+            !packages.is_empty(),
+            "no package in {}",
+            std::path::Path::new(&root).display()
+        );
+        let formatter = Formatter::new(LANGUAGE);
+        let (mut checked, mut findings) = (0, Vec::new());
+        for package in &packages {
+            let name = package.file_name().unwrap().to_string_lossy();
+            let entries = package_strings(package);
+            for (key, names) in &declared {
+                let Some(text) = entries.get(key) else {
+                    continue;
+                };
+                checked += 1;
+                if validate(text).is_err() {
+                    findings.push(format!("{name} {key} malformed"));
+                    continue;
+                }
+                for placeholder in placeholders(text).filter(|placeholder| !names.contains(placeholder)) {
+                    findings.push(format!("{name} {key} undeclared {placeholder}"));
+                }
+                let time = |name: &str| text.contains(&format!("{{{name}:time}}"));
+                let shown = formatter.format(text, |placeholder| {
+                    names.contains(&placeholder).then(|| {
+                        if time(placeholder) {
+                            Argument::Time(std::time::Duration::from_secs(61))
+                        } else {
+                            Argument::Shown { text: "1", number: 1 }
+                        }
+                    })
+                });
+                let doubled = text.matches("{{").count() + text.matches("}}").count();
+                if shown.matches(['{', '}']).count() > doubled {
+                    findings.push(format!("{name} {key} brace-left"));
+                }
+            }
+        }
+        eprintln!(
+            "declared texts checked over {} package(s): {checked}",
+            packages.len()
+        );
+        assert!(
+            findings.is_empty(),
+            "{} finding(s): {findings:#?}",
+            findings.len()
+        );
+    }
+
     /// Q-2600: a stall's price is written as the shop's, with thousands separators.
     #[test]
     fn q_2600_a_stall_s_price_is_grouped() {
@@ -4216,6 +4378,41 @@ mod tests {
         let alias = raw_marks(&package("\"party.board.ask_sent\" = \"%s\"\n", groups)).unwrap_err();
         assert!(alias.to_string().contains("party.board.ask_sent"), "{alias}");
         assert!(raw_marks(&package("\"party.board.ask_sent\" = \"{name}\"\n", groups)).is_ok());
+    }
+
+    /// MAP-583 (Q-2630): a profile naming a 1.264 row that only says no translation is needed fails; the strings file
+    /// that holds it, and a profile naming another row, pass.
+    #[test]
+    fn map_583_q_2630_nothing_names_a_row_that_needs_no_words() {
+        let package = |profile: &str| {
+            let mut package = Package::default();
+            package
+                .add(vec![
+                    ValidatedAsset::source(
+                        "strings/en/ko.toml",
+                        AssetKind::Strings,
+                        Role::Client,
+                        "\"ko.text.11100\" = \"x\"\n".into(),
+                    )
+                    .unwrap(),
+                    ValidatedAsset::source(
+                        "profile/info.toml",
+                        AssetKind::Profile,
+                        Role::Client,
+                        profile.into(),
+                    )
+                    .unwrap(),
+                ])
+                .unwrap();
+            package
+        };
+        assert!(no_words_named(&package("[info]\nline = \"ko.text.111000\"\n")).is_ok());
+        assert!(no_words_named(&package("[info]\nline = \"ko.text.11300\"\n")).is_ok());
+        let error = no_words_named(&package("[info]\nline = \"ko.text.11100\"\n")).unwrap_err();
+        assert!(
+            error.to_string().contains("profile/info.toml: ko.text.11100"),
+            "{error}"
+        );
     }
 
     // MAP-569 (Q11): the party board's automatic-entry refusal prints text 15410.

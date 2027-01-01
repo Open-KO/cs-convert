@@ -1051,7 +1051,8 @@ fn check_item_tables(out: &Path) {
     };
     assert_eq!(
         recipes.iter().map(recipe_keys).collect::<Vec<_>>(),
-        [[1, 100000], [1, 100001], [2, 300000], [3, 1], [3, 2], [4, 1]]
+        // Q-2629: key 100001's material is no item, so it makes no recipe.
+        [[1, 100000], [2, 300000], [3, 1], [3, 2], [4, 1]]
     );
     assert_eq!(
         recipes[0]["match"][0]["condition"].as_str(),
@@ -1061,19 +1062,18 @@ fn check_item_tables(out: &Path) {
     assert_eq!(recipes[0]["chance"].as_integer(), Some(7500));
     assert_eq!(recipes[0]["success"]["change_delta"].as_integer(), Some(1));
     assert_eq!(recipes[0]["failure"]["target"].as_str(), Some("remove"));
-    assert_eq!(recipes[1]["materials"][0]["item"].as_integer(), Some(999_999_000));
     assert_eq!(
-        recipes[2]["match"][0]["condition"].as_str(),
+        recipes[1]["match"][0]["condition"].as_str(),
         Some("variant = 3 & kind = 94")
     );
     assert_eq!(
-        recipes[2]["success"]["consume"].as_array().unwrap(),
+        recipes[1]["success"]["consume"].as_array().unwrap(),
         &[toml::Value::Integer(1), toml::Value::Integer(2)]
     );
-    assert_eq!(recipes[3]["cost"].as_integer(), Some(1_000_000));
-    assert_eq!(recipes[4]["success"]["set_state"].as_integer(), Some(0));
+    assert_eq!(recipes[2]["cost"].as_integer(), Some(1_000_000));
+    assert_eq!(recipes[3]["success"]["set_state"].as_integer(), Some(0));
     assert_eq!(
-        recipes[5]["success"]["grant_table"].as_integer(),
+        recipes[4]["success"]["grant_table"].as_integer(),
         Some(0x8000_0001)
     );
 
@@ -1149,7 +1149,11 @@ fn check_item_tables(out: &Path) {
             "does not resolve under the item profile",
         ),
         ("data/item_org_us.tbl", "key 100102000", "price is negative"),
-        ("ITEM_UPGRADE.csv", "key 100001", "missing material"),
+        (
+            "ITEM_UPGRADE.csv",
+            "material 999999000 is no item",
+            "make no recipe: 1",
+        ),
         ("ITEM_UPGRADE.csv", "key 100002", "unsupported nOriginType"),
         ("ITEM_UPGRADE.csv", "key 100003", "cost is negative"),
         ("ITEM_UPGRADE.csv", "key 100004", "after scaling"),

@@ -182,6 +182,16 @@ impl CloakShape {
     }
 }
 
+/// MAP-067 (Q-2625): the four grid cells (column, row of the bottom-first mesh) that carry the clan symbol. The stock
+/// patch is grid rows 2 to 4 from the top, so rows 4 to 6 of the bottom-first mesh; the older grid's seven rows are
+/// symmetric about the patch.
+fn emblem_cells(shape: CloakShape) -> [[u32; 2]; 4] {
+    match shape {
+        CloakShape::Stock => [[1, 4], [2, 4], [1, 5], [2, 5]],
+        CloakShape::Older => [[1, 2], [2, 2], [1, 3], [2, 3]],
+    }
+}
+
 fn valid_cloak_grid(grid: &PlainMesh) -> bool {
     CloakShape::of(grid).is_some()
 }
@@ -258,12 +268,7 @@ back = {{ interval = 3.0, angle = [-2.5, 2.5], speed = [10.5, 28.0], z_offset = 
             format!("[\n  {all},\n  {all},\n  {all},\n  {all}\n]")
         }
     };
-    // MAP-067 (Q-2625): the stock patch is grid rows 2 to 4 from the top, so rows 4 to 6 of the bottom-first mesh. The
-    // older grid's seven rows are symmetric about the patch.
-    let emblem_cells = match shape {
-        CloakShape::Stock => "[[1, 4], [2, 4], [1, 5], [2, 5]]",
-        CloakShape::Older => "[[1, 2], [2, 2], [1, 3], [2, 3]]",
-    };
+    let emblem_cells = format!("{:?}", emblem_cells(shape));
     let descriptor = format!(
         r#"
 joint = 0
@@ -560,5 +565,121 @@ mod tests {
                 (_, model) => panic!("unexpected cloak model {model:?} for {id}"),
             }
         }
+    }
+
+    /// A file under `dir` named by a client path (backslashes, any case), as the client finds it.
+    fn client_file(dir: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+        path.split(['\\', '/'])
+            .filter(|part| !part.is_empty())
+            .try_fold(dir.to_path_buf(), |at, part| {
+                std::fs::read_dir(&at)
+                    .ok()?
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|found| {
+                        found
+                            .file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(part))
+                    })
+            })
+    }
+
+    /// Every file under `dir` whose extension is `extension`, any case.
+    fn files_with(dir: &std::path::Path, extension: &str, found: &mut Vec<std::path::PathBuf>) {
+        for path in std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+        {
+            if path.is_dir() {
+                files_with(&path, extension, found);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+            {
+                found.push(path);
+            }
+        }
+    }
+
+    /// MAP-067 (Q-2625), over the real clients (`CS_KO_CLIENTS_DIR`, folders `<version>/client`): on every cloak grid a
+    /// plug names, bottom first as converted, each corner of the clan symbol's cells stands on the upper half of the
+    /// cloak by the grid's own heights, not only by its row numbers.
+    #[test]
+    fn map_067_q_2625_the_symbol_lies_on_the_upper_half_of_each_cloak() {
+        let Some(root) = std::env::var_os("CS_KO_CLIENTS_DIR") else {
+            eprintln!("SKIPPED: CS_KO_CLIENTS_DIR is not set");
+            return;
+        };
+        let mut versions: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().join("client"))
+            .filter(|client| client.is_dir())
+            .collect();
+        versions.sort();
+        let (mut checked, mut problems) = (std::collections::BTreeMap::<String, usize>::new(), Vec::new());
+        for client in &versions {
+            let mut plugs = Vec::new();
+            files_with(client, "n3cplug", &mut plugs);
+            plugs.sort();
+            // Named by version and place in the sorted list only: stock file names stay out of the output.
+            let version = client
+                .parent()
+                .and_then(|dir| dir.file_name())
+                .unwrap()
+                .to_string_lossy();
+            for (place, path) in plugs.iter().enumerate() {
+                let Ok(plug) = super::StockPlug::from_slice(&std::fs::read(path).unwrap()) else {
+                    continue;
+                };
+                let Some(grid) = client_file(client, &plug.mesh)
+                    .and_then(|mesh| super::PlainMesh::from_slice(&std::fs::read(mesh).ok()?).ok())
+                else {
+                    continue;
+                };
+                let Some(shape) = super::CloakShape::of(&grid) else {
+                    continue;
+                };
+                let grid = match shape {
+                    super::CloakShape::Stock => grid,
+                    super::CloakShape::Older => super::older_cloak_bottom_first(&grid).unwrap(),
+                };
+                let heights: Vec<f32> = grid.vertices.iter().map(|vertex| vertex.position[1]).collect();
+                let (low, high) = heights
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(low, high), &y| (low.min(y), high.max(y)));
+                let middle = (low + high) / 2.0;
+                let columns = shape.size().0 as usize;
+                let lowest = super::emblem_cells(shape)
+                    .iter()
+                    .flat_map(|&[column, row]| {
+                        let (column, row) = (column as usize, row as usize);
+                        [
+                            (column, row),
+                            (column + 1, row),
+                            (column, row + 1),
+                            (column + 1, row + 1),
+                        ]
+                    })
+                    .map(|(column, row)| heights[row * columns + column])
+                    .fold(f32::MAX, f32::min);
+                *checked.entry(format!("{shape:?}")).or_default() += 1;
+                if lowest <= middle {
+                    problems.push(format!(
+                        "{version} plug {place}: {shape:?} grid, symbol down to {:.0}% of the cloak's height",
+                        (lowest - low) / (high - low) * 100.0
+                    ));
+                }
+            }
+        }
+        eprintln!("cloak grids checked, by shape: {checked:?}");
+        assert!(
+            !checked.is_empty(),
+            "no cloak grid in {}",
+            std::path::Path::new(&root).display()
+        );
+        assert!(problems.is_empty(), "{problems:#?}");
     }
 }

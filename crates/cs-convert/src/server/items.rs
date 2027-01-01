@@ -401,6 +401,8 @@ pub(super) fn write_recipes(
 ) -> FormatResult<()> {
     if let Some(table) = data.export.tables.get("ITEM_UPGRADE") {
         let mut has_compound = false;
+        // Q-2629: each missing material number, with how many rows name it.
+        let mut missing: BTreeMap<u32, usize> = BTreeMap::new();
         for row in &table.rows {
             let id = integer(table, row, "nIndex");
             let origin = integer(table, row, "nOriginType");
@@ -455,6 +457,7 @@ pub(super) fn write_recipes(
             let mut service = 1;
             let mut materials = Vec::new();
             let mut invalid_material = false;
+            let mut unheld = Vec::new();
             for material in 1..=8 {
                 let column = format!("nReqItem{material}");
                 let number = integer(table, row, &column);
@@ -477,13 +480,9 @@ pub(super) fn write_recipes(
                     invalid_material = true;
                     break;
                 };
+                // Q-2629: a material no item has makes no recipe, since nobody can hold it.
                 if !resolves_item_number(items, number) {
-                    report.row_warning(
-                        table,
-                        row,
-                        &column,
-                        format!("MAP-421 key {id}: missing material {number}; recipe retained"),
-                    );
+                    unheld.push(number);
                 }
                 materials.push(Value::Table(source_row([
                     ("item", number.into()),
@@ -491,6 +490,14 @@ pub(super) fn write_recipes(
                 ])));
             }
             if invalid_material {
+                continue;
+            }
+            if !unheld.is_empty() {
+                unheld.sort_unstable();
+                unheld.dedup();
+                for number in unheld {
+                    *missing.entry(number).or_default() += 1;
+                }
                 continue;
             }
             let cost = integer(table, row, "nReqNoah");
@@ -530,6 +537,15 @@ pub(super) fn write_recipes(
                 success,
                 outcome(2, "remove", consume),
             ));
+        }
+        for (number, rows) in missing {
+            report.find(
+                Severity::Warning,
+                &table.file,
+                0,
+                None,
+                format!("MAP-421 (Q-2629): material {number} is no item, so the rows naming it make no recipe: {rows}"),
+            );
         }
         if !has_compound {
             report.find(

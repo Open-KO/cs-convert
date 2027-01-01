@@ -1,11 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Upgrade rows whose material no item has make no recipe** (MAP-421, Q-2629): nobody can hold the material, so play
+  is the same. The report has one line per missing number with its count of rows, in place of one line per row; 1534's
+  3,998 upgrade rows make 2,604 recipes.
+- **1.264's guards' and king's rows are written in the converter's own words** (MAP-583, Q-2630): the 118 rows that
+  were still Korean in that client's table, in 1.264 only. Its other 47 Korean rows only say that no translation is
+  needed; they stay, and a profile, table or layout that names one fails the conversion.
+- **A window that would open in the screen's corner fails the conversion** (MAP-636, Q-2584, Q-2631): a registered
+  window whose layout starts within 8 px of the top-left corner, with no `place` and no dock style, must be one the
+  client places by its own behaviour (a written list). The older character selection window, which nothing opens,
+  leaves the registry.
+- **Checks:** every text the engine's string catalogues and the tooltip rows name takes the client's arguments, with no
+  placeholder left over (Q-2601, over converted packages); and the clan symbol's cells lie on the upper half of every
+  cloak by the mesh's own heights (MAP-067, Q-2625).
+
 ## 0.2.0
 
 - **Engine 0.2.0.** `cs-convert` is built against the Crescent Siege engine 0.2.0; pack and serve its packages with
-  engine 0.2.0 or later. The package version is 0.2.0: pack it as `ko1534.base@0.2.0`. The pin is the engine's
-  `v0.2.0` release, which has the quest giver's fields and the quest's own guide order (NQP-048, Q-2620). The engine
-  API series moves to 0.2 (ENG-163, ENG-164): its tool library APIs are unchanged from 0.1.19's.
+  engine 0.2.0 or later. The package version is 0.2.0: pack it as `ko1534.base@0.2.0`. The pin is the engine's 0.2.0
+  release, Open-KO main `7cd9a8e7a`, with the quest giver's fields and the quest's own guide order (NQP-048, Q-2620).
+  The engine API series moves to 0.2 (ENG-163, ENG-164): its tool library APIs are unchanged from 0.1.19's.
 - **The clan symbol sits on the upper back of a cloak** (MAP-067, Q-2625): the symbol's rows are written in the
   converted grid's bottom-first order. They were counted from the wrong end, which put it two rows too low.
 - **A warp name a client's texts lack comes from the converted maps** (52 `[[warp]]`, Q-2615): a stock warp name that

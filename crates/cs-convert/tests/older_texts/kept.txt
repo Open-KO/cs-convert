@@ -6,16 +6,17 @@
 # Findings: differs (other words), empty (empty where 1534's isn't), korean (still Korean), no_1534 (no 1534 key).
 # Reasons:
 #   own-wording   the client's own English wording of the same line
-#   feature       a feature the client doesn't have (familiars, character seals, the king's windows); the row stays
+#   feature       a feature the client doesn't have (familiars, character seals); the row stays
 #   zone-name     a zone name the client lacks (empty or Korean) that no warp leading there names, and no plain word
 #                 covers; the row stays and the conversion reports it
 #   converter-words  a line Q-2622 writes in the converter's own words, which differ from 1534's
+#   no-translation  a 1.264 row that only says no translation is needed (Q-2630); nothing may draw it, and it stays
 #   edition       a table of the edition's own rows (its quests' talk, its NPCs, items, skills and the like), whose
 #                 numbers and words are that client's; listed as `<prefix>.*` for the whole table. What the package
 #                 shows from them is checked under the named keys
 
 # Keys listed by themselves.
-ko1264 fam.commands.dismiss korean feature
+ko1264 fam.commands.dismiss differs converter-words
 ko1264 familiars.cannot_hatch empty feature
 ko1264 familiars.limit empty feature
 ko1264 familiars.loot_too_far empty feature
@@ -59,6 +60,51 @@ ko1264 ixc.seal.text.release_failed empty feature
 ko1264 ixc.seal.text.released empty feature
 ko1264 ixc.seal.text.seal_failed empty feature
 ko1264 ixc.seal.text.sealed empty feature
+ko1264 ko.text.11100 korean no-translation
+ko1264 ko.text.11101 korean no-translation
+ko1264 ko.text.11102 korean no-translation
+ko1264 ko.text.11103 korean no-translation
+ko1264 ko.text.11150 korean no-translation
+ko1264 ko.text.11151 korean no-translation
+ko1264 ko.text.11152 korean no-translation
+ko1264 ko.text.11153 korean no-translation
+ko1264 ko.text.11154 korean no-translation
+ko1264 ko.text.11155 korean no-translation
+ko1264 ko.text.11156 korean no-translation
+ko1264 ko.text.11200 korean no-translation
+ko1264 ko.text.11201 korean no-translation
+ko1264 ko.text.11202 korean no-translation
+ko1264 ko.text.11203 korean no-translation
+ko1264 ko.text.11204 korean no-translation
+ko1264 ko.text.11205 korean no-translation
+ko1264 ko.text.11209 korean no-translation
+ko1264 ko.text.11217 korean no-translation
+ko1264 ko.text.11218 korean no-translation
+ko1264 ko.text.11219 korean no-translation
+ko1264 ko.text.11220 korean no-translation
+ko1264 ko.text.11221 korean no-translation
+ko1264 ko.text.11222 korean no-translation
+ko1264 ko.text.11223 korean no-translation
+ko1264 ko.text.11224 korean no-translation
+ko1264 ko.text.11225 korean no-translation
+ko1264 ko.text.11226 korean no-translation
+ko1264 ko.text.11227 korean no-translation
+ko1264 ko.text.11228 korean no-translation
+ko1264 ko.text.11230 korean no-translation
+ko1264 ko.text.11231 korean no-translation
+ko1264 ko.text.11232 korean no-translation
+ko1264 ko.text.11235 korean no-translation
+ko1264 ko.text.11236 korean no-translation
+ko1264 ko.text.11237 korean no-translation
+ko1264 ko.text.11238 korean no-translation
+ko1264 ko.text.11248 korean no-translation
+ko1264 ko.text.11249 korean no-translation
+ko1264 ko.text.11250 korean no-translation
+ko1264 ko.text.11251 korean no-translation
+ko1264 ko.text.11252 korean no-translation
+ko1264 ko.text.11253 korean no-translation
+ko1264 ko.text.11254 korean no-translation
+ko1264 ko.text.11269 korean no-translation
 ko1264 ko.text.11307 differs converter-words
 ko1264 ko.text.11601 empty zone-name
 ko1264 ko.text.11602 empty zone-name
@@ -82,6 +128,8 @@ ko1264 ko.text.3214 differs converter-words
 ko1264 ko.text.4580 differs converter-words
 ko1264 ko.text.4581 differs converter-words
 ko1264 ko.text.6716 differs converter-words
+ko1264 ko.text.7510 korean no-translation
+ko1264 ko.text.7511 korean no-translation
 ko1264 ko.text.7672 differs converter-words
 ko1264 ko.text.7675 differs converter-words
 ko1264 ko.text.7703 differs converter-words
@@ -230,7 +278,6 @@ ko1264 ko.social.* differs edition
 ko1264 ko.stall.* differs edition
 ko1264 ko.text.* differs edition
 ko1264 ko.text.* empty edition
-ko1264 ko.text.* korean edition
 ko1264 ko.tooltip.* differs edition
 ko1264 ko.ui.* differs edition
 ko1264 ko.ui.* no_1534 edition
