@@ -790,6 +790,7 @@ fn t_conv_01_conv_003_map_110_113_115_117_convert_and_verify_terrain() {
                 "file": "zones/synthetic.gtd",
                 "reference": "DTex\\Missing.GTT",
                 "reason": "not_indexed",
+                "code": "reference_not_indexed",
             }))
     );
     let mirrored_codes = [0, 3, 2, 1, 4, 5, 6, 7];

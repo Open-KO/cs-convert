@@ -1791,9 +1791,7 @@ fn t_svd_07_row_errors_and_structural_refusals() {
         ),
     ] {
         assert!(
-            findings.contains(
-                &json!({"file":file, "line":line, "column":column, "severity":severity, "reason":reason})
-            ),
+            findings.contains(&finding(file, line, Some(column), severity, reason)),
             "{findings:?}"
         );
     }
@@ -1840,10 +1838,13 @@ fn t_svd_07_row_errors_and_structural_refusals() {
     assert_eq!(strings["ko.mob.9"].as_str(), Some("한글"));
     assert_eq!(strings["ko.mob.19"].as_str(), Some("unknown"));
     assert!(!strings.contains_key("ko.npc.9"));
-    assert!(findings.contains(
-        &json!({"file":"K_MONSTER.csv", "line":8, "column":"iWeapon1", "severity":"warning",
-        "reason":"weapon is absent from ITEM; template and weapon number kept"})
-    ));
+    assert!(findings.contains(&finding(
+        "K_MONSTER.csv",
+        8,
+        Some("iWeapon1"),
+        "warning",
+        "weapon is absent from ITEM; template and weapon number kept"
+    )));
     let c6_missing_assets = findings
         .iter()
         .filter(|finding| {
@@ -1955,10 +1956,13 @@ fn t_svd_07_row_errors_and_structural_refusals() {
             ko_formats::server_export::Severity::Error => "error",
             ko_formats::server_export::Severity::Warning => "warning",
         };
-        assert!(findings.contains(&json!({
-            "file": entry.file, "line": entry.line, "column": entry.column,
-            "severity": severity, "reason": entry.reason,
-        })));
+        assert!(findings.contains(&finding(
+            &entry.file.to_string_lossy(),
+            entry.line,
+            entry.column.as_deref(),
+            severity,
+            &entry.reason,
+        )));
     }
     let expected_counts = [
         // Lines 2, 3 and 9, and line 8 with its weapon absent from ITEM (Q-896).
@@ -4565,4 +4569,16 @@ fn conv_080_a_rerun_redoes_from_the_first_changed_stage() {
     let realm = import("other");
     assert_eq!(realm.0, ["convert", "inventory"]);
     assert!(realm.1 == first.1 && realm.2 != first.2);
+}
+
+/// A server finding as `report.json` writes it, with its code and rule (CONV-086).
+fn finding(file: &str, line: usize, column: Option<&str>, severity: &str, reason: &str) -> Value {
+    let mut finding = json!({
+        "file": file, "line": line, "column": column, "severity": severity, "reason": reason,
+        "code": if severity == "error" { "server_row_refused" } else { "server_row_adjusted" },
+    });
+    if let Some(rule) = cs_convert::codes::rule(reason) {
+        finding["rule"] = json!(rule);
+    }
+    finding
 }

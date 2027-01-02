@@ -6,7 +6,7 @@
 #   linux-x86-64    cs-convert-<version>-linux-x86-64.tar.gz
 #   windows-x86-64  cs-convert-<version>-windows-x86-64.zip (needs pwsh)
 # Each archive holds one folder, cs-convert-<version>-<platform>/, with the program (cs-convert or
-# cs-convert.exe), README.md, LICENSE-APACHE and LICENSE-MIT. <version> comes from tools/release/version.sh.
+# cs-convert.exe), README.md, AGENTS.md, LICENSE-APACHE and LICENSE-MIT. <version> comes from tools/release/version.sh.
 # The script replaces only the archive it writes.
 set -euo pipefail
 
@@ -48,7 +48,7 @@ stage=$(mktemp -d "$out/.stage.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/$name"
 cp -- "$bin" "$stage/$name/$exe"
-cp -- "$root/README.md" "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$stage/$name/"
+cp -- "$root/README.md" "$root/AGENTS.md" "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$stage/$name/"
 
 case $platform in
   linux-x86-64)

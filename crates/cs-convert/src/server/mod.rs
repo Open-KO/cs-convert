@@ -6,15 +6,18 @@ mod c5;
 mod c7;
 pub(crate) mod clans;
 pub(crate) mod companions;
+pub(crate) mod contest;
 pub(crate) mod events;
 mod exchanges;
 mod helper;
 pub(crate) mod id_change;
+pub(crate) mod island;
 mod items;
 pub(crate) mod power_ups;
 pub(crate) use items::{item_table, resolves_item_number};
 pub(crate) mod quests;
 pub(crate) mod room_events;
+mod siege;
 mod surfaces;
 pub(crate) mod tables;
 mod templates;
@@ -152,6 +155,8 @@ impl ServerData {
             warp_texts: Vec::new(),
             warp_destinations: Vec::new(),
             values_waiting: BTreeMap::new(),
+            values_declared: BTreeMap::new(),
+            room_dialogues: Vec::new(),
             exported: self.export.manifest.exported.clone(),
             hostility: self.hostility,
             quest_random_rewards: self.quest_random_rewards,
@@ -312,6 +317,12 @@ pub(crate) struct ServerReport {
     /// profile keys).
     #[serde(skip)]
     pub(crate) values_waiting: BTreeMap<String, toml::Value>,
+    /// Profile keys the pinned engine declares, with their values, for `values::write` to place (KOP-346 to KOP-353).
+    #[serde(skip)]
+    pub(crate) values_declared: BTreeMap<String, toml::Value>,
+    /// KOP-354: the event captains' dialogues, for `room_events::write_dialogues`.
+    #[serde(skip)]
+    pub(crate) room_dialogues: Vec<toml::Value>,
     exported: Option<String>,
     hostility: NpcHostility,
     quest_random_rewards: quests::RandomRewards,
@@ -387,17 +398,44 @@ struct TableCounts {
     identical_duplicates: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 struct Finding {
     severity: &'static str,
-    #[serde(serialize_with = "crate::report::serialize_slash")]
     file: PathBuf,
     line: usize,
     column: Option<String>,
     reason: String,
 }
 
+/// CONV-086: the codes of a server finding, by its severity.
+pub(crate) const ROW_REFUSED: &str = "server_row_refused";
+pub(crate) const ROW_ADJUSTED: &str = "server_row_adjusted";
+
+impl Serialize for Finding {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Finding", 7)?;
+        state.serialize_field("severity", self.severity)?;
+        state.serialize_field("file", &ko_formats::paths::slash(&self.file))?;
+        state.serialize_field("line", &self.line)?;
+        state.serialize_field("column", &self.column)?;
+        let code = if self.severity == "error" {
+            ROW_REFUSED
+        } else {
+            ROW_ADJUSTED
+        };
+        crate::codes::serialize_code(&mut state, code, &self.reason)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
 impl ServerReport {
+    /// Whether the profile key is written, or is to be (the declared event room keys).
+    pub(crate) fn writes(&self, key: &str) -> bool {
+        self.values_declared.contains_key(key) || self.profile_values.contains_key(key)
+    }
+
     fn c6_find(
         &mut self,
         severity: Severity,
@@ -474,6 +512,13 @@ pub(crate) fn convert(
     package: &mut Package,
 ) -> FormatResult<BTreeMap<String, String>> {
     let report = report.server.as_mut().expect("server report initialized");
+    // MAP-905: the island's monument templates, for a source without them whose client has zone 640.
+    let client_has_island = crate::profile::skill_tables::package_rows(package, "zones")?
+        .iter()
+        .any(|row| row.get("id").and_then(toml::Value::as_integer) == Some(i64::from(island::ZONE)));
+    island::supply_templates(&mut data.export, client_has_island, report);
+    // MAP-904: the contest's monument and gate templates, for a source that lacks them.
+    contest::supply_templates(&mut data.export, report);
     let engine = cs_profile::engine::engine_tables()?;
     let item_table = items::item_table(package, "items")?;
     let item_table = item_table.as_ref();
@@ -491,7 +536,9 @@ pub(crate) fn convert(
     let mut dialogue = events::Dialogue::load(index)?;
     // MAP-552 (Q-2189): the item table is written before the zones' scripts convert.
     dialogue.read_stacks(package)?;
-    let output = convert_zones(data, &numbering, &zone_table, package, &dialogue)?;
+    // MAP-905: flags 0–6's areas, where the island's monuments are placed.
+    let island_areas = war::island_areas(index, package, &zone_table.row)?;
+    let output = convert_zones(data, &numbering, &zone_table, package, &dialogue, &island_areas)?;
     object_npc_looks(&output.object_npc_templates, report, package)?;
     let clan_creation_available = output.zone_servers.keys().any(|&zone| zone < 100);
     // MAP-144 (Q-2099): stock 101's zone, before parts of `output` move out.
@@ -539,8 +586,21 @@ pub(crate) fn convert(
     // KOP-346 to KOP-353: the event rooms, as waiting profile keys.
     let exchange_rows = room_events::exchange_rows(data.export.tables.get("ITEM_EXCHANGE"));
     room_events::write(&numbering, &output, &exchange_rows, package, report)?;
-    // MAP-903: the walkable spawns' surfaces, as waiting profile keys.
-    surfaces::write(&output, package, report)?;
+    // KOP-355, KOP-356, MAP-904: the contest, as waiting profile keys.
+    contest::write(
+        &numbering,
+        &output,
+        data.export
+            .tables
+            .get("ITEM_EXCHANGE")
+            .and_then(|table| exchanges::Exchange::row(table, contest::CRYSTAL_EXCHANGE))
+            .as_ref(),
+        &mut strings,
+        package,
+        report,
+    )?;
+    // MAP-903, ENT-084: the walkable looks lean open.
+    surfaces::write_lean(package, report)?;
     tables::write_zone_roles(&output, report, package)?;
     tables::write(data, raw, &numbering, &output, report, package, &engine)?;
     for failure in &output.report.failed_maps {
@@ -590,6 +650,8 @@ pub(crate) fn convert(
             .collect::<Result<_, _>>()?,
     )?;
     quests::add_events(package, quest_events)?;
+    // KOP-354: the captains' dialogues join the global event set, before the exchange events they run are written.
+    room_events::write_dialogues(std::mem::take(&mut report.room_dialogues), package, report)?;
     // CONV-076 (Q-2357): a server and a client that both hold quests, and none in the package, end with a warning.
     if let Some(why) = quests::none_converted(index, package, &events::quests_named(package)?)? {
         report.find(
@@ -724,6 +786,7 @@ fn convert_zones(
     rows: &ClientZones,
     package: &Package,
     dialogue: &events::Dialogue,
+    island_areas: &[Option<[f32; 4]>],
 ) -> FormatResult<zones::ZonesOutput> {
     let mut worlds = BTreeMap::new();
     let mut terrains = BTreeMap::new();
@@ -770,6 +833,7 @@ fn convert_zones(
         &zones::still_templates(package)?,
         dialogue,
         Some(package),
+        island_areas,
     )
 }
 

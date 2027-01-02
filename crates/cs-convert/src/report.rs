@@ -119,7 +119,7 @@ pub(crate) struct SoundCounts {
     pub(crate) null_assets: usize,
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Warning {
     pub file: String,
     pub class: WarningClass,
@@ -136,7 +136,7 @@ pub enum WarningClass {
     Version,
 }
 
-#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub struct FileError {
     pub file: String,
     pub stage: ErrorStage,
@@ -144,7 +144,7 @@ pub struct FileError {
 }
 
 /// CONV-065 (Q-2163): a later client's file its reader refused, with the reader's reason.
-#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub struct UnknownFile {
     pub file: String,
     pub reason: String,
@@ -159,7 +159,7 @@ pub enum ErrorStage {
     Output,
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct MissingReference {
     /// `null` for a declared root that could not be found or loaded.
     pub file: Option<String>,
@@ -176,6 +176,93 @@ pub enum MissingReason {
     UnsupportedFormat,
     FailedToRead,
     FailedToConvert,
+}
+
+/// CONV-086: the code of a later client's refused file.
+pub(crate) const LATER_FILE_REFUSED: &str = "later_file_refused";
+
+impl WarningClass {
+    /// CONV-086: its code.
+    pub(crate) const fn code(&self) -> &'static str {
+        match self {
+            Self::KnownDefect => "stock_defect",
+            Self::Absent => "input_absent",
+            Self::Version => "version_contradicted",
+        }
+    }
+}
+
+impl ErrorStage {
+    /// CONV-086: its code.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Read => "file_read_failed",
+            Self::Convert => "file_convert_failed",
+            Self::Validate => "file_validate_failed",
+            Self::Output => "file_output_failed",
+        }
+    }
+}
+
+impl MissingReason {
+    /// CONV-086: its code.
+    pub(crate) const fn code(&self) -> &'static str {
+        match self {
+            Self::NotIndexed => "reference_not_indexed",
+            Self::Ignored => "reference_ignored",
+            Self::ExecutableOrLibrary => "reference_program",
+            Self::UnsupportedFormat => "reference_unsupported_format",
+            Self::FailedToRead => "reference_failed_to_read",
+            Self::FailedToConvert => "reference_failed_to_convert",
+        }
+    }
+}
+
+impl Serialize for Warning {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("Warning", 5)?;
+        state.serialize_field("file", &self.file)?;
+        state.serialize_field("class", &self.class)?;
+        crate::codes::serialize_code(&mut state, self.class.code(), &self.reason)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
+impl Serialize for FileError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("FileError", 5)?;
+        state.serialize_field("file", &self.file)?;
+        state.serialize_field("stage", &self.stage)?;
+        crate::codes::serialize_code(&mut state, self.stage.code(), &self.reason)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
+impl Serialize for UnknownFile {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("UnknownFile", 4)?;
+        state.serialize_field("file", &self.file)?;
+        crate::codes::serialize_code(&mut state, LATER_FILE_REFUSED, &self.reason)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.end()
+    }
+}
+
+impl Serialize for MissingReference {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("MissingReference", 4)?;
+        state.serialize_field("file", &self.file)?;
+        state.serialize_field("reference", &self.reference)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.serialize_field("code", self.reason.code())?;
+        state.end()
+    }
 }
 
 #[derive(Debug, Serialize)]

@@ -1,34 +1,23 @@
 //! MAP-903 (Q-2655): walkable NPCs. A spawn whose template's look has `walk_on` gets `surface`, and its zone one
-//! `[[surface]]` per look: the look's collision part's triangles as the character conversion wrote them (ZON-105).
-//! The pinned zone server format declares neither, so both wait under `profile.keys_waiting`.
+//! `[[surface]]` per look: the look's collision part's triangles as the character conversion wrote them (ZON-105);
+//! each such look leans open as ENT-084 says.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use cs_formats::{
     character::{descriptor, part},
     mesh::Indices,
 };
-use ko_formats::server_export::Severity;
 use toml::{Table, Value};
 
-use super::{ServerReport, zones::ZonesOutput};
+use super::ServerReport;
 use crate::{plugin::FormatResult, profile::skill_tables::package_rows, writer::Package};
 
 /// ZON-105: the most triangles a surface holds.
 const MAX_TRIANGLES: usize = 4096;
 
-/// ENT-084 (Q-2672): the looks columns of a walkable look's lean, waiting as `looks.open_lean = 110` and
-/// `looks.lean_speed = 45`.
-const LEAN_COLUMNS: [(&str, &str); 2] = [
-    ("open_lean", "looks.open_lean = 110"),
-    ("lean_speed", "looks.lean_speed = 45"),
-];
-
-/// The file the findings name.
-const FILE: &str = "tables/looks.toml";
+/// ENT-084 (Q-2672): a walkable look's lean columns and their values.
+const LEAN: [(&str, i64); 2] = [("open_lean", 110), ("lean_speed", 45)];
 
 /// The surface name of look `look`.
 fn name(look: i64) -> String {
@@ -82,25 +71,19 @@ fn triangles(package: &Package, character: &str) -> FormatResult<Result<Vec<Valu
     Ok(Ok(triangles))
 }
 
-/// MAP-903: the surfaces of the zones' walkable spawns and the spawns that name them, as waiting values: `surface`
-/// (per zone, each look's name and triangles) and `spawn.surface` (per zone, each template and its surface). A look
-/// whose collision part cannot be read is left out with a warning, and so are its spawns' surfaces.
-pub(crate) fn write(zones: &ZonesOutput, package: &Package, report: &mut ServerReport) -> FormatResult<()> {
-    let spawned = zones
-        .zone_servers
-        .iter()
-        .map(|(&zone, server)| (zone, server.spawns.iter().map(|spawn| spawn.template).collect()))
-        .collect();
-    write_spawned(&spawned, package, report)
+/// MAP-903: each walkable look's surface by the templates that have the look, and its triangles; the reasons a
+/// walkable look gives none.
+#[derive(Debug, Default)]
+pub(crate) struct Walkable {
+    pub surface_of: BTreeMap<u32, String>,
+    pub triangles: BTreeMap<String, Vec<[f32; 9]>>,
+    pub unreadable: Vec<String>,
 }
 
-/// [`write`] for each zone's spawned templates.
-fn write_spawned(
-    spawned: &BTreeMap<u16, BTreeSet<u32>>,
-    package: &Package,
-    report: &mut ServerReport,
-) -> FormatResult<()> {
-    let walkable: BTreeMap<i64, String> = package_rows(package, "looks")?
+/// MAP-903: the templates whose look has `walk_on`, each with its look's surface, and each surface's triangles (the
+/// look's collision part, in its own space). A look whose collision part cannot be read gives none, with a reason.
+pub(crate) fn walkable(package: &Package) -> FormatResult<Walkable> {
+    let looks: BTreeMap<i64, String> = package_rows(package, "looks")?
         .into_iter()
         .filter(|row| row.get("walk_on").and_then(Value::as_bool) == Some(true))
         .filter_map(|row| {
@@ -110,85 +93,80 @@ fn write_spawned(
             ))
         })
         .collect();
-    if walkable.is_empty() {
-        return Ok(());
+    let mut walkable = Walkable::default();
+    if looks.is_empty() {
+        return Ok(walkable);
     }
-    // Q-2672: a walkable look leans open by 110 degrees at 45 degrees a second (ENT-084); the pinned looks table declares
-    // neither column, so both wait.
-    let engine = cs_profile::engine::engine_tables()?;
-    for (column, waiting) in LEAN_COLUMNS {
-        if engine
-            .get("looks")
-            .is_some_and(|schema| schema.column(column).is_none())
-        {
-            report.tables_waiting.insert(waiting, "ENT-084 (Q-2672)");
-        }
-    }
-    let looks: BTreeMap<u32, i64> = package_rows(package, "npc_templates")?
+    let templates: BTreeMap<u32, i64> = package_rows(package, "npc_templates")?
         .into_iter()
         .filter_map(|row| {
             let look = row.get("look")?.as_integer()?;
-            walkable.contains_key(&look).then_some(())?;
+            looks.contains_key(&look).then_some(())?;
             Some((u32::try_from(row.get("id")?.as_integer()?).ok()?, look))
         })
         .collect();
-    let mut read: BTreeMap<i64, Option<Vec<Value>>> = BTreeMap::new();
-    let mut surfaces = Vec::new();
-    let mut spawns = Vec::new();
-    for (&zone, templates) in spawned {
-        let used: BTreeSet<(u32, i64)> = templates
-            .iter()
-            .filter_map(|&template| Some((template, *looks.get(&template)?)))
-            .collect();
-        let mut named = BTreeSet::new();
-        for (template, look) in used {
-            if let std::collections::btree_map::Entry::Vacant(entry) = read.entry(look) {
-                let triangles = match triangles(package, &walkable[&look])? {
-                    Ok(triangles) => Some(triangles),
-                    Err(reason) => {
-                        report.find(
-                            Severity::Warning,
-                            Path::new(FILE),
-                            0,
-                            None,
-                            format!("MAP-903: look {look} gives no surface: {reason}"),
-                        );
-                        None
-                    }
-                };
-                entry.insert(triangles);
+    let used: BTreeSet<i64> = templates.values().copied().collect();
+    for look in used {
+        match triangles(package, &looks[&look])? {
+            Ok(values) => {
+                let triangles = values
+                    .iter()
+                    .filter_map(|triangle| {
+                        let numbers: Vec<f32> = triangle
+                            .as_array()?
+                            .iter()
+                            .filter_map(|number| number.as_float().map(|number| number as f32))
+                            .collect();
+                        <[f32; 9]>::try_from(numbers).ok()
+                    })
+                    .collect();
+                walkable.triangles.insert(name(look), triangles);
             }
-            let Some(triangles) = &read[&look] else {
-                continue;
-            };
-            if named.insert(look) {
-                surfaces.push(Value::Table(Table::from_iter([
-                    ("zone".to_owned(), Value::Integer(i64::from(zone))),
-                    ("name".to_owned(), Value::String(name(look))),
-                    ("triangles".to_owned(), Value::Array(triangles.clone())),
-                ])));
-            }
-            spawns.push(Value::Table(Table::from_iter([
-                ("zone".to_owned(), Value::Integer(i64::from(zone))),
-                ("template".to_owned(), Value::Integer(i64::from(template))),
-                ("surface".to_owned(), Value::String(name(look))),
-            ])));
+            Err(reason) => walkable
+                .unreadable
+                .push(format!("MAP-903: look {look} gives no surface: {reason}")),
         }
     }
-    if !surfaces.is_empty() {
-        report
-            .values_waiting
-            .insert("surface".into(), Value::Array(surfaces));
-        report
-            .values_waiting
-            .insert("spawn.surface".into(), Value::Array(spawns));
+    for (template, look) in templates {
+        if walkable.triangles.contains_key(&name(look)) {
+            walkable.surface_of.insert(template, name(look));
+        }
+    }
+    Ok(walkable)
+}
+
+/// ENT-084 (Q-2672): each walkable look leans open by 110 degrees at 45 degrees a second.
+pub(crate) fn write_lean(package: &mut Package, report: &mut ServerReport) -> FormatResult<()> {
+    let mut rows = package_rows(package, "looks")?;
+    let mut changed = false;
+    for row in &mut rows {
+        if row.get("walk_on").and_then(Value::as_bool) == Some(true) {
+            for (column, value) in LEAN {
+                row.insert(column.to_owned(), Value::Integer(value));
+            }
+            changed = true;
+        }
+    }
+    let id = "tables/looks.toml";
+    if changed && let Some(role) = package.asset(&id.parse()?).map(|asset| asset.role) {
+        let document = Table::from_iter([(
+            "row".to_owned(),
+            Value::Array(rows.into_iter().map(Value::Table).collect()),
+        )]);
+        package.replace(crate::asset::ValidatedAsset::toml(
+            id,
+            cs_pack_core::AssetKind::Table,
+            role,
+            &document,
+        )?)?;
+        report.tables.insert("looks".to_owned());
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use super::super::{NpcHostility, ServerData, tables, templates};
     use crate::{
@@ -201,12 +179,12 @@ mod tests {
     };
     use cs_pack_core::{AssetKind, Role};
 
-    /// The pinned zone server format declares neither `[[surface]]` nor `[[spawn]].surface` (ZON-105), so both wait.
+    /// The pinned zone server format reads `[[surface]]` and `[[spawn]].surface` (ZON-105), so both are written.
     #[test]
-    fn map_903_the_pinned_zone_format_has_no_surface() {
-        let with_surface = "format = 1\nzone = 1\n[[surface]]\nname = \"look.1\"\ntriangles = [[0, 0, 0, 1, 0, 0, 0, 0, 1]]\n";
-        let error = toml::from_str::<cs_formats::zone_server::ZoneServer>(with_surface).unwrap_err();
-        assert!(error.to_string().contains("unknown field `surface`"), "{error}");
+    fn map_903_the_pinned_zone_format_has_surfaces() {
+        let with_surface = "format = 1\n[start]\nposition = [1.0, 0.0, -1.0]\nheading = 0.0\n[[surface]]\nname = \"look.1\"\ntriangles = [[0, 0, 0, 1, 0, 0, 0, 0, 1]]\n";
+        let server = toml::from_str::<cs_formats::zone_server::ZoneServer>(with_surface).unwrap();
+        assert_eq!(server.surfaces.len(), 1);
     }
 
     /// MAP-903 (Q-2655): a spawned template whose look has `walk_on` gets its look's surface, the collision part's
@@ -298,72 +276,45 @@ mod tests {
             &mut report,
         )
         .unwrap();
-        let spawned = BTreeMap::from([
-            (870, BTreeSet::from([108_110, 108_111, 108_112, 108_113])),
-            (210, BTreeSet::from([108_112])),
-        ]);
-        super::write_spawned(&spawned, &package, &mut report).unwrap();
-
-        let surfaces = report.values_waiting["surface"].as_array().unwrap();
-        assert_eq!(surfaces.len(), 1);
-        assert_eq!(surfaces[0]["zone"].as_integer(), Some(870));
-        assert_eq!(surfaces[0]["name"].as_str(), Some("look.6700"));
-        let triangles: Vec<Vec<f64>> = surfaces[0]["triangles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|triangle| {
-                triangle
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|n| n.as_float().unwrap())
-                    .collect()
-            })
-            .collect();
+        let walkable = super::walkable(&package).unwrap();
         assert_eq!(
-            triangles,
+            walkable.surface_of,
+            BTreeMap::from([
+                (108_110, "look.6700".to_owned()),
+                (108_111, "look.6700".to_owned())
+            ])
+        );
+        assert_eq!(
+            walkable.triangles["look.6700"],
             [
                 [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 4.0],
                 [4.0, 0.0, 0.0, 4.0, 0.0, 4.0, 0.0, 0.0, 4.0]
             ]
         );
-        let spawns: Vec<(i64, i64, &str)> = report.values_waiting["spawn.surface"]
-            .as_array()
+        assert_eq!(
+            walkable.unreadable,
+            ["MAP-903: look 6702 gives no surface: its character has no collision part"]
+        );
+        // ENT-084 (Q-2672): every walkable look leans open by 110 degrees at 45 a second.
+        super::write_lean(&mut package, &mut report).unwrap();
+        let leans: Vec<(i64, Option<i64>, Option<i64>)> = super::package_rows(&package, "looks")
             .unwrap()
             .iter()
-            .map(|spawn| {
+            .map(|row| {
                 (
-                    spawn["zone"].as_integer().unwrap(),
-                    spawn["template"].as_integer().unwrap(),
-                    spawn["surface"].as_str().unwrap(),
+                    row["id"].as_integer().unwrap(),
+                    row.get("open_lean").and_then(toml::Value::as_integer),
+                    row.get("lean_speed").and_then(toml::Value::as_integer),
                 )
             })
             .collect();
-        assert_eq!(spawns, [(870, 108_110, "look.6700"), (870, 108_111, "look.6700")]);
         assert_eq!(
-            report
-                .tables_waiting
-                .keys()
-                .copied()
-                .filter(|key| key.starts_with("looks."))
-                .collect::<Vec<_>>(),
-            ["looks.lean_speed = 45", "looks.open_lean = 110"]
-        );
-        let reasons: Vec<String> = serde_json::to_value(&report).unwrap()["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|finding| {
-                finding["reason"]
-                    .as_str()
-                    .filter(|r| r.starts_with("MAP-903"))
-                    .map(str::to_owned)
-            })
-            .collect();
-        assert_eq!(
-            reasons,
-            ["MAP-903: look 6702 gives no surface: its character has no collision part"]
+            leans,
+            [
+                (6700, Some(110), Some(45)),
+                (6701, None, None),
+                (6702, Some(110), Some(45))
+            ]
         );
     }
 }

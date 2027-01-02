@@ -9,13 +9,14 @@ return {room_event_reward = function(event, character, outcome, bracket, tally)
             money = 0,
             items = {},
             experience = 0,
-            experience_percent = math.max(percent, 0),
+            -- ROM-031's percent is whole: the half points fall to the whole below.
+            experience_percent = math.max(math.floor(percent), 0),
             plain = true,
         }
     end
     if event.id == 2 and outcome == "won" then
         -- KOP-352: each winner gets 100 national points; losers get nothing.
-        return {points = 100, money = 0, items = {}, experience = 0, experience_percent = 0}
+        return {points = 100, money = 0, items = {}, experience = 0, experience_percent = 0, plain = false}
     end
     -- KOP-353 (Q-2658): when a squad's boss falls, every member gets one of its proof.
     local proof = if event.id == 3 then 910117000
@@ -29,7 +30,8 @@ return {room_event_reward = function(event, character, outcome, bracket, tally)
             items = {{item = proof, count = 1, unless_held = false}},
             experience = 0,
             experience_percent = 0,
+            plain = false,
         }
     end
-    return {points = 0, money = 0, items = {}, experience = 0, experience_percent = 0}
+    return {points = 0, money = 0, items = {}, experience = 0, experience_percent = 0, plain = false}
 end}

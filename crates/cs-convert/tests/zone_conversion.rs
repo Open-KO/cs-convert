@@ -769,7 +769,8 @@ fn convert(client: &Path, out: &Path, jobs: &str, filtered: bool) {
         assert_eq!(
             report["errors"],
             serde_json::json!([{
-                "file": "knightonline.exe", "stage": "read", "reason": "MAP-129: stock cursor program missing"
+                "file": "knightonline.exe", "stage": "read", "code": "file_read_failed", "rule": "MAP-129",
+                "reason": "MAP-129: stock cursor program missing"
             }])
         );
         return;

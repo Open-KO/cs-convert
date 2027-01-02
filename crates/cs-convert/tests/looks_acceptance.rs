@@ -276,7 +276,8 @@ fn map_327_itm_050_t_itm_02_t_kop_01_looks_table_and_profile() {
         assert!(missing.contains(&json!({
             "file": file,
             "reference": reference,
-            "reason": "not_indexed"
+            "reason": "not_indexed",
+            "code": "reference_not_indexed"
         })));
     }
     assert!(report["warnings"].as_array().unwrap().iter().any(|entry| {

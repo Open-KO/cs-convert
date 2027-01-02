@@ -10,8 +10,9 @@ use std::{
 };
 
 use cs_convert::server_zone_test_support::{
-    ArrivalKind, ClientZoneData, ZoneNumbering, convert_zones_for_test, convert_zones_with_maps_for_test,
-    kept_template_keys, room_events_for_test,
+    ArrivalKind, ClientZoneData, ZoneNumbering, contest_for_test, convert_zones_for_test,
+    convert_zones_with_island_for_test, convert_zones_with_maps_for_test, kept_template_keys,
+    room_events_for_test, supply_contest_templates_for_test, supply_island_templates_for_test,
     verify::{WALK_GRID_SAMPLE_COUNT, check_spawns, check_walk_grid},
 };
 use cs_formats::{
@@ -25,7 +26,7 @@ use cs_formats::{
 };
 use cs_pack_core::{AssetKind, FolderRules, Role};
 use ko_formats::{
-    server_export::{OtherMaps, ServerExport},
+    server_export::{Cell, OtherMaps, ServerExport},
     server_maps::{MapObject, RespawnArea, Warp, read_smd},
 };
 
@@ -2728,7 +2729,7 @@ fn kop_349_event_zones_without_a_map_arrive_at_their_start_rows() {
 /// warning. In zone 87 a row's `TrapNumber` is also its `marks.stage`; elsewhere it is `trap` alone.
 /// The captains that are spawned, and whose events are written, get their dialogues (KOP-354).
 #[test]
-fn kop_346_353_event_rooms_wait_with_their_values() {
+fn kop_346_353_event_rooms_are_written_with_their_values() {
     let temp = tempfile::tempdir().unwrap();
     let n = 257usize;
     let unit = 4.0_f32;
@@ -2795,7 +2796,7 @@ fn kop_346_353_event_rooms_wait_with_their_values() {
     );
 
     let (waiting, reasons) = room_events_for_test(&numbering, &out, &[]).unwrap();
-    let events: Vec<toml::Table> = waiting["room_event"]
+    let events: Vec<toml::Table> = waiting["room_events.room_event"]
         .as_array()
         .unwrap()
         .iter()
@@ -3780,5 +3781,649 @@ fn map_255_spawns_outside_the_terrain_are_left_out_q_2139() {
             "MAP-255 (Q-2139): zone 10's spawn path point [200.0, -20.0] is not inside the converted terrain \
              (TER-033)",
         ]
+    );
+}
+
+/// MAP-905's stock places of the seven monuments, and a 40 m area around each as flag 0–6's (MAP-634), in world
+/// coordinates.
+const ISLAND_POINTS: [[i32; 2]; 7] = [
+    [680, 715],
+    [226, 468],
+    [338, 638],
+    [506, 510],
+    [667, 384],
+    [806, 540],
+    [337, 308],
+];
+
+fn island_areas() -> Vec<Option<[f32; 4]>> {
+    ISLAND_POINTS
+        .iter()
+        .map(|&[x, z]| {
+            let (x, z) = (x as f32, -(z as f32));
+            Some([x - 20.0, z - 20.0, x + 20.0, z + 20.0])
+        })
+        .collect()
+}
+
+/// A synthetic export with zone 64 (no server map) and the given NPC and `K_NPCPOS` rows, converted over a flat
+/// client zone 640 with the island's flag areas.
+fn island_zones(npcs: &[String], npcpos: &[String]) -> cs_convert::server_zone_test_support::ZonesOutput {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 257usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    let monster =
+        "7001,7001,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0".to_owned();
+    let npcs: Vec<&str> = npcs.iter().map(String::as_str).collect();
+    let npcpos: Vec<&str> = npcpos.iter().map(String::as_str).collect();
+    write_synthetic_export(
+        &dir,
+        &["64,gone64.smd,400,400"],
+        &npcpos,
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &[monster.as_str()],
+        &npcs,
+        &[],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([640]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(640, client)]);
+    let kept = kept_template_keys(&export);
+    convert_zones_with_island_for_test(&export, &dir, &numbering, &client_zones, &kept, &island_areas())
+        .unwrap()
+}
+
+/// An NPC row of `group` and `kind`.
+fn island_npc(id: u32, group: u8, kind: u8) -> String {
+    format!("{id},{id},100,{group},1,{kind},0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0")
+}
+
+/// A `K_NPCPOS` row in zone 64 with its area's centre at stock `(x, z)`.
+fn island_spawn(npc: u32, [x, z]: [i32; 2]) -> String {
+    format!(
+        "64,{npc},100,0,0,0,0,{},{},{},{},0,0,0,0,1,120,0,",
+        x - 1,
+        z - 1,
+        x + 1,
+        z + 1
+    )
+}
+
+/// MAP-905: each type-211 spawn in zone 640 is the objective of the flag area holding it; one in no area and a second
+/// one in an area stay plain NPCs, reported; a zone with monuments but no arrival points gets them, reported.
+#[test]
+fn map_905_monuments_are_linked_by_area() {
+    let npcs = [
+        island_npc(24527, 1, 211),
+        island_npc(24528, 2, 211),
+        island_npc(24529, 4, 211),
+    ];
+    let npcpos = [
+        island_spawn(24527, ISLAND_POINTS[0]),
+        island_spawn(24528, ISLAND_POINTS[1]),
+        island_spawn(24529, ISLAND_POINTS[3]),
+        island_spawn(24527, [100, 100]),
+        island_spawn(24528, [ISLAND_POINTS[0][0] + 5, ISLAND_POINTS[0][1]]),
+    ];
+    let out = island_zones(&npcs, &npcpos);
+    let server = &out.zone_servers[&640];
+    let mut linked: Vec<(u32, Option<u32>)> = server
+        .spawns
+        .iter()
+        .map(|spawn| (spawn.template, spawn.objective))
+        .collect();
+    linked.sort_unstable();
+    assert_eq!(
+        linked,
+        [
+            (124_527, None),
+            (124_527, Some(30_000)),
+            (124_528, None),
+            (124_528, Some(30_001)),
+            (124_529, Some(30_003)),
+        ]
+    );
+    let reasons: Vec<&str> = out
+        .report
+        .warnings
+        .iter()
+        .map(|warning| warning.reason.as_str())
+        .filter(|reason| reason.starts_with("MAP-905"))
+        .collect();
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    assert!(reasons[0].contains("is in no flag area"), "{reasons:?}");
+    assert!(reasons[1].contains("a second type-211 spawn"), "{reasons:?}");
+    assert_eq!(
+        reasons[2],
+        "MAP-905: the zone has monuments but no arrival points; each nation's is supplied"
+    );
+    let binds: Vec<(u8, [f32; 3])> = server
+        .binds
+        .iter()
+        .map(|bind| (bind.nation, bind.position))
+        .collect();
+    assert_eq!(binds, [(1, [810.0, 1.0, -780.0]), (2, [236.0, 1.0, -230.0])]);
+}
+
+/// MAP-905: a source with the templates but no monuments gets all seven at their places, linked, with the arrival
+/// points, each reported.
+#[test]
+fn map_905_monuments_are_supplied() {
+    let npcs = [
+        island_npc(24527, 1, 0),
+        island_npc(24528, 2, 0),
+        island_npc(24529, 0, 0),
+    ];
+    let out = island_zones(&npcs, &[]);
+    let server = &out.zone_servers[&640];
+    let mut linked: Vec<(u32, Option<u32>)> = server
+        .spawns
+        .iter()
+        .map(|spawn| (spawn.template, spawn.objective))
+        .collect();
+    linked.sort_unstable();
+    assert_eq!(
+        linked,
+        [
+            (124_527, Some(30_000)),
+            (124_527, Some(30_004)),
+            (124_527, Some(30_005)),
+            (124_528, Some(30_001)),
+            (124_528, Some(30_002)),
+            (124_528, Some(30_006)),
+            (124_529, Some(30_003)),
+        ]
+    );
+    assert!(server.spawns.iter().all(|spawn| spawn.respawn == 120.0));
+    let supplied = out
+        .report
+        .warnings
+        .iter()
+        .filter(|warning| warning.reason.starts_with("MAP-905: monument supplied"))
+        .count();
+    assert_eq!(supplied, 7);
+    assert!(
+        !out.report
+            .warnings
+            .iter()
+            .any(|warning| warning.reason.contains("no arrival points"))
+    );
+    assert_eq!(server.binds.len(), 2);
+}
+
+/// MAP-905: a source with no type-211 NPC gets one per nation, with MAP-905's look, level and hp; delays of a second
+/// where 0 would be refused.
+#[test]
+fn map_905_monument_templates_are_supplied() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("export");
+    let monster = "7001,7001,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0";
+    write_synthetic_export(
+        &dir,
+        &["64,gone64.smd,400,400"],
+        &[],
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &[monster],
+        &[island_npc(16095, 0, 0).as_str()],
+        &[],
+    );
+    let mut export = ServerExport::open(&dir, None).unwrap();
+    let reasons = supply_island_templates_for_test(&mut export).unwrap();
+    assert_eq!(reasons.len(), 3, "{reasons:?}");
+    let npcs = &export.tables["K_NPC"];
+    let value = |npc: i32, column: &str| {
+        let row = npcs
+            .rows
+            .iter()
+            .find(|row| npcs.cell(row, "sSid") == Some(&Cell::Integer(npc)))
+            .unwrap();
+        npcs.cell(row, column).cloned()
+    };
+    for (npc, group, look) in [(24527, 1, 14003), (24528, 2, 14004), (24529, 0, 14006)] {
+        assert_eq!(value(npc, "byType"), Some(Cell::Integer(211)));
+        assert_eq!(value(npc, "byGroup"), Some(Cell::Integer(group)));
+        assert_eq!(value(npc, "sPid"), Some(Cell::Integer(look)));
+        assert_eq!(value(npc, "iHpPoint"), Some(Cell::Integer(350_000)));
+        assert_eq!(value(npc, "sLevel"), Some(Cell::Integer(80)));
+        assert_eq!(value(npc, "sAttackDelay"), Some(Cell::Integer(1000)));
+    }
+    let again = supply_island_templates_for_test(&mut export).unwrap();
+    assert!(again.is_empty(), "a source with type-211 NPCs gets none");
+}
+
+/// A synthetic export with zones 71 and 31 (no server maps) and the given `K_NPCPOS` rows, converted over flat client
+/// zones at height 1: the contest's zones (KOP-355).
+fn contest_zones(
+    npcpos: &[&str],
+    prize_converts: bool,
+) -> (ZoneNumbering, cs_convert::server_zone_test_support::ZonesOutput) {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 257usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let dir = temp.path().join("export");
+    let row =
+        |id: u32| format!("{id},{id},100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0");
+    let monsters: Vec<String> = [7001].map(row).to_vec();
+    let monsters: Vec<&str> = monsters.iter().map(String::as_str).collect();
+    let npcs: Vec<String> = [601, 602, 16095].map(row).to_vec();
+    let npcs: Vec<&str> = npcs.iter().map(String::as_str).collect();
+    write_synthetic_export(
+        &dir,
+        &["71,gone71.smd,400,400", "31,gone31.smd,400,400"],
+        npcpos,
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &monsters,
+        &npcs,
+        &[],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let converted: Vec<u32> = if prize_converts { vec![710, 310] } else { vec![710] };
+    let numbering = ZoneNumbering::new(converted.iter().copied());
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones: BTreeMap<u16, ClientZoneData<'_>> = converted
+        .iter()
+        .map(|&id| (u16::try_from(id).unwrap(), client))
+        .collect();
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    (numbering, out)
+}
+
+/// KOP-355, KOP-356, MAP-904: with the monument, the gate and the keeper spawned and exchange 478 in the export, the
+/// contest, its schedule, the monument's spawn and both dialogues wait as profile keys, with the notices in strings.
+#[test]
+fn kop_355_356_the_contest_waits_with_its_dialogues() {
+    let (numbering, out) = contest_zones(
+        &[
+            "71,601,100,0,0,0,0,4,4,8,8,0,0,0,0,1,600,0,",
+            "71,602,100,0,0,0,0,12,12,16,16,0,0,0,0,1,60,0,",
+            "31,16095,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,",
+        ],
+        true,
+    );
+    assert!(
+        !out.report
+            .warnings
+            .iter()
+            .any(|warning| warning.reason.contains("MAP-904")),
+        "nothing supplied"
+    );
+    let none = (0, 0);
+    let (waiting, reasons, strings) = contest_for_test(
+        &numbering,
+        &out,
+        Some((
+            [
+                (389_160_000, 1),
+                (389_161_000, 1),
+                (389_162_000, 1),
+                (389_163_000, 1),
+                none,
+            ],
+            [(389_190_000, 1), none, none, none, none],
+        )),
+    )
+    .unwrap();
+    assert_eq!(
+        reasons,
+        [
+            "KOP-356: the chamber at stock (940, 186) in zone 31 can also be walked into: neither the server map nor the client's walls close it"
+        ]
+    );
+    let contest = &waiting["contest"][0];
+    assert_eq!(contest["id"].as_integer(), Some(1));
+    assert_eq!(contest["name"].as_str(), Some("ko.text.12300"));
+    assert_eq!(contest["field"].as_integer(), Some(710));
+    assert_eq!(contest["prize"].as_integer(), Some(310));
+    assert_eq!(contest["exclusive_seconds"].as_integer(), Some(3600));
+    assert_eq!(
+        contest["arrivals"],
+        toml::Value::try_from(vec![
+            toml::toml! { nation = 1 position = [78.0, 1.0, -730.0] },
+            toml::toml! { nation = 2 position = [245.0, 1.0, -950.0] },
+        ])
+        .unwrap()
+    );
+    assert_eq!(contest["timer"]["assault"].as_integer(), Some(4));
+    let notices = contest["notices"].as_table().unwrap();
+    assert_eq!(notices.len(), 6);
+    for id in notices.values() {
+        let text = &strings[id.as_str().unwrap()];
+        assert!(text.contains("{contest}"), "{text}");
+    }
+    assert!(strings[notices["won"].as_str().unwrap()].contains("{nation}"));
+    let schedule = waiting["war.contest.1"].as_array().unwrap();
+    let starts: Vec<&str> = schedule
+        .iter()
+        .map(|start| start["start"].as_str().unwrap())
+        .collect();
+    assert_eq!(starts, ["01:00", "05:00", "09:00", "13:00", "17:00", "21:00"]);
+    assert_eq!(
+        waiting["spawn.contest"],
+        toml::Value::try_from(vec![toml::toml! { zone = 710 template = 100601 contest = 1 }]).unwrap()
+    );
+
+    let dialogues = waiting["contest_dialogue"].as_array().unwrap();
+    let events = |template: i64| -> (i64, BTreeMap<i64, toml::Table>) {
+        let dialogue = dialogues
+            .iter()
+            .find(|dialogue| dialogue["template"].as_integer() == Some(template))
+            .unwrap();
+        let events = dialogue["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                (
+                    event["id"].as_integer().unwrap(),
+                    event.as_table().unwrap().clone(),
+                )
+            })
+            .collect();
+        (dialogue["talk_arg"].as_integer().unwrap(), events)
+    };
+    let choice = |event: &toml::Table, index: usize| {
+        event["do"][0]["choices"][index]
+            .get("event")
+            .and_then(toml::Value::as_integer)
+    };
+
+    // The gate: "enter" for a character that may enter, else the text that it may not.
+    let (first, gate) = events(100_602);
+    assert_eq!(gate[&first]["do"][0]["text"].as_str(), Some("ko.quest_talk.4470"));
+    let enter = &gate[&choice(&gate[&first], 0).unwrap()];
+    assert_eq!(enter["when"][0]["op"].as_str(), Some("contest_entry"));
+    assert_eq!(enter["do"][0]["op"].as_str(), Some("contest_enter"));
+    assert_eq!(
+        gate[&enter["else"].as_integer().unwrap()]["do"][0]["text"].as_str(),
+        Some("ko.quest_talk.4471")
+    );
+
+    // The keeper: the crystal by exchange 478 after each fragment is checked, and the chamber after the crystal and
+    // the three keys, for the party, in zone 310.
+    let (first, keeper) = events(116_095);
+    assert_eq!(
+        keeper[&first]["do"][0]["text"].as_str(),
+        Some("ko.quest_talk.4431")
+    );
+    let follow = |mut id: i64, texts: &[&str]| -> toml::Table {
+        for text in texts {
+            let event = &keeper[&id];
+            assert_eq!(
+                keeper[&event["else"].as_integer().unwrap()]["do"][0]["text"].as_str(),
+                Some(*text)
+            );
+            if event["do"][0]["op"].as_str() != Some("run") || text == texts.last().unwrap() {
+                return event.clone();
+            }
+            id = event["do"][0]["event"].as_integer().unwrap();
+        }
+        unreachable!()
+    };
+    let crystal = &keeper[&choice(&keeper[&first], 0).unwrap()];
+    let made = follow(
+        choice(crystal, 0).unwrap(),
+        &[
+            "ko.quest_talk.4433",
+            "ko.quest_talk.4434",
+            "ko.quest_talk.4435",
+            "ko.quest_talk.4436",
+        ],
+    );
+    assert_eq!(made["do"][0]["event"].as_integer(), Some((1_i64 << 31) + 8 * 478));
+    let chamber = &keeper[&choice(&keeper[&first], 1).unwrap()];
+    let moved = follow(
+        choice(chamber, 0).unwrap(),
+        &[
+            "ko.quest_talk.4437",
+            "ko.quest_talk.4438",
+            "ko.quest_talk.4439",
+            "ko.quest_talk.4440",
+        ],
+    );
+    let actions = moved["do"].as_array().unwrap();
+    let taken: Vec<i64> = actions
+        .iter()
+        .filter(|action| action["op"].as_str() == Some("take_item"))
+        .map(|action| action["item"].as_integer().unwrap())
+        .collect();
+    assert_eq!(taken, [389_190_000, 389_164_000, 389_165_000, 389_166_000]);
+    let teleport = actions.last().unwrap();
+    assert_eq!(
+        teleport.as_table().unwrap(),
+        &toml::toml! { op = "teleport" zone = 310 position = [940.0, 1.0, -186.0] for = "party" for_zones = [310] }
+    );
+}
+
+/// MAP-904: a source without the monument gets the monument and the gate at their stock places, reported; without
+/// exchange 478 the keeper's event makes the crystal itself; without zone 31 there is no contest.
+#[test]
+fn map_904_the_monument_and_gate_are_supplied() {
+    let (numbering, out) = contest_zones(&["31,16095,100,0,0,0,0,4,4,8,8,0,0,0,0,1,30,0,"], true);
+    let supplied: Vec<&str> = out
+        .report
+        .warnings
+        .iter()
+        .map(|warning| warning.reason.as_str())
+        .filter(|reason| reason.starts_with("MAP-904"))
+        .collect();
+    assert_eq!(
+        supplied,
+        [
+            "MAP-904: NPC 601 supplied at stock (1013, 993): the source places no monument in zone 71",
+            "MAP-904: NPC 602 supplied at stock (1027, 1019): the source places no monument in zone 71",
+        ]
+    );
+    let field = &out.zone_servers[&710];
+    let monument = field
+        .spawns
+        .iter()
+        .find(|spawn| spawn.template == 100_601)
+        .unwrap();
+    assert_eq!(monument.count, 1);
+    assert_eq!(monument.respawn, 600.0);
+    let (waiting, reasons, _) = contest_for_test(&numbering, &out, None).unwrap();
+    assert!(waiting.contains_key("contest"));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("KOP-356: the export has no exchange 478")),
+        "{reasons:?}"
+    );
+    let keeper = waiting["contest_dialogue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dialogue| dialogue["template"].as_integer() == Some(116_095))
+        .unwrap();
+    assert!(keeper.get("exchanges").is_none());
+    let gives = keeper["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|event| event["do"].as_array().unwrap())
+        .any(|action| {
+            action["op"].as_str() == Some("give_item") && action["item"].as_integer() == Some(389_190_000)
+        });
+    assert!(gives);
+
+    let (numbering, out) = contest_zones(&[], false);
+    assert!(
+        !out.report
+            .warnings
+            .iter()
+            .any(|warning| warning.reason.starts_with("MAP-904"))
+    );
+    let (waiting, reasons, _) = contest_for_test(&numbering, &out, None).unwrap();
+    assert!(!waiting.contains_key("contest"));
+    assert_eq!(
+        reasons,
+        ["KOP-355: contest 1 is left out: zones 71 and 31 don't both convert"]
+    );
+}
+
+/// MAP-904: a source with zones 71 and 31 but no rows for the monument and the gate gets both, with MAP-904's look,
+/// level, hp and defence, reported; a source without zone 31 gets none.
+#[test]
+fn map_904_missing_templates_are_supplied() {
+    let write = |zones: &[&str]| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("export");
+        let row = |id: u32| {
+            format!("{id},{id},100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0")
+        };
+        let monsters = [row(7001)];
+        let npcs = [row(16095)];
+        write_synthetic_export(
+            &dir,
+            zones,
+            &[],
+            &[],
+            &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+            &[monsters[0].as_str()],
+            &[npcs[0].as_str()],
+            &[],
+        );
+        let export = ServerExport::open(&dir, None).unwrap();
+        (temp, export)
+    };
+    let (_temp, mut export) = write(&["71,gone71.smd,400,400", "31,gone31.smd,400,400"]);
+    let reasons = supply_contest_templates_for_test(&mut export).unwrap();
+    assert_eq!(
+        reasons,
+        [
+            "MAP-904: template of NPC 601 supplied: the source has zones 71 and 31 but no such row",
+            "MAP-904: template of NPC 602 supplied: the source has zones 71 and 31 but no such row",
+        ]
+    );
+    let npcs = &export.tables["K_NPC"];
+    let value = |npc: i32, column: &str| {
+        let row = npcs
+            .rows
+            .iter()
+            .find(|row| npcs.cell(row, "sSid") == Some(&Cell::Integer(npc)))
+            .unwrap();
+        npcs.cell(row, column).cloned()
+    };
+    assert_eq!(value(601, "sPid"), Some(Cell::Integer(30020)));
+    assert_eq!(value(601, "iHpPoint"), Some(Cell::Integer(700_000)));
+    assert_eq!(value(601, "sAc"), Some(Cell::Integer(15_000)));
+    assert_eq!(value(601, "sLevel"), Some(Cell::Integer(100)));
+    assert_eq!(value(601, "byGroup"), Some(Cell::Integer(0)));
+    assert_eq!(
+        value(601, "sAttackDelay"),
+        Some(Cell::Integer(1000)),
+        "0 is refused"
+    );
+    assert_eq!(
+        value(602, "sStandtime"),
+        Some(Cell::Integer(1000)),
+        "0 is refused"
+    );
+    assert_eq!(value(602, "sPid"), Some(Cell::Integer(30100)));
+    assert_eq!(value(602, "strName"), Some(Cell::Text(String::new())));
+    assert_eq!(npcs.rows.len(), 3);
+
+    let (_temp, mut export) = write(&["71,gone71.smd,400,400"]);
+    assert!(supply_contest_templates_for_test(&mut export).unwrap().is_empty());
+    assert_eq!(export.tables["K_NPC"].rows.len(), 1);
+}
+
+/// MAP-906: in the castle's zone, the server map's kind-9 object of a type-61 template becomes the monument's spawn
+/// with the castle's objective, reported; tile events 37 and 33 become the base field's areas (code 9037).
+#[test]
+fn map_906_the_castle_map_gives_monument_and_base_field() {
+    let temp = tempfile::tempdir().unwrap();
+    let n = 257usize;
+    let unit = 4.0_f32;
+    let terrain = build_synthetic_terrain(n, unit, |_, _| 1.0);
+    let zone = build_synthetic_zone(n, unit, "zones/flat.csterrain", Vec::new(), Vec::new());
+    let mut smd = SyntheticSmd::new(n, unit);
+    for tx in 10..20 {
+        for tz in 10..20 {
+            smd.set_tile(tx, tz, 37);
+        }
+    }
+    for tx in 30..34 {
+        for tz in 30..34 {
+            smd.set_tile(tx, tz, 33);
+            smd.set_tile(tx + 10, tz, 30);
+            smd.set_tile(tx + 20, tz, 35);
+        }
+    }
+    smd.objects.push(MapObject {
+        nation: 0,
+        index: 541,
+        kind: 9,
+        controlled_number: 0,
+        status: 0,
+        x: 506.0,
+        y: 1.0,
+        z: 864.0,
+    });
+    let dir = temp.path().join("export");
+    let monster = "7001,7001,100,0,1,0,0,10,50,100,10,50,50,10,1500,2,5,2000,0,0,0,0,100,3,10,20,0";
+    let monument = "541,541,100,0,0,61,0,100,0,1000,50,50,50,50,1500,0,0,2000,0,0,0,0,100,3,10,20,0";
+    write_synthetic_export(
+        &dir,
+        &["30,war.smd,400,400"],
+        &[],
+        &[],
+        &["1,4,4,2,2,4,4,2,2,4,4,2,2,4,4,2,2"],
+        &[monster],
+        &[monument],
+        &[("war.smd", smd.to_bytes())],
+    );
+    let export = ServerExport::open(&dir, None).unwrap();
+    let numbering = ZoneNumbering::new([300]);
+    let client = ClientZoneData {
+        zone: &zone,
+        terrain: &terrain,
+    };
+    let client_zones = BTreeMap::from([(300, client)]);
+    let kept = kept_template_keys(&export);
+    let out =
+        convert_zones_for_test(&export, &dir, &numbering, &client_zones, &kept, &BTreeSet::new()).unwrap();
+    let server = &out.zone_servers[&300];
+    let monuments: Vec<(u32, Option<u32>)> = server
+        .spawns
+        .iter()
+        .filter(|spawn| spawn.objective.is_some())
+        .map(|spawn| (spawn.template, spawn.objective))
+        .collect();
+    assert_eq!(monuments, [(100_541, Some(40_000))]);
+    let base_areas = server.areas.iter().filter(|area| area.code == 9037).count();
+    assert_eq!(base_areas, 2, "one rectangle of 37 and one of 33");
+    let reasons: Vec<&str> = out
+        .report
+        .warnings
+        .iter()
+        .map(|warning| warning.reason.as_str())
+        .filter(|reason| reason.starts_with("MAP-906"))
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(
+        reasons[0].contains("from the server map's object of kind 9"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[1].contains("where bases may stand (area 9037)"),
+        "{reasons:?}"
     );
 }

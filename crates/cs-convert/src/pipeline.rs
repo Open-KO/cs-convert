@@ -1698,6 +1698,7 @@ mod tests {
                     "file": "misc/co_targetsymbol.n3shape",
                     "reference": "Misc\\Walls.n3vmesh",
                     "reason": "failed_to_read",
+                    "code": "reference_failed_to_read",
                 })),
             "{}",
             first["missing_references"]

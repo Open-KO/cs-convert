@@ -35,7 +35,9 @@ use serde::Serialize;
 use crate::{asset::Asset, plugin::FormatResult, strings::escape_braces};
 
 pub use ground::GroundComparison;
-pub(crate) use toml_doc::{id_index_declared, parse_zone_server};
+pub(crate) use toml_doc::{
+    AreaDoc, HeadingDoc, SpawnAreaDoc, SpawnDoc, SurfaceDoc, id_index_declared, parse_zone_server,
+};
 
 use self::{
     ground::{ZoneGround, normalize_zero},
@@ -44,8 +46,7 @@ use self::{
         build_walk_grid, merge_event_tile_rects,
     },
     toml_doc::{
-        AreaDoc, BindDoc, HeadingDoc, ObjectDoc, SpawnAreaDoc, SpawnDoc, StartDoc, WarpDoc, WarpTriggerDoc,
-        WeatherDoc, WeatherPresetDoc, ZoneServerDoc,
+        BindDoc, ObjectDoc, StartDoc, WarpDoc, WarpTriggerDoc, WeatherDoc, WeatherPresetDoc, ZoneServerDoc,
     },
 };
 
@@ -205,6 +206,13 @@ pub struct ZonesOutput {
     pub(crate) warp_texts: Vec<super::warp_texts::PendingWarp>,
     /// KOP-351: the ground's height at each stage's respawn point (`room_events::STAGES`), when its zone converts.
     pub(crate) stage_heights: Vec<f32>,
+    /// MAP-906: what the castle's zone gave the siege.
+    pub(crate) siege: super::siege::Siege,
+    /// MAP-905: the island's monuments, and whether they were supplied.
+    pub(crate) island: super::island::Monuments,
+    /// KOP-355, KOP-356: the ground's height at each of the contest's arrival points (`contest::ARRIVALS`) and then at
+    /// the chamber (`contest::CHAMBER`), when the prize zone converts.
+    pub(crate) contest_heights: Vec<f32>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -518,9 +526,22 @@ pub(crate) fn convert(
     still_templates: &BTreeSet<u32>,
     dialogue: &events::Dialogue,
     package: Option<&crate::writer::Package>,
+    island_areas: &[Option<[f32; 4]>],
 ) -> FormatResult<ZonesOutput> {
     let mut report = ZonesReport::default();
     let mut strings = BTreeMap::new();
+    // MAP-903: the walkable looks' surfaces, by template.
+    let walkable = match package {
+        Some(package) => super::surfaces::walkable(package)?,
+        None => super::surfaces::Walkable::default(),
+    };
+    for reason in &walkable.unreadable {
+        report.warnings.push(ZoneWarning {
+            cs_zone: None,
+            file: "tables/looks.toml".into(),
+            reason: reason.clone(),
+        });
+    }
     let mut warp_texts = Vec::new();
 
     let zone_info_table = export
@@ -1108,6 +1129,25 @@ pub(crate) fn convert(
         &grounds,
         &mut report,
     );
+    // MAP-905: the island's monuments, linked to their flags, or supplied.
+    let island = super::island::monuments(
+        &mut spawns_by_zone,
+        stock_to_converted_cs
+            .values()
+            .any(|&zone| zone == super::island::ZONE),
+        &template_by_type,
+        &super::island::npc_groups(export),
+        &spawnable,
+        island_areas,
+        &mut report,
+    );
+    // MAP-904: the contest's monument and gate, for a source that places no monument.
+    super::contest::supply_spawns(
+        &stock_to_converted_cs,
+        &spawnable,
+        &mut spawns_by_zone,
+        &mut report,
+    );
     // MAP-560 (Q-2192): a source whose `EVENT_TRIGGER` was read starts talk from it.
     let talk_triggers = export.tables.get("EVENT_TRIGGER").map(|table| {
         talk_triggers(
@@ -1202,6 +1242,8 @@ pub(crate) fn convert(
     let mut active_events_by_zone: BTreeMap<u16, BTreeSet<i16>> = BTreeMap::new();
     let mut object_npc_templates = BTreeSet::new();
     let mut stage_heights = Vec::new();
+    let mut siege = super::siege::Siege::default();
+    let mut contest_heights = Vec::new();
 
     for (&cs_zone, (zone_row, _)) in &converted_zone_rows {
         // SVD-147 (Q-2648): a zone without a server map has none of what only the map holds.
@@ -1242,6 +1284,16 @@ pub(crate) fn convert(
                 .collect();
         }
 
+        // KOP-355, KOP-356: the ground under the contest's arrival points and the chamber, mirrored as spawns are.
+        if zone_row.stock_zone == super::contest::PRIZE {
+            contest_heights = super::contest::ARRIVALS
+                .iter()
+                .map(|&(_, point)| point)
+                .chain([super::contest::CHAMBER])
+                .map(|[x, z]| normalize_zero(ground.ground_height(x as f32, -(z as f32)).unwrap_or(0.0)))
+                .collect();
+        }
+
         // Binds and their services (MAP-144, MAP-553).
         let binds = match smd {
             Some(smd) => convert_binds(cs_zone, smd, client.zone, &mut report.warnings),
@@ -1251,6 +1303,33 @@ pub(crate) fn convert(
             }
             None => Vec::new(),
         };
+        // MAP-905: the island's arrival points, when its monuments were supplied; a source with its own monuments
+        // but no arrival points gets them too, reported.
+        let mut binds = binds;
+        if cs_zone == super::island::ZONE
+            && !island.monuments.is_empty()
+            && !binds.iter().any(|bind| matches!(bind.nation, 1 | 2))
+        {
+            for (nation, [x, z]) in super::island::ARRIVALS {
+                let (x, z) = (x as f32, -(z as f32));
+                binds.push(BindDoc {
+                    id: 6400 + u16::from(nation),
+                    nation,
+                    position: [x, normalize_zero(ground.ground_height(x, z).unwrap_or(0.0)), z],
+                    heading: 0.0,
+                    radius: START_BIND_RADIUS_M,
+                });
+            }
+            if !island.supplied {
+                report.warnings.push(ZoneWarning {
+                    cs_zone: Some(cs_zone),
+                    file: format!("zones/{cs_zone}.cszsrv"),
+                    reason:
+                        "MAP-905: the zone has monuments but no arrival points; each nation's is supplied"
+                            .into(),
+                });
+            }
+        }
 
         // Start point (MAP-144): (InitX, InitZ) / 100 m mirrored, height from ZON-044, heading 0. A point not inside
         // the usable terrain (ZON-101, TER-033 with its edge margin) moves to the nearest one that is, reported (Q-898).
@@ -1406,6 +1485,37 @@ pub(crate) fn convert(
             }
         }
 
+        let mut areas = smd
+            .map(|smd| pvp_tile_areas(cs_zone, smd, client.zone, &mut report.warnings))
+            .unwrap_or_default();
+        // MAP-906: the castle zone's monument, base field and arrival rectangles, from its server map.
+        if zone_row.stock_zone == super::siege::ZONE
+            && let Some(smd) = smd
+        {
+            siege = super::siege::objects(
+                cs_zone,
+                smd,
+                &template_by_type,
+                &spawnable,
+                &mut spawns,
+                &mut areas,
+                merge_event_tile_rects,
+                &mut report.warnings,
+            );
+        }
+        // MAP-903 (ZON-105): each spawn of a walkable look is its surface; the zone lists each surface its spawns name.
+        let mut surfaces = Vec::new();
+        for spawn in &mut spawns {
+            if let Some(name) = walkable.surface_of.get(&spawn.template) {
+                spawn.surface = Some(name.clone());
+                if !surfaces.iter().any(|surface: &SurfaceDoc| &surface.name == name) {
+                    surfaces.push(SurfaceDoc {
+                        name: name.clone(),
+                        triangles: walkable.triangles[name].clone(),
+                    });
+                }
+            }
+        }
         let doc = ZoneServerDoc {
             format: FORMAT_VERSION,
             events: zone_event_sets.get(&zone_row.stock_zone).cloned(),
@@ -1421,9 +1531,8 @@ pub(crate) fn convert(
             spawns,
             objects,
             switches,
-            areas: smd
-                .map(|smd| pvp_tile_areas(cs_zone, smd, client.zone, &mut report.warnings))
-                .unwrap_or_default(),
+            areas,
+            surfaces,
         };
         let (asset, validated) = doc.into_validated_asset(cs_zone)?;
         assets_by_id.insert(asset.id.to_string(), asset);
@@ -1454,6 +1563,9 @@ pub(crate) fn convert(
         object_npc_templates,
         talk_triggers,
         stage_heights,
+        siege,
+        island,
+        contest_heights,
         report,
     })
 }
@@ -1832,6 +1944,7 @@ fn object_npc_spawns(
             war: None,
             objective: None,
             talk_arg: None,
+            surface: None,
             line: None,
         });
     }
@@ -2523,6 +2636,7 @@ fn convert_spawns(
             war: None,
             objective: None,
             talk_arg: None,
+            surface: None,
             line: Some(row.line),
         });
     }
@@ -2827,6 +2941,7 @@ mod tests {
             war: None,
             objective: None,
             talk_arg: None,
+            surface: None,
             line: Some(line),
         };
         // Lines 2 to 5 are the trigger NPC's placements; line 6 is another NPC's, with trap 1 too.

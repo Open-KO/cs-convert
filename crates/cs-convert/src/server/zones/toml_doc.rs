@@ -35,6 +35,16 @@ pub(crate) struct ZoneServerDoc {
     /// ZON-101 server-only areas: MAP-144's PvP tile areas (Q-1604).
     #[serde(rename = "area", skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<AreaDoc>,
+    /// ZON-105 (MAP-903): the walkable looks' surfaces that this zone's spawns name.
+    #[serde(rename = "surface", skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<SurfaceDoc>,
+}
+
+/// ZON-105 `[[surface]]`: a walkable look's collision triangles in the part's own space, nine numbers each.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SurfaceDoc {
+    pub name: String,
+    pub triangles: Vec<[f32; 9]>,
 }
 
 /// ZON-101 `[[area]]`: a server-only area code over a rectangle `[min_x, min_z, max_x, max_z]` (MAP-144, Q-1604).
@@ -160,6 +170,9 @@ pub(crate) struct SpawnDoc {
     /// MAP-560 (Q-2192): the spawn's own entry event where it differs from its template's (0: none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talk_arg: Option<u32>,
+    /// ZON-105 (MAP-903): the `[[surface]]` a copy of this spawn is, for a walkable look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
     /// The `K_NPCPOS` line the spawn comes from; not written.
     #[serde(skip)]
     pub line: Option<usize>,

@@ -299,6 +299,19 @@ fn write_declared(
                 .insert(name, ValueSource { value, source });
         }
     }
+    // KOP-346 to KOP-353: the event rooms' keys the pinned engine declares.
+    for (name, value) in std::mem::take(&mut report.values_declared) {
+        let source = ValueSource {
+            value: value.clone(),
+            source: "KOP-346 to KOP-353",
+        };
+        if let Some(group) = place(schema, &mut files, &name, value) {
+            report.value_groups.insert(group.to_owned());
+            report.profile_values.insert(name, source);
+        } else {
+            report.missing_profile_keys.insert(name, source);
+        }
+    }
     for (file, values) in files {
         let role = match file.as_str() {
             "profile/npc.toml" | "profile/quests_party.toml" => Role::Both,

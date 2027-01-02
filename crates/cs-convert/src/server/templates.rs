@@ -371,7 +371,16 @@ pub(super) fn write(
                 ("type".into(), kind.into()),
                 ("scale".into(), scale.into()),
                 ("marker_class".into(), marker.into()),
-                ("nation".into(), num("byGroup").into()),
+                // MAP-904: the contest's monument belongs to no nation.
+                (
+                    "nation".into(),
+                    if npc && sid == super::contest::MONUMENT_NPC {
+                        0
+                    } else {
+                        num("byGroup")
+                    }
+                    .into(),
+                ),
                 ("level".into(), num("sLevel").into()),
                 ("walk_speed".into(), f64::from(num("bySpeed1")).into()),
                 ("run_speed".into(), f64::from(num("bySpeed2")).into()),
@@ -395,7 +404,13 @@ pub(super) fn write(
                     format!("MAP-251 template {id}: reach_radius {computed} m clamped to {reach} m (Q-1561)"),
                 );
             }
-            let title = if server_names {
+            // MAP-904 (Q-2691): a supplied row (line 0) of the contest's monument or gate is named after the contest.
+            let supplied_name = (npc && row.line == 0)
+                .then(|| super::contest::supplied_name(sid))
+                .flatten();
+            let title = if supplied_name.is_some() {
+                None
+            } else if server_names {
                 // MAP-254 (Q-1962): the row's `strName`, trimmed, as the server source's encoding decoded it
                 // (SVD-102, SVD-143); `K_MONSTER` gives `ko.mob.<sSid>`, `K_NPC` gives `ko.npc.<sSid>`.
                 let text = super::companions::name(table, row);
@@ -426,7 +441,9 @@ pub(super) fn write(
                     Some((key, text))
                 })
             };
-            if let Some((key, _)) = &title {
+            if let Some(name) = supplied_name {
+                template.insert("name".into(), name.into());
+            } else if let Some((key, _)) = &title {
                 template.insert("name".into(), key.clone().into());
             } else if server_names {
                 report.row_warning(
@@ -1171,6 +1188,50 @@ mod map_tests {
             Some(data),
         )
         .unwrap()
+    }
+
+    /// MAP-904 (Q-2691): a source with zones 71 and 31 but neither the monument's nor the gate's row gets both
+    /// templates, each named after the contest and with no "no name" line.
+    #[test]
+    fn map_904_supplied_templates_are_named_after_the_contest() {
+        let (package, report) = run_with(NpcHostility::Literal, |dir, _| {
+            csv(
+                dir,
+                "ZONE_INFO",
+                "ZoneNo,strZoneName,InitX,InitZ",
+                &["1,synthetic.smd,0,0", "71,gone71.smd,0,0", "31,gone31.smd,0,0"],
+            );
+        });
+        let templates = rows(&package, "npc_templates");
+        for id in [100_601, 100_602] {
+            assert_eq!(
+                row(&templates, id)["name"].as_str(),
+                Some("ko.text.12300"),
+                "{id}"
+            );
+        }
+        assert_eq!(row(&templates, 100_601)["body_radius"].as_float(), Some(1.0));
+        let reasons: Vec<&str> = report
+            .server
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|finding| finding.reason.as_str())
+            .collect();
+        assert!(
+            !reasons
+                .iter()
+                .any(|reason| reason.contains("template 10060") && reason.contains("name")),
+            "{reasons:?}"
+        );
+        assert_eq!(
+            reasons
+                .iter()
+                .filter(|reason| reason.starts_with("MAP-904: template of NPC"))
+                .count(),
+            2
+        );
     }
 
     fn rows(package: &Package, table: &str) -> Vec<toml::Table> {
@@ -2220,6 +2281,7 @@ mod map_tests {
                     objects: Vec::new(),
                     switches: Vec::new(),
                     areas: Vec::new(),
+                    surfaces: Vec::new(),
                 };
                 (id, doc.into_validated_asset(id).unwrap().1)
             })
@@ -2236,6 +2298,9 @@ mod map_tests {
             object_npc_templates: Default::default(),
             talk_triggers: None,
             stage_heights: Vec::new(),
+            island: Default::default(),
+            siege: Default::default(),
+            contest_heights: Vec::new(),
             report: Default::default(),
         };
         let mut report = data.report();

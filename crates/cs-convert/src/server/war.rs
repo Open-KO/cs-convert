@@ -9,7 +9,7 @@ use toml::{Table, Value};
 use super::{
     ClientZoneRow, ServerData, ServerReport, integer,
     tables::{valid_row, write_source},
-    zones::ZonesOutput,
+    zones::{ZoneNumbering, ZonesOutput},
 };
 use crate::{
     asset::{Target, ValidatedAsset},
@@ -180,6 +180,19 @@ fn homes(data: &ServerData, zones: &ZonesOutput) -> Vec<Table> {
     rows
 }
 
+/// MAP-905: the server zone whose converted zone war 2 takes when 640 comes from server zone 64.
+const SNOW_FALLBACK: u16 = 69;
+
+/// KOP-220, KOP-229 (Q-2682): war 3's keys the pinned engine doesn't declare: a nation holding every monument for 15
+/// minutes wins, else the higher score of captures (2 each, 10 more for the seventh), and the homelands' gates lead
+/// into it; the result line is the client's own.
+const ISLAND_WAITING: &str = r#"victory = ["hold_all", "score"]
+score = "captured"
+all_bonus = 10
+hold_all_seconds = 900
+gates = [610]
+notices = { victory = { text = "ko.text.13020", kind = "war" } }"#;
+
 fn war_definition(id: i32, name: &str, kind: &str, zone: u16) -> Table {
     row([
         ("id", id.into()),
@@ -202,11 +215,12 @@ fn steps(entries: &[(i32, &str, Option<&str>)]) -> Value {
     )
 }
 
-fn national_war(id: i32, frontier: Option<u16>) -> Table {
+/// War 1 in 610, or war 2 in `snow_zone` (MAP-630, MAP-905).
+fn national_war(id: i32, snow_zone: u16, frontier: Option<u16>) -> Table {
     let (zone, name, kind) = if id == 1 {
         (610, "ko.war.name.national", "nation")
     } else {
-        (640, "ko.war.name.snow", "event")
+        (snow_zone, "ko.war.name.snow", "event")
     };
     let mut war = war_definition(id, name, kind, zone);
     let victory = if id == 1 {
@@ -501,6 +515,35 @@ fn flag_areas(
     Ok(0)
 }
 
+/// MAP-634, MAP-905: flags 0–6's world areas in zone 640, from the client's minimap, for placing the monuments.
+pub(super) fn island_areas(
+    index: &ClientIndex,
+    package: &Package,
+    client_zones: &[ClientZoneRow],
+) -> FormatResult<Vec<Option<[f32; 4]>>> {
+    let Some(zone) = client_zones
+        .iter()
+        .find(|zone| zone.id == u32::from(super::island::ZONE))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut objectives = flag_objectives();
+    flag_areas(index, package, zone, &mut objectives)?;
+    Ok(objectives
+        .iter()
+        .take(7)
+        .map(|objective| {
+            let area: Vec<f32> = objective
+                .get("area")?
+                .as_array()?
+                .iter()
+                .filter_map(|value| value.as_float().map(|value| value as f32))
+                .collect();
+            <[f32; 4]>::try_from(area).ok()
+        })
+        .collect())
+}
+
 /// MAP-639 (Q-1917): the minimap war row's `group`, the control whose `a{n:02}` children the flags are placed over.
 fn minimap_war_group() -> FormatResult<String> {
     let profile: Table = toml::from_str(WAR_UI)?;
@@ -651,10 +694,27 @@ pub(super) fn write(
         }
     }
     if zones.zone_servers.contains_key(&610) {
-        definitions.push(national_war(1, zones.frontier_zone));
+        definitions.push(national_war(1, 0, zones.frontier_zone));
     }
     if zones.zone_servers.contains_key(&640) {
-        definitions.push(national_war(2, zones.frontier_zone));
+        // MAP-905: war 2 keeps 640 only when it comes from server zone 111; else it takes server zone 69's.
+        let snow = if zones.war_zone(111) == Some(640) {
+            Some(640)
+        } else {
+            ZoneNumbering::map_stock_zone(SNOW_FALLBACK).filter(|zone| zones.zone_servers.contains_key(zone))
+        };
+        match snow {
+            Some(zone) => definitions.push(national_war(2, zone, zones.frontier_zone)),
+            None => report.c6_find(
+                Severity::Warning,
+                std::path::Path::new("profile/war.toml"),
+                0,
+                None,
+                format!(
+                    "MAP-905: war 2 is left out: zone 640 comes from server zone 64, and server zone {SNOW_FALLBACK} doesn't convert"
+                ),
+            ),
+        }
         let mut flags = war_definition(3, "ko.text.11627", "nation", 640);
         flags.extend(row([
             ("nations", Value::Array(vec![1.into(), 2.into()])),
@@ -662,6 +722,8 @@ pub(super) fn write(
             ("cap", 200.into()),
             ("captures_needed", 6.into()),
             ("victory", Value::Array(vec!["captures".into(), "score".into()])),
+            // KOP-220 (c): an hour at most.
+            ("max_minutes", 60.into()),
             (
                 "timer",
                 Value::Table(row([
@@ -671,6 +733,10 @@ pub(super) fn write(
             ),
         ]));
         definitions.push(flags);
+        // KOP-220, KOP-229 (Q-2682): what the pinned engine doesn't declare yet waits with its value.
+        report
+            .values_waiting
+            .insert("war.3".into(), Value::Table(toml::from_str(ISLAND_WAITING)?));
         let mut objectives_640 = flag_objectives();
         let zone = client_zones
             .iter()
@@ -684,6 +750,50 @@ pub(super) fn write(
                 0,
                 None,
                 format!("MAP-634: {} minimap flag areas unavailable", 7 - mapped),
+            );
+        }
+        // MAP-905: a flag with a monument is that monument: its kind, its link (the spawn's `objective`) and its
+        // nation at the opening; each monument takes the template of its owner (`owner_templates`, waiting).
+        let monuments = &zones.island.monuments;
+        let mut owners: Vec<(u8, u32)> = monuments
+            .iter()
+            .map(|monument| (monument.nation, monument.template))
+            .collect();
+        owners.sort_unstable();
+        owners.dedup_by_key(|(nation, _)| *nation);
+        let mut owner_templates = Vec::new();
+        for monument in monuments {
+            let Some(flag) = objectives_640
+                .iter_mut()
+                .find(|row| row.get("index").and_then(Value::as_integer) == Some(i64::from(monument.index)))
+            else {
+                continue;
+            };
+            flag.insert("kind".into(), "monument".into());
+            flag.insert("link".into(), i64::from(monument.link).into());
+            flag.insert("nation".into(), i64::from(monument.nation).into());
+            owner_templates.push(Value::Table(row([
+                ("id", i64::from(monument.link).into()),
+                (
+                    "owner_templates",
+                    Value::Array(
+                        owners
+                            .iter()
+                            .map(|&(owner, template)| {
+                                Value::Table(row([
+                                    ("owner", i64::from(owner).into()),
+                                    ("template", i64::from(template).into()),
+                                ]))
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])));
+        }
+        if !owner_templates.is_empty() {
+            report.values_waiting.insert(
+                "war_objectives.owner_templates".into(),
+                Value::Array(owner_templates),
             );
         }
         objectives.extend(objectives_640);
@@ -721,6 +831,32 @@ pub(super) fn write(
                 ("fee_zones", Value::Array(Vec::new())),
             ]))]),
         );
+        // MAP-906 (KOP-236A): the castle's monument is its objective; the modes and the bases' keys wait.
+        if zones.siege.monument.is_some() {
+            objectives.push(row([
+                ("id", i64::from(super::siege::MONUMENT_LINK).into()),
+                ("war", 4.into()),
+                ("index", i64::from(super::siege::MONUMENT_INDEX).into()),
+                ("kind", "monument".into()),
+                ("zone", 300.into()),
+                ("name", "ko.war.name.siege".into()),
+                ("link", i64::from(super::siege::MONUMENT_LINK).into()),
+                ("on_destroy", "none".into()),
+            ]));
+            if let Some(castle) = profile
+                .get_mut("castle")
+                .and_then(Value::as_array_mut)
+                .and_then(|castles| castles.first_mut())
+                .and_then(Value::as_table_mut)
+            {
+                castle.insert("objective".into(), i64::from(super::siege::MONUMENT_INDEX).into());
+            }
+        }
+        for (key, value) in super::siege::waiting(&zones.siege)? {
+            report.values_waiting.insert(key, value);
+        }
+        let (word, text) = super::siege::PLANT_WORD;
+        strings.insert(word.into(), text.into());
     }
     let mut bands = BTreeSet::new();
     if zones.zone_servers.contains_key(&550) {
@@ -2536,7 +2672,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
 
     #[test]
     fn map_630_map_883_map_884_map_885_map_886_kop_230_wars_and_waves() {
-        let national = national_war(1, Some(710));
+        let national = national_war(1, 0, Some(710));
         assert!(!national.contains_key("schedule"));
         assert_eq!(national["min_level"].as_integer(), Some(20));
         assert_eq!(
@@ -2642,6 +2778,9 @@ layout = "ui_us/fixture_map_1280.cslayout"
             object_npc_templates: Default::default(),
             talk_triggers: None,
             stage_heights: Vec::new(),
+            island: Default::default(),
+            siege: Default::default(),
+            contest_heights: Vec::new(),
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -2836,6 +2975,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
                     objects: Vec::new(),
                     switches: Vec::new(),
                     areas: Vec::new(),
+                    surfaces: Vec::new(),
                 };
                 (id, doc.into_validated_asset(id).unwrap().1)
             })
@@ -2852,6 +2992,9 @@ layout = "ui_us/fixture_map_1280.cslayout"
             object_npc_templates: Default::default(),
             talk_triggers: None,
             stage_heights: Vec::new(),
+            island: Default::default(),
+            siege: Default::default(),
+            contest_heights: Vec::new(),
             report: Default::default(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -3054,7 +3197,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             ("banish", "ko.war.banish"),
         ];
         for id in [1, 2] {
-            let war = national_war(id, Some(710));
+            let war = national_war(id, 640, Some(710));
             let mut expected: Table = common
                 .iter()
                 .map(|&(key, text)| (key.into(), text.into()))

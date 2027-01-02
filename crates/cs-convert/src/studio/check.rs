@@ -23,7 +23,7 @@ use crate::{
 
 /// The zone table (51g §2.5), read by the zone conversion.
 const ZONE_TABLE: &str = "data/zones.tbl";
-const ITEM_TABLES: (&str, &str) = ("data/item_org_", "data/item_ext_");
+pub(crate) const ITEM_TABLES: (&str, &str) = ("data/item_org_", "data/item_ext_");
 
 /// The kind, status and table facts of one file.
 pub(crate) struct Checked {

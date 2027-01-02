@@ -20,6 +20,9 @@ tools: export each table listed below to a CSV file, copy your server's map file
   - [Maps from another server source (`--server-maps`)](#maps-from-another-server-source---server-maps)
 - [A database backup in place of the CSV files](#a-database-backup-in-place-of-the-csv-files)
 - [Event rooms](#event-rooms)
+- [The island war](#the-island-war)
+- [The contest for a zone](#the-contest-for-a-zone)
+- [The castle siege](#the-castle-siege)
 - [Refused data](#refused-data)
 - [Tables](#tables)
 - [The rates file (`--server-rates`)](#the-rates-file---server-rates)
@@ -443,14 +446,14 @@ zone spawns gets none, with a warning. A squad captain's "hand in" offers its ex
 it takes, and refuses anyone else. The exchange runs the stock exchange row's event; the second squad event runs one row
 per base class, and two of those rows let the player pick one reward, each offered as a choice named after its item. A
 row the server data lacks is left out with a warning, and a "hand in" with none of its rows only closes the dialogue.
-The rows the dialogues run are listed with them, for their events once the engine takes the dialogues.
+The dialogues are events in the global event set, and each captain's `talk` and `talk_arg` lead to the first; the
+exchange rows they run get their events as the scripts' do.
 
 A spawn whose template's look is walkable (a look that is not selectable and whose character has a collision part) names
 that look's surface, and its zone lists the surface once: the collision part's triangles as the character conversion
 wrote them. A look whose collision part cannot be read, or has more than 4,096 triangles, gives none, with a warning.
-Both wait for the engine too, as `surface` and `spawn.surface`. The surface is the look's rest pose, as the bridge
-stands raised; a walkable look leans open by 110 degrees at 45 degrees a second, and those two look columns wait for the
-engine as well.
+The surface is the look's rest pose, as the bridge stands raised; a walkable look leans open by 110 degrees at 45
+degrees a second (`open_lean` and `lean_speed` in its looks row).
 
 The event panel's texts (MAP-901, `wkc.room_event`) are set per style of the events written. A squad shows its title, a
 sign-up line with the count joined and the seconds left, and after the result a second title over two rows: the
@@ -463,10 +466,65 @@ After an event, the event loading screen shows its result pictures (MAP-902): ev
 squad event's by whether the squad won or lost. Each is a variant of the event loading window that names the event,
 ahead of the loading variants that need no event; a pair of pictures the client lacks is left out. Event 2 gets none.
 
-The pinned engine declares none of this yet: `[[room_event]]`, `room_events.schedule`, `check.damage_skip_zones` and the
-dialogues (`room_event_dialogue`) the panel's texts (`wkc.room_event`) and the result pictures' variants
-(`loading.variants`) are listed with their values under `profile.keys_waiting` in the report, the rule under
-`profile.rules_waiting`, and nothing is written for them until an engine release declares them.
+The events with their stages (`[[room_event]]` in `profile/room_events.toml`), their schedule, the damage check's
+zones, the reward rule, the captains' dialogues and the walkable surfaces are written. The pinned engine declares the
+rest not yet: the panel's texts (`wkc.room_event`) and the result pictures' variants (`loading.variants`) are listed
+with their values under `profile.keys_waiting` in the report, and nothing is written for them until an engine release
+declares them.
+
+## The island war
+
+War 3 is fought in zone 640 over seven monuments (KOP-229, MAP-905). Each NPC spawn of type 211 there becomes the
+monument of the flag whose area (from the client's war map, MAP-634) holds it: the flag's objective row becomes a
+`monument`, with the spawn's `objective` as its link and the NPC's group as its nation at the opening (1, 2, else
+none). A monument in no area, or a second one in an area, stays a plain NPC and is reported. A source with no
+monument, whose client has zone 640, gets the seven at their stock places, with their templates (type 211, level 80,
+350,000 hp) when it has none, each reported. A zone 640 with monuments but no arrival points gets nation 1's at
+stock (810, 780) and nation 2's at (236, 230); only a source with its own monuments has that reported.
+
+War 3 lasts at most an hour. The snow war (war 2) keeps 640 only when 640 comes from server zone 111; when it comes
+from server zone 64, war 2 takes server zone 69's converted zone, and is left out and reported without one.
+
+The pinned engine declares part of this not yet: war 3's `hold_all` victory, its score of captures, the bonus for
+holding all seven, the 15 minutes they must be held, the homelands' gates into it and its result line (`war.3`), and
+each monument's template by owner (`war_objectives.owner_templates`) are listed with their values under
+`profile.keys_waiting`.
+## The contest for a zone
+
+With zones 71 and 31 in the server data and zone 31's map in the client, the converter writes one contest (WAR-150,
+KOP-355): the monument in the zone converted from 71 is broken during an assault, and the nation that breaks it may
+enter the zone converted from 31 for two hours, alone for the first. Each nation arrives at its own place there. The
+contest starts every day at 01:00, 05:00, 09:00, 13:00, 17:00 and 21:00, announced ten minutes before; the owner may
+change or empty the schedule. Its notices are the converter's own sentences around `{contest}` and `{nation}`. The
+monument's template (NPC 601) belongs to no nation.
+
+A source that has both zones but places no monument gets NPC 601 at stock (1013, 993) and the gate, NPC 602, at
+(1027, 1019) (MAP-904), each reported. A source with both zones that lacks either NPC's row gets one too: the
+monument with look 30020, level 100, 700,000 hp and defence 15,000, the gate with look 30100, each named after the
+contest and reported.
+
+The gate's dialogue (NPC 602) lets in a character that may enter now and tells any other why not. The keeper's (NPC
+16095, in the zone converted from 31) makes the crystal from four fragments by exchange 478, or, without that row, by
+an event that takes them and gives the crystal; and, for a party that brings the crystal and three keys, takes one of
+each and moves the party to stock (940, 186) in that zone (KOP-356). Each missing item has its own text. The data
+closes no other way into that chamber, and the report says so in one line.
+
+The pinned engine declares none of this yet: `[[contest]]`, its schedule `war.contest.1`, the monument's spawn
+(`spawn.contest`) and the dialogues (`contest_dialogue`) are listed with their values under `profile.keys_waiting`.
+
+## The castle siege
+
+For a source whose castle zone (server zone 30) has its server map, the siege takes three things from the map
+(MAP-906, KOP-236A). The map's object of kind 9 whose id is an NPC template of type 61 is the castle's monument: its
+spawn, or a new one at the object's place, becomes war 4's monument objective, and the castle's `objective` names it;
+the report says that the map, not a database row, placed it. The tiles of events 37 and 33 become `[[area]]`s of code
+9037, where bases may stand (that tile 37 is meant for this is a reading, and the report says so). The largest merged
+rectangle of event 35 is the owner's arrival, and of event 30 the challengers'.
+
+The five siege modes, the mode that runs (5, open to every clan of grade 4 or lower), the base's template, the
+tokens, the base field's code, the templates that change side with the monument and the arrival rectangles wait
+under `profile.keys_waiting` (`castle.1`), with the schedule, Sunday at 20:00 (`war.siege.1`), and the planting
+command's word and replies (`wkc.siege.plant`). The word is the converter's own, `ko.cmd.base`.
 
 ## Refused data
 

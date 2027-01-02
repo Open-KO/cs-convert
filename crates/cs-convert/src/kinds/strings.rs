@@ -537,7 +537,7 @@ pub(crate) fn write(
         });
         crate::server::clans::composite_texts(&mut entries);
         // MAP-901 (Q-2679): the event panel's lines, with the event rooms.
-        if server.values_waiting.contains_key("room_event") {
+        if server.writes(crate::server::room_events::ROOM_EVENTS) {
             crate::server::room_events::panel_strings(&mut entries);
         }
     }

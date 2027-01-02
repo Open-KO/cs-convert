@@ -41,8 +41,8 @@ pub(crate) const CONVERT: &str = "convert";
 pub(crate) const STORE: &str = "store";
 /// The run's log, in the output folder.
 pub(crate) const LOG: &str = "import.log";
-const INVENTORY: &str = "inventory.json";
-const REPORT_HTML: &str = "report.html";
+pub(crate) const INVENTORY: &str = "inventory.json";
+pub(crate) const REPORT_HTML: &str = "report.html";
 
 /// Whether to make the support ZIP (CONV-083).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -119,7 +119,27 @@ pub(crate) fn split(args: Vec<OsString>) -> Vec<OsString> {
 
 /// Runs `import`. Exit codes (CONV-080): 0 a release with everything known; 1 a release with unknown or failed parts;
 /// 2 refused as `convert` refuses; 3 packing or the release failed.
+///
+/// CONV-087: `summary.json` is written last, whatever the outcome, once the output folder exists.
 pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
+    let out = args.out.clone();
+    let result = run_stages(registry, args);
+    if out.is_dir() {
+        let (code, message) = match &result {
+            Ok(code) => (*code, None),
+            Err((code, error)) => (*code, Some(error.to_string())),
+        };
+        if let Err(error) = super::summary::write(&out, code, message.as_deref()) {
+            return Err((
+                3,
+                format!("{}: {error}", out.join(super::summary::SUMMARY).display()).into(),
+            ));
+        }
+    }
+    result
+}
+
+fn run_stages(registry: &Registry, args: ImportArgs) -> CommandResult {
     let mut log = Vec::new();
     let refused = |error: String| (2, error.into());
     fs::create_dir_all(&args.out).map_err(|error| refused(format!("{}: {error}", args.out.display())))?;
@@ -191,6 +211,7 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         }
         None => {
             state.redo(&out, "convert");
+            super::progress::stage("convert");
             let converted = convert_stage(registry, &args, &converted_out, &mut log, &out)?;
             state.finish(
                 &out,
@@ -229,6 +250,7 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         not_known_of(&out.join(INVENTORY))
     } else {
         state.redo(&out, "scan");
+        super::progress::stage("scan");
         let not_known = scan_stage(registry, &args, &report_bytes, &out, &mut log);
         state.finish(
             &out,
@@ -264,6 +286,7 @@ pub(crate) fn run(registry: &Registry, args: ImportArgs) -> CommandResult {
         log.push(format!("pack: unchanged since the last run, kept {STORE}/"));
     } else {
         state.redo(&out, "pack");
+        super::progress::stage("pack");
         let _ = fs::remove_dir_all(out.join(STORE));
     }
     let release = Release {
@@ -654,6 +677,11 @@ mod tests {
             assert!(out.join(file).is_file(), "{file}");
         }
         assert!(out.join(CONVERT).join(crate::writer::REPORT).is_file());
+        // CONV-087: the summary, written last.
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join(super::super::summary::SUMMARY)).unwrap()).unwrap();
+        assert_eq!(summary["exit"]["code"], 0);
+        assert_eq!(summary["next"][0]["command"][0], "cs-playtest");
         // The report's features are judged with the server source's (CONV-082): the report written is the one the
         // inventory and both sources' features give, which differs from the one without the server's.
         let html = fs::read_to_string(out.join(REPORT_HTML)).unwrap();

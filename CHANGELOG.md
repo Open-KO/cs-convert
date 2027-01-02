@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- **Engine pin `fd2d9de21`:** the event rooms are written whole: each event with its stages (`opens`), the reward rule
+  `room_event_reward` (every field returned, the percent whole), the captains' dialogues as events with each captain's
+  talk, and the walkable surfaces (`[[surface]]`, `[[spawn]].surface`) with the looks' `open_lean` and `lean_speed`.
+  Archery skills get `projectile_aim`.
+- **The castle siege** (KOP-236, KOP-236A, MAP-906, Q-2687): the castle map's kind-9 object is war 4's monument
+  objective, named by the castle's `objective`; tile events 37 and 33 become the base field's areas (code 9037). The
+  five modes, the bases' keys, the arrival rectangles, the side templates, the Sunday schedule and the planting command
+  wait under `profile.keys_waiting`.
+- **The archery aim** (FXR-105, Q-2698): a skill whose first or second type is 2 gets `projectile_aim`, `middle` for a
+  straight shot and `joint` for a homing one, once the engine declares the column; until then `skills.projectile_aim` is
+  listed as waiting.
+- **Engine pin `894f0ff63`:** the event rooms (`profile/room_events.toml`: the events, without their stages, and an
+  empty schedule) and the damage check's skipped zones (`check.damage_skip_zones`) are written now that the engine
+  declares them; the stages wait, by event, for `opens`. `skills.straight_shots = true`: the stock client's point shots
+  fly straight (Q-2650).
+- **The island war's monuments** (KOP-229, MAP-905, Q-2682): each type-211 spawn in zone 640 becomes the monument of the
+  flag area holding it (objective row `monument`, its link and nation), or a source without them gets the seven
+  supplied, with their templates and the arrival points. War 3 gets `max_minutes = 60`, and its `hold_all` victory,
+  captured score, bonus, gates and result line wait under `profile.keys_waiting` (`war.3`), as do the monuments'
+  `owner_templates`. War 2 takes server zone 69's zone when 640 comes from server zone 64.
+- **The contest for a zone, waiting for the engine** (KOP-355, KOP-356, MAP-904, Q-2680): with zones 71 and 31
+  converted, one `[[contest]]` with its arrivals, timers and notices, its schedule (`war.contest.1`, six starts a day),
+  the monument's spawn (`spawn.contest`) and the gate's and keeper's dialogues (`contest_dialogue`) are listed under
+  `profile.keys_waiting`; the notices are written as strings. A source without the monument gets it and the gate at
+  their stock places, and one without their rows gets the templates, each reported, and the monument's template belongs
+  to no nation.
+- **`scan` names what it misses:** each proposal's `expect.maps_missing` lists the zones without a server map with their
+  map files, and any same-named map of another date as a hint; event scripts in a maps folder are reported as
+  `quests_outside_server`. The guide tells an assistant to name the file that tried to give it instructions.
+- **Codes and `explain`** (CONV-086, Q-2686): each warning, error, missing reference and server finding in
+  `report.json`, and each `why` in `inventory.json`, carries a stable `code` from a fixed list, with `rule` beside it
+  when its sentence rests on one; `summary.json`'s problems group by code and rule. `cs-convert explain <code>` says
+  what a code means, whether it matters in the game and what to do; `explain --json` lists them all.
+- **`summary.json`** (CONV-087): `import` writes it last, whatever the outcome: the exit code and its meaning, both
+  versions, counts of zones, spawns, items, quests and scripts, at most 20 problems by importance with a code, count and
+  example each, and the commands that host the release and open the report.
+- **Progress without a terminal** (CONV-088): a run longer than 30 seconds writes a progress line to standard error
+  every 30 seconds, naming `import`'s stage; no command asks a question when its input is not a terminal.
+- **`guide` and `AGENTS.md`** (CONV-089, CONV-089A): a guide for AI assistants using the converter, from scanning a
+  folder to hosting the release, printed by `cs-convert guide` and shipped in each release archive; `CLAUDE.md` and
+  `GEMINI.md` import it. Tests parse every command it gives and check each code it names.
+- **`scan`** (CONV-085): says what a folder of mixed files holds (clients, database backups and exports, maps, quest
+  scripts, server programs, archives and earlier outputs) with their versions, how well a database's zones find their
+  maps and how many of its zones and items a client has, complete `import` commands for a client and server data of one
+  version, and what stops the rest, as text or `--json`. It only reads.
 - **Event rooms, waiting for the engine** (KOP-346 to KOP-353, Q-2658, Q-2659): the events whose zones have spawns
   (events 1 and 2, the second with its six bridge stages, and the three squad events), an empty schedule and the damage
   check's skipped zones are listed with their values under `profile.keys_waiting`, and their reward rule

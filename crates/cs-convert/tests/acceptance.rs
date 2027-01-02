@@ -106,13 +106,13 @@ fn t_conv_02_report_schema_order_and_all_mode() {
         "client_tail": { "tail": "_us", "found": [] },
         "kinds": { "demo": { "found": 6, "converted": 2, "skipped": 3, "failed": 1 } },
         "warnings": [
-            { "file": "data/start.demo", "class": "known_defect", "reason": "alpha" },
-            { "file": "data/start.demo", "class": "known_defect", "reason": "zebra" }
+            { "file": "data/start.demo", "class": "known_defect", "code": "stock_defect", "reason": "alpha" },
+            { "file": "data/start.demo", "class": "known_defect", "code": "stock_defect", "reason": "zebra" }
         ],
-        "errors": [{ "file": "data/broken.demo", "stage": "read", "reason": "invalid demo color" }],
+        "errors": [{ "file": "data/broken.demo", "stage": "read", "code": "file_read_failed", "reason": "invalid demo color" }],
         "missing_references": [
-            { "file": "data/start.demo", "reference": r"DATA\Broken.demo", "reason": "failed_to_read" },
-            { "file": "data/start.demo", "reference": r"data\Absent.demo", "reason": "not_indexed" }
+            { "file": "data/start.demo", "reference": r"DATA\Broken.demo", "reason": "failed_to_read", "code": "reference_failed_to_read" },
+            { "file": "data/start.demo", "reference": r"data\Absent.demo", "reason": "not_indexed", "code": "reference_not_indexed" }
         ],
         "unused_files": ["data/extra.demo", "data/orphan.demo", "data/unknown.dat", "deep/unrooted.demo"],
         "deviations": [{ "requirement": "DEMO-001", "reason": "synthetic deviation", "files": ["data/start.demo", "link/child.demo"] }],

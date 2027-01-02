@@ -6,6 +6,7 @@ pub mod asset;
 #[path = "kinds/character.rs"]
 pub mod character;
 pub mod cli;
+pub mod codes;
 #[path = "kinds/effect.rs"]
 pub mod effect;
 mod effects_table;
@@ -218,7 +219,97 @@ pub mod server_zone_test_support {
             .flatten()
             .filter_map(|finding| Some(finding["reason"].as_str()?.to_owned()))
             .collect();
-        Ok((report.values_waiting, reasons))
+        let mut values = report.values_waiting;
+        values.extend(report.values_declared);
+        if !report.room_dialogues.is_empty() {
+            values.insert(
+                "room_event_dialogue".into(),
+                toml::Value::Array(report.room_dialogues),
+            );
+        }
+        Ok((values, reasons))
+    }
+
+    /// The contest's waiting profile keys, the reasons of its findings, and the strings it adds.
+    pub type ContestForTest = (
+        BTreeMap<String, toml::Value>,
+        Vec<String>,
+        BTreeMap<String, String>,
+    );
+
+    /// KOP-355, KOP-356: the contest's waiting profile keys for a zone conversion's output, with exchange 478's row
+    /// (inputs, outputs) when given, the reasons of the findings its writer reports, and the strings it adds.
+    pub fn contest_for_test(
+        zones: &ZoneNumbering,
+        output: &ZonesOutput,
+        crystal: Option<(
+            crate::server::room_events::Places,
+            crate::server::room_events::Places,
+        )>,
+    ) -> FormatResult<ContestForTest> {
+        let data = crate::server::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                quests: Vec::new(),
+                unknown_files: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            crate::server::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        let crystal = crystal.map(|(inputs, outputs)| {
+            crate::server::room_events::exchange_rows_from(&[(478, inputs, outputs)])
+                .remove(&478)
+                .expect("the row given")
+        });
+        let mut strings = BTreeMap::new();
+        crate::server::contest::write(
+            zones,
+            output,
+            crystal.as_ref(),
+            &mut strings,
+            &crate::writer::Package::default(),
+            &mut report,
+        )?;
+        let reasons = serde_json::to_value(&report)?["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| Some(finding["reason"].as_str()?.to_owned()))
+            .collect();
+        Ok((report.values_waiting, reasons, strings))
+    }
+
+    /// MAP-904: supplies the contest's monument and gate templates to `export` as its conversion does, and returns the
+    /// reasons of the findings it reports.
+    pub fn supply_contest_templates_for_test(export: &mut ServerExport) -> FormatResult<Vec<String>> {
+        let data = crate::server::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                quests: Vec::new(),
+                unknown_files: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            crate::server::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        crate::server::contest::supply_templates(export, &mut report);
+        Ok(serde_json::to_value(&report)?["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| Some(finding["reason"].as_str()?.to_owned()))
+            .collect())
     }
 
     /// MAP-255 (Q-2014): whether the pinned zone server format declares the spawn field `id_index`.
@@ -247,6 +338,58 @@ pub mod server_zone_test_support {
             still_templates,
             &Default::default(),
             None,
+            &[],
         )
+    }
+
+    /// As [`convert_zones_for_test`], with flags 0–6's areas in zone 640 (MAP-634) for the island's monuments.
+    pub fn convert_zones_with_island_for_test(
+        export: &ServerExport,
+        server_dir: &Path,
+        zones: &ZoneNumbering,
+        client_zones: &BTreeMap<u16, ClientZoneData<'_>>,
+        kept_templates: &BTreeSet<u32>,
+        island_areas: &[Option<[f32; 4]>],
+    ) -> FormatResult<ZonesOutput> {
+        crate::server::zones::convert(
+            export,
+            zones,
+            server_dir,
+            None,
+            client_zones,
+            kept_templates,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &Default::default(),
+            None,
+            island_areas,
+        )
+    }
+
+    /// MAP-905: supplies the island's monument templates to `export` as its conversion does when the client has zone
+    /// 640, and returns the reasons of the findings it reports.
+    pub fn supply_island_templates_for_test(export: &mut ServerExport) -> FormatResult<Vec<String>> {
+        let data = crate::server::ServerData::new(
+            Default::default(),
+            ServerExport {
+                manifest: Default::default(),
+                tables: BTreeMap::new(),
+                maps: Vec::new(),
+                quests: Vec::new(),
+                unknown_files: Vec::new(),
+                accepted_not_read: Default::default(),
+                backup: None,
+                findings: Vec::new(),
+            },
+            crate::server::NpcHostility::Literal,
+        );
+        let mut report = data.report();
+        crate::server::island::supply_templates(export, true, &mut report);
+        Ok(serde_json::to_value(&report)?["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| Some(finding["reason"].as_str()?.to_owned()))
+            .collect())
     }
 }

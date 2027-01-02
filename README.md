@@ -32,6 +32,7 @@ program: it reads program files as data, to find the game's own wording (see
 - [Convert from your server's database backup](#convert-from-your-servers-database-backup)
 - [Which client versions convert](#which-client-versions-convert)
 - [Build from a recipe](#build-from-a-recipe)
+- [Scan a folder of mixed files](#scan-a-folder-of-mixed-files)
 - [Import in one step](#import-in-one-step)
 - [Import studio](#import-studio)
 - [Run the result on the Crescent Siege engine](#run-the-result-on-the-crescent-siege-engine)
@@ -581,6 +582,39 @@ cs-convert build ~/my-realm.toml --pack --number 1 --created 2026-12-13T00:00:00
   to pack. If the conversion stopped before writing a package (with `strict`), nothing is packed either.
 - A packing failure exits with code 1 and a message that starts with `packing:`.
 
+## Scan a folder of mixed files
+
+`scan` says what a folder holds before anything is converted: clients, database backups and exports, folders of
+server maps, quest scripts, server programs, archives and earlier outputs, with their versions, how well they fit,
+and complete commands to run.
+
+```text
+cs-convert scan ~/realm-files
+cs-convert scan --json ~/realm-files > scan.json
+```
+
+- **It only reads.** It runs no program it finds, changes nothing, opens no archive and follows no link. It looks at
+  most 8 folders deep and at 500,000 entries, and says so when it reaches a limit.
+- **`sources`:** each find with its kind, its path in the scanned folder, its version, what its files claim, why it
+  is that kind (`evidence`) and the codes of what it lacks (`missing`). Two copies of one client are separate finds,
+  the second naming the first in `same_as`.
+- **`fit`:** for each database and folder of maps, how many of the database's zones find their map there by name;
+  for each database and client, how many of its zones and items the client has.
+- **`proposals`:** best first, each an `import` command as a list of arguments, with `<OUT>` for the new output folder
+  you choose, what to expect and its warnings. Mixed versions give a proposal only where a look allows it: a 1.298
+  client's look over a 1534 client, or a 1534 client's windows under a later client (see
+  [Which client versions convert](#which-client-versions-convert)). Among equals, the client with more of the
+  database's zones and items comes first. `expect.maps_missing` lists the zones without a server map (at most 64),
+  each with the map file its database names, and, as a hint only, any map file found of the same name with another
+  date (`name_0730.smd` beside `name_1220.smd`).
+- **`needs`:** what stops a proposal, each with a code, a sentence and what would satisfy it.
+- **Exit code:** 0 with a proposal, 1 without one, 2 when a folder given is not a folder.
+
+Names found in the files are printed as data: JSON strings, or quoted in the text form.
+
+An AI assistant helping you can follow [AGENTS.md](AGENTS.md), its guide to `scan`, `import` and hosting the result;
+`cs-convert guide` prints the same text.
+
 ## Import in one step
 
 `import` converts and packs in one run, with no recipe:
@@ -598,6 +632,10 @@ cs-convert import --client ~/ko-client --server ~/ko-server --out ~/my-realm-imp
     status (below).
   - `import.log` lists the run's steps.
   - `crescentsiege-support-<date>.zip`, when asked for (below).
+  - `summary.json`, written last whatever the outcome: the exit code and its meaning, the client's and server's
+    versions, counts (zones with and without a server map, spawns kept, moved and dropped, items, quests and
+    scripts), at most 20 `problems` by importance (each with its code, count and one example) and `next`, the exact
+    commands that host the release and open the report.
   - `import-state.json` records each finished stage (convert, scan, and pack with release) with the sizes, times
     and a hash of the files it read.
 - **Running it again:** into the same `--out`, `import` keeps each stage whose inputs are unchanged and whose output
@@ -1018,6 +1056,11 @@ sections. The converted content is for your own use: don't publish it.
 
 `cs-convert --help` and `cs-convert <command> --help` list every option.
 
+**Run from a script or an assistant:** no command asks a question when its input is not a terminal. `import`'s
+`--support-zip` is then `no`. A run that takes longer than 30 seconds writes
+`cs-convert <command>: still working (<stage>), <time>` to standard error every 30 seconds, so a slow run can be told
+from a stopped one. Standard output holds only the result, and nothing is coloured.
+
 ### `convert`
 
 ```text
@@ -1098,6 +1141,34 @@ cs-convert import --client <dir>... [--server <dir or .bak>]... --out <dir> [--r
 ```
 
 Converts and packs in one run ([Import in one step](#import-in-one-step)).
+
+### `scan`
+
+```text
+cs-convert scan <dir>... [--json] [--client-version <version>]
+```
+
+Says what the folders hold and proposes commands ([Scan a folder of mixed files](#scan-a-folder-of-mixed-files)).
+`--client-version` reads every client found as that version, as `convert --client-version` does.
+
+### `explain`
+
+```text
+cs-convert explain [<code>] [--json]
+```
+
+Every warning, error and `why` in `scan --json`, `inventory.json`, `report.json` and `summary.json` carries a stable
+`code` beside its sentence, and `rule` when the sentence rests on one. `cs-convert explain <code>` says what the code
+means, whether it matters in the game, and what to do. Without a code it lists them all; `--json` prints the same as
+JSON. An unknown code exits 1.
+
+### `guide`
+
+```text
+cs-convert guide
+```
+
+Prints [AGENTS.md](AGENTS.md), the guide for AI assistants using the converter.
 
 ### `studio`
 

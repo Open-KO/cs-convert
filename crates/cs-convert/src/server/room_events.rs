@@ -2,8 +2,9 @@
 //! skips (KOP-350).
 //!
 //! An event is written when the server data places spawns in its zone; else it is left out, with a warning. The pinned
-//! engine declares none of these keys yet: the loader refuses an undeclared key, so each waits with its value in the
-//! report's waiting profile keys (`profile.keys_waiting`) until an engine release declares it.
+//! engine declares the events with their stages, their schedule, the damage check's zones and the captains' dialogues,
+//! which are written; the panel's texts and the result pictures wait with their values in the report's waiting profile keys
+//! (`profile.keys_waiting`) until an engine release declares them.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -17,6 +18,9 @@ use super::{
     zones::{ZoneNumbering, ZonesOutput},
 };
 use crate::{plugin::FormatResult, profile::skill_tables::package_rows, writer::Package};
+
+/// ROM-010: the profile key of the events.
+pub(crate) const ROOM_EVENTS: &str = "room_events.room_event";
 
 /// The file the event rooms' keys belong in.
 const FILE: &str = "profile/room_events.toml";
@@ -193,11 +197,8 @@ pub(crate) fn write(
         .filter_map(|event| event.get("id")?.as_integer())
         .collect();
     let dialogues = dialogues(&written, zones, exchange_rows, package, report)?;
-    if !dialogues.is_empty() {
-        report
-            .values_waiting
-            .insert("room_event_dialogue".into(), Value::Array(dialogues));
-    }
+    // KOP-354: written by `write_dialogues`, which needs the package to change.
+    report.room_dialogues = dialogues;
     let panels = panel_texts(&events);
     if !panels.is_empty() {
         report
@@ -214,11 +215,11 @@ pub(crate) fn write(
     }
     if !events.is_empty() {
         report
-            .values_waiting
-            .insert("room_event".into(), Value::Array(events));
+            .values_declared
+            .insert(ROOM_EVENTS.into(), Value::Array(events));
         // KOP-348: the owner sets the times, as `{ event = 1, weekdays = [1, 2, 3, 4, 5, 6, 7], start = "20:00" }`.
         report
-            .values_waiting
+            .values_declared
             .insert("room_events.schedule".into(), Value::Array(Vec::new()));
     }
     let skipped: Vec<Value> = DAMAGE_SKIP_ZONES
@@ -229,7 +230,7 @@ pub(crate) fn write(
         .collect();
     if !skipped.is_empty() {
         report
-            .values_waiting
+            .values_declared
             .insert("check.damage_skip_zones".into(), Value::Array(skipped));
     }
     Ok(())
@@ -521,7 +522,7 @@ fn numbered(ids: &mut Vec<(i64, i64)>, event: i64, next_id: &mut i64) -> i64 {
 }
 
 /// A table of the given keys and values.
-fn table<const N: usize>(fields: [(&str, Value); N]) -> Table {
+pub(super) fn table<const N: usize>(fields: [(&str, Value); N]) -> Table {
     fields
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -808,8 +809,50 @@ fn dialogues(
     Ok(dialogues)
 }
 
+/// KOP-354 (Q-2665, Q-2667): each captain's dialogue: its events into the global event set, and its template's talk
+/// (`talk`, `talk_arg`) on its `npc_combat` row. A captain whose template has no row is left out with a warning.
+pub(crate) fn write_dialogues(
+    dialogues: Vec<Value>,
+    package: &mut Package,
+    report: &mut ServerReport,
+) -> FormatResult<()> {
+    if dialogues.is_empty() {
+        return Ok(());
+    }
+    let mut rows = package_rows(package, "npc_combat")?;
+    let mut events = Vec::new();
+    for dialogue in dialogues {
+        let template = dialogue["template"].as_integer().unwrap_or_default();
+        let Some(row) = rows
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_integer) == Some(template))
+        else {
+            report.find(
+                Severity::Warning,
+                Path::new(FILE),
+                0,
+                None,
+                format!("KOP-354: template {template}'s dialogue is left out: it has no npc_combat row"),
+            );
+            continue;
+        };
+        row.insert("talk".into(), dialogue["talk"].clone());
+        row.insert("talk_arg".into(), dialogue["talk_arg"].clone());
+        for event in dialogue["events"].as_array().into_iter().flatten() {
+            events.push(event.clone().try_into::<cs_formats::events::Event>()?);
+        }
+    }
+    super::quests::add_events(package, events)?;
+    package.replace(crate::asset::ValidatedAsset::toml(
+        "tables/npc_combat.toml",
+        cs_pack_core::AssetKind::Table,
+        cs_pack_core::Role::Server,
+        &Table::from_iter([("row".into(), rows.into())]),
+    )?)
+}
+
 /// A waiting event as a table: its id, conditions (`when`), actions and `else`.
-fn event_value(id: i64, when: Vec<Table>, actions: Vec<Table>, otherwise: Option<i64>) -> Value {
+pub(super) fn event_value(id: i64, when: Vec<Table>, actions: Vec<Table>, otherwise: Option<i64>) -> Value {
     let mut event = table([("id", id.into())]);
     if !when.is_empty() {
         event.insert(
@@ -828,7 +871,7 @@ fn event_value(id: i64, when: Vec<Table>, actions: Vec<Table>, otherwise: Option
 }
 
 /// A `menu` of style `menu`: a `ko.quest_talk` text and its choices, each a `ko.quest_menu` label and the event it runs.
-fn menu(text: u32, choices: &[(u32, Option<i64>)]) -> Table {
+pub(super) fn menu(text: u32, choices: &[(u32, Option<i64>)]) -> Table {
     let listed = choices
         .iter()
         .map(|&(label, event)| {
@@ -879,20 +922,39 @@ fn stages(heights: &[f32]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    /// The pinned engine declares none of the event rooms' keys: each waits. A pin that declares one must write it.
+    /// The pinned engine declares the events with their stages (`opens` included), their schedule and the damage
+    /// check's zones, which are written.
     #[test]
-    fn kop_346_the_pinned_schema_declares_no_event_room_key() {
+    fn kop_346_the_pinned_schema_declares_what_is_written() {
         let schema = cs_profile::engine::profile_schema().unwrap();
         for key in [
+            super::ROOM_EVENTS,
             "room_events.schedule",
-            "room_events.max",
             "check.damage_skip_zones",
         ] {
             assert!(
-                schema.entry(key).is_none(),
-                "{key} is declared: write it instead of holding it"
+                schema.entry(key).is_some(),
+                "{key} is not declared: hold it instead of writing it"
             );
         }
+        let event = toml::from_str::<toml::Table>(
+            r#"id = 2
+name = "ko.text.1"
+zone = 870
+style = "teams"
+nations = [1, 2]
+brackets = [[70, 83]]
+decide = ["boss"]
+stages = [{ after = 1200, opens = 1 }]"#,
+        )
+        .unwrap();
+        let events = schema.entry(super::ROOM_EVENTS).unwrap();
+        assert!(
+            events
+                .ty
+                .from_toml(&toml::Value::Array(vec![toml::Value::Table(event)]))
+                .is_ok()
+        );
     }
 
     /// MAP-901 (Q-2679): the panel's composed lines from synthetic client texts; a line one of whose texts is missing
@@ -994,11 +1056,14 @@ mod tests {
     /// KOP-347: the pinned engine has no event room reward rule, so it waits among the report's waiting rules and is
     /// not written. A pin that registers it runs the rule's tests.
     #[test]
-    fn kop_347_the_reward_rule_waits_for_the_engine() {
-        assert!(cs_profile::rules::engine_rule("room_event_reward").is_none());
+    fn kop_347_the_reward_rule_is_written() {
+        assert!(cs_profile::rules::engine_rule("room_event_reward").is_some());
         let rule = crate::profile::rules::all()
             .find(|rule| rule.name == "room_event_reward")
             .unwrap();
-        assert!(!rule.registered());
+        assert!(
+            rule.registered(),
+            "the pinned engine registers it, so it is written"
+        );
     }
 }

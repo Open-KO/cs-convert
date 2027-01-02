@@ -6,7 +6,7 @@
 
 mod catalogue;
 pub mod character;
-mod check;
+pub(crate) mod check;
 mod choices;
 pub(crate) mod detect;
 pub(crate) mod expand;

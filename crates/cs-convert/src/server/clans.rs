@@ -2435,6 +2435,9 @@ mod tests {
             object_npc_templates: Default::default(),
             talk_triggers: None,
             stage_heights: Vec::new(),
+            island: Default::default(),
+            siege: Default::default(),
+            contest_heights: Vec::new(),
             report: Default::default(),
         };
         let mut package = Package::default();

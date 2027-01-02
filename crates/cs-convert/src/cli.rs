@@ -17,13 +17,16 @@ mod import;
 mod import_state;
 mod inventory;
 pub(crate) mod pack;
+pub mod progress;
 mod report_html;
+mod scan;
 mod server_maps;
 pub(crate) mod settings;
 #[path = "kinds/sound.rs"]
 pub(crate) mod sound;
 #[path = "sound_table.rs"]
 pub(crate) mod sound_table;
+mod summary;
 mod support_zip;
 mod triage;
 mod zones;
@@ -42,7 +45,12 @@ mod terrain;
 mod ui;
 
 #[derive(Parser)]
-#[command(name = "cs-convert", version, about)]
+#[command(
+    name = "cs-convert",
+    version,
+    about,
+    after_help = "An AI assistant using cs-convert: `cs-convert guide` prints its guide (AGENTS.md)."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -61,6 +69,14 @@ enum Command {
     /// the unknown, damaged and failed files, never a database, settings, log or credentials file. It lists the
     /// contents and asks, unless given `--yes`.
     SupportZip(support_zip::SupportZipArgs),
+    /// Say what a folder of mixed files holds (CONV-085): clients, server backups and exports, maps, scripts, programs
+    /// and archives, with their versions, how well they fit, and complete commands to run. It only reads: it runs,
+    /// changes and unpacks nothing.
+    Scan(scan::ScanArgs),
+    /// Print the guide for AI assistants using cs-convert (CONV-089): the same text as `AGENTS.md`.
+    Guide,
+    /// Say what a code in `scan`, `inventory.json`, `report.json` or `summary.json` means (CONV-086).
+    Explain(ExplainArgs),
     /// Triage support ZIPs (CONV-084): key each unknown, damaged or failed file by kind, format signature and reason,
     /// and draft an issue for each key not seen before, with at most 64 header bytes of any file. Nothing leaves the
     /// machine without `--open`. `triage fixture` writes a synthetic file of an entry's kind for the test corpus.
@@ -368,6 +384,12 @@ where
         Command::Build(args) => build(registry, &args, stderr),
         Command::Import(args) => import::run(registry, args),
         Command::SupportZip(args) => support_zip::run(&args, stdout),
+        Command::Scan(args) => scan::run(&args, stdout),
+        Command::Explain(args) => explain(&args, stdout),
+        Command::Guide => stdout
+            .write_all(GUIDE.as_bytes())
+            .map(|()| 0)
+            .map_err(|error| (1, error.into())),
         Command::Triage(args) => triage::run(&args, stdout),
         Command::Studio(args) => studio(args),
         Command::Character(args) => character::run(registry, &args, stdout, stderr),
@@ -401,6 +423,66 @@ fn conversion_error(error: Box<dyn std::error::Error + Send + Sync>) -> CommandE
     (code, error)
 }
 type CommandResult = Result<u8, CommandError>;
+
+/// `explain`'s options.
+#[derive(Debug, clap::Args)]
+struct ExplainArgs {
+    /// The code; without one, every code.
+    code: Option<String>,
+    /// Print JSON: the one code's explanation, or the list of all.
+    #[arg(long)]
+    json: bool,
+}
+
+/// CONV-086: what a code means, whether it matters in the game and what to do. Exit 0, or 1 for no such code.
+fn explain(args: &ExplainArgs, stdout: &mut impl Write) -> CommandResult {
+    let written = |result: std::io::Result<()>| result.map_err(|error| (1, error.into()));
+    let explanations: Vec<&crate::codes::Explanation> = match &args.code {
+        Some(code) => match crate::codes::explain(code) {
+            Some(explanation) => vec![explanation],
+            None => {
+                return Err((
+                    1,
+                    format!("{code:?} is not a code; `cs-convert explain` lists them all").into(),
+                ));
+            }
+        },
+        None => crate::codes::EXPLANATIONS.iter().collect(),
+    };
+    if args.json {
+        let text = if args.code.is_some() {
+            serde_json::to_string_pretty(explanations[0])
+        } else {
+            serde_json::to_string_pretty(&explanations)
+        }
+        .map_err(|error| (1, error.into()))?;
+        written(writeln!(stdout, "{text}"))?;
+    } else {
+        for explanation in explanations {
+            written(writeln!(
+                stdout,
+                "{}\n  What it means: {}\n  In the game: {}\n  What to do: {}",
+                explanation.code, explanation.means, explanation.in_game, explanation.to_do
+            ))?;
+        }
+    }
+    Ok(0)
+}
+
+/// CONV-086: the codes `summary.json` gives of its own, for the test that every code is explained.
+#[cfg(test)]
+pub(crate) fn summary_codes() -> Vec<&'static str> {
+    summary::CODES.to_vec()
+}
+
+/// CONV-086: the codes `scan` gives, for the test that every code is explained.
+#[cfg(test)]
+pub(crate) fn scan_codes() -> Vec<&'static str> {
+    scan::CODES.to_vec()
+}
+
+/// CONV-089: the guide for AI assistants using the converter, printed by `guide`.
+pub(crate) const GUIDE: &str = include_str!("../../../AGENTS.md");
 
 /// A studio preview's conversion (CONV-056): `convert` with these arguments, within `scope`, sharing the machine as
 /// `sharing` says (CONV-050). Returns the exit code.

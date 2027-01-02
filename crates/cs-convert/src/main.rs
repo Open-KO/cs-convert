@@ -16,5 +16,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // CONV-088: a progress line on standard error at least every 30 s, for every command but the studio's window.
+    let command = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .find(|arg| !arg.starts_with('-'))
+        .unwrap_or_default();
+    let _heartbeat = (command != "studio").then(|| {
+        cs_convert::cli::progress::heartbeat(command, cs_convert::cli::progress::INTERVAL, io::stderr())
+    });
     cs_convert::cli::run(&registry, std::env::args_os(), &mut stdout, &mut stderr).into()
 }

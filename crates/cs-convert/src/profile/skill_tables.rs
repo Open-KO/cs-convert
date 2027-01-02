@@ -44,9 +44,40 @@ pub(crate) fn icon_references(sources: &Sources) -> impl Iterator<Item = String>
             icon.replace(".ktx2", ".dxt")
         })
 }
+/// FXR-105 (Q-2698): the skill column saying where a projectile at an entity flies to.
+const PROJECTILE_AIM: &str = "projectile_aim";
+
+/// Whether the pinned engine's skill table declares [`PROJECTILE_AIM`].
+fn projectile_aim_declared() -> FormatResult<bool> {
+    Ok(cs_profile::engine::engine_tables()?
+        .get("skills")
+        .is_some_and(|schema| {
+            schema
+                .columns()
+                .iter()
+                .any(|column| column.name == PROJECTILE_AIM)
+        }))
+}
+
+/// FXR-105, MAP-164 (Q-2698): an archery skill's aim (first or second type 2): the middle of the target's box for a
+/// straight shot, the target joint for a homing one; none for any other skill, which keeps the default.
+fn projectile_aim(first: i64, second: i64, motion: &str) -> Option<&'static str> {
+    if first != 2 && second != 2 {
+        return None;
+    }
+    match motion {
+        "point" => Some("middle"),
+        "homing" => Some("joint"),
+        _ => None,
+    }
+}
+
 pub(crate) fn waiting() -> FormatResult<BTreeMap<&'static str, &'static str>> {
     let engine = cs_profile::engine::engine_tables()?;
     let mut waiting = BTreeMap::new();
+    if engine.get("skills").is_some() && !projectile_aim_declared()? {
+        waiting.insert("skills.projectile_aim", "FXR-105 (Q-2698)");
+    }
     for (table, requirement) in [
         ("skills", "MAP-480–489"),
         ("skill_effects", "MAP-490–498, MAP-508"),
@@ -743,6 +774,8 @@ pub(crate) fn write(
         context.options.ko_continuance,
         Some(crate::report::Continuance::Stock)
     );
+    // FXR-105 (Q-2698): the archery aim, once the pinned engine declares its column.
+    let aim_declared = projectile_aim_declared()?;
     for id in stock
         .into_iter()
         .flat_map(|table| table.rows.keys().copied())
@@ -1082,6 +1115,9 @@ pub(crate) fn write(
             "homing"
         };
         put(&mut row, "projectile_motion", motion);
+        if aim_declared && let Some(aim) = projectile_aim(first, second, motion) {
+            put(&mut row, PROJECTILE_AIM, aim);
+        }
         if c(12) != 0
             && let Some(fx) = fx
             && let Some(bundle) = fx
@@ -2618,3 +2654,29 @@ fn machine_zones(id: u32) -> &'static [i64] {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod projectile_aim_tests {
+    /// FXR-105, MAP-164 (Q-2698): archery skills aim at the box's middle when straight and at the joint when homing;
+    /// every other skill keeps the default.
+    #[test]
+    fn q_2698_archery_skills_get_their_aim() {
+        assert_eq!(super::projectile_aim(2, 0, "point"), Some("middle"));
+        assert_eq!(super::projectile_aim(2, 0, "homing"), Some("joint"));
+        assert_eq!(super::projectile_aim(1, 2, "point"), Some("middle"));
+        assert_eq!(
+            super::projectile_aim(3, 0, "point"),
+            None,
+            "a straight non-archery skill keeps the default"
+        );
+        assert_eq!(super::projectile_aim(2, 0, "arc"), None);
+    }
+
+    /// Until the pinned engine declares the column it waits; a pin that declares it writes it.
+    #[test]
+    fn q_2698_the_column_waits_for_the_engine() {
+        let declared = super::projectile_aim_declared().unwrap();
+        let waiting = super::waiting().unwrap();
+        assert_eq!(waiting.contains_key("skills.projectile_aim"), !declared);
+    }
+}

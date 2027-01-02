@@ -57,6 +57,9 @@ pub(crate) struct FileEntry {
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
+    /// CONV-086: the code of its status and `why`; none for a converted file with no `why`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<&'static str>,
     /// CONV-082's coverage area, for `report.html` only (not a CONV-081 field).
     #[serde(skip)]
     pub(crate) area: Area,
@@ -133,6 +136,9 @@ pub(crate) struct TableEntry {
     pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
+    /// CONV-086: the code of its status and `why`; none for a converted table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<&'static str>,
     pub(crate) rows: i64,
     columns: Vec<Column>,
 }
@@ -299,6 +305,7 @@ pub(crate) fn build(
                 format: file.format.clone(),
                 variant: file.variant.clone(),
                 status,
+                code: crate::codes::inventory(status, why.as_deref()),
                 why,
                 area: Area::of(file, source.kind),
             });
@@ -449,6 +456,7 @@ fn backup_tables(
                 file: file.to_owned(),
                 name: table.name.clone(),
                 status,
+                code: crate::codes::inventory(status, why.as_deref()),
                 why,
                 rows: table.catalog_row_count,
                 columns: table
@@ -503,6 +511,7 @@ impl Inventory {
                     variant: None,
                     status,
                     why: why.map(str::to_owned),
+                    code: crate::codes::inventory(status, *why),
                     area: Area::Other,
                 })
                 .collect(),
