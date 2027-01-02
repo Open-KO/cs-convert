@@ -2287,6 +2287,7 @@ mod map_tests {
             })
             .collect();
         let output = ZonesOutput {
+            global_events: Vec::new(),
             assets: vec![walk],
             strings: Default::default(),
             warp_texts: Vec::new(),

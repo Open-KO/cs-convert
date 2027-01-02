@@ -198,6 +198,11 @@ without them.
      --server-programs ~/KnightOnline-server-programs --out ~/cs-converted
    ```
 
+   Optional, and not finished yet: to see how much of your Lua quest scripts would convert, add `--quest-scripts`
+   with their folder. The converter reads them as text and never runs them. The report's `server.lua_scripts` counts
+   the files, the events that convert and those that don't (and why), and names the functions it doesn't know yet.
+   These events don't go into the package yet.
+
 2. Wait for it to finish. It prints nothing while it works. A full conversion with server data took under a minute
    on a desktop PC with 6 worker threads, and the output folder took 1.4 GB. Keep twice that free when you convert
    again into the same folder: the new package is written next to the old one before it replaces it.

@@ -193,8 +193,35 @@ pub(crate) struct Dialogue {
     /// MAP-552 (Q-2189): the items of the compiled item table that stack (`stack_max` above 1), for the one-argument
     /// `GIVE_ITEM` and `ROB_ITEM`.
     stackable: BTreeSet<i64>,
+    /// Q-2720: the weight each item of the compiled item table counts toward carried weight (`carry_weight`, else
+    /// `weight`), for `CheckGiveWeight(i, c)`.
+    pub(super) weights: BTreeMap<i64, i64>,
+    /// Q-2720: each skill of the written skill table with a target effect the client has: that effect and the first
+    /// joint of the skill's self effect 1, for `ShowEffect`.
+    pub(super) skill_effects: BTreeMap<i64, (i64, i64)>,
+    /// Q-2720: the effects of the written effect table, for `ShowNpcEffect`.
+    pub(super) effects: BTreeSet<i64>,
     /// MAP-552 (Q-2193): the `CHECK_PROMOTION_ELIGIBLE` continuations generated so far, in conversion order.
     continuations: std::cell::Cell<u32>,
+}
+
+impl Dialogue {
+    /// A dialogue of the 1534 client with the given texts, for tests.
+    #[cfg(test)]
+    pub(super) fn with_strings(strings: BTreeMap<String, String>) -> Self {
+        Self {
+            strings,
+            portraits: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            older_talk: false,
+            pages: false,
+            stackable: BTreeSet::new(),
+            weights: BTreeMap::new(),
+            skill_effects: BTreeMap::new(),
+            effects: BTreeSet::new(),
+            continuations: std::cell::Cell::new(0),
+        }
+    }
 }
 
 impl Dialogue {
@@ -222,6 +249,44 @@ impl Dialogue {
             .filter_map(|row| match row.key() {
                 cs_formats::table::KeyRef::U32(id) => Some(i64::from(id)),
                 _ => None,
+            })
+            .collect();
+        let number = |value: Option<cs_formats::table::Value>| match value {
+            Some(cs_formats::table::Value::UInt(n)) => i64::try_from(n).ok(),
+            Some(cs_formats::table::Value::Int(n)) => Some(n),
+            _ => None,
+        };
+        self.weights = items
+            .rows()
+            .filter_map(|row| {
+                let cs_formats::table::KeyRef::U32(id) = row.key() else {
+                    return None;
+                };
+                let weight = number(row.get("carry_weight")).or_else(|| number(row.get("weight")))?;
+                Some((i64::from(id), weight))
+            })
+            .collect();
+        Ok(())
+    }
+
+    /// Q-2720: the written skill and effect tables, for `ShowEffect` and `ShowNpcEffect`.
+    pub(super) fn read_skills(&mut self, package: &crate::writer::Package) -> FormatResult<()> {
+        use crate::profile::skill_tables::package_rows;
+        let integer = |row: &toml::Table, key: &str| row.get(key).and_then(toml::Value::as_integer);
+        self.effects = package_rows(package, "effects")?
+            .iter()
+            .filter_map(|row| integer(row, "id"))
+            .collect();
+        self.skill_effects = package_rows(package, "skills")?
+            .iter()
+            .filter_map(|row| {
+                let effect = integer(row, "target_effect")?;
+                let joint = row
+                    .get("cast_joints")
+                    .and_then(toml::Value::as_array)
+                    .and_then(|joints| joints.first()?.as_integer())
+                    .unwrap_or(-1);
+                Some((integer(row, "id")?, (effect, joint)))
             })
             .collect();
         Ok(())
@@ -330,7 +395,7 @@ fn op<const N: usize>(name: &str, fields: [(&str, Value); N]) -> Fields {
     output
 }
 
-fn condition(statement: &EvtStatement) -> Option<Fields> {
+pub(super) fn condition(statement: &EvtStatement) -> Option<Fields> {
     let arg = |i| statement.arg_i32(i);
     let value = |i| Value::from(arg(i));
     let in_range = |i, max| (0..=max).contains(&arg(i));
@@ -500,6 +565,14 @@ fn condition(statement: &EvtStatement) -> Option<Fields> {
 
 /// MAP-552 (MAP-561, Q-2074): a client quest state as the statuses `CHECK_EXIST_EVENT` matches. State 0 also
 /// matches a quest without a record, as the stock server does.
+/// MAP-911: the engine statuses of a client quest state 0 – 4.
+pub(super) fn quest_states(state: usize) -> Vec<&'static str> {
+    QUEST_STATES
+        .get(state)
+        .map(|states| states.to_vec())
+        .unwrap_or_default()
+}
+
 const QUEST_STATES: [&[&str]; 5] = [
     &["none", "available"],
     &["active"],
@@ -521,7 +594,7 @@ fn session_var(name: &str, value: i32) -> Fields {
 }
 
 /// MAP-552 (Q-2074): a client quest state as the status `SAVE_EVENT` sets.
-const QUEST_SET_STATES: [&str; 5] = ["available", "active", "done", "ready", "none"];
+pub(super) const QUEST_SET_STATES: [&str; 5] = ["available", "active", "done", "ready", "none"];
 
 /// MAP-552 (Q-2074): the conditions after which the stock server accepts an event without testing the rest (51r §3.3).
 const EARLY_SUCCESS: [&str; 14] = [
@@ -690,7 +763,7 @@ fn class_codes(code: i32) -> Vec<i32> {
     }
 }
 
-fn action(
+pub(super) fn action(
     statement: &EvtStatement,
     ids: &BTreeSet<i32>,
     dialogue: &Dialogue,
@@ -815,6 +888,11 @@ fn action(
             }
             operation
         }
+        // MAP-907 (Q-2688): the stipend clerk's two verbs pay rankings 3 and 2.
+        "REQUEST_REWARD" | "REQUEST_PERSONAL_RANK_REWARD" => super::premium::ranking_pay(
+            statement.verb == "REQUEST_REWARD",
+            absent(super::premium::FIRST_REPLY_TEXT),
+        ),
         "RUN_EVENT" if ids.contains(&arg(0)) => op("run", [("event", value(0))]),
         // MAP-552 (Q-2189): the stock server looks the event up in the player's zone, finds nothing and goes on.
         "RUN_EVENT" => {
@@ -1017,7 +1095,7 @@ const TEXTLESS_RUN: &str = "textless_run";
 
 /// MAP-552 (Q-2637): the counts of one script's talk changes, and whether the last action was dropped for its text.
 #[derive(Default)]
-struct MissingText {
+pub(super) struct MissingText {
     counts: BTreeMap<&'static str, usize>,
     dropped: bool,
     /// MAP-552 (Q-2639): the events something was left out of, so that an empty one is known as emptied by the rule.
@@ -1038,7 +1116,7 @@ impl MissingText {
 
 /// MAP-552 (Q-2637, Q-2638): on the older clients a text is missing when its row is absent, as MAP-499A would write
 /// it empty, or when its row holds no text.
-fn text_missing(dialogue: &Dialogue, key: &str) -> bool {
+pub(super) fn text_missing(dialogue: &Dialogue, key: &str) -> bool {
     dialogue.older_talk
         && dialogue
             .strings
@@ -1870,6 +1948,8 @@ const GIVE_PROMOTION_QUEST_RULE: &str = "ko_give_promotion_quest";
 const CHANGE_LOYALTY_RULE: &str = "ko_change_loyalty";
 const CLAN_KNIGHT_RULE: &str = "ko_clan_knight";
 const CLAN_RANKING_RULE: &str = "ko_clan_ranking";
+/// MAP-910 (PRM-020): the account's premium kind within [lo, hi], 0 without.
+pub(super) const PREMIUM_RULE: &str = "ko_premium";
 
 /// The duty number of a clan's chief, as the converted profile's `clans.chief_duty` gives it.
 const CHIEF_DUTY: u8 = 1;
@@ -1903,6 +1983,7 @@ pub(super) fn write_script_rules(package: &mut crate::writer::Package) -> Format
         CHANGE_LOYALTY_RULE,
         CLAN_KNIGHT_RULE,
         CLAN_RANKING_RULE,
+        PREMIUM_RULE,
     ] {
         if uses_rule(package, name)? {
             used.push(name);
@@ -1987,6 +2068,10 @@ fn script_rules(names: &[&str], quests: &BTreeSet<i64>) -> FormatResult<Option<A
             // MAP-552 (Q-2213): in a clan whose ranking place is within [lo, hi].
             CLAN_RANKING_RULE => "    return character.clan ~= nil and character.clan.ranking >= args[1] and \
                  character.clan.ranking <= args[2]"
+                .to_owned(),
+            // MAP-910 (PRM-020): the account's premium kind, 0 without, within [lo, hi].
+            PREMIUM_RULE => "    local kind = character.premium or 0\n    \
+                 return kind >= args[1] and kind <= args[2]"
                 .to_owned(),
             // MAP-552 (Q-2189): in a clan whose grade is within [lo, hi].
             CLAN_GRADE_RULE => "    return character.clan ~= nil and character.clan.grade >= args[1] and \

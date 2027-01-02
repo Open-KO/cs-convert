@@ -4,7 +4,7 @@ local function fraction(value, numerator, denominator)
     return (value - remainder) / denominator * numerator + trunc(remainder * numerator / denominator)
 end
 
-return {death_penalty = function(victim, killer, cause)
+local function base_loss(victim, killer, cause)
     -- KOP-068. No loss below level six, without a killer or in a current war zone.
     if victim.level < 6 or not killer then return 0 end
     local zone = server_zone(victim.zone)
@@ -33,4 +33,14 @@ return {death_penalty = function(victim, killer, cause)
     if killer.nation == victim.nation then return fraction(experience, 3, 100) end
     if zone == 31 then return fraction(experience, 5, 1000) end
     return trunc(experience / 100)
+end
+
+return {death_penalty = function(victim, killer, cause)
+    local loss = base_loss(victim, killer, cause)
+    -- KOP-361 (51k §3.13): with `ko.premium` `accounts`, a victim with premium recovers half the base loss, rounded
+    -- down, before the rest is charged.
+    if PREMIUM == 2 and (victim.premium or 0) ~= 0 then
+        return loss - trunc(loss / 2)
+    end
+    return loss
 end}

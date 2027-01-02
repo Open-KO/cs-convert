@@ -181,6 +181,9 @@ struct ConvertArgs {
     /// to take the maps the server source lacks from (SVD-145).
     #[arg(long, requires = "server", value_name = "DIR")]
     server_maps: Option<PathBuf>,
+    /// A folder of Lua quest scripts, one per NPC (MAP-909): read and evaluated, never run.
+    #[arg(long, requires = "server", value_name = "DIR")]
+    quest_scripts: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "peaceful")]
     npc_hostility: crate::server::NpcHostility,
     /// Convert random journal rewards to a choice, or omit them.
@@ -909,6 +912,38 @@ fn convert_package(registry: &Registry, args: ConvertArgs) -> Result<Converted, 
                 .transpose()?;
             let mut server = crate::server::ServerData::new(folder, export, args.npc_hostility);
             server.rates = rates;
+            // MAP-909: the scripts' bytes in name order, each read to one byte past the reader's bound.
+            if let Some(dir) = args.quest_scripts.as_deref() {
+                let named = || format!("--quest-scripts {}", dir.display());
+                let root = fs::canonicalize(dir).map_err(|error| format!("{}: {error}", named()))?;
+                writer::check_input_overlap(&out, &root, "quest scripts")?;
+                let mut files: Vec<PathBuf> = fs::read_dir(&root)
+                    .map_err(|error| format!("{}: {error}", named()))?
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.is_file()
+                            && path
+                                .extension()
+                                .is_some_and(|extension| extension.eq_ignore_ascii_case("lua"))
+                    })
+                    .collect();
+                files.sort();
+                for path in files {
+                    let mut bytes = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(
+                            fs::File::open(&path)?,
+                            ko_formats::lua_quest::MAX_BYTES as u64 + 1,
+                        ),
+                        &mut bytes,
+                    )?;
+                    let name = path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    server.quest_scripts.push((name, bytes));
+                }
+            }
             server.maps = maps;
             server.quest_random_rewards = args.quest_random_rewards;
             server.councillor_entry = args.councillor_entry;

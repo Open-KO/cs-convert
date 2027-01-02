@@ -239,6 +239,7 @@ pub(super) fn monuments(
             objective,
             talk_arg: None,
             surface: None,
+            places: Vec::new(),
             line: None,
         });
         match (index, objective) {

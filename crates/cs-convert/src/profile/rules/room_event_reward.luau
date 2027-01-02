@@ -9,8 +9,8 @@ return {room_event_reward = function(event, character, outcome, bracket, tally)
             money = 0,
             items = {},
             experience = 0,
-            -- ROM-031's percent is whole: the half points fall to the whole below.
-            experience_percent = math.max(math.floor(percent), 0),
+            -- Q-2703: the percent keeps its fraction; ROM-031 rounds only the experience amount down.
+            experience_percent = math.max(percent, 0),
             plain = true,
         }
     end

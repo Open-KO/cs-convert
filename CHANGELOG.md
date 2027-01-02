@@ -1,5 +1,81 @@
 # Changelog
 
+## Unreleased
+
+- **Premium accounts and ranking pay** (KOP-360, KOP-361, MAP-907, Q-2688, Q-2689):
+  - `premium_kinds` 1 to 8, named by their client texts, with the strip item's label, text and last-day text
+    (`{arg0}` the name, `{arg1}` the days; Q-2717), and `premium.strip_style` 0.
+  - `ko.premium` gains `accounts`. Then only an account with premium sells at the premium divisor, repairs at half
+    price and has 20 mailbox places, and it also:
+    - loses half the base experience at death;
+    - gains int(× 1.2) experience on ordinary gains;
+    - picks up money through the new `money_gain` rule;
+    - draws drops at 1 + 0.3 × its premium members / members where the engine gives those counts (Q-2719), else 1.3
+      as a lone owner and 1 as a party.
+  - With `accounts`, the three premium items give their kind for 30 days. `all`, the default, is unchanged.
+  - `ranking_pay`: places 1 to 50 of rankings 3 and 2 (a community server's amounts, low confidence).
+  - The event files' `REQUEST_REWARD` and `REQUEST_PERSONAL_RANK_REWARD` become `ranking_pay`, with the client's
+    replies, or the older servers' answers where the client lacks them.
+  - The two stipend clerks without a dialogue get the clerk's menu.
+  - The Lua scripts' `GetPremium` (a script rule on `premium`) and `GivePremium` (`premium_give`) convert.
+  - The Lua scripts' `RequestReward` (ranking 3) and `RequestPersonalRankReward` (ranking 2) become `ranking_pay`:
+    the branches for result 0, 2 and anything else become its `none`, `already` and `paid` events.
+  - `MonthPersonalRankRequestReward` is an unknown function (Q-2718).
+- **Event room rewards** keep the fraction of their experience percent (Q-2703).
+- **Lua quest scripts** (Q-2720, MAP-910):
+  - A talk or menu with neither a text nor a choice label the client has makes its event not converted, with that
+    reason; it no longer ends the import.
+  - `CountMonsterQuestSub(q, i)` and `ExistMonsterQuestSub(q)` name quest q.
+  - `CheckGiveSlot()` without a number is the number of free places.
+  - A 1-or-0 value compared with any number is decided for 1 and 0.
+  - A variable a test has split on stays split across later actions.
+  - `RunSelectExchange(n)` becomes `quest_complete` together with the `SaveEvent` of the quest whose exchange is n
+    (helper rows' exchange, `nExchangeIndex` on the server).
+  - `CheckGiveWeight(i, c)` is room for c of item i, by the weight the item counts.
+  - `ShowEffect(e)` plays skill e's target effect on the player at the skill's first self joint, through an
+    `effects.events` entry of its own; 1 and 2 are two fixed effects at the player's place, and an item is shown with
+    its icon. `ShowNpcEffect(e)` plays effect e on the NPC. One the client lacks gives nothing, counted.
+
+- **Engine pin `c0c2ccc7c`:** the quest scripts' additions (`quest_scripts.choose_event`, `quest_counter`, `run` with
+  `repeat`) and spawns' `places` with `npc_move`.
+
+- **NPCs with several places** (MAP-912, Q-2708, low confidence): a zone's `K_NPCPOS` rows of one NPC with
+  `SpecialType` 7 and two or more `TrapNumber`s become one spawn with `places` in `TrapNumber` order, `count` 1 and
+  the first row's `respawn`; more than 16 stay apart, warned. The scripts' `ChangePosition` and `CycleSpawn` send the
+  NPC on (`npc_move`, continuing on failure). Both come with the engine release that has `places`; before it, the rows
+  stay apart and the calls write nothing.
+
+- **Lua quest scripts, reading** (MAP-909, Q-2695), a first part: `ko_formats::lua_quest` parses the subset the scripts
+  use (locals, assignment, `if`, `return`, calls and expressions), within 1 MiB and a nesting of 64, reading bytes that
+  aren't UTF-8 as CP949 and skipping a byte order mark; a construct outside it makes only its block unreadable, or the file at the top level. Each
+  event a script tests is then evaluated into a tree of actions and tests (MAP-909): known values computed, a test of a
+  server query against a known value splitting it, a test an earlier one on the same path decided folded rather than
+  split again (tests of one value beside each other), `RollDice` splitting into its outcomes, at most 2,048 leaves; an
+  unknown function, an unknown value used otherwise, or an action that may change a value between its reading and its
+  test (Q-2705) leaves the event unconverted. `convert --quest-scripts <DIR>` reads a folder's `.lua` files in name
+  order and writes each event as MAP-910 says: talk and choices, items, money, exchanges, the map, dice, quest states
+  by the helper rows, the zone changes, counted exchanges (`run` with `repeat`), and the promotions and point resets by
+  their verbs; tests of items, money, level, nation, class,
+  quest state, free places, room for an item (`fits`), weight, party size, an exchange's own conditions and the kill
+  counters (`quest_counter`). Skill page points, loyalty, clan grade, clan chief and knight test as their
+  verbs do. A tested exchange result runs the exchange where its conditions hold, and a tested reset gets `on_fail`
+  for its refused branch; a yes-or-no function against `true` or `false`, or bare, is its yes or no; a bare number is
+  true; a menu choice to an event the file doesn't test closes the dialogue and is counted (Q-2716). Moving an NPC on to its next place is
+  counted and not written (Q-2706) until the engine has `npc_move`. The report's `server.lua_scripts` counts files, events written and not (by why),
+  the functions outside MAP-910, the events over the bound by name, `RunExchange` with no exchange row, and `SaveEvent`
+  calls with no helper row; when more than a tenth have none, the
+  summary says so (`quest_scripts_other_database`). The helper rows come from the server's `QUEST_HELPER` when the
+  source has it (now in the export format), else from the client's. MAP-911 then chooses the quests: one whose helper rows with a
+  trigger all lead, over every choice, only to converted events gets a chain of events, one per row in key order,
+  each running its row's event when the quest state, class group, nation and NPC fit; any other quest stays built-in,
+  listed with why (`quests_kept`): the event it stops at and that event's own reason, counted by reason in
+  `quests_kept_by_reason`. An exchange's event counts as converted, being written from its row (MAP-552). `SearchQuest` is 0, as the engine lists an NPC's quests itself; a file's lowest
+  converted event that asks it becomes the greeting (`talk = quests` with that `talk_arg`) of the NPCs its helper rows
+  name, or of the number its name starts with. Events no scripted quest or greeting leads to are counted as unused. The chains go into
+  `quest_scripts.choose_event`, the greetings into the NPC templates' talk (over any an event file bound, counted), and
+  the events into `events/global.csevt`, their zone changes placed as the verbs' are. A chosen quest the package has
+  no quest for is kept out. With an engine that doesn't declare `choose_event`, all of it is counted only.
+
 ## 0.2.1
 
 - **Engine 0.2.1.** `cs-convert` is built against the Crescent Siege engine 0.2.1; pack and serve its packages with

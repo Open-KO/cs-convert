@@ -231,6 +231,12 @@ pub const EXPLANATIONS: &[Explanation] = &[
         NOTHING,
     ),
     entry(
+        "quest_scripts_other_database",
+        "Many of the Lua quest scripts' SaveEvent calls name a helper row the server database doesn't have.",
+        "The scripts and the database don't belong together; those events are left out.",
+        "Give the scripts that came with this database, or the database that came with these scripts.",
+    ),
+    entry(
         "quests_outside_server",
         "Zone event scripts outside the server folder, which the converter does not read there.",
         "Quests that rely on them are left out.",

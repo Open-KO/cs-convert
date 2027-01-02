@@ -173,9 +173,22 @@ pub(crate) struct SpawnDoc {
     /// ZON-105 (MAP-903): the `[[surface]]` a copy of this spawn is, for a walkable look.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
+    /// WLD-091 (MAP-912, Q-2708): the places one copy stands at in turn, instead of `position` or `area`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<SpawnPlaceDoc>,
     /// The `K_NPCPOS` line the spawn comes from; not written.
     #[serde(skip)]
     pub line: Option<usize>,
+}
+
+/// One of a spawn's `places` (WLD-091): a position or an area, and a heading.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SpawnPlaceDoc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<SpawnAreaDoc>,
+    pub heading: HeadingDoc,
 }
 
 /// MAP-255 (Q-1574): a spawn's heading, in radians or `"random"`.

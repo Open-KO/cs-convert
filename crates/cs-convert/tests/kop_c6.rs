@@ -677,7 +677,8 @@ fn clan_tier_refund_share_and_mail_capacity() {
     );
     assert_eq!(share.as_int(), Some(99));
 
-    // KOP-218: 20 with `ko.premium` `all` (the checked-in value), 10 with `none`.
+    // KOP-218: 20 with `ko.premium` `all` (the checked-in value), 10 with `none`; with `accounts` (KOP-361), 20 for
+    // an account with premium.
     assert_eq!(
         call(&mut host, "mail_capacity", std::slice::from_ref(&character)).as_int(),
         Some(20)
@@ -685,9 +686,29 @@ fn clan_tier_refund_share_and_mail_capacity() {
     let mut none = host_with(
         Side::Server,
         "{}",
-        &[("    return if constant(\"ko.premium\") == 1", "    return 10")],
+        &[("    local premium = ", "    local premium = false")],
     );
-    assert_eq!(call(&mut none, "mail_capacity", &[character]).as_int(), Some(10));
+    assert_eq!(
+        call(&mut none, "mail_capacity", std::slice::from_ref(&character)).as_int(),
+        Some(10)
+    );
+    let mut accounts = host_with(
+        Side::Server,
+        "{}",
+        &[(
+            "    local premium = ",
+            "    local premium = (character.premium or 0) ~= 0",
+        )],
+    );
+    let premium = view([("level", int(60)), ("premium", int(3))]);
+    assert_eq!(
+        call(&mut accounts, "mail_capacity", &[character]).as_int(),
+        Some(10)
+    );
+    assert_eq!(
+        call(&mut accounts, "mail_capacity", &[premium]).as_int(),
+        Some(20)
+    );
 }
 
 fn kill(killer: &Value, victim: &Value, war: Value, party: Value) -> Value {

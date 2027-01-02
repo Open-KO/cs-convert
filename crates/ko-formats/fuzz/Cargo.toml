@@ -350,3 +350,10 @@ path = "fuzz_targets/evt_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lua_quest_read"
+path = "fuzz_targets/lua_quest_read.rs"
+test = false
+doc = false
+bench = false

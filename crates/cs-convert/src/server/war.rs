@@ -2767,6 +2767,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
         );
         let mut report = data.report();
         let zones = ZonesOutput {
+            global_events: Vec::new(),
             assets: Vec::new(),
             strings: BTreeMap::new(),
             warp_texts: Vec::new(),
@@ -2981,6 +2982,7 @@ layout = "ui_us/fixture_map_1280.cslayout"
             })
             .collect();
         let zones = ZonesOutput {
+            global_events: Vec::new(),
             assets: Vec::new(),
             strings: BTreeMap::new(),
             warp_texts: Vec::new(),

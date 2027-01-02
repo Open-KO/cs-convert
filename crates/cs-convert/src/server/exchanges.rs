@@ -36,6 +36,22 @@ pub(crate) struct Exchange {
 
 impl Exchange {
     /// Row `n` of the export's `ITEM_EXCHANGE` table, when it has one.
+    /// Every row of the export's exchange table, by number.
+    pub(super) fn all(table: Option<&ExportTable>) -> BTreeMap<i32, Self> {
+        table
+            .map(|table| {
+                table
+                    .rows
+                    .iter()
+                    .filter_map(|row| match table.cell(row, "nIndex") {
+                        Some(Cell::Integer(n)) => Some((*n, Self::read(table, row))),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn row(table: &ExportTable, n: i32) -> Option<Self> {
         table
             .rows

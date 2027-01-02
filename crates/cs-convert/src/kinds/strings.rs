@@ -337,8 +337,9 @@ pub(crate) fn write(
             }
             let text = if row.id == DATE_TEMPLATE {
                 escape_braces(&text)
-            } else if let Some((expected, names)) =
-                controls::text_arguments(row.id).or_else(|| mail_text_arguments(row.id))
+            } else if let Some((expected, names)) = controls::text_arguments(row.id)
+                .or_else(|| mail_text_arguments(row.id))
+                .or_else(|| crate::server::premium::text_arguments(row.id))
             {
                 bound_text(row.id, &text, expected, names, report)
             } else {
@@ -536,6 +537,8 @@ pub(crate) fn write(
             server.missing_c6_text(id, reason)
         });
         crate::server::clans::composite_texts(&mut entries);
+        // KOP-361: the premium strip item's label and text.
+        crate::server::premium::strings(&mut entries);
         // MAP-901 (Q-2679): the event panel's lines, with the event rooms.
         if server.writes(crate::server::room_events::ROOM_EVENTS) {
             crate::server::room_events::panel_strings(&mut entries);

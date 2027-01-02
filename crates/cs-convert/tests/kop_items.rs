@@ -183,6 +183,14 @@ fn signature(name: &str) -> RuleSignature {
             vec![("npc", view()), ("owner", ValueType::optional(view()))],
             ValueType::real_range(0.0, 100.0),
         ),
+        "money_gain" => (
+            vec![
+                ("character", view()),
+                ("source", enum_type(&["loot", "party"])),
+                ("amount", money()),
+            ],
+            money(),
+        ),
         "party_money_share" => (
             vec![("party", view()), ("taker", view()), ("amount", money())],
             ValueType::list(ValueType::record(&[("character", int()), ("amount", money())])),
@@ -340,6 +348,22 @@ fn fixture_value(value: Option<Value>, ty: &ValueType) -> Value {
                 .map(|(key, entry)| (key, fixture_value(Some(entry), value)))
                 .collect(),
         ),
+        // A record of one of several record types completes as the one whose tags (single-name enums) it matches.
+        (Some(value @ Value::Record(_)), ValueType::OneOf(variants)) => {
+            let chosen = variants.iter().find(|variant| match variant {
+                ValueType::Record(fields) => fields.iter().all(|(name, field_type)| match field_type {
+                    ValueType::Enum(names) if names.len() == 1 => {
+                        value.field(name) == Some(Value::enum_name(&names[0]))
+                    }
+                    _ => true,
+                }),
+                _ => false,
+            });
+            match chosen {
+                Some(variant) => fixture_value(Some(value), variant),
+                None => value,
+            }
+        }
         (Some(value), _) => value,
         (None, ValueType::Int { min, max }) => Value::Int(0.clamp(*min, *max)),
         (None, ValueType::Real { min, max }) => Value::Real(0.0_f64.clamp(*min, *max)),
@@ -664,6 +688,24 @@ fn prices_and_windows() {
     }
     let mut nonpremium = host(rows(), &[("constant(\"ko.premium\")", "0")]);
     assert_eq!(price(&mut nonpremium, ints([("price", 101)])), Some(16));
+    // KOP-361: with `accounts`, the premium divisor only for an account with premium.
+    let mut accounts = host(rows(), &[("constant(\"ko.premium\")", "2")]);
+    let sale = |host: &mut ScriptHost, premium: i64| {
+        call(
+            host,
+            "sell_price",
+            &[
+                entity([("premium", Value::Int(premium))]),
+                ints([("price", 101)]),
+                instance(0),
+            ],
+        )
+        .as_int()
+    };
+    assert_eq!(
+        (sale(&mut accounts, 1), sale(&mut accounts, 0)),
+        (Some(25), Some(16))
+    );
     let mut flag = host(rows(), &[("constant(\"ko.sale_rule\")", "1")]);
     assert_eq!(price(&mut flag, ints([("id", 2)])), Some(2));
     // Without a price row the flag is `ko_sale`.
@@ -910,6 +952,72 @@ fn owner_coins_and_party_shares() {
         call(&mut h, "drop_rate", &[entity([]), owner(1)]).as_real(),
         Some(1.0)
     );
+    // KOP-361: with `ko.premium` `accounts`, a character owner with premium draws at 1.3, and a premium account picks
+    // up min(int(a × 1.33), 32,700) when that is more; others and the `all` default are unchanged.
+    let mut accounts = host(vec![], &[("constant(\"ko.premium\")", "2")]);
+    let premium_owner = || {
+        Value::record([
+            ("kind", Value::enum_name("character")),
+            ("id", Value::str("1")),
+            ("representative", Value::str("1")),
+            ("nation", Value::Int(0)),
+            ("premium", Value::Int(2)),
+        ])
+    };
+    for (host, owner_value, expected) in [
+        (&mut accounts, premium_owner(), 1.3),
+        (&mut h, premium_owner(), 1.0),
+    ] {
+        assert_eq!(
+            call(host, "drop_rate", &[entity([]), owner_value]).as_real(),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        call(&mut accounts, "drop_rate", &[entity([]), owner(1)]).as_real(),
+        Some(1.0)
+    );
+    // Q-2719: with the member counts, a party of three with one premium member draws at 1.1.
+    let party = Value::record([
+        ("kind", Value::enum_name("party")),
+        ("id", Value::Int(7)),
+        ("representative", Value::str("1")),
+        ("nation", Value::Int(0)),
+        ("members", Value::Int(3)),
+        ("premium_members", Value::Int(1)),
+    ]);
+    let rate = call(&mut accounts, "drop_rate", &[entity([]), party])
+        .as_real()
+        .unwrap();
+    assert!((rate - 1.1).abs() < 1e-9, "{rate}");
+    let gain = |host: &mut ScriptHost, premium: i64, amount: i64| {
+        call(
+            host,
+            "money_gain",
+            &[
+                entity([("premium", Value::Int(premium))]),
+                Value::enum_name("loot"),
+                Value::Int(amount),
+            ],
+        )
+        .as_int()
+    };
+    for (premium, amount, expected) in [
+        (2, 100, 133),
+        (2, 1, 1),
+        (2, 3, 3),
+        (2, 30_000, 32_700),
+        (2, 32_700, 32_700),
+        (2, 40_000, 40_000),
+        (0, 100, 100),
+    ] {
+        assert_eq!(
+            gain(&mut accounts, premium, amount),
+            Some(expected),
+            "{premium} {amount}"
+        );
+    }
+    assert_eq!(gain(&mut h, 2, 100), Some(100));
     // KOP-125: only members the engine marks eligible (ISV-053) share, by level.
     let member = |id: i64, level, eligible| {
         Value::record([

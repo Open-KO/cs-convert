@@ -2424,6 +2424,7 @@ mod tests {
         );
         let mut report = data.report();
         let zones = super::super::zones::ZonesOutput {
+            global_events: Vec::new(),
             assets: Vec::new(),
             strings: BTreeMap::new(),
             warp_texts: Vec::new(),

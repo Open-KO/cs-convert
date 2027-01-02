@@ -339,6 +339,7 @@ pub mod server_zone_test_support {
             &Default::default(),
             None,
             &[],
+            Vec::new(),
         )
     }
 
@@ -363,6 +364,7 @@ pub mod server_zone_test_support {
             &Default::default(),
             None,
             island_areas,
+            Vec::new(),
         )
     }
 

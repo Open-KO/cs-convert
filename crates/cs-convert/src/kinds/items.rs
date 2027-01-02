@@ -36,6 +36,8 @@ const BASE_FILE: &str = "data/item_org_us.tbl";
 /// MAP-322 (Q-2009): the `items` column for the weight the server counts toward carried weight.
 const CARRY_WEIGHT: &str = "carry_weight";
 const SERVER_DURABILITY: &str = "server_durability";
+/// KOP-361: each premium item, the kind it gives and for how many days.
+const PREMIUM_ITEMS: [(u32, u8, u16); 3] = [(800_037_000, 2, 30), (800_038_000, 2, 30), (800_080_000, 3, 30)];
 const RESOURCE_LIMIT: u32 = 100_000_000;
 
 /// 51g §1.5.1 (Q-1866, Q-1867): item numbers from 10⁹ on reach their extension row by the key
@@ -179,6 +181,11 @@ struct Base {
     /// MAP-322 (Q-2024): written only when the engine's `items` schema declares the column.
     #[serde(skip_serializing_if = "Option::is_none")]
     server_durability: Option<u32>,
+    /// KOP-361 (PRM-011): the premium kind and days using the item gives, with `ko.premium` `accounts` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    premium_kind: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    premium_days: Option<u16>,
     races: Vec<u8>,
     classes: Vec<u16>,
     level_min: i8,
@@ -713,6 +720,19 @@ fn write_for(
             }
             if !known.contains(&item.item_id) {
                 bases.push(conversion.base(&item, &parts, &copied)?);
+            }
+        }
+    }
+    // KOP-361 (our reading of the names and help text): with `ko.premium` `accounts`, the three premium items give
+    // their kind for 30 days, where the engine's `items` declare the columns.
+    let premium_declared = engine.get(ITEMS).is_some_and(|schema| {
+        schema.column("premium_kind").is_some() && schema.column("premium_days").is_some()
+    });
+    if premium_declared && crate::profile::rules::constant_value("ko.premium", 1.0) == 2.0 {
+        for item in &mut bases {
+            if let Some(&(_, kind, days)) = PREMIUM_ITEMS.iter().find(|&&(id, ..)| id == item.id) {
+                item.premium_kind = Some(kind);
+                item.premium_days = Some(days);
             }
         }
     }
@@ -1376,6 +1396,8 @@ impl Conversion<'_, '_> {
             price: row.price.max(0),
             durability_max: row.durability.max(0),
             server_durability: None,
+            premium_kind: None,
+            premium_days: None,
             races: [row.race]
                 .into_iter()
                 .filter(|race| matches!(race, 1..=4 | 11..=13))

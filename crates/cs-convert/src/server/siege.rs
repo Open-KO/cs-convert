@@ -120,6 +120,7 @@ pub(super) fn objects(
                 objective: Some(MONUMENT_LINK),
                 talk_arg: None,
                 surface: None,
+                places: Vec::new(),
                 line: None,
             });
             siege.monument = Some(template);

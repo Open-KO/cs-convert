@@ -11,6 +11,7 @@ pub mod effects;
 pub mod later;
 pub mod later_clips;
 pub mod light;
+pub mod lua_quest;
 pub mod meshes;
 pub mod n3anim;
 pub mod n3joint;

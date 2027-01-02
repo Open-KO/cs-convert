@@ -69,14 +69,19 @@ pub const STAT_RESET_ROWS: &[(u8, [u8; 5])] = &[
     (13, [50, 50, 70, 70, 50]),
 ];
 
-/// KOP-129: a `ko/constants` row's value. Switch rows encode the checked-in profile value: `ko.premium` `all` is 1;
+/// KOP-129: a `ko/constants` row's value. Switch rows encode the checked-in profile value: `ko.premium` `all` is 1,
+/// `accounts` 2 (KOP-361) and `none` 0;
 /// `ko.sale_rule` and `ko.repair_rule` are 0 for `client` and 1 for the alternative; `ko.production.unknown` is 1
 /// for `discard`; `ko.equip.server_race` is 1 when true; `ko.reset_discount` is its mode; the stored default
 /// otherwise.
 pub fn constant_value(name: &str, default: f64) -> f64 {
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
     match (name, ITEM_VALUES.get(name)) {
-        ("ko.premium", Some(value)) => flag(value.as_str() == Some("all")),
+        ("ko.premium", Some(value)) => match value.as_str() {
+            Some("all") => 1.0,
+            Some("accounts") => 2.0,
+            _ => 0.0,
+        },
         ("ko.sale_rule" | "ko.repair_rule", Some(value)) => flag(value.as_str() != Some("client")),
         ("ko.production.unknown", Some(value)) => flag(value.as_str() == Some("discard")),
         ("ko.equip.server_race", Some(value)) => flag(value.as_bool() == Some(true)),
@@ -185,6 +190,7 @@ pub const ITEM_RULES: &[Rule] = &[
     rule!("loot_owner", TRUNC),
     rule!("drop_money", TRUNC, RANDOM),
     rule!("drop_rate"),
+    rule!("money_gain", TRUNC),
     rule!("party_money_share"),
     rule!("produce_item", TRUNC, LOOKUP, RANDOM),
     rule!("tooltip_extra", LOOKUP, ITEM_SYSTEM, ITEM_CHECKS),

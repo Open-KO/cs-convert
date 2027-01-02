@@ -249,6 +249,7 @@ pub(super) fn supply_spawns(
             objective: None,
             talk_arg: None,
             surface: None,
+            places: Vec::new(),
             line: None,
         });
         report.warnings.push(ZoneWarning {

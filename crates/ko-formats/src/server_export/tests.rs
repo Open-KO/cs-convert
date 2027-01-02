@@ -1758,3 +1758,33 @@ fn svd_103_exchange_counts_pass_16_bits() {
         Some(&Cell::Integer(1_500_000))
     );
 }
+
+/// 54 (MAP-909, MAP-911): `QUEST_HELPER` is read with its required columns; the level, experience, exchange and talk
+/// columns may be absent and read as 0.
+#[test]
+fn map_911_the_server_helper_rows() {
+    let fixture = Fixture::minimal();
+    fixture.table(
+        "QUEST_HELPER",
+        &[&[
+            ("nIndex", "7"),
+            ("bClass", "5"),
+            ("bNation", "3"),
+            ("sNpcId", "9"),
+            ("sEventDataIndex", "41"),
+            ("bEventStatus", "1"),
+            ("nEventTriggerIndex", "100"),
+            ("strLuaFilename", "a.lua"),
+        ]],
+    );
+    let export = fixture.open().unwrap();
+    let table = &export.tables["QUEST_HELPER"];
+    assert_eq!(table.rows.len(), 1, "{:?}", export.findings);
+    let row = &table.rows[0];
+    assert_eq!(table.cell(row, "nEventTriggerIndex"), Some(&Cell::Integer(100)));
+    assert_eq!(
+        table.cell(row, "strLuaFilename"),
+        Some(&Cell::Text("a.lua".into()))
+    );
+    assert_eq!(table.cell(row, "nExchangeIndex"), Some(&Cell::Integer(0)));
+}

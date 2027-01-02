@@ -17,6 +17,7 @@ use std::{
 };
 
 use cs_formats::{
+    events::Event,
     strings::StringId,
     terrain::Terrain as TerrainAsset,
     zone::Zone as ZoneAsset,
@@ -36,7 +37,8 @@ use crate::{asset::Asset, plugin::FormatResult, strings::escape_braces};
 
 pub use ground::GroundComparison;
 pub(crate) use toml_doc::{
-    AreaDoc, HeadingDoc, SpawnAreaDoc, SpawnDoc, SurfaceDoc, id_index_declared, parse_zone_server,
+    AreaDoc, HeadingDoc, SpawnAreaDoc, SpawnDoc, SpawnPlaceDoc, SurfaceDoc, id_index_declared,
+    parse_zone_server,
 };
 
 use self::{
@@ -213,6 +215,8 @@ pub struct ZonesOutput {
     /// KOP-355, KOP-356: the ground's height at each of the contest's arrival points (`contest::ARRIVALS`) and then at
     /// the chamber (`contest::CHAMBER`), when the prize zone converts.
     pub(crate) contest_heights: Vec<f32>,
+    /// MAP-910: the quest scripts' events, their zone changes placed, for the global event set.
+    pub global_events: Vec<Event>,
     /// Structured report entries for `report.json` under `server`.
     pub report: ZonesReport,
 }
@@ -260,6 +264,8 @@ pub struct ZonesReport {
     pub ground_comparisons: BTreeMap<u16, GroundComparison>,
     /// Physical CSV data rows in `K_NPCPOS` (before export-reader validation).
     pub spawns_input_rows: usize,
+    /// MAP-912 (Q-2708): the spawns made of several rows, one copy at their places in turn.
+    pub spawns_with_places: usize,
     /// `K_NPCPOS` rows already dropped by `ServerExport::open` (reported in `export.findings`).
     pub spawns_dropped_by_export: usize,
     /// `[[spawn]]` entries written from `K_NPCPOS` rows across all `.cszsrv` files (MAP-255).
@@ -527,6 +533,7 @@ pub(crate) fn convert(
     dialogue: &events::Dialogue,
     package: Option<&crate::writer::Package>,
     island_areas: &[Option<[f32; 4]>],
+    global_events: Vec<Event>,
 ) -> FormatResult<ZonesOutput> {
     let mut report = ZonesReport::default();
     let mut strings = BTreeMap::new();
@@ -1014,6 +1021,25 @@ pub(crate) fn convert(
             });
         }
         assets_by_id.insert(id.clone(), events::asset(&id, converted)?);
+    }
+    // MAP-910: the quest scripts' zone changes land as the verbs' do.
+    let mut global_events = global_events;
+    let mut verbs = events::VerbCounts::default();
+    let land = |stock, x, z| match zones.resolve_destination(stock, frontier_zone) {
+        Some(to_zone) => events::Landing::Zone(
+            to_zone,
+            grounds
+                .get(&to_zone)
+                .and_then(|ground| ground.ground_height(x, z)),
+        ),
+        None => events::Landing::Unconverted,
+    };
+    for reason in events::place_zone_changes(&mut global_events, land, &places, &mut verbs) {
+        report.warnings.push(ZoneWarning {
+            cs_zone: None,
+            file: "quest scripts".into(),
+            reason,
+        });
     }
     // MAP-552 (Q-2637): one line per kind of change to talk the client has no text for.
     let mut missing_text = BTreeMap::<&str, usize>::new();
@@ -1566,6 +1592,7 @@ pub(crate) fn convert(
         siege,
         island,
         contest_heights,
+        global_events,
         report,
     })
 }
@@ -1945,6 +1972,7 @@ fn object_npc_spawns(
             objective: None,
             talk_arg: None,
             surface: None,
+            places: Vec::new(),
             line: None,
         });
     }
@@ -2637,6 +2665,7 @@ fn convert_spawns(
             objective: None,
             talk_arg: None,
             surface: None,
+            places: Vec::new(),
             line: Some(row.line),
         });
     }
@@ -2652,7 +2681,82 @@ fn convert_spawns(
         });
     }
 
+    if super::lua_write::npc_move_declared() {
+        gather_places(&mut spawns_by_zone, report);
+    }
     spawns_by_zone
+}
+
+/// MAP-912 (Q-2708, low confidence): a zone's rows of one NPC with `SpecialType` 7 and two or more `TrapNumber`s
+/// become one spawn with `places` in `TrapNumber` order (the first row of each number), `count` 1, and the rest of
+/// the first's row, its `respawn` included. More than 16 numbers stay as they are, warned.
+fn gather_places(spawns_by_zone: &mut BTreeMap<u16, Vec<SpawnDoc>>, report: &mut ZonesReport) {
+    for (&cs_zone, spawns) in spawns_by_zone.iter_mut() {
+        let mut groups: BTreeMap<u32, BTreeMap<i32, usize>> = BTreeMap::new();
+        for (index, spawn) in spawns.iter().enumerate() {
+            if spawn.marks.get("special") == Some(&7)
+                && let Some(&trap) = spawn.marks.get("trap")
+            {
+                groups
+                    .entry(spawn.template)
+                    .or_default()
+                    .entry(trap)
+                    .or_insert(index);
+            }
+        }
+        let mut gone = BTreeSet::new();
+        for (template, by_trap) in groups {
+            if by_trap.len() < 2 {
+                continue;
+            }
+            if by_trap.len() > 16 {
+                report.warnings.push(ZoneWarning {
+                    cs_zone: Some(cs_zone),
+                    file: format!("zones/{cs_zone}.cszsrv"),
+                    reason: format!(
+                        "MAP-912: NPC template {template} has {} places, more than 16; its rows stay apart",
+                        by_trap.len()
+                    ),
+                });
+                continue;
+            }
+            let indexes: Vec<usize> = by_trap.into_values().collect();
+            let places = indexes
+                .iter()
+                .map(|&index| {
+                    let spawn = &spawns[index];
+                    SpawnPlaceDoc {
+                        position: spawn.position,
+                        area: spawn.area.clone(),
+                        heading: spawn.heading,
+                    }
+                })
+                .collect();
+            let first = &mut spawns[indexes[0]];
+            first.places = places;
+            first.position = None;
+            first.area = None;
+            first.count = 1;
+            gone.extend(
+                spawns
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, spawn)| {
+                        *index != indexes[0]
+                            && spawn.template == template
+                            && spawn.marks.get("special") == Some(&7)
+                            && spawn.marks.contains_key("trap")
+                    })
+                    .map(|(index, _)| index),
+            );
+            report.spawns_with_places += 1;
+        }
+        let mut index = 0;
+        spawns.retain(|_| {
+            index += 1;
+            !gone.contains(&(index - 1))
+        });
+    }
 }
 
 /// SVD-145 (Q-1995): whether a spawn area, its stock corners `[LeftX, TopZ, RightX, BottomZ]` in any order, holds a
@@ -2879,6 +2983,68 @@ mod tests {
     fn table(rows: &str) -> toml::Table {
         toml::from_str(rows).unwrap()
     }
+    /// MAP-912 (Q-2708): a zone's rows of one NPC with `SpecialType` 7 and different `TrapNumber`s become one spawn
+    /// with `places` in number order, `count` 1 and the first's `respawn`; a single such row, another type, or
+    /// another NPC stays as it is.
+    #[test]
+    fn map_912_npcs_with_several_places() {
+        let spawn = |template, special: i32, trap: i32, x: f32, respawn: f32| SpawnDoc {
+            template,
+            id_index: None,
+            position: None,
+            count: 2,
+            heading: HeadingDoc::Radians(x / 100.0),
+            respawn: Some(respawn),
+            movement: "stand",
+            path: Vec::new(),
+            respawn_mode: "always",
+            placement: None,
+            confine: None,
+            zone_object: None,
+            room: 0,
+            area: Some(SpawnAreaDoc {
+                rect: [x, 0.0, x + 1.0, 1.0],
+            }),
+            marks: BTreeMap::from([("special", special), ("trap", trap)]),
+            war: None,
+            objective: None,
+            talk_arg: None,
+            surface: None,
+            places: Vec::new(),
+            line: None,
+        };
+        let mut spawns = BTreeMap::from([(
+            21,
+            vec![
+                spawn(1, 7, 3, 30.0, 300.0),
+                spawn(1, 7, 1, 10.0, 100.0),
+                spawn(2, 7, 1, 50.0, 100.0),
+                spawn(1, 7, 2, 20.0, 200.0),
+                spawn(1, 0, 4, 40.0, 100.0),
+                spawn(1, 7, 2, 25.0, 200.0),
+            ],
+        )]);
+        let mut report = ZonesReport::default();
+        gather_places(&mut spawns, &mut report);
+        let spawns = &spawns[&21];
+        assert_eq!(report.spawns_with_places, 1);
+        assert_eq!(spawns.len(), 3, "NPC 2's single row and the row of type 0 stay");
+        let gathered = spawns.iter().find(|spawn| !spawn.places.is_empty()).unwrap();
+        assert_eq!(gathered.count, 1);
+        assert_eq!(gathered.respawn, Some(100.0), "the first number's row");
+        assert!(gathered.area.is_none() && gathered.position.is_none());
+        let xs: Vec<f32> = gathered
+            .places
+            .iter()
+            .map(|place| place.area.as_ref().unwrap().rect[0])
+            .collect();
+        assert_eq!(
+            xs,
+            [10.0, 20.0, 30.0],
+            "number order, the first row of each number"
+        );
+        assert_eq!(gathered.places[1].heading, HeadingDoc::Radians(0.2));
+    }
 
     /// MAP-255 (Q-2014): a synthetic export read by the export reader, whose `K_NPCPOS` rows are `(ZoneID, NpcID,
     /// ActType, NumNPC)` stand or wander spawns, or `None` for a row with too few cells. Zones 21 to 23 exist,
@@ -2942,6 +3108,7 @@ mod tests {
             objective: None,
             talk_arg: None,
             surface: None,
+            places: Vec::new(),
             line: Some(line),
         };
         // Lines 2 to 5 are the trigger NPC's placements; line 6 is another NPC's, with trap 1 too.

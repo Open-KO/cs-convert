@@ -105,7 +105,12 @@ fn counts(report: &Value) -> Value {
 
 /// CONV-086: the codes the summary gives of its own; the rest are the report's and the inventory's.
 #[cfg(test)]
-pub(crate) const CODES: [&str; 3] = ["conversion_stopped", "spawns_dropped", "zones_without_server_map"];
+pub(crate) const CODES: [&str; 4] = [
+    "conversion_stopped",
+    "quest_scripts_other_database",
+    "spawns_dropped",
+    "zones_without_server_map",
+];
 
 /// At most [`PROBLEMS`], most important first: what stopped or failed, then files not known, zones without their
 /// server map, spawns dropped, server rows refused, missing references and warnings; by count within each. Each is
@@ -153,6 +158,17 @@ fn problems(report: Option<&Value>, inventory: Option<&Value>) -> Vec<Value> {
                 None,
                 "zones_without_server_map",
                 format!("zone {}", text(&zone["cs_zone"])),
+            );
+        }
+        // MAP-909: more than a tenth of the scripts' `SaveEvent` calls with no helper row.
+        let scripts = |key: &str| number(report, &format!("/server/lua_scripts/{key}")).unwrap_or(0);
+        let (calls, without) = (scripts("save_event_calls"), scripts("save_event_without_row"));
+        if without * 10 > calls {
+            add(
+                3,
+                None,
+                "quest_scripts_other_database",
+                format!("{without} of {calls} SaveEvent calls name a helper row the database doesn't have"),
             );
         }
         for spawn in list(report.pointer("/server/zones/skipped_spawns")) {
@@ -316,6 +332,20 @@ mod tests {
         assert!(summary["counts"].is_null());
         assert_eq!(summary["next"], json!([]));
         assert_eq!(summary["versions"], json!({"client": null, "server": null}));
+    }
+
+    /// MAP-909: more than a tenth of the scripts' `SaveEvent` calls with no helper row is a problem; a tenth isn't.
+    #[test]
+    fn map_909_scripts_of_another_database() {
+        let report = |without: u64| json!({"server": {"lua_scripts": {"save_event_calls": 10, "save_event_without_row": without}}});
+        let codes = |without| {
+            super::problems(Some(&report(without)), None)
+                .iter()
+                .map(|problem| problem["code"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(2), ["quest_scripts_other_database"]);
+        assert!(codes(1).is_empty());
     }
 
     /// CONV-087: the report leaves an empty list out; with server zones, that counts 0.

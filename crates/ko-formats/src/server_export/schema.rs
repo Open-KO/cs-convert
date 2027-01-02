@@ -535,6 +535,22 @@ const MONSTER_CHALLENGE: &[Column] = columns![
     bLevelMax: Uint8,
 ];
 // SVD-103 leaves bStageLevel unread.
+/// 54 (MAP-909): the server's helper rows, for the Lua quest scripts.
+const QUEST_HELPER: &[Column] = columns![
+    nIndex: Int32,
+    bLevel: Uint8 = "0",
+    nExp: Int32 = "0",
+    bClass: Uint8,
+    bNation: Uint8,
+    sNpcId: Int16,
+    sEventDataIndex: Int16,
+    bEventStatus: Uint8,
+    nEventTriggerIndex: Int32,
+    nExchangeIndex: Int32 = "0",
+    nEventTalkIndex: Int32 = "0",
+    strLuaFilename: Text,
+];
+
 const MONSTER_CHALLENGE_SUMMON_LIST: &[Column] = columns![
     sIndex: Int16,
     bLevel: Uint8,
@@ -750,6 +766,12 @@ pub(super) static TABLES: &[Schema] = &[
         required: false,
         key: &["nIndex"],
         columns: ITEM_EXCHANGE,
+    },
+    Schema {
+        name: "QUEST_HELPER",
+        required: false,
+        key: &["nIndex"],
+        columns: QUEST_HELPER,
     },
     Schema {
         name: "MONSTER_CHALLENGE",

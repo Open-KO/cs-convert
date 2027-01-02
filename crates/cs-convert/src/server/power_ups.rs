@@ -417,8 +417,16 @@ mod tests {
         let mut report = data.report();
         let mut package = Package::default();
         let mut strings = dialogue.strings.clone();
-        let events =
-            quests::write(&index, &data, &dialogue, &mut strings, &mut package, &mut report).unwrap();
+        let events = quests::write(
+            &index,
+            &data,
+            &dialogue,
+            &mut strings,
+            &mut package,
+            &mut report,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         (package, events, report)
     }
 

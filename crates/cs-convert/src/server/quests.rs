@@ -126,6 +126,65 @@ fn out_of_guide(list: &'static str) -> &'static str {
     }
 }
 
+/// MAP-911: the client's helper rows in key order, as the Lua scripts use them (51g §2.20: columns 1, 5, 6, 9, 10,
+/// 11, 12 and 16).
+pub(super) fn helper_rows(index: &ClientIndex) -> FormatResult<Vec<super::lua_quests::HelperRow>> {
+    Ok(read_table(index, "Quest_Helper")?
+        .map(|table| {
+            table
+                .rows
+                .values()
+                .map(|row| super::lua_quests::HelperRow {
+                    key: number(row, 1),
+                    class: number(row, 5),
+                    nation: number(row, 6),
+                    npc: number(row, 9),
+                    quest: number(row, 10),
+                    state: number(row, 11),
+                    trigger: number(row, 12),
+                    exchange: number(row, 14),
+                    file: row
+                        .get(15)
+                        .and_then(Cell::string_bytes)
+                        .map(|bytes| ko_formats::text::decode_western(bytes).into_owned())
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// MAP-911: the server's `QUEST_HELPER` rows in key order, as the Lua scripts use them (54).
+pub(super) fn server_helper_rows(
+    table: &ko_formats::server_export::Table,
+) -> Vec<super::lua_quests::HelperRow> {
+    use ko_formats::server_export::Cell as ExportCell;
+    let integer = |row, column| match table.cell(row, column) {
+        Some(ExportCell::Integer(value)) => i64::from(*value),
+        _ => 0,
+    };
+    let mut rows: Vec<_> = table
+        .rows
+        .iter()
+        .map(|row| super::lua_quests::HelperRow {
+            key: integer(row, "nIndex"),
+            class: integer(row, "bClass"),
+            nation: integer(row, "bNation"),
+            npc: integer(row, "sNpcId"),
+            quest: integer(row, "sEventDataIndex"),
+            state: integer(row, "bEventStatus"),
+            trigger: integer(row, "nEventTriggerIndex"),
+            exchange: integer(row, "nExchangeIndex"),
+            file: match table.cell(row, "strLuaFilename") {
+                Some(ExportCell::Text(name)) => name.trim().to_owned(),
+                _ => String::new(),
+            },
+        })
+        .collect();
+    rows.sort_by_key(|row| row.key);
+    rows
+}
+
 fn key(id: i64) -> Option<u32> {
     u32::try_from(id).ok().filter(|&value| value > 0)
 }
@@ -165,6 +224,7 @@ pub(super) fn write(
     strings: &mut BTreeMap<String, String>,
     package: &mut Package,
     report: &mut ServerReport,
+    choose_events: &BTreeMap<i64, i64>,
 ) -> FormatResult<Vec<cs_formats::events::Event>> {
     let helper = read_table(index, "Quest_Helper")?;
     let helper_places = helper
@@ -274,6 +334,11 @@ pub(super) fn write(
     // MAP-899A (Q-2301): NPC 16085's other power-up quests, after MAP-899's.
     let power_ups = super::power_ups::bind(&quests, dialogue, strings, report, &mut scripts, &mut events);
     report.power_ups = power_ups;
+    // MAP-911: the quests the Lua scripts handle run their chain when chosen at an NPC.
+    let unknown = super::lua_quests::bind_choose(&quests, choose_events, &mut scripts);
+    if let Some(lua) = report.lua_scripts.as_mut() {
+        lua.keep_unconverted(unknown);
+    }
     scripts.sort_by_key(|row| row.get("quest").and_then(Value::as_integer));
     for (name, role, rows) in [
         ("quests", Role::Both, quests),
@@ -1759,6 +1824,7 @@ mod tests {
             &mut BTreeMap::new(),
             &mut package,
             &mut report,
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(report.quest_helper_rows, BTreeMap::from([(300, vec![30, 31])]));
@@ -1885,6 +1951,7 @@ mod tests {
             super::super::NpcHostility::Literal,
         );
         let zones = super::super::zones::ZonesOutput {
+            global_events: Vec::new(),
             assets: Vec::new(),
             strings: BTreeMap::new(),
             warp_texts: Vec::new(),
@@ -2585,6 +2652,7 @@ mod tests {
                 &mut strings,
                 &mut package,
                 &mut report,
+                &BTreeMap::new(),
             )
             .unwrap();
             let source = package.asset(&"tables/quests.toml".parse().unwrap()).unwrap();

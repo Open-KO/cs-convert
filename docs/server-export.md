@@ -1276,6 +1276,30 @@ checked and taken as money; as an output, each is given as what it stands for, i
 bag. Experience or national points as an input stay an item, with a warning. An output numbered 900003000 to 900009000
 stands for another kind of payment and is left out, with a warning.
 
+
+### `QUEST_HELPER`
+
+**Optional.** Source table: `QUEST_HELPER`. Key: `nIndex`.
+
+The server's quest states, for the Lua quest scripts given with `--quest-scripts` (MAP-909 to MAP-911). When the
+source has the table, its rows are used in place of the client's for the scripts: which event of which file a quest
+runs, and which quest state `SaveEvent` sets. The columns `bMessageType`, `bQuestType`, `bZone` and
+`nEventCompleteIndex` are not read.
+
+| Column | Type | Default | What the converter does with it |
+| --- | --- | --- | --- |
+| `nIndex` | i32 | required | Row number, the n of a script's `SaveEvent(UID, n)`. |
+| `bLevel` | u8 | `0` | Not used by the scripts. |
+| `nExp` | i32 | `0` | Not used by the scripts. |
+| `bClass` | u8 | required | Class group the row is for: 1 to 4, or 5 for any. |
+| `bNation` | u8 | required | Nation the row is for: 1, 2, or 3 for both. |
+| `sNpcId` | i16 | required | NPC the row is for; 0 is any. |
+| `sEventDataIndex` | i16 | required | Quest number. |
+| `bEventStatus` | u8 | required | Quest state: 0 to 4, or 255 for an automatic offer, which stays the engine's. |
+| `nEventTriggerIndex` | i32 | required | The script event the quest runs when chosen in this state; 0 is none. |
+| `nExchangeIndex` | i32 | `0` | Not used by the scripts. |
+| `nEventTalkIndex` | i32 | `0` | Not used by the scripts. |
+| `strLuaFilename` | text | required | The script file holding the event, matched by name without regard to case. |
 ### `MONSTER_CHALLENGE`
 
 **Optional.** Source table: `MONSTER_CHALLENGE`. Key: `sIndex`.

@@ -13,6 +13,12 @@ crates decode them. Its checks were written from two published documents:
 - The Xiph.Org Foundation's *Vorbis I specification*, §4.2.2 (the identification header) and §A.2 (the granule
   position). <https://xiph.org/vorbis/doc/Vorbis_I_spec.html>
 
+`src/lua_quest.rs` reads the subset of Lua that later servers' quest scripts use (MAP-909); it parses them and never
+runs them. Its lexer and grammar were written from the language's published manual:
+
+- R. Ierusalimschy, L. H. de Figueiredo, W. Celes, *Lua 5.1 Reference Manual*, §2.1 (lexical conventions), §2.5
+  (expressions and the precedence of operators) and §8 (the complete syntax). <https://www.lua.org/manual/5.1/manual.html>
+
 ## Provenance of `src/later.rs`
 
 `src/later.rs` reads the later clients' encryption (Q-1846). It is self-contained: the rest of the crate uses it only

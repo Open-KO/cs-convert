@@ -377,6 +377,16 @@ fn host_with_wars(frontier: i64, wars: &str, extra_rules: &[&str]) -> ScriptHost
 }
 
 fn host_with_tables(tables: Tables, wars: &str, extra_rules: &[&str]) -> ScriptHost {
+    host_replacing(tables, wars, extra_rules, &[])
+}
+
+/// The world rules with each `(from, to)` of `replacements` replaced in their text, as a switch's value.
+fn host_replacing(
+    tables: Tables,
+    wars: &str,
+    extra_rules: &[&str],
+    replacements: &[(&str, &str)],
+) -> ScriptHost {
     assert!(
         rules::ITEM_RULES
             .iter()
@@ -399,7 +409,13 @@ fn host_with_tables(tables: Tables, wars: &str, extra_rules: &[&str]) -> ScriptH
         .collect();
     let sources: Vec<_> = rules
         .iter()
-        .map(|rule| format!("local wars = {wars}\n{}", rule.render()))
+        .map(|rule| {
+            let mut source = format!("local wars = {wars}\n{}", rule.render());
+            for &(from, to) in replacements {
+                source = source.replace(from, to);
+            }
+            source
+        })
         .collect();
     let chunks: Vec<_> = rules
         .iter()
@@ -1830,6 +1846,53 @@ fn kop_067_experience_gain_applies_the_held_percent() {
     // Above 100000 the amount passes through.
     assert_eq!(gain(&mut host, &[150], 100_001), 100_001);
     assert_eq!(gain(&mut host, &[50], 1), 0);
+}
+
+/// KOP-361: with `ko.premium` `accounts`, an account with premium gains int(gain × 1.2) last, on ordinary gains only,
+/// and loses at death the base loss less half of it, rounded down; without premium, or with `all`, nothing changes.
+#[test]
+fn kop_361_premium_experience_and_death() {
+    let mut accounts = host_replacing(tables(71), "{}", &[], &[("constant(\"ko.premium\")", "2")]);
+    let mut all = host();
+    let gain = |host: &mut ScriptHost, premium: i64, amount: i64| {
+        let character = entity([
+            ("zone", Value::Int(21)),
+            ("statuses", Value::List(Vec::new())),
+            ("premium", Value::Int(premium)),
+        ]);
+        call(host, "experience_gain", &[character, Value::Int(amount)])
+            .as_int()
+            .unwrap()
+    };
+    assert_eq!(gain(&mut accounts, 2, 101), 121);
+    assert_eq!(gain(&mut accounts, 2, 100_000), 120_000);
+    assert_eq!(gain(&mut accounts, 2, 100_001), 100_001);
+    assert_eq!(gain(&mut accounts, 0, 101), 101);
+    assert_eq!(gain(&mut all, 2, 101), 101);
+    let victim = |premium: i64| {
+        entity([
+            ("level", Value::Int(10)),
+            ("zone", Value::Int(21)),
+            ("nation", Value::Int(1)),
+            ("war", Value::Nil),
+            ("premium", Value::Int(premium)),
+        ])
+    };
+    let killer = fighter("npc", numbers([("type", 1)]), []);
+    let loss = |host: &mut ScriptHost, premium: i64| {
+        call(
+            host,
+            "death_penalty",
+            &[victim(premium), killer.clone(), Value::enum_name("strike")],
+        )
+        .as_int()
+        .unwrap()
+    };
+    let base = loss(&mut all, 0);
+    assert!(base > 0, "the fixture's level loses experience");
+    assert_eq!(loss(&mut accounts, 2), base - base / 2);
+    assert_eq!(loss(&mut accounts, 0), base);
+    assert_eq!(loss(&mut all, 2), base);
 }
 
 #[test]

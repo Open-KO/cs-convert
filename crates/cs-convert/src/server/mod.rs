@@ -13,7 +13,11 @@ mod helper;
 pub(crate) mod id_change;
 pub(crate) mod island;
 mod items;
+pub(crate) mod lua_eval;
+pub(crate) mod lua_quests;
+pub(crate) mod lua_write;
 pub(crate) mod power_ups;
+pub(crate) mod premium;
 pub(crate) use items::{item_table, resolves_item_number};
 pub(crate) mod quests;
 pub(crate) mod room_events;
@@ -85,6 +89,8 @@ pub(crate) struct ServerData {
     pub(crate) rates: Option<ko_formats::server_export::Rates>,
     /// SVD-145 (Q-1995): the other source the maps were taken from, and every zone's map; only with `--server-maps`.
     pub(crate) maps: Option<ko_formats::server_export::MapSubstitution>,
+    /// MAP-909: the `--quest-scripts` files, by name in name order, with their bytes.
+    pub(crate) quest_scripts: Vec<(String, Vec<u8>)>,
     /// The game's own wording found in the user's program files (`program_text`).
     pub(crate) program_texts: std::sync::Arc<crate::program_text::ProgramTexts>,
 }
@@ -108,6 +114,7 @@ impl ServerData {
             rental_beginner_hours: 24,
             rates: None,
             maps: None,
+            quest_scripts: Vec::new(),
             program_texts: Default::default(),
         }
     }
@@ -154,9 +161,11 @@ impl ServerData {
         let mut report = ServerReport {
             warp_texts: Vec::new(),
             warp_destinations: Vec::new(),
+            lua_scripts: None,
             values_waiting: BTreeMap::new(),
             values_declared: BTreeMap::new(),
             room_dialogues: Vec::new(),
+            clerks_bound: 0,
             exported: self.export.manifest.exported.clone(),
             hostility: self.hostility,
             quest_random_rewards: self.quest_random_rewards,
@@ -313,6 +322,9 @@ pub(crate) struct ServerReport {
     /// Q-2623: each written warp with a name, by zone then warp number: its zone, number, destination zone and name.
     #[serde(skip)]
     pub(crate) warp_destinations: Vec<(u16, u32, u16, String)>,
+    /// MAP-909 to MAP-911: what the Lua quest scripts gave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lua_scripts: Option<lua_quests::LuaReport>,
     /// KOP-346 to KOP-353: profile values the pinned schema does not declare, each with its value (the report's waiting
     /// profile keys).
     #[serde(skip)]
@@ -323,6 +335,8 @@ pub(crate) struct ServerReport {
     /// KOP-354: the event captains' dialogues, for `room_events::write_dialogues`.
     #[serde(skip)]
     pub(crate) room_dialogues: Vec<toml::Value>,
+    /// MAP-907: the stipend clerks given the clerk's dialogue.
+    pub(crate) clerks_bound: usize,
     exported: Option<String>,
     hostility: NpcHostility,
     quest_random_rewards: quests::RandomRewards,
@@ -536,9 +550,63 @@ pub(crate) fn convert(
     let mut dialogue = events::Dialogue::load(index)?;
     // MAP-552 (Q-2189): the item table is written before the zones' scripts convert.
     dialogue.read_stacks(package)?;
+    dialogue.read_skills(package)?;
+    // MAP-909 to MAP-911: the Lua quest scripts, evaluated and written, and the quests that use them; written once the
+    // engine declares `quest_scripts.choose_event`, else counted.
+    let mut lua_chosen = lua_quests::Chosen::default();
+    let mut lua_events = Vec::new();
+    if !data.quest_scripts.is_empty() {
+        let exchange_table = exchanges::Exchange::all(data.export.tables.get("ITEM_EXCHANGE"));
+        // MAP-911: the server's helper rows when it has them, else the client's.
+        let (rows, rows_from) = match data.export.tables.get("QUEST_HELPER") {
+            Some(table) => (quests::server_helper_rows(table), "server"),
+            None => (quests::helper_rows(index)?, "client"),
+        };
+        let (mut lua, chosen) = lua_quests::convert(
+            &data.quest_scripts,
+            &dialogue,
+            &rows,
+            &exchange_table,
+            &data.template_keys,
+        );
+        if !lua_quests::declared(&engine) {
+            if !lua.quests_scripted.is_empty() {
+                report
+                    .tables_waiting
+                    .insert("quest_scripts.choose_event", "MAP-911 (Q-2695)");
+            }
+        } else {
+            match lua_quests::loaded(&chosen.events) {
+                Ok(events) => {
+                    lua.in_package = true;
+                    lua_events = events;
+                    lua_chosen = chosen;
+                }
+                Err(why) => report.find(
+                    Severity::Error,
+                    std::path::Path::new("quest scripts"),
+                    0,
+                    None,
+                    format!("MAP-911: the scripts' events don't load, so none is written: {why}"),
+                ),
+            }
+        }
+        lua.helper_rows_from = rows_from;
+        report.lua_scripts = Some(lua);
+    }
     // MAP-905: flags 0–6's areas, where the island's monuments are placed.
     let island_areas = war::island_areas(index, package, &zone_table.row)?;
-    let output = convert_zones(data, &numbering, &zone_table, package, &dialogue, &island_areas)?;
+    let mut output = convert_zones(
+        data,
+        &numbering,
+        &zone_table,
+        package,
+        &dialogue,
+        &island_areas,
+        lua_events,
+    )?;
+    // MAP-910: the scripts' events, their zone changes placed.
+    let lua_events = std::mem::take(&mut output.global_events);
     object_npc_looks(&output.object_npc_templates, report, package)?;
     let clan_creation_available = output.zone_servers.keys().any(|&zone| zone < 100);
     // MAP-144 (Q-2099): stock 101's zone, before parts of `output` move out.
@@ -558,7 +626,15 @@ pub(crate) fn convert(
             String::new()
         });
     }
-    let mut quest_events = quests::write(index, data, &dialogue, &mut strings, package, report)?;
+    let mut quest_events = quests::write(
+        index,
+        data,
+        &dialogue,
+        &mut strings,
+        package,
+        report,
+        &lua_chosen.choose_event,
+    )?;
     // Q-2268: the events that open a quest giver's own talk after its list join the authored events.
     let talk_events = quests::bind_npcs(
         data,
@@ -571,9 +647,14 @@ pub(crate) fn convert(
         package,
     )?;
     quest_events.extend(talk_events);
+    // MAP-911: the scripts' greetings replace the NPCs' talk, and their events join the global set.
+    lua_quests::write_greetings(&lua_chosen.greetings, package, report)?;
+    lua_quests::write_effect_events(package, &lua_chosen)?;
+    quest_events.extend(lua_events);
     items::write_shops(data, raw, report, package, item_table)?;
     c5::write(data, report, package)?;
     clans::write(index, raw, &output, &mut strings, report, package)?;
+    premium::write(package, report)?;
     war::write(
         data,
         index,
@@ -652,6 +733,13 @@ pub(crate) fn convert(
     quests::add_events(package, quest_events)?;
     // KOP-354: the captains' dialogues join the global event set, before the exchange events they run are written.
     room_events::write_dialogues(std::mem::take(&mut report.room_dialogues), package, report)?;
+    // MAP-907: the stipend clerks' dialogue and the replies of `ranking_pay`.
+    premium::write_clerks(
+        package,
+        events::text_missing(&dialogue, premium::FIRST_REPLY_TEXT),
+        !events::text_missing(&dialogue, "ko.quest_talk.4150"),
+        report,
+    )?;
     // CONV-076 (Q-2357): a server and a client that both hold quests, and none in the package, end with a warning.
     if let Some(why) = quests::none_converted(index, package, &events::quests_named(package)?)? {
         report.find(
@@ -787,6 +875,7 @@ fn convert_zones(
     package: &Package,
     dialogue: &events::Dialogue,
     island_areas: &[Option<[f32; 4]>],
+    global_events: Vec<cs_formats::events::Event>,
 ) -> FormatResult<zones::ZonesOutput> {
     let mut worlds = BTreeMap::new();
     let mut terrains = BTreeMap::new();
@@ -834,6 +923,7 @@ fn convert_zones(
         dialogue,
         Some(package),
         island_areas,
+        global_events,
     )
 }
 
