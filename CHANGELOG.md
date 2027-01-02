@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+- **Engine 0.2.1.** `cs-convert` is built against the Crescent Siege engine 0.2.1; pack and serve its packages with
+  engine 0.2.1 or later. The package version is 0.2.1: pack it as `ko1534.base@0.2.1`. The pin is the engine's 0.2.1
+  release candidate, `e4c3cc14b`: `b0e4bf2bb` (the code of `380da8891`) with a straight shot keeping the reach of
+  its fire when the weapon changes during the cast (Q-2715).
 
 - **Engine pin `fd2d9de21`:** the event rooms are written whole: each event with its stages (`opens`), the reward rule
   `room_event_reward` (every field returned, the percent whole), the captains' dialogues as events with each captain's
